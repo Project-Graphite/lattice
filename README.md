@@ -13,12 +13,12 @@
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
-- **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice, so you can answer permission prompts, questions and plan approvals, message a session, get notified and keep a small floating pill on screen without installing anything else. If the Beacon app is open, Lattice joins it instead.
+- **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice, with everything its own app does: answer permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. If the Beacon app is open, Lattice joins it instead.
 - **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
 - **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab, and quick notes and to-dos sit in a side panel.
 - **The web.** Pages open in tabs on the WebView2 runtime that Windows already has.
 - **Dev suite.** Start, stop and follow the services of a local dev suite, found on your PC by its layout.
-- **Usage.** Tokens per day, agent and model, and how much of each plan limit is left.
+- **Usage.** Tokens per day, agent and model, how much of each plan limit is left, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **On a tablet.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 
 ## Screens
@@ -103,6 +103,8 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
 | `Ctrl+S` | Save the open file |
+| `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
+| `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
 
 ## Develop
 
@@ -122,7 +124,9 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/ui/` | The window, panels and tabs |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
 | `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
-| `src/alerts.rs`, `src/away.rs`, `src/tray.rs`, `src/frame.rs` | What to alert about, alerts to a phone, the tray icon and window placement |
+| `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |
+| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The shortcut that works everywhere, starting by itself, the tray icon and window placement |
+| `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
 | `src/remote.rs` | The local pipe that Slate connects to |
 | `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
 | `assets/` | The icon and the Graphite theme |

@@ -1,5 +1,5 @@
 use super::motion::{glide, rise, settle};
-use super::requests::{RequestCard, sync};
+use super::requests::{RequestCard, press, sync};
 use super::services::ServicesPanel;
 use super::usage::limits;
 use super::{
@@ -29,6 +29,7 @@ pub struct Home {
     hub: Entity<Hub>,
     services: Entity<ServicesPanel>,
     cards: Vec<Entity<RequestCard>>,
+    focus: FocusHandle,
     pointer: Option<Point<Pixels>>,
     last_pointer: Point<Pixels>,
     _observations: [Subscription; 2],
@@ -44,7 +45,7 @@ impl Home {
         Self {
             _observations: [
                 cx.observe_in(&hub, window, |this, hub, window, cx| {
-                    sync(&mut this.cards, &hub, None, window, cx);
+                    sync(&mut this.cards, &hub, None, true, window, cx);
                     cx.notify();
                 }),
                 cx.observe(&services, |_, _, cx| cx.notify()),
@@ -52,6 +53,7 @@ impl Home {
             hub,
             services,
             cards: Vec::new(),
+            focus: cx.focus_handle(),
             pointer: None,
             last_pointer: Point::default(),
         }
@@ -491,6 +493,12 @@ fn field(glow: Point<Pixels>, strength: f32, color: Hsla) -> impl IntoElement {
         )
 }
 
+impl Focusable for Home {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
@@ -534,6 +542,12 @@ impl Render for Home {
         );
         div()
             .id("home")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.focus.is_focused(window) {
+                    press(&this.cards, event, window, cx);
+                }
+            }))
             .relative()
             .size_full()
             .overflow_y_scroll()

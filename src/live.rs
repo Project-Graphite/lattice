@@ -5,8 +5,8 @@ use crate::mailbox::Mailbox;
 use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
 use beacon_core::session::display_title;
 use beacon_core::{
-    ControlClient, LiveConfig, PendingDecision, PermissionKind, Provider, Session, SessionState,
-    Snapshot,
+    ControlClient, LiveConfig, Notice, PendingDecision, PermissionKind, Provider, Session,
+    SessionState, SessionUsage, Snapshot, UsageStatus,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -75,6 +75,7 @@ pub struct InBeacon {
     pub queued: Vec<(u64, String)>,
     pub undelivered: Option<String>,
     pub asks: Option<String>,
+    pub usage: Option<SessionUsage>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +85,9 @@ pub struct Live {
     pub problem: Option<String>,
     pub config: Option<LiveConfig>,
     pub sessions: Vec<LiveSession>,
+    pub hidden: Vec<LiveSession>,
+    pub quiet_until_ms: Option<u64>,
+    pub notices: Vec<Notice>,
     pub requests: Vec<PendingDecision>,
     pub limits: Option<Limits>,
 }
@@ -110,8 +114,16 @@ impl Watcher {
                         ControlClient::connect(&beacon).and_then(ControlClient::subscribe)
                     {
                         let source = host.source();
-                        for snapshot in replies.map_while(Result::ok).filter_map(|r| r.snapshot) {
-                            publish(from_beacon(snapshot, source), &mut last, &outbox);
+                        let mut notices = Vec::new();
+                        for reply in replies.map_while(Result::ok) {
+                            notices.extend(reply.notices);
+                            if let Some(snapshot) = reply.snapshot {
+                                let next = Live {
+                                    notices: notices.clone(),
+                                    ..from_beacon(snapshot, source)
+                                };
+                                publish(next, &mut last, &outbox);
+                            }
                         }
                         host.stopped();
                         lost = true;
@@ -153,19 +165,27 @@ fn publish(next: Live, last: &mut Live, outbox: &Mailbox<Live>) {
 }
 
 fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
-    let mut sessions = snapshot
-        .sessions
-        .iter()
-        .filter(|session| session.state != SessionState::Ended)
-        .map(live_session)
-        .collect::<Vec<_>>();
-    sort(&mut sessions);
+    let [sessions, hidden] = [false, true].map(|dismissed| {
+        let mut sessions = snapshot
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.state != SessionState::Ended && session.dismissed == dismissed
+            })
+            .map(live_session)
+            .collect::<Vec<_>>();
+        sort(&mut sessions);
+        sessions
+    });
     Live {
         source,
         app_open: beacon::app_is_open(),
         problem: None,
         config: Some(snapshot.config),
         sessions,
+        hidden,
+        quiet_until_ms: snapshot.snoozed_until_ms,
+        notices: Vec::new(),
         limits: snapshot
             .account_usage
             .as_ref()
@@ -241,6 +261,10 @@ fn live_session(session: &Session) -> LiveSession {
                 .mcp_request
                 .as_ref()
                 .map(|asked| format!("{}: {}", asked.server, asked.message)),
+            usage: session
+                .usage
+                .clone()
+                .filter(|usage| usage.status == UsageStatus::Ok),
         }),
     }
 }

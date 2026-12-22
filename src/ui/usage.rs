@@ -1,7 +1,12 @@
-use super::{Hub, agent_icon, ago, heading, meter, tokens, until};
+use super::work::work;
+use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
+use crate::beacon;
 use crate::theme::{DISPLAY_FONT, Ink, MONO_FONT, ink};
+use beacon_core::Request;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -23,6 +28,8 @@ pub struct UsageTab {
     hub: Entity<Hub>,
     days: i64,
     agent: Option<Agent>,
+    running: usize,
+    refreshing: bool,
     _observation: Subscription,
 }
 
@@ -32,7 +39,7 @@ pub(super) struct Shown {
     pub(super) models: Vec<(Agent, String, Usage)>,
 }
 
-fn date(day: i64) -> String {
+pub fn date(day: i64) -> String {
     let z = day + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -91,12 +98,52 @@ fn shade(at: usize, ink: &Ink) -> Hsla {
 
 impl UsageTab {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
+        hub.update(cx, |hub, cx| hub.read_history(cx));
         Self {
-            _observation: cx.observe(&hub, |_, _, cx| cx.notify()),
+            _observation: cx.observe(&hub, |this, hub, cx| {
+                let running = hub.read(cx).live.sessions.len();
+                if std::mem::replace(&mut this.running, running) > running {
+                    hub.update(cx, |hub, cx| hub.read_history(cx));
+                }
+                cx.notify();
+            }),
+            running: hub.read(cx).live.sessions.len(),
             hub,
             days: 30,
             agent: None,
+            refreshing: false,
         }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refreshing = true;
+        cx.notify();
+        let home = self.hub.read(cx).paths.beacon.clone();
+        let asking = cx.background_spawn(async move { beacon::ask(&home, &Request::RefreshUsage) });
+        cx.spawn(async move |this, cx| {
+            let asked = asking.await;
+            this.update(cx, |this, cx| {
+                this.refreshing = false;
+                if let Err(problem) = asked {
+                    this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn refresher(&self, cx: &mut Context<Self>) -> Option<Button> {
+        self.hub.read(cx).live.config.map(|_| {
+            tool(
+                "refresh-limits",
+                IconName::RotateCcw,
+                "Ask Claude for the limits now. It costs one very small message",
+            )
+            .loading(self.refreshing)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+        })
     }
 
     fn chart(&self, shown: &Shown, cx: &mut Context<Self>) -> Div {
@@ -442,16 +489,25 @@ impl Render for UsageTab {
                 .child(self.chart(&shown, cx))
                 .when(!limits.is_empty(), |this| {
                     this.child(
-                        v_flex().gap_3().child(heading("Plan limits", cx)).child(
-                            div()
-                                .grid()
-                                .grid_cols(2)
-                                .gap_x_10()
-                                .gap_y_6()
-                                .children(limits),
-                        ),
+                        v_flex()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(heading("Plan limits", cx))
+                                    .children(self.refresher(cx)),
+                            )
+                            .child(
+                                div()
+                                    .grid()
+                                    .grid_cols(2)
+                                    .gap_x_10()
+                                    .gap_y_6()
+                                    .children(limits),
+                            ),
                     )
                 })
+                .children(work(self.hub.read(cx), self.days, self.agent, cx))
                 .child(self.models(&shown, cx)),
         )
     }

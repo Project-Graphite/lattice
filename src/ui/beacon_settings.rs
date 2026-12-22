@@ -2,7 +2,7 @@ use super::{Hub, icon, segments, setting, settings_section};
 use crate::away::{self, Service};
 use crate::beacon::{self, Source};
 use crate::live::Live;
-use crate::settings::{Settings, ShowPill};
+use crate::settings::Settings;
 use crate::theme::{MONO_FONT, ink};
 use beacon_cli::doctor::{self, HooksState, HooksStatus};
 use beacon_cli::integrations::Integration;
@@ -15,7 +15,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const STALLED: [(&str, u64); 5] = [
     ("5 min", 5),
@@ -58,6 +58,7 @@ struct Agent {
     who: Who,
     name: String,
     status: HooksStatus,
+    added: Option<PathBuf>,
 }
 
 fn agents(home: &Path) -> Vec<Agent> {
@@ -66,6 +67,7 @@ fn agents(home: &Path) -> Vec<Agent> {
         .filter(|view| view.shared_with.is_none())
         .filter_map(|view| {
             let name = view.account.name;
+            let folder = view.account.custom.then_some(view.account.config_dir);
             let paths = accounts::claude_paths(None, Some(&name)).ok()?;
             Some(Agent {
                 name: if name.eq_ignore_ascii_case("default") {
@@ -74,12 +76,14 @@ fn agents(home: &Path) -> Vec<Agent> {
                     format!("Claude Code, {name}")
                 },
                 status: doctor::hooks_status(&paths),
+                added: folder,
                 who: Who::Claude(name),
             })
         });
     let others = [
         (Provider::Codex, "Codex"),
         (Provider::Antigravity, "Antigravity"),
+        (Provider::Copilot, "GitHub Copilot"),
     ]
     .into_iter()
     .filter_map(|(provider, name)| {
@@ -87,6 +91,7 @@ fn agents(home: &Path) -> Vec<Agent> {
             who: Who::Other(provider),
             name: name.to_owned(),
             status: Integration::resolve(provider).ok()?.status(),
+            added: None,
         })
     });
     claude.chain(others).collect()
@@ -180,6 +185,43 @@ impl BeaconSettings {
         }));
     }
 
+    fn change_folders(
+        &mut self,
+        change: impl FnOnce(&Path) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match change(&self.hub.read(cx).paths.beacon.clone()) {
+            Ok(()) => self.read_agents(cx),
+            Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+        }
+    }
+
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(folders))) = chosen.await {
+                this.update(cx, |this, cx| {
+                    for folder in folders {
+                        this.change_folders(
+                            |home| {
+                                let known = beacon_core::accounts::list(home);
+                                beacon_core::accounts::add_custom(home, &known, &folder)
+                            },
+                            cx,
+                        );
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     fn change(&mut self, who: Who, connect: bool, apply: bool, cx: &mut Context<Self>) {
         self.changing = true;
         cx.notify();
@@ -259,24 +301,6 @@ impl BeaconSettings {
         cx.notify();
     }
 
-    fn switch(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        on: bool,
-        change: fn(&mut Settings, bool),
-        cx: &mut Context<Self>,
-    ) -> Switch {
-        Switch::new(id)
-            .small()
-            .label(label)
-            .checked(on)
-            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                let on = *on;
-                this.keep(|settings| change(settings, on), cx);
-            }))
-    }
-
     fn agent(&self, at: usize, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let (label, connect) = match agent.status.state {
@@ -321,6 +345,19 @@ impl BeaconSettings {
                     .text_color(ink.muted)
                     .child(about),
             )
+            .children(agent.added.clone().map(|folder| {
+                Button::new(("forget", at))
+                    .ghost()
+                    .small()
+                    .label("Remove")
+                    .tooltip("Lattice forgets this folder. Nothing in it changes")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_folders(
+                            |home| beacon_core::accounts::remove_custom(home, &folder),
+                            cx,
+                        );
+                    }))
+            }))
             .child(
                 Button::new(("connect", at))
                     .small()
@@ -526,23 +563,6 @@ impl Render for BeaconSettings {
         let config = hub.live.config;
         let running = hub.live.source != Source::Files;
         let whereabouts = whereabouts(&hub.live, &settings, &hub.paths.beacon);
-        let pill = {
-            let hub = self.hub.clone();
-            segments(
-                &[
-                    ("While agents work", ShowPill::WhileWorking),
-                    ("When one needs me", ShowPill::WhenNeeded),
-                    ("Never", ShowPill::Never),
-                ],
-                settings.pill,
-                cx,
-                move |pill, cx| {
-                    hub.update(cx, |hub, cx| {
-                        hub.change_settings(|now| now.pill = pill, cx);
-                    });
-                },
-            )
-        };
         settings_section("Beacon", cx)
             .child(
                 setting("Beacon runs").child(
@@ -595,40 +615,14 @@ impl Render for BeaconSettings {
                     .flatten()
             }))
             .child(
-                setting("Notify me").child(
-                    h_flex()
-                        .gap_5()
-                        .child(self.switch(
-                            "needs",
-                            "When one needs me",
-                            settings.notify_needs_you,
-                            |settings, on| settings.notify_needs_you = on,
-                            cx,
-                        ))
-                        .child(self.switch(
-                            "finished",
-                            "When one finishes",
-                            settings.notify_finished,
-                            |settings, on| settings.notify_finished = on,
-                            cx,
-                        ))
-                        .child(self.switch(
-                            "sounds",
-                            "With a sound",
-                            settings.sounds,
-                            |settings, on| settings.sounds = on,
-                            cx,
-                        )),
+                setting("Another Claude folder").child(
+                    Button::new("add-claude")
+                        .small()
+                        .label("Add folder")
+                        .tooltip("One that CLAUDE_CONFIG_DIR points to")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 ),
             )
-            .child(setting("Floating pill").child(pill))
-            .child(setting("When I close Lattice").child(self.switch(
-                "keep",
-                "Keep it running in the tray",
-                settings.keep_running,
-                |settings, on| settings.keep_running = on,
-                cx,
-            )))
             .children(config.map(|config| self.engine(config, cx)))
             .map(|this| match &self.away {
                 Ok(away) => this.child(self.away(away, cx)),

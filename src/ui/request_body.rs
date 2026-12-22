@@ -1,0 +1,337 @@
+use super::ago;
+use crate::files;
+use crate::theme::{MONO_FONT, ink};
+use beacon_core::{PendingDecision, redact, redact_json};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::*;
+use serde_json::{Value, json};
+use std::path::Path;
+
+const LINE: f32 = 20.;
+const TALLEST: f32 = 260.;
+const WRITTEN_LINES: usize = 400;
+const FIELD_CHARS: usize = 400;
+const LARGEST_COMPARE: usize = 1_000_000;
+const EXPIRY_SHOWN_MS: u64 = 15 * 60_000;
+
+pub enum Body {
+    Command {
+        about: Option<String>,
+        text: String,
+    },
+    Change {
+        path: String,
+        note: Option<String>,
+        lines: usize,
+        diff: Entity<DiffState>,
+    },
+    Fields {
+        heading: Option<String>,
+        fields: Vec<(String, String)>,
+    },
+}
+
+pub fn has_secrets(request: &PendingDecision) -> bool {
+    let asked = json!([request.tool_input, request.plan]);
+    redact_json("", &asked) != asked
+}
+
+pub fn facts(request: &PendingDecision, home: &Path, now: u64) -> Vec<String> {
+    let left = request.expires_ms.saturating_sub(now);
+    [
+        request
+            .cwd
+            .as_deref()
+            .map(|cwd| files::short(Path::new(cwd), home)),
+        request
+            .permission_mode
+            .as_deref()
+            .filter(|mode| *mode != "default")
+            .map(|mode| match mode {
+                "plan" => "plan mode".to_owned(),
+                "acceptEdits" => "accepts edits".to_owned(),
+                "bypassPermissions" => "skips permissions".to_owned(),
+                other => other.to_owned(),
+            }),
+        request.agent_id.as_ref().map(|_| {
+            request
+                .agent_type
+                .as_ref()
+                .map_or("from a subagent".to_owned(), |kind| {
+                    format!("from the {kind} subagent")
+                })
+        }),
+        (now.saturating_sub(request.created_ms) >= 60_000)
+            .then(|| format!("asked {} ago", ago(request.created_ms))),
+        (request.expires_ms > 0 && left < EXPIRY_SHOWN_MS)
+            .then(|| format!("expires in {}m", left.div_ceil(60_000).max(1))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn compare<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(char, &'a str)> {
+    let start = old
+        .iter()
+        .zip(new)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let (removed, added) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    let same = |lines: &[&'a str]| lines.iter().map(|line| (' ', *line)).collect::<Vec<_>>();
+    let mut found = same(&old[..start]);
+    let columns = added.len() + 1;
+    if (removed.len() + 1) * columns > LARGEST_COMPARE {
+        found.extend(removed.iter().map(|line| ('-', *line)));
+        found.extend(added.iter().map(|line| ('+', *line)));
+    } else {
+        let mut common = vec![0u32; (removed.len() + 1) * columns];
+        for row in (0..removed.len()).rev() {
+            for column in (0..added.len()).rev() {
+                common[row * columns + column] = if removed[row] == added[column] {
+                    common[(row + 1) * columns + column + 1] + 1
+                } else {
+                    common[(row + 1) * columns + column].max(common[row * columns + column + 1])
+                };
+            }
+        }
+        let (mut row, mut column) = (0, 0);
+        while row < removed.len() || column < added.len() {
+            if row < removed.len() && column < added.len() && removed[row] == added[column] {
+                found.push((' ', removed[row]));
+                row += 1;
+                column += 1;
+            } else if column == added.len()
+                || row < removed.len()
+                    && common[(row + 1) * columns + column] >= common[row * columns + column + 1]
+            {
+                found.push(('-', removed[row]));
+                row += 1;
+            } else {
+                found.push(('+', added[column]));
+                column += 1;
+            }
+        }
+    }
+    found.extend(same(&old[old.len() - end..]));
+    found
+}
+
+fn patch(name: &str, old: &str, new: &str) -> (String, usize) {
+    let (old, new) = (
+        old.lines().collect::<Vec<_>>(),
+        new.lines().collect::<Vec<_>>(),
+    );
+    let lines = compare(&old, &new);
+    let from = |lines: &[&str]| format!("{},{}", usize::from(!lines.is_empty()), lines.len());
+    let text = lines
+        .iter()
+        .map(|(mark, line)| format!("{mark}{line}\n"))
+        .collect::<String>();
+    (
+        format!(
+            "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -{} +{} @@\n{text}",
+            from(&old),
+            from(&new)
+        ),
+        lines.len(),
+    )
+}
+
+fn beside(path: &str, folder: Option<&str>) -> String {
+    folder
+        .and_then(|folder| Path::new(path).strip_prefix(folder).ok())
+        .map_or_else(|| path.to_owned(), |rest| rest.display().to_string())
+}
+
+impl Body {
+    pub fn of(request: &PendingDecision, masked: bool, cx: &mut App) -> Self {
+        let input = &request.tool_input;
+        let field = |name: &str| {
+            input[name].as_str().map(|text| {
+                if masked {
+                    redact(text)
+                } else {
+                    text.to_owned()
+                }
+            })
+        };
+        let change = match (request.tool_name.as_str(), field("file_path")) {
+            ("Edit", Some(path)) => Some((
+                path,
+                field("old_string").unwrap_or_default(),
+                field("new_string").unwrap_or_default(),
+                (input["replace_all"] == true).then(|| "Replaces every match".to_owned()),
+            )),
+            ("Write", Some(path)) => {
+                let content = field("content").unwrap_or_default();
+                let more = content.lines().count().saturating_sub(WRITTEN_LINES);
+                let start = content
+                    .lines()
+                    .take(WRITTEN_LINES)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some((
+                    path,
+                    String::new(),
+                    start,
+                    (more > 0).then(|| format!("{more} more lines are not shown")),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((path, old, new, note)) = change {
+            let (patch, lines) = patch(&files::name(Path::new(&path)), &old, &new);
+            if let Ok(files) = DiffFile::parse(&patch) {
+                return Self::Change {
+                    path: beside(&path, request.cwd.as_deref()),
+                    note,
+                    lines,
+                    diff: cx.new(|cx| DiffState::new(files, cx)),
+                };
+            }
+        }
+        if let (true, Some(text)) = (
+            matches!(request.tool_name.as_str(), "Bash" | "PowerShell"),
+            field("command"),
+        ) {
+            return Self::Command {
+                about: field("description"),
+                text,
+            };
+        }
+        let shown = if masked {
+            redact_json("", input)
+        } else {
+            input.clone()
+        };
+        Self::Fields {
+            heading: request
+                .tool_name
+                .strip_prefix("mcp__")
+                .and_then(|name| name.split_once("__"))
+                .map(|(server, tool)| format!("{tool} on {server}")),
+            fields: match shown {
+                Value::Object(fields) => fields
+                    .into_iter()
+                    .map(|(name, value)| (name, short(value)))
+                    .collect(),
+                Value::Null => Vec::new(),
+                other => vec![("input".to_owned(), short(other))],
+            },
+        }
+    }
+
+    pub fn show(&self, cx: &App) -> Div {
+        let ink = ink(cx);
+        let mono = || div().font_family(MONO_FONT).text_size(px(12.));
+        let block = |id: &'static str| {
+            div()
+                .id(id)
+                .max_h(px(TALLEST))
+                .overflow_y_scroll()
+                .p_2()
+                .rounded(px(6.))
+                .bg(ink.raised)
+        };
+        let quiet = |text: String| div().text_size(px(12.)).text_color(ink.muted).child(text);
+        match self {
+            Self::Command { about, text } => v_flex()
+                .gap_1p5()
+                .children(about.clone().map(quiet))
+                .child(block("command").child(mono().child(text.clone()))),
+            Self::Change {
+                path,
+                note,
+                lines,
+                diff,
+            } => v_flex()
+                .gap_1p5()
+                .child(mono().child(path.clone()))
+                .children(note.clone().map(quiet))
+                .child(
+                    div()
+                        .h(px(((lines + 1) as f32 * LINE + 8.).min(TALLEST)))
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(ink.outline_strong)
+                        .child(Diff::new(diff).header_visible(false).line_number(false)),
+                ),
+            Self::Fields { heading, fields } => v_flex()
+                .gap_1p5()
+                .children(heading.clone().map(|heading| mono().child(heading)))
+                .children((!fields.is_empty()).then(|| {
+                    block("fields").child(v_flex().gap_1p5().children(fields.iter().map(
+                        |(name, value)| {
+                            h_flex()
+                                .items_start()
+                                .gap_3()
+                                .child(quiet(name.clone()).w(px(96.)).flex_shrink_0().truncate())
+                                .child(mono().flex_1().min_w_0().child(value.clone()))
+                        },
+                    )))
+                })),
+        }
+    }
+}
+
+fn short(value: Value) -> String {
+    let text = match value {
+        Value::String(text) => text,
+        other => other.to_string(),
+    };
+    match text.char_indices().nth(FIELD_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::requests::tests::request;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn an_edit_becomes_a_patch_that_keeps_the_lines_around_it() {
+        let (text, lines) = patch("a.rs", "one\ntwo\nthree\nfour", "one\n2\nthree\nfour\nfive");
+        assert_eq!(lines, 6);
+        assert!(text.ends_with("@@ -1,4 +1,5 @@\n one\n-two\n+2\n three\n four\n+five\n"));
+        let file = &DiffFile::parse(&text).unwrap()[0];
+        assert_eq!((file.additions(), file.deletions()), (2, 1));
+        let (new, _) = patch("a.rs", "", "one\ntwo");
+        assert!(new.contains("@@ -0,0 +1,2 @@\n+one\n+two\n"));
+        assert_eq!(DiffFile::parse(&new).unwrap()[0].additions(), 2);
+    }
+
+    #[test]
+    fn what_a_request_is_about_is_said_in_plain_words() {
+        let mut asked = request("Bash", json!({ "command": "TOKEN=abc run" }));
+        asked.cwd = Some(r"C:\Users\me\work\app".to_owned());
+        asked.permission_mode = Some("acceptEdits".to_owned());
+        asked.agent_id = Some("7".to_owned());
+        asked.agent_type = Some("Explore".to_owned());
+        asked.expires_ms = 4 * 60_000;
+        assert_eq!(
+            facts(&asked, Path::new(r"C:\Users\me"), 1_000),
+            [
+                r"~\work\app",
+                "accepts edits",
+                "from the Explore subagent",
+                "expires in 4m"
+            ]
+        );
+        assert!(has_secrets(&asked));
+        assert!(!has_secrets(&request("Bash", json!({ "command": "ls" }))));
+        assert_eq!(beside(r"C:\work\src\a.rs", Some(r"C:\work")), r"src\a.rs");
+        assert_eq!(beside(r"D:\a.rs", Some(r"C:\work")), r"D:\a.rs");
+    }
+}

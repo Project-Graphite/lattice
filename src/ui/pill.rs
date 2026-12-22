@@ -1,18 +1,21 @@
 use super::motion::rise;
-use super::requests::{RequestCard, sync};
+use super::requests::{RequestCard, press, sync};
 use super::{Hub, icon, state_mark};
 use crate::alerts::{FINISHED, alerting};
 use crate::frame::Frame;
 use crate::live::{Activity, Live, LiveSession};
+use crate::settings::{PillOpens, PillSize};
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::time::Duration;
 
-const WIDTH: Pixels = px(250.);
-const HEIGHT: Pixels = px(36.);
+const REST: Duration = Duration::from_millis(300);
+const LEAVE: Duration = Duration::from_millis(600);
+const LINGER: Duration = Duration::from_secs(5);
 const OPEN_WIDTH: Pixels = px(400.);
 const OPEN_HEIGHT: Pixels = px(560.);
 const GAP: Pixels = px(8.);
@@ -36,8 +39,12 @@ pub struct Pill {
     focus: FocusHandle,
     place: Point<Pixels>,
     area: Bounds<Pixels>,
+    size: Size<Pixels>,
     cards: Vec<Entity<RequestCard>>,
     pub open: bool,
+    by_itself: bool,
+    sent_away: bool,
+    _waiting: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -89,8 +96,20 @@ fn label(live: &Live) -> String {
     }
 }
 
-pub fn place_in(area: Bounds<Pixels>, wanted: Option<Point<Pixels>>) -> Point<Pixels> {
-    let last = area.bottom_right() - point(WIDTH, HEIGHT);
+pub fn measure(wanted: PillSize) -> Size<Pixels> {
+    match wanted {
+        PillSize::Small => size(px(212.), px(30.)),
+        PillSize::Medium => size(px(250.), px(36.)),
+        PillSize::Large => size(px(310.), px(44.)),
+    }
+}
+
+pub fn place_in(
+    area: Bounds<Pixels>,
+    wanted: Option<Point<Pixels>>,
+    pill: Size<Pixels>,
+) -> Point<Pixels> {
+    let last = area.bottom_right() - point(pill.width, pill.height);
     let at = wanted.unwrap_or(last - point(MARGIN, MARGIN));
     point(
         at.x.min(last.x).max(area.left()),
@@ -98,12 +117,11 @@ pub fn place_in(area: Bounds<Pixels>, wanted: Option<Point<Pixels>>) -> Point<Pi
     )
 }
 
-pub fn bounds(area: Bounds<Pixels>, place: Point<Pixels>, open: bool) -> Bounds<Pixels> {
-    let pill = Bounds::new(place, size(WIDTH, HEIGHT));
+pub fn bounds(area: Bounds<Pixels>, pill: Bounds<Pixels>, open: bool) -> Bounds<Pixels> {
     if !open {
         return pill;
     }
-    let (left, up) = towards(area, place);
+    let (left, up) = towards(area, pill);
     let height = OPEN_HEIGHT.min(if up {
         pill.bottom() - area.top()
     } else {
@@ -126,9 +144,8 @@ pub fn bounds(area: Bounds<Pixels>, place: Point<Pixels>, open: bool) -> Bounds<
     )
 }
 
-fn towards(area: Bounds<Pixels>, place: Point<Pixels>) -> (bool, bool) {
-    let middle = place + point(WIDTH / 2., HEIGHT / 2.);
-    let centre = area.center();
+fn towards(area: Bounds<Pixels>, pill: Bounds<Pixels>) -> (bool, bool) {
+    let (middle, centre) = (pill.center(), area.center());
     (middle.x > centre.x, middle.y > centre.y)
 }
 
@@ -144,40 +161,76 @@ impl Pill {
             _subscriptions: [
                 cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
                 cx.observe_window_activation(window, |this, window, cx| {
-                    if !window.is_window_active() && this.open {
+                    if !window.is_window_active()
+                        && this.open
+                        && this.opens(cx) != PillOpens::WhileWorking
+                    {
                         this.turn(false, window, cx);
                     }
                 }),
                 cx.observe_window_bounds(window, |this, window, cx| {
                     let place = window.bounds().origin;
-                    if !this.open && window.bounds().size.height == HEIGHT && place != this.place {
+                    let closed = window.bounds().size.height < this.size.height * 1.5;
+                    if !this.open && closed && place != this.place {
                         this.place = place;
-                        this.area = area_of(place, cx).unwrap_or(this.area);
+                        this.area = area_of(place, this.size, cx).unwrap_or(this.area);
                         cx.emit(PillEvent::Moved(place));
                     }
                 }),
             ],
+            size: measure(hub.read(cx).settings.pill_size),
             hub,
             focus: cx.focus_handle(),
             place,
             area,
             cards: Vec::new(),
             open: false,
+            by_itself: false,
+            sent_away: false,
+            _waiting: None,
         };
         this.follow(window, cx);
         this.arrange(window, cx);
         this
     }
 
+    fn opens(&self, cx: &App) -> PillOpens {
+        self.hub.read(cx).settings.pill_opens
+    }
+
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let busy = !shown(&hub.live).is_empty();
+        let size = measure(hub.settings.pill_size);
+        if size != self.size {
+            self.size = size;
+            self.place = place_in(self.area, Some(self.place), size);
+            self.arrange(window, cx);
+        }
+        if self.opens(cx) == PillOpens::WhileWorking {
+            self.sent_away &= busy;
+            if busy && !self.open && !self.sent_away {
+                return self.show_by_itself(window, cx);
+            }
+            if busy {
+                self._waiting = None;
+            } else if self.open && self.by_itself && self._waiting.is_none() {
+                self.later(
+                    LINGER,
+                    |this, window, cx| this.turn(false, window, cx),
+                    window,
+                    cx,
+                );
+            }
+        }
         if self.open {
-            sync(&mut self.cards, &self.hub.clone(), None, window, cx);
+            sync(&mut self.cards, &self.hub.clone(), None, true, window, cx);
         }
         cx.notify();
     }
 
     fn arrange(&self, window: &Window, cx: &mut Context<Self>) {
-        let bounds = bounds(self.area, self.place, self.open);
+        let bounds = bounds(self.area, Bounds::new(self.place, self.size), self.open);
         let scale = window.scale_factor();
         if let Some(frame) = Frame::of(window) {
             cx.spawn(async move |_, _| frame.place(bounds, scale))
@@ -185,9 +238,52 @@ impl Pill {
         }
     }
 
-    fn turn(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn later(
+        &mut self,
+        wait: Duration,
+        act: fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._waiting = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update_in(cx, |this, window, cx| {
+                this._waiting = None;
+                act(this, window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn show_by_itself(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
+        self.by_itself = true;
+        self.follow(window, cx);
+        self.arrange(window, cx);
+    }
+
+    fn pointed_at(&mut self, inside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opens(cx) != PillOpens::OnHover || inside == self.open {
+            self._waiting = None;
+        } else if inside {
+            self.later(REST, Self::show_by_itself, window, cx);
+        } else if self.by_itself && !window.is_window_active() {
+            self.later(
+                LEAVE,
+                |this, window, cx| this.turn(false, window, cx),
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub fn turn(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = open;
+        self.by_itself = false;
+        self.sent_away = !open;
+        self._waiting = None;
         if open {
+            window.activate_window();
             window.focus(&self.focus, cx);
         } else {
             cx.emit(PillEvent::Shut);
@@ -198,13 +294,21 @@ impl Pill {
 
     fn pill(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
-        let live = &self.hub.read(cx).live;
+        let hub = self.hub.read(cx);
+        let live = &hub.live;
         let sessions = shown(live);
         let waiting = needs_you(live);
+        let resting = !waiting && !self.open;
+        let idle = f32::from(hub.settings.pill_idle_percent) / 100.;
+        let text = match hub.settings.pill_size {
+            PillSize::Small => 11.5,
+            PillSize::Medium => 12.5,
+            PillSize::Large => 14.,
+        };
         h_flex()
             .id("pill")
-            .w(WIDTH)
-            .h(HEIGHT)
+            .w(self.size.width)
+            .h(self.size.height)
             .flex_shrink_0()
             .pr_3()
             .rounded_full()
@@ -215,9 +319,10 @@ impl Pill {
             } else {
                 ink.outline_strong
             })
-            .text_size(px(12.5))
+            .text_size(px(text))
             .cursor_pointer()
-            .hover(|style| style.bg(ink.raised))
+            .when(resting, |this| this.opacity(idle))
+            .hover(|style| style.bg(ink.raised).opacity(1.))
             .child(
                 div()
                     .h_full()
@@ -334,27 +439,34 @@ impl Pill {
     }
 }
 
-pub fn area_of(place: Point<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+pub fn area_of(place: Point<Pixels>, pill: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
     let displays = cx.displays();
     displays
         .iter()
         .find(|display| {
             display
                 .bounds()
-                .contains(&(place + point(WIDTH / 2., HEIGHT / 2.)))
+                .contains(&Bounds::new(place, pill).center())
         })
         .map(|display| display.visible_bounds())
 }
 
 impl Render for Pill {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (left, up) = towards(self.area, self.place);
+        let (left, up) = towards(self.area, Bounds::new(self.place, self.size));
         let pill = self.pill(cx);
         let panel = self.open.then(|| self.panel(up, cx));
         v_flex()
+            .id("around")
             .key_context("Pill")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Shut, window, cx| this.turn(false, window, cx)))
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.focus.is_focused(window) {
+                    press(&this.cards, event, window, cx);
+                }
+            }))
+            .on_hover(cx.listener(|this, inside, window, cx| this.pointed_at(*inside, window, cx)))
             .size_full()
             .font_normal()
             .text_color(ink(cx).text)
@@ -395,18 +507,22 @@ mod tests {
 
     #[test]
     fn the_pill_stays_on_the_screen_and_opens_towards_its_middle() {
-        let corner = place_in(area(), None);
+        let pill = measure(PillSize::Medium);
+        let corner = place_in(area(), None, pill);
         assert_eq!(corner, point(px(1_654.), px(980.)));
         assert_eq!(
-            place_in(area(), Some(point(px(5_000.), px(-20.)))),
+            place_in(area(), Some(point(px(5_000.), px(-20.))), pill),
             point(px(1_670.), px(0.))
         );
-        let closed = bounds(area(), corner, false);
-        let open = bounds(area(), corner, true);
+        let closed = bounds(area(), Bounds::new(corner, pill), false);
+        let open = bounds(area(), Bounds::new(corner, pill), true);
         assert_eq!(open.bottom_right(), closed.bottom_right());
         assert_eq!(open.size, size(OPEN_WIDTH, OPEN_HEIGHT));
         let top_left = point(px(20.), px(20.));
-        assert_eq!(bounds(area(), top_left, true).origin, top_left);
+        assert_eq!(
+            bounds(area(), Bounds::new(top_left, pill), true).origin,
+            top_left
+        );
     }
 
     #[test]

@@ -1,10 +1,13 @@
-use super::Hub;
-use super::pill::{Pill, PillEvent, area_of, bounds, needs_you, place_in, shown};
-use crate::alerts::{Alerts, FINISHED, Notice, alerting};
+use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown};
+use super::{Hub, now_ms};
+use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting};
+use crate::autostart::{self, Start};
 use crate::away::{self, Gate};
+use crate::beacon::Source;
 use crate::frame::screen_is_taken;
 use crate::live::Live;
 use crate::settings::ShowPill;
+use crate::shortcut::Shortcut;
 use crate::tray::{Chosen, Tray};
 use beacon_core::{Decision, Request};
 use gpui_kit::*;
@@ -30,6 +33,13 @@ pub struct Notifier {
     gate: Gate,
     notice: Option<Notice>,
     in_front: bool,
+    unopened: bool,
+    leaves_when_unused: bool,
+    limits: LimitWatch,
+    noticed: Vec<beacon_core::Notice>,
+    shortcut: Option<String>,
+    listening: Option<(Shortcut, Task<()>)>,
+    open_next: bool,
     pill: Option<(AnyWindowHandle, Entity<Pill>, Subscription)>,
     tray: Option<(Tray, Task<()>)>,
     _gathering: Option<Task<()>>,
@@ -37,10 +47,22 @@ pub struct Notifier {
     _settling: Option<Task<()>>,
     _opening: Option<Task<()>>,
     _saving: Option<Task<()>>,
+    _reminding: Option<(u64, Task<()>)>,
+    _leaving: Option<Task<()>>,
     _hub: Subscription,
 }
 
 impl EventEmitter<NotifierEvent> for Notifier {}
+
+fn sound(waiting: bool) {
+    unsafe {
+        MessageBeep(if waiting {
+            MB_ICONEXCLAMATION
+        } else {
+            MB_ICONASTERISK
+        })
+    };
+}
 
 impl Notifier {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
@@ -51,13 +73,24 @@ impl Notifier {
             })
             .ok();
         });
+        let (background, starts) = {
+            let hub = hub.read(cx);
+            (hub.background, autostart::now(&hub.paths.beacon))
+        };
         let mut this = Self {
             _hub: cx.observe(&hub, |this, _, cx| this.look(cx)),
             hub,
             alerts: Alerts::default(),
             gate: Gate::default(),
             notice: None,
-            in_front: true,
+            in_front: !background,
+            unopened: background,
+            leaves_when_unused: background && starts == Start::WithSession,
+            limits: LimitWatch::default(),
+            noticed: Vec::new(),
+            shortcut: None,
+            listening: None,
+            open_next: false,
             pill: None,
             tray: None,
             _gathering: None,
@@ -65,6 +98,8 @@ impl Notifier {
             _settling: None,
             _opening: None,
             _saving: None,
+            _reminding: None,
+            _leaving: None,
         };
         this.look(cx);
         this
@@ -74,7 +109,10 @@ impl Notifier {
         self._settling = None;
         if in_front {
             self.in_front = true;
+            self.unopened = false;
+            self._leaving = None;
             self.dismiss(cx);
+            self.show_tray(cx);
             self.show_pill(cx);
         } else {
             self._settling = Some(cx.spawn(async move |this, cx| {
@@ -96,13 +134,7 @@ impl Notifier {
             if settings.sounds && !self.in_front {
                 let waiting = raised.iter().any(|raised| raised.needs != FINISHED);
                 if waiting || settings.notify_finished {
-                    unsafe {
-                        MessageBeep(if waiting {
-                            MB_ICONEXCLAMATION
-                        } else {
-                            MB_ICONASTERISK
-                        })
-                    };
+                    sound(waiting);
                 }
             }
             if self._gathering.is_none() {
@@ -116,6 +148,15 @@ impl Notifier {
                 self._away = Some(self.watch_away(cx));
             }
         }
+        let entries = raised
+            .iter()
+            .map(|raised| Entry::of(raised, now_ms()))
+            .collect::<Vec<_>>();
+        self.hub.update(cx, |hub, cx| hub.keep_alerts(entries, cx));
+        self.pass_on(cx);
+        self.remind(cx);
+        self.leave_when_unused(cx);
+        self.listen(cx);
         let answered = self
             .notice
             .as_ref()
@@ -132,6 +173,154 @@ impl Notifier {
         }
         self.show_pill(cx);
         self.show_tray(cx);
+    }
+
+    fn pass_on(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let quiet = hub.live.app_open;
+        let crossed = self.limits.observe(&hub.limits(), now_ms());
+        let notices = hub.live.notices.clone();
+        let mut said = notices
+            .iter()
+            .filter(|notice| !self.noticed.contains(notice))
+            .map(|notice| {
+                let title = notice.title.clone();
+                (
+                    title.unwrap_or_else(|| "From an agent".to_owned()),
+                    notice.message.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        self.noticed = notices;
+        if hub.settings.notify_needs_you {
+            said.extend(crossed);
+        }
+        if quiet {
+            return;
+        }
+        for (title, body) in &said {
+            cx.show_system_notification(SystemNotification {
+                tag: format!("{TAG} {title}").into(),
+                title: title.clone().into(),
+                body: body.clone().into(),
+                actions: Vec::new(),
+            });
+        }
+        let entries = said
+            .into_iter()
+            .map(|(title, detail)| Entry {
+                at_ms: now_ms(),
+                session: None,
+                title,
+                what: String::new(),
+                detail,
+            })
+            .collect();
+        self.hub.update(cx, |hub, cx| hub.keep_alerts(entries, cx));
+    }
+
+    fn remind(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let minutes = hub.settings.remind_minutes;
+        if minutes == 0 || self.in_front || hub.live.app_open || !needs_you(&hub.live) {
+            self._reminding = None;
+        } else if self
+            ._reminding
+            .as_ref()
+            .is_none_or(|(every, _)| *every != minutes)
+        {
+            let reminding = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(minutes * 60))
+                        .await;
+                    let told = this.update(cx, |this, cx| {
+                        let hub = this.hub.read(cx);
+                        this.alerts.again(&hub.live);
+                        if hub.settings.sounds {
+                            sound(true);
+                        }
+                        this.notify(cx);
+                    });
+                    if told.is_err() {
+                        break;
+                    }
+                }
+            });
+            self._reminding = Some((minutes, reminding));
+        }
+    }
+
+    fn leave_when_unused(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let minutes = hub.settings.quit_unused_minutes;
+        if !self.leaves_when_unused
+            || !self.unopened
+            || minutes == 0
+            || !hub.live.sessions.is_empty()
+        {
+            self._leaving = None;
+        } else if self._leaving.is_none() {
+            self._leaving = Some(cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(minutes * 60))
+                    .await;
+                cx.update(|cx| cx.quit());
+            }));
+        }
+    }
+
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let wanted = hub.settings.shortcut.clone().filter(|_| {
+            !hub.shortcut_paused && !hub.live.app_open && hub.live.source != Source::Files
+        });
+        if wanted == self.shortcut {
+            return;
+        }
+        self.listening = None;
+        self.shortcut = wanted.clone();
+        let problem = match wanted.as_deref().map(Shortcut::listen) {
+            Some(Ok((shortcut, presses))) => {
+                let hearing = cx.spawn(async move |this, cx| {
+                    loop {
+                        presses.receive().await;
+                        if this.update(cx, |this, cx| this.toggle_panel(cx)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                self.listening = Some((shortcut, hearing));
+                None
+            }
+            Some(Err(problem)) => Some(problem),
+            None => None,
+        };
+        self.hub.update(cx, |hub, cx| {
+            hub.shortcut_problem = problem;
+            cx.notify();
+        });
+    }
+
+    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        match &self.pill {
+            Some((window, pill, _)) => {
+                let (window, pill) = (*window, pill.clone());
+                cx.defer(move |cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            pill.update(cx, |pill, cx| pill.turn(!pill.open, window, cx));
+                        })
+                        .ok();
+                });
+            }
+            None => {
+                self.open_next = true;
+                if self._opening.is_none() {
+                    self.open_pill(cx);
+                }
+            }
+        }
     }
 
     fn notify(&mut self, cx: &mut Context<Self>) {
@@ -230,6 +419,7 @@ impl Notifier {
             && match wanted {
                 ShowPill::WhileWorking => !shown(live).is_empty(),
                 ShowPill::WhenNeeded => needs_you(live),
+                ShowPill::Always => true,
                 ShowPill::Never => false,
             }
             && !screen_is_taken()
@@ -254,21 +444,22 @@ impl Notifier {
     }
 
     fn open_pill(&mut self, cx: &mut Context<Self>) {
-        let saved = self
-            .hub
-            .read(cx)
-            .state
-            .pill
-            .map(|(x, y)| point(px(x), px(y)));
+        let hub = self.hub.read(cx);
+        let saved = hub.state.pill.map(|(x, y)| point(px(x), px(y)));
+        let size = measure(hub.settings.pill_size);
         let area = saved
-            .and_then(|place| area_of(place, cx))
+            .and_then(|place| area_of(place, size, cx))
             .or_else(|| cx.primary_display().map(|display| display.visible_bounds()));
         let Some(area) = area else {
             return;
         };
-        let place = place_in(area, saved);
+        let place = place_in(area, saved, size);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds(area, place, false))),
+            window_bounds: Some(WindowBounds::Windowed(bounds(
+                area,
+                Bounds::new(place, size),
+                false,
+            ))),
             titlebar: None,
             focus: false,
             kind: WindowKind::PopUp,
@@ -288,7 +479,11 @@ impl Notifier {
                 if let Ok((window, pill)) = opened {
                     let heard = cx.subscribe(&pill, Self::heard);
                     this.pill = Some((window, pill, heard));
-                    this.show_pill(cx);
+                    if std::mem::take(&mut this.open_next) {
+                        this.toggle_panel(cx);
+                    } else {
+                        this.show_pill(cx);
+                    }
                 }
             })
             .ok();
@@ -316,7 +511,7 @@ impl Notifier {
     }
 
     fn show_tray(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.hub.read(cx).settings.keep_running;
+        let wanted = self.hub.read(cx).settings.keep_running || self.unopened;
         if wanted == self.tray.is_some() {
             return;
         }

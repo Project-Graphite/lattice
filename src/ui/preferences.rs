@@ -1,3 +1,4 @@
+use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::notes::NotesPanel;
 use super::{Hub, icon, segments, setting, settings_section, tool};
@@ -33,6 +34,7 @@ pub struct Preferences {
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
     beacon: Entity<BeaconSettings>,
+    alerts: Entity<AlertSettings>,
     shell: Entity<InputState>,
     home_page: Entity<InputState>,
     strata: Entity<InputState>,
@@ -83,6 +85,7 @@ impl Preferences {
         }
         Self {
             beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
+            alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
             hub,
             notes,
             shell,
@@ -253,6 +256,7 @@ impl Render for Preferences {
                     )),
                 )
                 .child(self.beacon.clone())
+                .child(self.alerts.clone())
                 .child(
                     settings_section("Programs and addresses", cx)
                         .child(

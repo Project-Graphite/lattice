@@ -4,14 +4,14 @@ use super::{
 use crate::agents::launch::can_resume;
 use crate::agents::{Agent, Origin, SessionRecord};
 use crate::files;
-use crate::live::Activity;
+use crate::live::{Activity, LiveSession};
 use crate::theme::ink;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -22,6 +22,7 @@ use std::rc::Rc;
 const HEADER_HEIGHT: Pixels = px(30.);
 const SESSION_HEIGHT: Pixels = px(46.);
 const DAY_MS: u64 = 86_400_000;
+const FOLDED: [&str; 2] = ["Hidden", "Archived"];
 
 type HubAct = Box<dyn Fn(&mut Hub, &mut Context<Hub>)>;
 
@@ -29,6 +30,7 @@ type HubAct = Box<dyn Fn(&mut Hub, &mut Context<Hub>)>;
 enum Line {
     Header(&'static str, usize),
     Live(usize),
+    Hidden(usize),
     Past(usize),
 }
 
@@ -38,7 +40,8 @@ pub struct SessionsPanel {
     here: bool,
     headless: bool,
     agent: Option<Agent>,
-    show_archived: bool,
+    unfolded: HashSet<&'static str>,
+    alerts_open: bool,
     lines: Vec<Line>,
     sizes: Rc<Vec<Size<Pixels>>>,
     scroll: VirtualListScrollHandle,
@@ -69,7 +72,8 @@ impl SessionsPanel {
             here: false,
             headless: false,
             agent: None,
-            show_archived: false,
+            unfolded: HashSet::new(),
+            alerts_open: false,
             lines: Vec::new(),
             sizes: Rc::default(),
             scroll: VirtualListScrollHandle::new(),
@@ -91,26 +95,30 @@ impl SessionsPanel {
                     || cwd
                         .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)))
         };
-        let live = hub
-            .live
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, session)| {
-                (self.headless || !session.headless)
-                    && matches(&session.title, session.cwd.as_deref(), session.agent)
-            })
-            .map(|(index, _)| Line::Live(index))
-            .collect::<Vec<_>>();
+        let of = |sessions: &[LiveSession], line: fn(usize) -> Line| {
+            sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, session)| {
+                    (self.headless || !session.headless)
+                        && matches(&session.title, session.cwd.as_deref(), session.agent)
+                })
+                .map(|(index, _)| line(index))
+                .collect::<Vec<_>>()
+        };
+        let live = of(&hub.live.sessions, Line::Live);
+        let hidden = of(&hub.live.hidden, Line::Hidden);
         let running = hub
             .live
             .sessions
             .iter()
+            .chain(&hub.live.hidden)
             .map(|session| session.id.as_str())
             .collect::<HashSet<_>>();
         let now = super::now_ms();
         let mut groups = [
             ("Now", live),
+            ("Hidden", hidden),
             ("Pinned", Vec::new()),
             ("Last 24 hours", Vec::new()),
             ("Last 7 days", Vec::new()),
@@ -127,26 +135,25 @@ impl SessionsPanel {
             }
             let age = now.saturating_sub(session.updated_ms);
             let group = if session.archived || hub.state.archived.contains(&session.id) {
-                6
+                7
             } else if hub.state.pinned.contains(&session.id) {
-                1
-            } else if age < DAY_MS {
                 2
-            } else if age < 7 * DAY_MS {
+            } else if age < DAY_MS {
                 3
-            } else if age < 30 * DAY_MS {
+            } else if age < 7 * DAY_MS {
                 4
-            } else {
+            } else if age < 30 * DAY_MS {
                 5
+            } else {
+                6
             };
             groups[group].1.push(Line::Past(index));
         }
-        let open_archive = self.show_archived || !search.is_empty();
         self.lines.clear();
         for (name, lines) in groups {
             if !lines.is_empty() {
                 self.lines.push(Line::Header(name, lines.len()));
-                if name != "Archived" || open_archive {
+                if !FOLDED.contains(&name) || self.unfolded.contains(name) || !search.is_empty() {
                     self.lines.extend(lines);
                 }
             }
@@ -184,11 +191,11 @@ impl SessionsPanel {
                         .text_color(ink(cx).muted)
                         .child(count.to_string()),
                 )
-                .when(name == "Archived", |this| {
+                .when(FOLDED.contains(&name), |this| {
                     this.cursor_pointer()
                         .child(
                             icon(
-                                if self.show_archived {
+                                if self.unfolded.contains(name) {
                                     IconName::ChevronDown
                                 } else {
                                     IconName::ChevronRight
@@ -197,14 +204,21 @@ impl SessionsPanel {
                             )
                             .text_color(ink(cx).muted),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_archived = !this.show_archived;
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.unfolded.remove(name) {
+                                this.unfolded.insert(name);
+                            }
                             this.arrange(cx);
                         }))
                 })
                 .into_any_element(),
-            Line::Live(at) => {
-                let Some(session) = hub.live.sessions.get(at) else {
+            line @ (Line::Live(at) | Line::Hidden(at)) => {
+                let sessions = if matches!(line, Line::Live(_)) {
+                    &hub.live.sessions
+                } else {
+                    &hub.live.hidden
+                };
+                let Some(session) = sessions.get(at) else {
                     return div().into_any_element();
                 };
                 let snoozed = session
@@ -322,7 +336,11 @@ impl SessionsPanel {
         let id = id.to_owned();
         let pinned = hub.read(cx).state.pinned.contains(&id);
         let archived = hub.read(cx).state.archived.contains(&id);
-        let live = hub.read(cx).live_session(&id);
+        let known = &hub.read(cx).live;
+        let hidden = known.hidden.iter().find(|session| session.id == id);
+        let live = hidden.or_else(|| hub.read(cx).live_session(&id));
+        let waits = live.is_some_and(|live| live.activity == Activity::NeedsYou);
+        let hidden = hidden.is_some();
         let finished = live.is_some_and(|live| live.activity == Activity::Finished);
         let beacon = live.and_then(|live| live.beacon.clone());
         PopupMenu::build(window, cx, move |menu, _, _| {
@@ -400,10 +418,27 @@ impl SessionsPanel {
                     "Mark as seen",
                     IconName::Check,
                     Request::Acknowledge {
-                        session_id: session,
+                        session_id: session.clone(),
                     },
                 ));
-                for (label, name, request) in seen.into_iter().chain(choices) {
+                let hide = if hidden {
+                    Some((
+                        "Show it again",
+                        IconName::Eye,
+                        Request::Undismiss {
+                            session_id: session,
+                        },
+                    ))
+                } else {
+                    (!waits).then_some((
+                        "Hide until it moves again",
+                        IconName::EyeOff,
+                        Request::Dismiss {
+                            session_id: session,
+                        },
+                    ))
+                };
+                for (label, name, request) in seen.into_iter().chain(choices).chain(hide) {
                     menu = menu.item(item(
                         label,
                         name,
@@ -446,6 +481,184 @@ impl SessionsPanel {
     }
 }
 
+impl SessionsPanel {
+    fn alert_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
+        let hub = self.hub.clone();
+        let live = &hub.read(cx).live;
+        let quiet = live.quiet_until_ms;
+        let finished = live
+            .sessions
+            .iter()
+            .any(|session| session.activity == Activity::Finished);
+        let (panel, alerts_open) = (cx.entity(), self.alerts_open);
+        PopupMenu::build(window, cx, move |menu, _, _| {
+            let tell = |label: String, name, request: Request| {
+                let hub = hub.clone();
+                PopupMenuItem::new(label)
+                    .icon(icon(name, 14.))
+                    .on_click(move |_, _, cx| {
+                        hub.update(cx, |hub, cx| hub.tell_beacon(request.clone(), cx));
+                    })
+            };
+            let mut menu = menu.min_w(px(220.));
+            if let Some(until_ms) = quiet {
+                menu = menu.item(tell(
+                    format!("Alert me again, quiet for {}", until(until_ms)),
+                    IconName::Bell,
+                    Request::Unsnooze { session_id: None },
+                ));
+            }
+            for (label, minutes) in [
+                ("Keep everything quiet for 5 minutes", 5),
+                ("Keep everything quiet for 15 minutes", 15),
+                ("Keep everything quiet for an hour", 60),
+            ] {
+                menu = menu.item(tell(
+                    label.to_owned(),
+                    IconName::BellOff,
+                    Request::Snooze {
+                        session_id: None,
+                        minutes,
+                    },
+                ));
+            }
+            menu = menu.separator();
+            if finished {
+                menu = menu.item(tell(
+                    "Mark all finished as seen".to_owned(),
+                    IconName::Check,
+                    Request::AcknowledgeFinished,
+                ));
+            }
+            let panel = panel.clone();
+            menu.item(
+                PopupMenuItem::new(if alerts_open {
+                    "Back to the sessions"
+                } else {
+                    "Recent alerts"
+                })
+                .icon(icon(IconName::Clock, 14.))
+                .on_click(move |_, _, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.alerts_open = !panel.alerts_open;
+                        cx.notify();
+                    });
+                }),
+            )
+        })
+    }
+
+    fn alerts(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let entries = &hub.log.entries;
+        let known = |id: &str| hub.session(id).is_some() || hub.live_session(id).is_some();
+        let rows = entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| {
+                let session = entry.session.clone().filter(|id| known(id));
+                row(("alert", at), false, cx)
+                    .py_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_size(px(13.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(entry.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.5))
+                                            .text_color(ink.muted)
+                                            .child(ago(entry.at_ms)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(ink.muted)
+                                    .child(
+                                        [&entry.what, &entry.detail]
+                                            .into_iter()
+                                            .filter(|text| !text.is_empty())
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join(" · "),
+                                    ),
+                            ),
+                    )
+                    .when_some(session, |this, id| {
+                        this.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let id = id.clone();
+                                this.hub
+                                    .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
+                            }))
+                    })
+            })
+            .collect::<Vec<_>>();
+        let none = rows.is_empty();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .px_3()
+                    .pb_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(ink.outline)
+                    .child(heading("Recent alerts", cx).flex_1())
+                    .when(!none, |this| {
+                        this.child(
+                            tool("clear-alerts", IconName::Trash, "Clear the list").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.hub.update(cx, |hub, cx| hub.clear_alerts(cx));
+                                }),
+                            ),
+                        )
+                    })
+                    .child(
+                        tool("back", IconName::Close, "Back to the sessions").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.alerts_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(if none {
+                empty(
+                    IconName::Bell,
+                    "No alerts yet",
+                    "Sessions that need you, finish or fail are listed here.",
+                    None,
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .id("alerts")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows)
+                    .into_any_element()
+            })
+    }
+}
+
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
@@ -469,96 +682,122 @@ impl Render for SessionsPanel {
             .size_full()
             .child(panel_header(
                 "Sessions",
-                tool("new-session", IconName::Plus, "New session").on_click(cx.listener(
-                    |_, _, window, cx| {
-                        window.dispatch_action(Box::new(super::workspace::NewSession), cx);
-                    },
-                )),
-                cx,
-            ))
-            .child(
-                div().px_3().pb_2().child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon(IconName::Search, 13.).text_color(ink.muted)),
-                ),
-            )
-            .child(
                 h_flex()
-                    .px_2()
-                    .pb_2()
                     .gap_1()
-                    .border_b_1()
-                    .border_color(ink.outline)
-                    .children(Agent::ALL.map(|agent| {
-                        filter(agent.key(), self.agent == Some(agent))
-                            .child(icon(agent.icon(), 13.))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(agent.name())
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.agent = (this.agent != Some(agent)).then_some(agent);
-                                this.arrange(cx);
-                            }))
-                    }))
-                    .child(div().flex_1())
-                    .when_some(folder, |this, folder| {
+                    .when(hub.live.config.is_some(), |this| {
+                        let quiet = hub.live.quiet_until_ms.is_some();
                         this.child(
-                            filter("here", self.here)
-                                .max_w(px(120.))
-                                .child(div().truncate().child(folder))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.here = !this.here;
-                                    this.arrange(cx);
-                                })),
+                            tool(
+                                "alert-menu",
+                                if quiet {
+                                    IconName::BellOff
+                                } else {
+                                    IconName::Bell
+                                },
+                                "Quiet time and recent alerts",
+                            )
+                            .selected(quiet || self.alerts_open)
+                            .on_click(cx.listener(
+                                |this, event: &ClickEvent, window, cx| {
+                                    let menu = this.alert_menu(window, cx);
+                                    cx.emit(SessionsEvent::Menu(event.position(), menu));
+                                },
+                            )),
                         )
                     })
-                    .child(
-                        filter("headless", self.headless)
-                            .child(icon(IconName::Bot, 13.))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Include background jobs",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.headless = !this.headless;
-                                this.arrange(cx);
-                            })),
+                    .child(tool("new-session", IconName::Plus, "New session").on_click(
+                        cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(super::workspace::NewSession), cx);
+                        }),
+                    )),
+                cx,
+            ))
+            .when(self.alerts_open, |this| this.child(self.alerts(cx)))
+            .when(!self.alerts_open, |this| {
+                this.child(
+                    div().px_3().pb_2().child(
+                        Input::new(&self.search)
+                            .small()
+                            .cleanable(true)
+                            .prefix(icon(IconName::Search, 13.).text_color(ink.muted)),
                     ),
-            )
-            .child(if self.lines.is_empty() {
-                empty(
-                    IconName::MessageSquareText,
-                    if reading.is_some() {
-                        "Reading your sessions"
-                    } else {
-                        "No sessions here"
-                    },
-                    if reading.is_some() {
-                        "This happens once. After that only new messages are read."
-                    } else {
-                        "Change the filters above, or start a new session."
-                    },
-                    None,
-                    cx,
                 )
-                .into_any_element()
-            } else {
-                v_virtual_list(
-                    cx.entity(),
-                    "session-list",
-                    self.sizes.clone(),
-                    |this, range: Range<usize>, _, cx| {
-                        range.map(|index| this.line(index, cx)).collect()
-                    },
+                .child(
+                    h_flex()
+                        .px_2()
+                        .pb_2()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(ink.outline)
+                        .children(Agent::ALL.map(|agent| {
+                            filter(agent.key(), self.agent == Some(agent))
+                                .child(icon(agent.icon(), 13.))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(agent.name())
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.agent = (this.agent != Some(agent)).then_some(agent);
+                                    this.arrange(cx);
+                                }))
+                        }))
+                        .child(div().flex_1())
+                        .when_some(folder, |this, folder| {
+                            this.child(
+                                filter("here", self.here)
+                                    .max_w(px(120.))
+                                    .child(div().truncate().child(folder))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.here = !this.here;
+                                        this.arrange(cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            filter("headless", self.headless)
+                                .child(icon(IconName::Bot, 13.))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Include background jobs",
+                                    )
+                                    .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.headless = !this.headless;
+                                    this.arrange(cx);
+                                })),
+                        ),
                 )
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .into_any_element()
+                .child(if self.lines.is_empty() {
+                    empty(
+                        IconName::MessageSquareText,
+                        if reading.is_some() {
+                            "Reading your sessions"
+                        } else {
+                            "No sessions here"
+                        },
+                        if reading.is_some() {
+                            "This happens once. After that only new messages are read."
+                        } else {
+                            "Change the filters above, or start a new session."
+                        },
+                        None,
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    v_virtual_list(
+                        cx.entity(),
+                        "session-list",
+                        self.sizes.clone(),
+                        |this, range: Range<usize>, _, cx| {
+                            range.map(|index| this.line(index, cx)).collect()
+                        },
+                    )
+                    .track_scroll(&self.scroll)
+                    .flex_1()
+                    .into_any_element()
+                })
             })
             .when_some(reading, |this, (done, total)| {
                 this.child(

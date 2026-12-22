@@ -1,4 +1,5 @@
-use super::requests::{RequestCard, sync};
+use super::requests::{RequestCard, press, sync};
+use super::session_details::SessionDetails;
 use super::{Hub, Open, agent_icon, empty, icon, state_mark, tokens, tool};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, launch};
@@ -12,7 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -33,11 +34,13 @@ pub struct SessionTab {
     list: ListState,
     expanded: HashSet<usize>,
     cards: Vec<Entity<RequestCard>>,
+    focus: FocusHandle,
     pub shown: bool,
     pub rang: bool,
     problem: Option<String>,
     message: Entity<InputState>,
     sending: bool,
+    details: Option<Entity<SessionDetails>>,
     _reading: Option<Task<()>>,
     _message: Subscription,
     _observation: Subscription,
@@ -70,6 +73,7 @@ impl SessionTab {
             }),
             message,
             sending: false,
+            details: None,
             _observation: cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.follow(window, cx);
             }),
@@ -87,6 +91,7 @@ impl SessionTab {
             list,
             expanded: HashSet::new(),
             cards: Vec::new(),
+            focus: cx.focus_handle(),
             shown: false,
             rang: false,
             problem: None,
@@ -199,8 +204,9 @@ impl SessionTab {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(terminal) = self.terminal.as_ref().filter(|_| !self.reading) {
-            window.focus(&terminal.focus_handle(cx), cx);
+        match self.terminal.as_ref().filter(|_| !self.reading) {
+            Some(terminal) => window.focus(&terminal.focus_handle(cx), cx),
+            None => window.focus(&self.focus, cx),
         }
     }
 
@@ -301,7 +307,14 @@ impl SessionTab {
             }
         }
         if self.shown {
-            sync(&mut self.cards, &self.hub.clone(), Some(&id), window, cx);
+            sync(
+                &mut self.cards,
+                &self.hub.clone(),
+                Some(&id),
+                self.reading,
+                window,
+                cx,
+            );
             if self.reading {
                 self.read(cx);
             }
@@ -539,6 +552,28 @@ impl SessionTab {
                     .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
                 )
             })
+            .children(self.id.clone().map(|id| {
+                tool(
+                    "details",
+                    IconName::Info,
+                    if self.details.is_some() {
+                        "Hide the details"
+                    } else {
+                        "Plan, steps, tokens and time"
+                    },
+                )
+                .selected(self.details.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.details = match this.details.take() {
+                        Some(_) => None,
+                        None => {
+                            let (hub, id) = (this.hub.clone(), id.clone());
+                            Some(cx.new(|cx| SessionDetails::new(hub, id, cx)))
+                        }
+                    };
+                    cx.notify();
+                }))
+            }))
             .children(self.in_beacon(cx).map(|beacon| {
                 let key = beacon.key.clone();
                 Button::new("show-window")
@@ -757,6 +792,12 @@ impl Render for SessionTab {
         });
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.focus.is_focused(window) {
+                    press(&this.cards, event, window, cx);
+                }
+            }))
             .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
             .when_some(self.problem.clone(), |this, problem| {
                 this.child(
@@ -770,41 +811,58 @@ impl Render for SessionTab {
                         .child(div().flex_1().child(problem)),
                 )
             })
-            .map(|this| {
-                if self.reading {
-                    if self.entries.is_empty() {
-                        return this.child(empty(
-                            IconName::MessageSquareText,
-                            "Nothing said yet",
-                            "The conversation appears here once there is one.",
-                            None,
-                            cx,
-                        ));
-                    }
-                    return this
-                        .when(self.truncated, |this| {
-                            this.child(
-                                div()
-                                    .py_1()
-                                    .text_center()
-                                    .text_size(px(11.5))
-                                    .text_color(ink.muted)
-                                    .child("Showing the latest part of a long session"),
-                            )
-                        })
-                        .child(
-                            div().flex_1().min_h_0().child(
-                                list(
-                                    self.list.clone(),
-                                    cx.processor(|this, index, _, cx| this.entry(index, cx)),
+            .child({
+                let main = v_flex().flex_1().min_w_0().h_full().map(|this| {
+                    if self.reading {
+                        if self.entries.is_empty() {
+                            return this.child(empty(
+                                IconName::MessageSquareText,
+                                "Nothing said yet",
+                                "The conversation appears here once there is one.",
+                                None,
+                                cx,
+                            ));
+                        }
+                        return this
+                            .when(self.truncated, |this| {
+                                this.child(
+                                    div()
+                                        .py_1()
+                                        .text_center()
+                                        .text_size(px(11.5))
+                                        .text_color(ink.muted)
+                                        .child("Showing the latest part of a long session"),
                                 )
-                                .size_full(),
-                            ),
-                        );
-                }
-                this.when_some(self.terminal.clone(), |this, terminal| {
-                    this.child(div().flex_1().min_h_0().child(terminal))
-                })
+                            })
+                            .child(
+                                div().flex_1().min_h_0().child(
+                                    list(
+                                        self.list.clone(),
+                                        cx.processor(|this, index, _, cx| this.entry(index, cx)),
+                                    )
+                                    .size_full(),
+                                ),
+                            );
+                    }
+                    this.when_some(self.terminal.clone(), |this, terminal| {
+                        this.child(div().flex_1().min_h_0().child(terminal))
+                    })
+                });
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .child(main)
+                    .children(self.details.clone().map(|details| {
+                        div()
+                            .w(px(300.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .border_l_1()
+                            .border_color(ink.outline)
+                            .bg(ink.surface)
+                            .child(details)
+                    }))
             })
             .when(!self.cards.is_empty(), |this| {
                 this.child(

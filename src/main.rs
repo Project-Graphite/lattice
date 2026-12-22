@@ -3,6 +3,7 @@
 mod agents;
 mod alerts;
 mod assets;
+mod autostart;
 mod away;
 mod beacon;
 mod credentials;
@@ -13,12 +14,15 @@ mod git;
 mod live;
 mod mailbox;
 mod remote;
+mod risk;
 mod settings;
+mod shortcut;
 mod strata;
 mod terminal;
 mod theme;
 mod tray;
 mod ui;
+mod worktime;
 
 use frame::Frame;
 use gpui_kit::component::TitleBar;
@@ -58,7 +62,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn is_first() -> bool {
+fn is_first(background: bool) -> bool {
     let own_data = std::env::var("LATTICE_DATA").unwrap_or_default();
     let name = wide(&format!(
         "Local\\Project-Graphite.Lattice{}",
@@ -69,7 +73,9 @@ fn is_first() -> bool {
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
-        if let Some(frame) = Frame::from_raw(FindWindowW(std::ptr::null(), w!("Lattice"))) {
+        if !background
+            && let Some(frame) = Frame::from_raw(FindWindowW(std::ptr::null(), w!("Lattice")))
+        {
             frame.bring_forward();
         }
         false
@@ -97,7 +103,7 @@ fn forget_the_parent_session() {
     }
 }
 
-fn window_options(state: &State, cx: &App) -> WindowOptions {
+fn window_options(state: &State, background: bool, cx: &App) -> WindowOptions {
     let place = state.window.as_ref().map(|place| {
         (
             Bounds::new(
@@ -130,6 +136,8 @@ fn window_options(state: &State, cx: &App) -> WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(760.), px(480.))),
         app_id: Some(IDENTITY.to_owned()),
+        show: !background,
+        focus: !background,
         ..options
     }
 }
@@ -145,7 +153,8 @@ fn main() {
         Ok(loaded) => loaded,
         Err(problem) => return refuse(&problem),
     };
-    if !is_first() {
+    let background = std::env::args().any(|arg| arg == beacon_core::BACKGROUND_ARG);
+    if !is_first(background) {
         return;
     }
     gpui_kit::application()
@@ -155,17 +164,21 @@ fn main() {
             theme::init(settings.appearance, cx);
             ui::bind_keys(cx);
             cx.set_app_identity(IDENTITY, TITLE);
-            gpui_kit::open_window(window_options(&state, cx), cx, move |window, cx| {
-                let main = window.window_handle().window_id();
-                cx.on_window_closed(move |cx, closed| {
-                    if closed == main {
-                        cx.quit();
-                    }
-                })
-                .detach();
-                let hub = cx.new(|cx| Hub::new(paths, settings, state, cx));
-                cx.new(|cx| Workspace::new(hub, window, cx))
-            })
+            gpui_kit::open_window(
+                window_options(&state, background, cx),
+                cx,
+                move |window, cx| {
+                    let main = window.window_handle().window_id();
+                    cx.on_window_closed(move |cx, closed| {
+                        if closed == main {
+                            cx.quit();
+                        }
+                    })
+                    .detach();
+                    let hub = cx.new(|cx| Hub::new(paths, settings, state, background, cx));
+                    cx.new(|cx| Workspace::new(hub, window, cx))
+                },
+            )
             .detach_and_log_err(cx);
         });
 }

@@ -1,9 +1,15 @@
+use crate::agents::limits::Limits;
 use crate::live::{Live, LiveSession};
+use crate::settings;
 use beacon_core::{PendingDecision, PermissionKind};
-use std::collections::HashMap;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
 
 const BODY_CHARS: usize = 120;
+const KEPT: usize = 50;
+const CLOSE_PERCENT: [f64; 2] = [80., 95.];
 pub const FINISHED: &str = "finished";
 const RISKY_WORDS: &[&str] = &[
     "rm",
@@ -112,6 +118,15 @@ impl Alerts {
         raised
     }
 
+    pub fn again(&mut self, live: &Live) {
+        self.batch = live
+            .sessions
+            .iter()
+            .filter_map(|session| raise(session, live))
+            .filter(|raised| raised.needs != FINISHED)
+            .collect();
+    }
+
     pub fn flush(&mut self, live: &Live, needs_you: bool, finished: bool) -> Option<Notice> {
         let mut batch = std::mem::take(&mut self.batch);
         batch.retain(|raised| {
@@ -169,6 +184,91 @@ fn raise(session: &LiveSession, live: &Live) -> Option<Raised> {
             .filter(|request| allowable(request))
             .map(|request| request.id),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub at_ms: u64,
+    pub session: Option<String>,
+    pub title: String,
+    pub what: String,
+    pub detail: String,
+}
+
+impl Entry {
+    pub fn of(raised: &Raised, at_ms: u64) -> Self {
+        Self {
+            at_ms,
+            session: Some(raised.session.clone()),
+            title: raised.title.clone(),
+            what: raised.needs.to_owned(),
+            detail: raised.detail.chars().take(BODY_CHARS).collect(),
+        }
+    }
+}
+
+pub struct Log {
+    path: PathBuf,
+    pub entries: VecDeque<Entry>,
+}
+
+impl Log {
+    pub fn load(data: &Path) -> Self {
+        let path = data.join("alerts.json");
+        Self {
+            entries: settings::load(&path).unwrap_or_default(),
+            path,
+        }
+    }
+
+    pub fn add(&mut self, entries: impl IntoIterator<Item = Entry>) -> io::Result<()> {
+        for entry in entries {
+            self.entries.push_front(entry);
+        }
+        self.entries.truncate(KEPT);
+        settings::save(&self.path, &self.entries)
+    }
+
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.entries.clear();
+        settings::save(&self.path, &self.entries)
+    }
+}
+
+#[derive(Default)]
+pub struct LimitWatch(BTreeMap<String, usize>);
+
+impl LimitWatch {
+    pub fn observe(&mut self, limits: &[Limits], now: u64) -> Vec<(String, String)> {
+        let mut crossed = Vec::new();
+        for limits in limits {
+            for window in &limits.windows {
+                let used = window.used_at(now);
+                let level = CLOSE_PERCENT.iter().filter(|line| used >= **line).count();
+                let name = [
+                    Some(limits.agent.name().to_owned()),
+                    limits.account.clone(),
+                    Some(window.label()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+                let before = self.0.insert(name.clone(), level);
+                if before.is_some_and(|before| before < level) {
+                    crossed.push((
+                        format!("{name}: {used:.0}% used"),
+                        if level == CLOSE_PERCENT.len() {
+                            "Almost at the limit".to_owned()
+                        } else {
+                            "Getting close to the limit".to_owned()
+                        },
+                    ));
+                }
+            }
+        }
+        crossed
+    }
 }
 
 fn risky_script(script: &str) -> bool {
@@ -235,6 +335,7 @@ pub mod tests {
                 queued: Vec::new(),
                 undelivered: None,
                 asks: None,
+                usage: None,
             }),
         }
     }

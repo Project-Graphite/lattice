@@ -20,7 +20,26 @@ pub enum ShowPill {
     #[default]
     WhileWorking,
     WhenNeeded,
+    Always,
     Never,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillOpens {
+    #[default]
+    OnClick,
+    OnHover,
+    WhileWorking,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,8 +57,14 @@ pub struct Settings {
     pub notify_needs_you: bool,
     pub notify_finished: bool,
     pub sounds: bool,
+    pub remind_minutes: u64,
     pub pill: ShowPill,
+    pub pill_size: PillSize,
+    pub pill_opens: PillOpens,
+    pub pill_idle_percent: u8,
+    pub shortcut: Option<String>,
     pub keep_running: bool,
+    pub quit_unused_minutes: u64,
 }
 
 impl Default for Settings {
@@ -57,8 +82,14 @@ impl Default for Settings {
             notify_needs_you: true,
             notify_finished: false,
             sounds: false,
+            remind_minutes: 0,
             pill: ShowPill::WhileWorking,
+            pill_size: PillSize::Medium,
+            pill_opens: PillOpens::OnClick,
+            pill_idle_percent: 100,
+            shortcut: Some("ctrl-alt-space".to_owned()),
             keep_running: false,
+            quit_unused_minutes: 15,
         }
     }
 }

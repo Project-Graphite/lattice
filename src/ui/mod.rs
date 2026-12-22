@@ -1,3 +1,4 @@
+mod alert_settings;
 mod beacon_settings;
 mod changes;
 mod explorer;
@@ -9,22 +10,26 @@ mod notifier;
 mod palette;
 mod pill;
 mod preferences;
+mod request_body;
 mod requests;
 mod service_log;
 mod services;
 mod session;
+mod session_details;
 mod sessions;
 mod snapshot;
 mod source;
 mod usage;
 mod viewer;
 mod web;
+mod work;
 mod workspace;
 
 pub use workspace::Workspace;
 
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Index, Indexer, SessionRecord};
+use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
 use crate::git::FileChange;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
@@ -33,6 +38,7 @@ use crate::remote::{Ask, Remote};
 use crate::settings::{self, Settings, State};
 use crate::theme::{DISPLAY_FONT, ink};
 use beacon_core::Request;
+use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -106,6 +112,11 @@ pub struct Hub {
     remote: Option<Remote>,
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
+    pub background: bool,
+    pub log: Log,
+    pub history: Vec<HistoryEntry>,
+    pub shortcut_paused: bool,
+    pub shortcut_problem: Option<String>,
     _quit: Subscription,
     _tasks: [Task<()>; 3],
 }
@@ -113,7 +124,13 @@ pub struct Hub {
 impl EventEmitter<HubEvent> for Hub {}
 
 impl Hub {
-    pub fn new(paths: Paths, settings: Settings, mut state: State, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        paths: Paths,
+        settings: Settings,
+        mut state: State,
+        background: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         state.folder = state.folder.filter(|folder| folder.is_dir());
         let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.data.join("index.db"));
         let host = Host::new(paths.beacon.clone(), settings.beacon_inside);
@@ -125,6 +142,11 @@ impl Hub {
             Err(error) => (None, Mailbox::new(), Some(error)),
         };
         Self {
+            log: Log::load(&paths.data),
+            history: Vec::new(),
+            background,
+            shortcut_paused: false,
+            shortcut_problem: None,
             paths,
             settings,
             state,
@@ -254,6 +276,45 @@ impl Hub {
     pub fn tell_beacon(&mut self, request: Request, cx: &mut Context<Self>) {
         let home = self.paths.beacon.clone();
         self.in_background(move || beacon::ask(&home, &request).map(drop), cx);
+    }
+
+    pub fn read_history(&mut self, cx: &mut Context<Self>) {
+        let home = self.paths.beacon.clone();
+        let reading = cx.background_spawn(async move {
+            beacon::ask(&home, &Request::History { limit: usize::MAX })
+        });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await.ok().and_then(|reply| reply.history);
+            this.update(cx, |this, cx| {
+                if let Some(history) = read
+                    && history != this.history
+                {
+                    this.history = history;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn keep_alerts(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        if !entries.is_empty() {
+            let kept = self.log.add(entries);
+            self.told(kept, cx);
+        }
+    }
+
+    pub fn clear_alerts(&mut self, cx: &mut Context<Self>) {
+        let cleared = self.log.clear();
+        self.told(cleared, cx);
+    }
+
+    fn told(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) {
+        if let Err(error) = saved {
+            self.fail(format!("Could not save the recent alerts: {error}"), cx);
+        }
+        cx.notify();
     }
 
     pub fn show_window(&mut self, session: String, cx: &mut Context<Self>) {

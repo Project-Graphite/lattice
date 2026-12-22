@@ -1,16 +1,22 @@
-use super::{Hub, icon};
+use super::request_body::{Body, facts, has_secrets};
+use super::{Hub, icon, now_ms, tool};
 use crate::beacon::ask;
 use crate::live::{Question, answers, questions};
+use crate::risk;
 use crate::theme::{MONO_FONT, ink};
-use beacon_core::{Decision, PendingDecision, PermissionKind, Request};
+use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
+use std::time::{Duration, Instant};
+
+const SETTLE: Duration = Duration::from_millis(400);
+const ARMED: Duration = Duration::from_secs(4);
 
 const SCOPES: [(&str, &str); 4] = [
     ("session", "This session"),
@@ -76,6 +82,14 @@ pub struct RequestCard {
     scope: usize,
     choosing: bool,
     sending: bool,
+    body: Option<Body>,
+    secrets: bool,
+    masked: bool,
+    danger: Option<String>,
+    armed: Option<Instant>,
+    came: Instant,
+    keys: bool,
+    _feedback: Subscription,
 }
 
 impl RequestCard {
@@ -87,7 +101,29 @@ impl RequestCard {
     ) -> Self {
         let questions = questions(&request);
         let (rule, scope) = suggested(&request);
+        let feedback = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Say what to do instead (optional)"));
         Self {
+            _feedback: cx.subscribe(&feedback, |this, _, event, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.deny(false, cx);
+                }
+            }),
+            body: (request.kind == PermissionKind::Tool).then(|| Body::of(&request, true, cx)),
+            secrets: has_secrets(&request),
+            masked: true,
+            danger: (request.kind == PermissionKind::Tool)
+                .then(|| {
+                    risk::reason(
+                        &request.tool_name,
+                        &request.tool_input,
+                        request.cwd.as_deref(),
+                    )
+                })
+                .flatten(),
+            armed: None,
+            came: Instant::now(),
+            keys: false,
             hub,
             rule: cx.new(|cx| InputState::new(window, cx).default_value(rule)),
             scope,
@@ -97,9 +133,7 @@ impl RequestCard {
                 .iter()
                 .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Another answer")))
                 .collect(),
-            feedback: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Say what to do instead (optional)")
-            }),
+            feedback,
             questions,
             request,
             sending: false,
@@ -131,6 +165,53 @@ impl RequestCard {
             .ok();
         })
         .detach();
+    }
+
+    fn allow(&mut self, cx: &mut Context<Self>) {
+        match self.armed {
+            None if self.danger.is_some() => {
+                self.armed = Some(Instant::now());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(ARMED).await;
+                    this.update(cx, |this, cx| {
+                        this.armed = None;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+                cx.notify();
+            }
+            Some(since) if since.elapsed() < SETTLE => {}
+            _ => self.decide(Decision::Allow, cx),
+        }
+    }
+
+    fn turn_mask(&mut self, cx: &mut Context<Self>) {
+        self.masked = !self.masked;
+        if self.body.is_some() {
+            self.body = Some(Body::of(&self.request, self.masked, cx));
+        }
+        cx.notify();
+    }
+
+    fn readable(&self, text: &str) -> String {
+        if self.masked {
+            redact(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending || self.choosing || self.came.elapsed() < SETTLE {
+            return;
+        }
+        match key {
+            "a" => self.allow(cx),
+            "d" => self.deny(false, cx),
+            _ => window.focus(&self.feedback.focus_handle(cx), cx),
+        }
     }
 
     fn deny(&mut self, stop: bool, cx: &mut Context<Self>) {
@@ -246,7 +327,7 @@ impl RequestCard {
                 .overflow_y_scroll()
                 .child(TextView::markdown(
                     "plan-text",
-                    self.request.plan.clone().unwrap_or_default(),
+                    self.readable(self.request.plan.as_deref().unwrap_or_default()),
                 ))
                 .into_any_element(),
             PermissionKind::Question => v_flex()
@@ -254,7 +335,11 @@ impl RequestCard {
                 .children(self.questions.iter().enumerate().map(|(at, question)| {
                     v_flex()
                         .gap_1p5()
-                        .child(div().text_size(px(13.)).child(question.text.clone()))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .child(self.readable(&question.text)),
+                        )
                         .children(question.options.iter().enumerate().map(
                             |(index, (label, about))| {
                                 let chosen = self.picked[at].contains(label);
@@ -305,16 +390,10 @@ impl RequestCard {
                         .child(Input::new(&self.other[at]).small())
                 }))
                 .into_any_element(),
-            PermissionKind::Tool => div()
-                .id("preview")
-                .max_h(px(180.))
-                .overflow_y_scroll()
-                .p_2()
-                .rounded(px(6.))
-                .bg(ink.raised)
-                .font_family(MONO_FONT)
-                .text_size(px(12.))
-                .child(self.request.preview.clone())
+            PermissionKind::Tool => self
+                .body
+                .as_ref()
+                .map_or_else(div, |body| body.show(cx))
                 .into_any_element(),
         }
     }
@@ -324,10 +403,13 @@ impl Render for RequestCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let session = hub
+        let about = hub
             .live_session(&self.request.session_id)
             .map(|session| session.title.clone())
-            .unwrap_or_default();
+            .into_iter()
+            .chain(facts(&self.request, &hub.paths.home, now_ms()))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let kind = self.request.kind;
         let title = match kind {
             PermissionKind::Tool => format!("Allow {}?", self.request.tool_name),
@@ -357,11 +439,37 @@ impl Render for RequestCard {
                                     .truncate()
                                     .text_size(px(11.5))
                                     .text_color(ink.muted)
-                                    .child(session),
+                                    .child(about),
                             ),
-                    ),
+                    )
+                    .when(self.secrets, |this| {
+                        this.child(
+                            tool(
+                                "secrets",
+                                if self.masked {
+                                    IconName::Eye
+                                } else {
+                                    IconName::EyeOff
+                                },
+                                if self.masked {
+                                    "Show the secrets in it"
+                                } else {
+                                    "Hide the secrets in it"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.turn_mask(cx))),
+                        )
+                    }),
             )
             .child(self.body(cx))
+            .children(self.danger.clone().map(|reason| {
+                h_flex()
+                    .gap_1p5()
+                    .text_size(px(12.))
+                    .text_color(ink.danger)
+                    .child(icon(IconName::TriangleAlert, 12.))
+                    .child(format!("This can destroy something: {reason}"))
+            }))
             .map(|this| {
                 if self.choosing {
                     return this.child(self.always(cx));
@@ -381,9 +489,20 @@ impl RequestCard {
         reply: Option<Map<String, Value>>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let ink = ink(cx);
+        let hint = |key: &'static str| {
+            self.keys.then(|| {
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(10.5))
+                    .opacity(0.6)
+                    .child(key)
+            })
+        };
         h_flex()
             .flex_wrap()
             .gap_2()
+            .text_color(ink.text)
             .map(|this| match kind {
                 PermissionKind::Question => this.child(
                     Button::new("answer")
@@ -401,30 +520,38 @@ impl RequestCard {
                 _ => this
                     .child(
                         Button::new("allow")
-                            .primary()
-                            .small()
-                            .label(if kind == PermissionKind::Plan {
-                                "Approve plan"
-                            } else {
-                                "Allow"
+                            .map(|button| {
+                                if self.armed.is_some() {
+                                    button.danger()
+                                } else {
+                                    button.primary()
+                                }
                             })
+                            .small()
+                            .label(match kind {
+                                PermissionKind::Plan => "Approve plan",
+                                _ if self.armed.is_some() => "Press again to allow",
+                                _ => "Allow",
+                            })
+                            .children(hint("A"))
                             .loading(self.sending)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.decide(Decision::Allow, cx);
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
                     )
-                    .when(kind == PermissionKind::Tool, |this| {
-                        this.child(
-                            Button::new("always")
-                                .small()
-                                .label("Always allow…")
-                                .disabled(self.sending)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.choosing = true;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    .when(
+                        kind == PermissionKind::Tool && self.danger.is_none(),
+                        |this| {
+                            this.child(
+                                Button::new("always")
+                                    .small()
+                                    .label("Always allow…")
+                                    .disabled(self.sending)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choosing = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    ),
             })
             .child(
                 Button::new("deny")
@@ -435,6 +562,7 @@ impl RequestCard {
                     } else {
                         "Deny"
                     })
+                    .children(hint("D"))
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, _, cx| this.deny(false, cx))),
             )
@@ -455,6 +583,7 @@ pub fn sync<V: 'static>(
     cards: &mut Vec<Entity<RequestCard>>,
     hub: &Entity<Hub>,
     session: Option<&str>,
+    keys: bool,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
@@ -475,21 +604,49 @@ pub fn sync<V: 'static>(
             cards.push(cx.new(|cx| RequestCard::new(hub.clone(), request, window, cx)));
         }
     }
+    for (at, card) in cards.iter().enumerate() {
+        let keys = keys && at == 0;
+        if card.read(cx).keys != keys {
+            card.update(cx, |card, cx| {
+                card.keys = keys;
+                cx.notify();
+            });
+        }
+    }
+}
+
+pub fn press(
+    cards: &[Entity<RequestCard>],
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = event.keystroke.key.as_str();
+    let first = cards.first().filter(|card| {
+        card.read(cx).request.kind != PermissionKind::Question
+            && !event.is_held
+            && !event.keystroke.modifiers.modified()
+            && matches!(key, "a" | "d" | "m")
+    });
+    if let Some(card) = first {
+        cx.stop_propagation();
+        card.update(cx, |card, cx| card.press(key, window, cx));
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::prelude::v1::test;
 
-    fn request(suggestions: Value) -> PendingDecision {
+    pub fn request(tool: &str, input: Value) -> PendingDecision {
         serde_json::from_value(json!({
             "id": 1,
             "session_id": "a",
             "agent_id": null,
-            "tool_name": "Bash",
-            "tool_input": {},
-            "permission_suggestions": suggestions,
+            "tool_name": tool,
+            "tool_input": input,
+            "permission_suggestions": null,
             "kind": "tool",
             "created_ms": 0,
             "tool_use_id": null,
@@ -508,11 +665,10 @@ mod tests {
                 "destination": "localSettings",
             },
         ]);
-        assert_eq!(
-            suggested(&request(suggestions.clone())),
-            ("Bash(npm test:*)".to_owned(), 1)
-        );
-        assert_eq!(suggested(&request(Value::Null)), ("Bash".to_owned(), 0));
+        let mut asked = request("Bash", json!({}));
+        assert_eq!(suggested(&asked), ("Bash".to_owned(), 0));
+        asked.permission_suggestions = suggestions.clone();
+        assert_eq!(suggested(&asked), ("Bash(npm test:*)".to_owned(), 1));
         assert_eq!(rule("Bash(npm test:*)", 1).as_ref(), Some(&suggestions[1]));
         assert_eq!(rule("WebFetch", 3).unwrap()["destination"], "userSettings");
         for wrong in ["", "Bash(", "Bash()", "two words", "Bash(x"] {

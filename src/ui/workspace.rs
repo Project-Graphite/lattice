@@ -360,7 +360,11 @@ impl Workspace {
         let source = cx.new(|cx| SourcePanel::new(hub.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(hub.clone(), window, cx));
         let home = cx.new(|cx| Home::new(hub.clone(), services.clone(), window, cx));
-        let notifier = cx.new(|cx| Notifier::new(hub.clone(), cx));
+        let notifier = cx.new(|cx| {
+            let mut notifier = Notifier::new(hub.clone(), cx);
+            notifier.set_in_front(window.is_window_active(), cx);
+            notifier
+        });
         let state = hub.read(cx).state.clone();
         let panel = state.panel.as_deref().and_then(Panel::from_key);
         let weak = cx.weak_entity();
@@ -761,9 +765,10 @@ impl Workspace {
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        if let Some(View::Session(view)) = self.active.and_then(|id| self.view(id)) {
-            view.update(cx, |view, cx| view.focus(window, cx));
+        match self.active.map(|id| self.view(id)) {
+            Some(Some(View::Session(view))) => view.update(cx, |view, cx| view.focus(window, cx)),
+            Some(_) => window.focus(&self.focus, cx),
+            None => window.focus(&self.home.focus_handle(cx), cx),
         }
     }
 
@@ -1849,7 +1854,7 @@ mod tests {
             };
             let mut workspace = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let hub = cx.new(|cx| Hub::new(paths, Settings::default(), state, cx));
+                let hub = cx.new(|cx| Hub::new(paths, Settings::default(), state, false, cx));
                 let view = cx.new(|cx| Workspace::new(hub, window, cx));
                 workspace = Some(view.clone());
                 Root::new(view, window, cx)
