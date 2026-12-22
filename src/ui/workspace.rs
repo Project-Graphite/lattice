@@ -1441,7 +1441,7 @@ impl Workspace {
             View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
                 Some("A download is still running here. Closing stops it.")
             }
-            View::File(view) if view.read(cx).unsaved => {
+            View::File(view) if view.read(cx).loses_text(cx) => {
                 Some("This file has changes you have not saved. Closing loses them.")
             }
             _ => None,
@@ -1518,7 +1518,7 @@ impl Workspace {
         };
         let focused = self.focused == pane;
         if let View::File(view) = &self.entry(id).view {
-            view.clone().update(cx, |view, cx| view.discard(cx));
+            view.clone().update(cx, |view, cx| view.close(cx));
         }
         let Some(view) = self.retire(id, window, cx) else {
             return;
