@@ -42,6 +42,14 @@ impl What {
         }
     }
 
+    fn key(self) -> &'static str {
+        match self {
+            Self::Agent(agent) => agent.key(),
+            Self::Terminal => "terminal",
+            Self::Web => "web",
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Agent(agent) => agent.name(),
@@ -71,13 +79,14 @@ impl Launcher {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a folder"));
         input.update(cx, |state, cx| state.focus(window, cx));
         let known = hub.read(cx);
-        let mut folders = known.state.folder.iter().cloned().collect::<Vec<_>>();
-        for folder in known.folders() {
-            if Some(&folder) != known.state.folder.as_ref() {
-                folders.push(folder);
-            }
+        let mut folders = known.folders();
+        if !folders.contains(&known.paths.home) {
+            folders.push(known.paths.home.clone());
         }
-        folders.push(known.paths.home.clone());
+        let tile = TILES
+            .iter()
+            .position(|what| Some(what.key()) == known.state.last_started.as_deref())
+            .unwrap_or(0);
         let accounts = limits::claude_accounts(&known.paths.home);
         Self {
             _subscription: cx.subscribe(&input, |this, _, event, cx| match event {
@@ -92,7 +101,7 @@ impl Launcher {
             hub,
             input,
             folder: 0,
-            tile: 0,
+            tile,
             account: 0,
             scroll: ScrollHandle::new(),
         }
@@ -113,6 +122,10 @@ impl Launcher {
 
     fn start(&mut self, tile: usize, cx: &mut Context<Self>) {
         let what = TILES[tile];
+        self.hub.update(cx, |hub, cx| {
+            hub.state.last_started = Some(what.key().to_owned());
+            hub.save_state(cx);
+        });
         if what == What::Web {
             return cx.emit(PaletteEvent::Chosen(Act::Dispatch(Box::new(
                 super::workspace::NewWebTab,

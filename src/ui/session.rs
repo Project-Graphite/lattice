@@ -64,8 +64,10 @@ impl SessionTab {
         let message = cx.new(|cx| InputState::new(window, cx).placeholder("Write a message"));
         Self {
             _message: cx.subscribe_in(&message, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.send(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.send(window, cx),
+                    InputEvent::Change => cx.emit(SessionEvent::Changed),
+                    _ => {}
                 }
             }),
             message,
@@ -186,6 +188,19 @@ impl SessionTab {
         }
     }
 
+    pub fn used(&self, cx: &App) -> bool {
+        self.terminal.is_some() || !self.message.read(cx).value().is_empty()
+    }
+
+    pub fn untouched_shell(&self, cx: &App) -> bool {
+        self.agent.is_none()
+            && self.id.is_none()
+            && self.terminal.as_ref().is_none_or(|terminal| {
+                let terminal = terminal.read(cx);
+                !terminal.typed && terminal.exit_code().is_none() && !terminal.is_busy()
+            })
+    }
+
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
@@ -210,6 +225,7 @@ impl SessionTab {
         }
         if self.terminal.is_some() {
             self.reading = false;
+            cx.emit(SessionEvent::Changed);
         }
         self.focus(window, cx);
         cx.notify();

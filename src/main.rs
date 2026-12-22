@@ -12,6 +12,7 @@ mod frame;
 mod git;
 mod live;
 mod mailbox;
+mod panes;
 mod remote;
 mod settings;
 mod strata;

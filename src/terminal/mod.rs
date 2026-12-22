@@ -117,6 +117,7 @@ pub struct Terminal {
     hovered_link: Option<(GridPoint, GridPoint, String)>,
     font_size: Pixels,
     _events: Option<Task<()>>,
+    pub typed: bool,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -293,6 +294,7 @@ impl Terminal {
             hovered_link: None,
             font_size: px(font_size),
             _events: None,
+            typed: false,
         }
     }
 
@@ -384,6 +386,7 @@ impl Terminal {
         term.scroll_display(Scroll::Bottom);
         term.selection = None;
         drop(term);
+        self.typed = true;
         self.write(bytes);
         cx.notify();
     }

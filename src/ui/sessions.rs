@@ -1,3 +1,4 @@
+use super::drag::Dragged;
 use super::{
     Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool, until,
 };
@@ -269,7 +270,9 @@ impl SessionsPanel {
         let ink = ink(cx);
         let selected = self.selected.as_ref() == Some(&id);
         let opened = id.clone();
+        let kept = id.clone();
         let menu = id.clone();
+        let dragged = Dragged::opening(Open::Session(id.clone()), title.clone());
         row(SharedString::from(id), selected, cx)
             .h(SESSION_HEIGHT)
             .cursor_pointer()
@@ -301,11 +304,23 @@ impl SessionsPanel {
                             .child(when),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id = opened.clone();
-                this.hub
-                    .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let open = Open::Session(opened.clone());
+                let open = if event.modifiers().control || event.click_count() > 1 {
+                    Open::Kept(Box::new(open))
+                } else {
+                    open
+                };
+                this.hub.update(cx, |hub, cx| hub.open(open, cx));
             }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    let open = Open::Kept(Box::new(Open::Session(kept.clone())));
+                    this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                }),
+            )
+            .on_drag(dragged, Dragged::preview)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {

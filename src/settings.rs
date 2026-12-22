@@ -1,3 +1,4 @@
+use crate::panes::Tree;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +41,7 @@ pub struct Settings {
     pub sounds: bool,
     pub pill: ShowPill,
     pub keep_running: bool,
+    pub reuse_preview_tabs: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             sounds: false,
             pill: ShowPill::WhileWorking,
             keep_running: false,
+            reuse_preview_tabs: true,
         }
     }
 }
@@ -72,6 +75,27 @@ pub enum SavedTab {
     Web { url: String },
     Strata,
     Usage,
+}
+
+impl From<SavedTab> for crate::ui::Open {
+    fn from(saved: SavedTab) -> Self {
+        match saved {
+            SavedTab::Session { id } => Self::Session(id),
+            SavedTab::Shell { cwd } => Self::Shell(cwd),
+            SavedTab::File { path } => Self::File(path),
+            SavedTab::Web { url } => Self::Web(url),
+            SavedTab::Strata => Self::Strata("/"),
+            SavedTab::Usage => Self::Usage,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedPane {
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+    pub preview: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -96,6 +120,10 @@ pub struct State {
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
     pub pill: Option<(f32, f32)>,
+    pub panes: Option<Tree<SavedPane>>,
+    pub focused_pane: usize,
+    pub folders_used: Vec<PathBuf>,
+    pub last_started: Option<String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

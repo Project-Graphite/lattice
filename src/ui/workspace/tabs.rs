@@ -1,9 +1,12 @@
-use super::{NewSession, View, Workspace};
+use super::layout::Aim;
+use super::{Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
+use crate::panes::{GAP, Side};
 use crate::theme::ink;
 use crate::ui::motion::{fade, glide};
 use crate::ui::{icon, state_mark, tool};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -18,33 +21,41 @@ const GRIP: f32 = 40.;
 const WIDEST: f32 = 208.;
 const ROOMY: f32 = 132.;
 const LABELLED: f32 = 56.;
+const EDGE: f32 = 6.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Strip {
     tab: f32,
     first: usize,
     rows: usize,
+    lead: f32,
 }
 
 impl Strip {
     fn fit(count: usize, window: f32) -> Self {
-        let top = window - MARK - WINDOW_BUTTONS - PLUS - GRIP;
-        let bottom = window - MARK - PLUS;
+        Self::within(count, window, MARK, WINDOW_BUTTONS + GRIP)
+    }
+
+    fn within(count: usize, width: f32, lead: f32, trail: f32) -> Self {
+        let top = (width - lead - trail - PLUS).max(PLUS);
+        let bottom = (width - lead - PLUS).max(PLUS);
         let roomy = (top / ROOMY) as usize;
         if count <= roomy {
             return Self {
                 tab: (top / count.max(1) as f32).min(WIDEST),
                 first: count,
                 rows: 1,
+                lead,
             };
         }
-        let first = (roomy..count)
+        let first = (roomy.max(1)..count)
             .find(|first| first + (bottom * *first as f32 / top) as usize >= count)
             .unwrap_or(count);
         Self {
             tab: top / first as f32,
             first,
             rows: 2,
+            lead,
         }
     }
 
@@ -54,11 +65,11 @@ impl Strip {
         } else {
             (1, at - self.first)
         };
-        (row, MARK + column as f32 * self.tab)
+        (row, self.lead + column as f32 * self.tab)
     }
 
     fn at(self, x: f32, y: f32) -> usize {
-        let column = ((x - MARK).max(0.) / self.tab) as usize;
+        let column = ((x - self.lead).max(0.) / self.tab) as usize;
         if self.rows == 2 && y >= ROW {
             self.first + column
         } else {
@@ -67,46 +78,82 @@ impl Strip {
     }
 }
 
-#[derive(Clone)]
-struct Dragged {
-    id: u64,
-    title: String,
-}
-
-impl Render for Dragged {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = ink(cx);
-        div()
-            .px_3()
-            .py_1()
-            .max_w(px(WIDEST))
-            .truncate()
-            .rounded(px(7.))
-            .bg(ink.overlay)
-            .border_1()
-            .border_color(ink.outline_strong)
-            .shadow_lg()
-            .text_size(px(12.5))
-            .text_color(ink.text)
-            .child(self.title.clone())
-    }
-}
-
 impl Workspace {
-    fn move_tab(&mut self, id: u64, to: usize, cx: &mut Context<Self>) {
-        let to = to.min(self.tabs.len().saturating_sub(1));
-        if let Some(from) = self.tabs.iter().position(|tab| tab.id == id)
+    fn reorder(&mut self, pane: u64, id: u64, to: usize, cx: &mut Context<Self>) {
+        let tabs = &mut self.pane_mut(pane).tabs;
+        let to = to.min(tabs.len().saturating_sub(1));
+        if let Some(from) = tabs.iter().position(|&tab| tab == id)
             && from != to
         {
-            let tab = self.tabs.remove(from);
-            self.tabs.insert(to, tab);
+            tabs.remove(from);
+            tabs.insert(to, id);
             self.remember(cx);
             cx.notify();
         }
     }
 
+    fn tab_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
+        let this = cx.weak_entity();
+        let preview = self.entry(id).preview;
+        let alone = self
+            .holder(id)
+            .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
+        PopupMenu::build(window, cx, move |menu, _, _| {
+            type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
+            let item = |label: &'static str, glyph, act: Act| {
+                let this = this.clone();
+                PopupMenuItem::new(label)
+                    .icon(icon(glyph, 14.))
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| act(this, id, window, cx)).ok();
+                    })
+            };
+            let mut menu = menu.min_w(px(190.));
+            if preview {
+                menu = menu
+                    .item(item("Keep open", IconName::Pin, |this, id, _, cx| {
+                        this.keep(id, cx)
+                    }))
+                    .separator();
+            }
+            menu.item(item(
+                "Split right",
+                IconName::Columns2,
+                |this, id, window, cx| this.split_tab(id, Side::Right, window, cx),
+            ))
+            .item(item(
+                "Split down",
+                IconName::Rows2,
+                |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
+            ))
+            .item(item(
+                "Move to other side",
+                IconName::ArrowRight,
+                |this, id, window, cx| this.move_across(id, window, cx),
+            ))
+            .separator()
+            .item(item("Close", IconName::Close, |this, id, window, cx| {
+                this.close(id, window, cx)
+            }))
+            .when(!alone, |menu| {
+                menu.item(item(
+                    "Close others",
+                    IconName::Close,
+                    |this, id, window, cx| this.close_others(id, window, cx),
+                ))
+            })
+        })
+    }
+
+    fn keep(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.entry_mut(id).preview = false;
+        self.remember(cx);
+        cx.notify();
+    }
+
     fn tab(
         &self,
+        pane: u64,
         at: usize,
         strip: Strip,
         moves: bool,
@@ -114,9 +161,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let ink = ink(cx);
-        let tab = &self.tabs[at];
-        let id = tab.id;
-        let active = self.active == Some(id);
+        let known = self.pane(pane);
+        let id = known.tabs[at];
+        let tab = self.entry(id);
+        let preview = tab.preview;
+        let focused = self.focused == pane;
+        let active = known.active == Some(id);
         let held = self.held == Some(id) && cx.has_active_drag();
         let title = tab.view.title(cx);
         let place = tab.view.place(self.hub.read(cx), cx);
@@ -138,7 +188,7 @@ impl Workspace {
         };
         let has_mark = mark.is_some();
         let (row, x) = strip.place(at);
-        let cell = id * 2 + row as u64;
+        let cell = (pane << 32) + id * 2 + row as u64;
         let pill = h_flex()
             .size_full()
             .rounded(px(7.))
@@ -157,7 +207,14 @@ impl Workspace {
                     .gap_2()
                     .when(tight, |this| this.pl_2().gap_1p5())
                     .child(tab.view.icon(cx))
-                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(preview, |this| this.italic())
+                            .child(title.clone()),
+                    )
                     .child(
                         div()
                             .relative()
@@ -203,13 +260,19 @@ impl Workspace {
                 .occlude()
                 .left(glide(("tab-x", cell), x, moves, window, cx))
                 .top(px(row as f32 * ROW))
-                .w(glide(("tab-w", id), strip.tab, moves, window, cx))
+                .w(glide(("tab-w", cell), strip.tab, moves, window, cx))
                 .h(px(ROW))
                 .px(px(2.))
                 .py(px((ROW - PILL) / 2.))
                 .cursor_pointer()
                 .text_size(px(12.5))
-                .text_color(if active { ink.text } else { ink.muted })
+                .text_color(if active && focused {
+                    ink.text
+                } else if active {
+                    ink.text.opacity(0.75)
+                } else {
+                    ink.muted
+                })
                 .child(pill.when(held, |this| this.opacity(0.35)))
                 .tooltip({
                     let title = title.clone();
@@ -232,17 +295,233 @@ impl Workspace {
                         .build(window, cx)
                     }
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.click_count() == 2 {
+                        this.keep(id, cx);
+                    }
                     this.activate(Some(id), window, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
                 )
-                .on_drag(Dragged { id, title }, |dragged, _, _, cx| {
-                    cx.new(|_| dragged.clone())
-                }),
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let menu = this.tab_menu(id, window, cx);
+                        this.show_menu(event.position, menu, window, cx);
+                    }),
+                )
+                .on_drag(Dragged::tab(id, title), Dragged::preview),
         )
+    }
+
+    fn strip(
+        &mut self,
+        pane: u64,
+        width: f32,
+        mark: bool,
+        buttons: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ink = ink(cx);
+        let single = self.order().len() == 1;
+        let count = self.pane(pane).tabs.len();
+        let strip = if single {
+            Strip::fit(count, width)
+        } else {
+            Strip::within(
+                count,
+                width,
+                if mark { MARK } else { EDGE },
+                if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
+            )
+        };
+        let moves = self.pane(pane).drawn == width;
+        self.pane_mut(pane).drawn = width;
+        let height = strip.rows as f32 * ROW;
+        let known = self.pane(pane);
+        let focused = self.focused == pane;
+        let pill = match known
+            .active
+            .and_then(|active| known.tabs.iter().position(|&id| id == active))
+        {
+            Some(at) => {
+                let (row, x) = strip.place(at);
+                Some((
+                    x + 2.,
+                    row as f32 * ROW + (ROW - PILL) / 2.,
+                    strip.tab - 4.,
+                ))
+            }
+            None => mark.then_some((5., (height - PILL) / 2., 34.)),
+        };
+        let home = known.active.is_none();
+        let caret = match self.aim {
+            Some(Aim::Strip { pane: aimed, at }) if aimed == pane && cx.has_active_drag() => {
+                Some(strip.place(at.min(count)))
+            }
+            _ => None,
+        };
+        let (plus_row, plus_x) = strip.place(count);
+        let tabs = (0..count)
+            .map(|at| {
+                self.tab(pane, at, strip, moves, window, cx)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id(("strip", pane))
+            .relative()
+            .w_full()
+            .h(px(height))
+            .children(pill.map(|(x, y, wide)| {
+                let key = |name: &'static str| ElementId::NamedInteger(name.into(), pane);
+                div()
+                    .absolute()
+                    .left(glide(key("pill-x"), x, moves, window, cx))
+                    .top(glide(key("pill-y"), y, moves, window, cx))
+                    .w(glide(key("pill-w"), wide, moves, window, cx))
+                    .h(px(PILL))
+                    .rounded(px(7.))
+                    .map(|this| {
+                        if focused {
+                            this.bg(ink.overlay)
+                                .border_1()
+                                .border_color(ink.outline_strong)
+                        } else {
+                            this.bg(ink.raised)
+                        }
+                    })
+            }))
+            .when(mark, |this| {
+                this.child(
+                    div()
+                        .id("overview")
+                        .absolute()
+                        .occlude()
+                        .left_0()
+                        .top_0()
+                        .w(px(MARK))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(
+                            svg()
+                                .path("lattice/mark.svg")
+                                .size(px(16.))
+                                .text_color(if home { ink.text } else { ink.muted }),
+                        )
+                        .tooltip(|window, cx| Tooltip::new("Overview").build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.activate(None, window, cx);
+                        })),
+                )
+            })
+            .children(tabs)
+            .child(
+                div()
+                    .absolute()
+                    .occlude()
+                    .left(glide(
+                        ("plus-x", (pane << 1) + plus_row as u64),
+                        plus_x + 4.,
+                        moves,
+                        window,
+                        cx,
+                    ))
+                    .top(px(plus_row as f32 * ROW))
+                    .h(px(ROW))
+                    .flex()
+                    .items_center()
+                    .child(tool(("new-tab", pane), IconName::Plus, "New tab").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.focus_pane(pane, cx);
+                            window.dispatch_action(Box::new(NewSession), cx);
+                        }),
+                    )),
+            )
+            .children(caret.map(|(row, x)| {
+                div()
+                    .absolute()
+                    .left(px(x - 1.))
+                    .top(px(row as f32 * ROW + (ROW - PILL) / 2.))
+                    .w(px(2.))
+                    .h(px(PILL))
+                    .rounded_full()
+                    .bg(ink.text)
+            }))
+            .when(focused && !single, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(-1.))
+                        .h(px(2.))
+                        .bg(ink.text.opacity(0.4)),
+                )
+            })
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+                    let dragged = match event.drag(cx).load {
+                        Load::Tab(id) => Some(id),
+                        Load::Open(_) => None,
+                    };
+                    let spot = event.event.position - event.bounds.origin;
+                    let inside = event.bounds.contains(&event.event.position);
+                    let at = strip.at(spot.x.into(), spot.y.into()).min(count);
+                    if inside && this.held != dragged {
+                        this.held = dragged;
+                        cx.notify();
+                    }
+                    match dragged.filter(|id| this.holder(*id) == Some(pane)) {
+                        Some(id) if inside => {
+                            this.aim = None;
+                            this.reorder(pane, id, at, cx);
+                        }
+                        _ if inside => this.aim_at(pane, Some(Aim::Strip { pane, at }), cx),
+                        _ if matches!(this.aim, Some(Aim::Strip { .. })) => {
+                            this.aim_at(pane, None, cx);
+                        }
+                        _ => {}
+                    }
+                }),
+            )
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        this.aim_at(pane, Some(Aim::Strip { pane, at: count }), cx);
+                    } else if matches!(this.aim, Some(Aim::Strip { .. })) {
+                        this.aim_at(pane, None, cx);
+                    }
+                },
+            ))
+            .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
+                this.drop_on_strip(Some(dragged.load.clone()), None, window, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_on_strip(None, Some(paths), window, cx);
+            }))
+    }
+
+    pub(super) fn lower_strip(
+        &mut self,
+        pane: u64,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let strip = self.strip(pane, width, false, false, window, cx);
+        div()
+            .flex_shrink_0()
+            .bg(cx.theme().title_bar)
+            .border_b_1()
+            .border_color(ink(cx).outline)
+            .child(strip)
     }
 
     pub(super) fn title_bar(
@@ -251,22 +530,64 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let ink = ink(cx);
-        let width = window.viewport_size().width;
-        let moves = self.strip_width == width;
-        self.strip_width = width;
-        let strip = Strip::fit(self.tabs.len(), width.into());
-        let height = strip.rows as f32 * ROW;
-        let home = self.active.is_none();
-        let (pill_x, pill_y, pill_width) = match self.active_index() {
-            Some(at) => {
-                let (row, x) = strip.place(at);
-                (x + 2., row as f32 * ROW + (ROW - PILL) / 2., strip.tab - 4.)
-            }
-            None => (5., (height - PILL) / 2., 34.),
+        let width = f32::from(window.viewport_size().width);
+        let order = self.order();
+        let spans = if order.len() == 1 {
+            vec![(order[0], 0., width)]
+        } else {
+            let rects = self.rects(window);
+            let (top, left, right) = rects.iter().fold(
+                (f32::MAX, f32::MAX, 0_f32),
+                |(top, left, right), (_, rect)| {
+                    (top.min(rect.y), left.min(rect.x), right.max(rect.x + rect.w))
+                },
+            );
+            rects
+                .into_iter()
+                .filter(|(_, rect)| rect.y <= top + 1.)
+                .map(|(pane, rect)| {
+                    let from = if rect.x <= left + 1. {
+                        0.
+                    } else {
+                        rect.x - GAP / 2.
+                    };
+                    let to = if rect.x + rect.w >= right - 1. {
+                        width
+                    } else {
+                        rect.x + rect.w + GAP / 2.
+                    };
+                    (pane, from, to - from)
+                })
+                .collect()
         };
-        let (plus_row, plus_x) = strip.place(self.tabs.len());
-        let tabs = (0..self.tabs.len())
-            .map(|at| self.tab(at, strip, moves, window, cx).into_any_element())
+        let mut height = ROW;
+        let strips = spans
+            .into_iter()
+            .map(|(pane, x, wide)| {
+                let count = self.pane(pane).tabs.len();
+                let mark = pane == order[0];
+                let buttons = x + wide >= width - 1.;
+                let strip = self.strip(pane, wide, mark, buttons, window, cx);
+                let rows = if order.len() == 1 {
+                    Strip::fit(count, wide).rows
+                } else {
+                    Strip::within(
+                        count,
+                        wide,
+                        if mark { MARK } else { EDGE },
+                        if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
+                    )
+                    .rows
+                };
+                height = height.max(rows as f32 * ROW);
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .w(px(wide))
+                    .when(x > 0., |this| this.border_l_1().border_color(ink.outline))
+                    .child(strip)
+            })
             .collect::<Vec<_>>();
         div()
             .id("tabs")
@@ -283,79 +604,14 @@ impl Workspace {
                     .border_b_0()
                     .bg(transparent_black()),
             )
-            .when(strip.rows == 2, |this| {
+            .when(height > ROW, |this| {
                 this.child(
                     div()
                         .h(px(ROW))
                         .window_control_area(WindowControlArea::Drag),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(glide("pill-x", pill_x, moves, window, cx))
-                    .top(glide("pill-y", pill_y, moves, window, cx))
-                    .w(glide("pill-w", pill_width, moves, window, cx))
-                    .h(px(PILL))
-                    .rounded(px(7.))
-                    .bg(ink.overlay)
-                    .border_1()
-                    .border_color(ink.outline_strong),
-            )
-            .child(
-                div()
-                    .id("overview")
-                    .absolute()
-                    .occlude()
-                    .left_0()
-                    .top_0()
-                    .w(px(MARK))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(
-                        svg()
-                            .path("lattice/mark.svg")
-                            .size(px(16.))
-                            .text_color(if home { ink.text } else { ink.muted }),
-                    )
-                    .tooltip(|window, cx| Tooltip::new("Overview").build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.activate(None, window, cx);
-                    })),
-            )
-            .children(tabs)
-            .child(
-                div()
-                    .absolute()
-                    .occlude()
-                    .left(glide(("plus-x", plus_row), plus_x + 4., moves, window, cx))
-                    .top(px(plus_row as f32 * ROW))
-                    .h(px(ROW))
-                    .flex()
-                    .items_center()
-                    .child(
-                        tool("new-tab", IconName::Plus, "New tab").on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(NewSession), cx);
-                        }),
-                    ),
-            )
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
-                    let spot = event.event.position - event.bounds.origin;
-                    if !event.bounds.contains(&event.event.position) {
-                        return;
-                    }
-                    let id = event.drag(cx).id;
-                    if this.held != Some(id) {
-                        this.held = Some(id);
-                        cx.notify();
-                    }
-                    this.move_tab(id, strip.at(spot.x.into(), spot.y.into()), cx);
-                }),
-            )
+            .children(strips)
     }
 }
 
@@ -363,6 +619,18 @@ impl Workspace {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn a_narrow_pane_keeps_its_tabs_inside_it() {
+        for width in [240., 400., 700.] {
+            for count in 1..=20 {
+                let strip = Strip::within(count, width, EDGE, 0.);
+                let (row, plus) = strip.place(count);
+                assert!(row < 2);
+                assert!(plus <= width - PLUS + 0.1, "{count} tabs in {width}: {strip:?}");
+            }
+        }
+    }
 
     #[test]
     fn every_tab_fits_beside_the_window_buttons_at_any_width() {
