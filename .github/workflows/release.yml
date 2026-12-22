@@ -1,0 +1,28 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: Project-Graphite/actions/.github/workflows/reusable-release.yml@main
+    with:
+      artifacts: >-
+        [
+        {
+        "name": "windows",
+        "runs-on": "windows-2025",
+        "build": "rustup toolchain install 1.100 --profile minimal\n
+        if (-not (Test-Path \"${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe\")) {\n
+        choco install innosetup --no-progress -y\n
+        if ($LASTEXITCODE) { throw \"Inno Setup installation failed.\" }\n
+        }\n
+        ./scripts/setup.ps1 -Version $env:VERSION",
+        "path": "dist/Lattice-Setup-*.exe"
+        }
+        ]

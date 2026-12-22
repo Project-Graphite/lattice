@@ -4,6 +4,7 @@ mod pages;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Open, empty, icon, tool};
 use crate::browsers::{Saved, encoded, host, is_local};
+use crate::frame::Frame;
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
@@ -622,7 +623,7 @@ impl Render for WebTab {
                 } else if self.suggestions.is_some() {
                     this.child(self.suggestion_list(cx))
                 } else if let Some(view) = &self.view {
-                    this.child(div().flex_1().min_h_0().child(view.clone()))
+                    this.child(page(view, cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
                 } else {
@@ -631,6 +632,42 @@ impl Render for WebTab {
             })
             .children(self.download_bar(cx))
     }
+}
+
+fn page(view: &Entity<WebView>, cx: &App) -> Div {
+    let (placed, left) = (view.clone(), view.clone());
+    div()
+        .track_focus(&view.focus_handle(cx))
+        .flex_1()
+        .min_h_0()
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    let view = placed.read(cx);
+                    if !view.visible() {
+                        return;
+                    }
+                    window.note_native_view_placement();
+                    let clip = window.surface_clip();
+                    let zoom = Frame::zoom_of(window);
+                    if let Err(error) = view.set_geometry(
+                        bounds.map(|length| length * zoom),
+                        clip.map(|length| length * zoom),
+                    ) {
+                        eprintln!("The page could not be placed: {error}");
+                    }
+                    window.insert_hitbox(bounds.intersect(&clip), HitboxBehavior::BlockMouse);
+                },
+                move |bounds, (), window, _| {
+                    window.on_mouse_event(move |event: &MouseDownEvent, _, _, cx| {
+                        if !bounds.contains(&event.position) {
+                            let _ = left.read(cx).raw().focus_parent();
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
 }
 
 #[cfg(test)]

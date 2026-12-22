@@ -2,9 +2,9 @@ use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::notes::NotesPanel;
-use super::{Hub, Open, icon, segments, setting, settings_section, tool};
+use super::{Hub, Open, icon, segments, setting, settings_section, tool, updater};
 use crate::agents::{Agent, launch};
-use crate::settings::Appearance;
+use crate::settings::{Appearance, Settings};
 use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -141,23 +141,36 @@ impl Preferences {
         .detach();
     }
 
-    fn resize(
+    fn sizes(
         &self,
         id: &'static str,
-        glyph: IconName,
-        by: f32,
+        shown: String,
+        change: fn(&mut Settings, i32),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        tool(id, glyph, "Change the size").on_click(cx.listener(move |this, _, _, cx| {
-            this.hub.update(cx, |hub, cx| {
-                hub.change_settings(
-                    |now| {
-                        now.terminal_font_size = (now.terminal_font_size + by).clamp(8., 28.);
-                    },
-                    cx,
-                );
-            });
-        }))
+        let [smaller, larger] = [
+            ("smaller", IconName::Minus, -1),
+            ("larger", IconName::Plus, 1),
+        ]
+        .map(|(side, glyph, by)| {
+            tool(side, glyph, "Change the size").on_click(cx.listener(move |this, _, _, cx| {
+                this.hub.update(cx, |hub, cx| {
+                    hub.change_settings(|now| change(now, by), cx);
+                });
+            }))
+        });
+        h_flex()
+            .id(id)
+            .gap_2()
+            .child(smaller)
+            .child(
+                div()
+                    .w(px(36.))
+                    .text_center()
+                    .font_family(MONO_FONT)
+                    .child(shown),
+            )
+            .child(larger)
     }
 }
 
@@ -208,19 +221,23 @@ impl Render for Preferences {
                             )),
                         )
                         .child(
-                            setting("Terminal text size").child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(self.resize("smaller", IconName::Minus, -1., cx))
-                                    .child(
-                                        div()
-                                            .w(px(20.))
-                                            .text_center()
-                                            .font_family(MONO_FONT)
-                                            .child(format!("{}", settings.terminal_font_size)),
-                                    )
-                                    .child(self.resize("larger", IconName::Plus, 1., cx)),
-                            ),
+                            setting("Zoom").child(self.sizes(
+                                "zoom",
+                                format!("{}%", settings.zoom),
+                                Settings::zoom_by,
+                                cx,
+                            )),
+                        )
+                        .child(
+                            setting("Terminal text size").child(self.sizes(
+                                "terminal-text",
+                                settings.terminal_font_size.to_string(),
+                                |now, by| {
+                                    now.terminal_font_size =
+                                        (now.terminal_font_size + by as f32).clamp(8., 28.);
+                                },
+                                cx,
+                            )),
                         ),
                 )
                 .child(
@@ -368,16 +385,7 @@ impl Render for Preferences {
                             ),
                         ),
                 )
-                .child(
-                    div()
-                        .pt_4()
-                        .text_size(px(12.))
-                        .text_color(ink.muted)
-                        .child(format!(
-                            "Lattice {}. The idea comes from Mourad ElSheraey's control centre for Claude Code.",
-                            env!("CARGO_PKG_VERSION")
-                        )),
-                ),
+                .child(updater::about(&self.hub, cx)),
         )
     }
 }

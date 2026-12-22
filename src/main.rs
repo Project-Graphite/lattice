@@ -32,6 +32,7 @@ mod terminal;
 mod theme;
 mod tray;
 mod ui;
+mod updates;
 mod versions;
 mod watch;
 mod worktime;
@@ -43,10 +44,11 @@ use settings::{Settings, State};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use ui::{Hub, Paths, Workspace};
-use versions::{Install, Start};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use versions::{Install, RESTART, Start};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, MB_ICONERROR, MB_OK, MessageBoxW};
@@ -80,23 +82,23 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn is_first(background: bool) -> bool {
+fn only_one(background: bool) -> Option<HANDLE> {
     let own_data = std::env::var("LATTICE_DATA").unwrap_or_default();
     let name = wide(&format!(
         "Local\\Project-Graphite.Lattice{}",
         own_data.replace('\\', "/")
     ));
     unsafe {
-        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        let held = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
-            return true;
+            return Some(held);
         }
         if !background
             && let Some(frame) = Frame::from_raw(FindWindowW(std::ptr::null(), w!("Lattice")))
         {
             frame.bring_forward();
         }
-        false
+        None
     }
 }
 
@@ -257,9 +259,9 @@ fn main() {
         Err(problem) => return tell(&problem),
     };
     let background = std::env::args().any(|arg| arg == beacon_core::BACKGROUND_ARG);
-    if !is_first(background) {
+    let Some(held) = only_one(background) else {
         return;
-    }
+    };
     let install = std::env::current_exe().map(|exe| Install { exe });
     let trying = match install.as_ref().map(Install::start) {
         Ok(Ok(Start::RolledBack)) => {
@@ -340,4 +342,10 @@ fn main() {
             )
             .detach_and_log_err(cx);
         });
+    if RESTART.load(Ordering::Relaxed) {
+        unsafe { CloseHandle(held) };
+        if let Err(error) = std::env::current_exe().and_then(|exe| Command::new(exe).spawn()) {
+            tell(&format!("Lattice could not start again: {error}"));
+        }
+    }
 }

@@ -1,10 +1,18 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Install {
     pub exe: PathBuf,
+}
+
+pub static RESTART: AtomicBool = AtomicBool::new(false);
+
+pub fn is_installed() -> bool {
+    std::env::current_exe()
+        .is_ok_and(|exe| !exe.components().any(|part| part.as_os_str() == "target"))
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,13 +72,30 @@ impl Install {
             fs::rename(&aside, &self.exe)?;
             return Err(error);
         }
-        forget(&self.beside("returned"))?;
         fs::write(self.beside("custom"), stamp(&fs::metadata(&self.exe)?))?;
+        self.try_out(&aside)
+    }
+
+    pub fn update(&self, put_new: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let failed = |error: io::Error| format!("{}: {error}", self.exe.display());
+        let aside = self.set_aside().map_err(failed)?;
+        if let Err(problem) = put_new() {
+            fs::rename(&aside, &self.exe).map_err(failed)?;
+            return Err(problem);
+        }
+        forget(&self.original())
+            .and_then(|()| forget(&self.beside("custom")))
+            .and_then(|()| self.try_out(&aside))
+            .map_err(failed)
+    }
+
+    fn try_out(&self, previous: &Path) -> io::Result<()> {
+        forget(&self.beside("returned"))?;
         fs::write(
             self.beside("trial"),
             format!(
                 "0\n{}",
-                aside.file_name().unwrap_or_default().to_string_lossy()
+                previous.file_name().unwrap_or_default().to_string_lossy()
             ),
         )
     }
@@ -235,6 +260,44 @@ mod tests {
         install.start().unwrap();
         assert_eq!(install.start().unwrap(), Start::RolledBack);
         assert!(install.returned());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_update_replaces_even_a_custom_version_and_is_undone_when_it_does_not_start() {
+        let (folder, install, build) = installed("update");
+        install.install(&build).unwrap();
+        install.confirm().unwrap();
+        let put = |text: &str| {
+            assert!(!install.exe.exists());
+            fs::write(&install.exe, text).map_err(|error| error.to_string())
+        };
+        install.update(|| put("release two")).unwrap();
+        assert!(!install.is_custom() && !install.has_original());
+        assert_eq!(install.start().unwrap(), Start::Trying);
+        install.confirm().unwrap();
+        assert_eq!(install.start().unwrap(), Start::Settled);
+        install.update(|| put("release three")).unwrap();
+        assert_eq!(install.start().unwrap(), Start::Trying);
+        assert_eq!(install.start().unwrap(), Start::RolledBack);
+        assert_eq!(read(&install.exe), "release two");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_running_version() {
+        let (folder, install, _) = installed("failed-update");
+        for put_half in [false, true] {
+            let problem = install.update(|| {
+                if put_half {
+                    fs::write(&install.exe, "half").unwrap();
+                }
+                Err("no".to_owned())
+            });
+            assert_eq!(problem, Err("no".to_owned()));
+            assert_eq!(read(&install.exe), "official");
+            assert_eq!(install.start().unwrap(), Start::Settled);
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

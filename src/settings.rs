@@ -74,6 +74,21 @@ pub struct Settings {
     pub links_in: LinksIn,
     pub suggest_from: BTreeSet<PathBuf>,
     pub start_page: bool,
+    pub check_updates: bool,
+    pub zoom: u32,
+}
+
+const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
+
+impl Settings {
+    pub fn zoom_by(&mut self, step: i32) {
+        self.zoom = match step {
+            0 => Some(100),
+            1.. => ZOOMS.into_iter().find(|zoom| *zoom > self.zoom),
+            _ => ZOOMS.into_iter().rev().find(|zoom| *zoom < self.zoom),
+        }
+        .unwrap_or(self.zoom);
+    }
 }
 
 impl Default for Settings {
@@ -104,6 +119,8 @@ impl Default for Settings {
             links_in: LinksIn::Lattice,
             suggest_from: BTreeSet::new(),
             start_page: true,
+            check_updates: true,
+            zoom: 100,
         }
     }
 }
@@ -173,6 +190,7 @@ pub struct State {
     pub groups: Groups,
     pub mod_panel: Option<String>,
     pub source: Option<PathBuf>,
+    pub update_put_off: Option<String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

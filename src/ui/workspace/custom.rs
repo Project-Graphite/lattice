@@ -163,18 +163,28 @@ impl Workspace {
         true
     }
 
+    pub(super) fn keep_zoom(&self, window: &Window, cx: &mut Context<Self>) {
+        let zoomed = self.zoomed;
+        if let Some(frame) = Frame::of(window)
+            && window.scale_factor() != frame.scale(zoomed)
+        {
+            cx.spawn(async move |_, _| frame.zoom(zoomed)).detach();
+        }
+    }
+
+    pub(super) fn zoom(&mut self, step: i32, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.zoom_by(step), cx);
+        });
+    }
+
     pub(super) fn customised(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let (look, custom, commands) = (hub.look(), hub.custom().clone(), mod_keys(hub));
         let [top, _] = hub.rail();
+        self.zoomed = (look.size.unwrap_or(100) * hub.settings.zoom / 100).clamp(40, 300);
         theme::paint(&look, cx);
-        let size = look.size.unwrap_or(100);
-        if size != self.zoomed
-            && let Some(frame) = Frame::of(window)
-        {
-            self.zoomed = size;
-            cx.spawn(async move |_, _| frame.zoom(size)).detach();
-        }
+        self.keep_zoom(window, cx);
         bind_shortcuts(&custom, &commands, cx);
         let mut kept = 0;
         let gone = self

@@ -23,6 +23,10 @@ impl Frame {
         }
     }
 
+    pub fn zoom_of(window: &Window) -> f32 {
+        Self::of(window).map_or(1., |frame| window.scale_factor() / frame.scale(100))
+    }
+
     pub fn from_raw(window: HWND) -> Option<Self> {
         (!window.is_null()).then_some(Self(window as isize))
     }
@@ -51,10 +55,18 @@ impl Frame {
         unsafe { ShowWindow(self.0 as HWND, SW_HIDE) };
     }
 
+    fn dots(self, percent: u32) -> u32 {
+        unsafe { GetDpiForWindow(self.0 as HWND) * percent / 100 }
+    }
+
+    pub fn scale(self, percent: u32) -> f32 {
+        self.dots(percent) as f32 / 96.
+    }
+
     pub fn zoom(self, percent: u32) {
         let window = self.0 as HWND;
+        let dpi = self.dots(percent) as usize;
         unsafe {
-            let dpi = (GetDpiForWindow(window) * percent / 100) as usize;
             let mut outer = RECT::default();
             GetWindowRect(window, &mut outer);
             SendMessageW(

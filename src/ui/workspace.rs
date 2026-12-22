@@ -27,6 +27,7 @@ use super::sessions::{SessionsEvent, SessionsPanel};
 use super::source::{SourceEvent, SourcePanel};
 use super::suite::SuitePage;
 use super::table::TableTab;
+use super::updater;
 use super::usage::UsageTab;
 use super::viewer::{FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
@@ -41,6 +42,7 @@ use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::settings::{SavedPane, SavedTab, State, WindowPlace};
 use crate::theme::{self, ink};
+use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -51,6 +53,7 @@ use gpui_kit::*;
 use rules::{Plan, Seen, Sort, Spot, Subject, Wanted};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const MESSAGE_FOR: Duration = Duration::from_secs(7);
@@ -103,6 +106,9 @@ actions!(
         ShowGroups,
         NewGroup,
         GroupOpenTabs,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
@@ -210,6 +216,9 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Group the open tabs",
             Box::new(GroupOpenTabs),
         ),
+        (IconName::ZoomIn, "Zoom in", Box::new(ZoomIn)),
+        (IconName::ZoomOut, "Zoom out", Box::new(ZoomOut)),
+        (IconName::Search, "Normal size", Box::new(ZoomReset)),
     ]
 }
 
@@ -583,6 +592,12 @@ impl Workspace {
                     this.undoable = true;
                 }
                 HubEvent::Customised => this.customised(window, cx),
+                HubEvent::Restart => {
+                    this.keep_place(window, cx);
+                    if this.nothing_is_lost(true, window, cx) {
+                        window.remove_window();
+                    }
+                }
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
             cx.observe(&source, |_, _, cx| cx.notify()),
@@ -607,7 +622,7 @@ impl Workspace {
                     }
                     NotifierEvent::Open(None) => {}
                     NotifierEvent::Quit => {
-                        if this.nothing_is_lost(window, cx) {
+                        if this.nothing_is_lost(false, window, cx) {
                             window.remove_window();
                         }
                     }
@@ -618,6 +633,7 @@ impl Workspace {
                 this.show_menu(*at, menu.clone(), window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| this.woke(window, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| this.keep_zoom(window, cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::system_changed(window.appearance(), cx);
                 this.restyle(cx);
@@ -1605,9 +1621,13 @@ impl Workspace {
         });
     }
 
-    fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn keep_place(&self, window: &Window, cx: &mut Context<Self>) {
         let maximized = window.is_maximized();
-        let bounds = window.window_bounds().get_bounds();
+        let zoom = Frame::zoom_of(window);
+        let bounds = window
+            .window_bounds()
+            .get_bounds()
+            .map(|length| length * zoom);
         self.hub.update(cx, |hub, cx| {
             hub.state.window = Some(WindowPlace {
                 x: bounds.origin.x.into(),
@@ -1618,6 +1638,10 @@ impl Workspace {
             });
             hub.save_state(cx);
         });
+    }
+
+    fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.keep_place(window, cx);
         let hub = self.hub.read(cx);
         if hub.settings.keep_running && hub.on("beacon") {
             if let Some(frame) = Frame::of(window) {
@@ -1625,10 +1649,16 @@ impl Workspace {
             }
             return false;
         }
-        self.nothing_is_lost(window, cx)
+        self.nothing_is_lost(false, window, cx)
     }
 
-    fn nothing_is_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn nothing_is_lost(
+        &mut self,
+        restart: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        RESTART.store(restart, Ordering::Relaxed);
         let (mut busy, mut unsaved, mut downloading) = (0, 0, false);
         for tab in &self.tabs {
             match &tab.view {
@@ -1642,7 +1672,8 @@ impl Workspace {
             }
         }
         let note = self.notes.read(cx).unsaved(cx);
-        if self.leaving || (busy + unsaved == 0 && !downloading && !note) {
+        let updating = self.hub.read(cx).update.is_installing();
+        if self.leaving || (busy + unsaved == 0 && !downloading && !note && !updating) {
             return true;
         }
         let this = cx.entity();
@@ -1651,6 +1682,7 @@ impl Workspace {
             (unsaved > 0).then(|| format!("{unsaved} files have unsaved changes and lose them.")),
             downloading.then(|| "A download is still running and stops.".to_owned()),
             note.then(|| "A note has text that is not in Strata yet.".to_owned()),
+            updating.then(|| "An update is being put in place.".to_owned()),
         ]
         .into_iter()
         .flatten()
@@ -1659,9 +1691,13 @@ impl Workspace {
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
-                .title("Close Lattice?")
+                .title(if restart {
+                    "Restart Lattice?"
+                } else {
+                    "Close Lattice?"
+                })
                 .description(reason.clone())
-                .ok_text("Close it")
+                .ok_text(if restart { "Restart" } else { "Close it" })
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, _| this.leaving = true);
@@ -2157,6 +2193,15 @@ impl Workspace {
                         this.open(Open::Usage, window, cx);
                     }))
             }))
+            .children(hub.update.waits().map(|label| {
+                item("status-update")
+                    .text_color(ink.text)
+                    .child(icon(IconName::ArrowDownToLine, 12.))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hub.update(cx, |hub, cx| hub.show_update(cx));
+                    }))
+            }))
             .children(hub.on("beacon").then(|| {
                 item("status-beacon")
                     .cursor_default()
@@ -2173,6 +2218,46 @@ impl Workspace {
                         .build(window, cx)
                     })
             }))
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(
+                        item("zoom-out")
+                            .px_1()
+                            .child(icon(IconName::Minus, 11.))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Zoom out")
+                                    .action(&ZoomOut, None)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom(-1, cx))),
+                    )
+                    .child(
+                        item("zoom-reset")
+                            .px_1()
+                            .min_w(px(36.))
+                            .justify_center()
+                            .child(format!("{}%", hub.settings.zoom))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Normal size")
+                                    .action(&ZoomReset, None)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom(0, cx))),
+                    )
+                    .child(
+                        item("zoom-in")
+                            .px_1()
+                            .child(icon(IconName::Plus, 11.))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Zoom in")
+                                    .action(&ZoomIn, None)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom(1, cx))),
+                    ),
+            )
     }
 }
 
@@ -2321,6 +2406,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
                 this.toggle_panel(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0, cx)))
             .on_action(cx.listener(|this, _: &ToggleNotes, window, cx| {
                 this.toggle_notes(window, cx);
             }))
@@ -2395,6 +2483,7 @@ impl Render for Workspace {
                         ),
                     ),
             )
+            .children(updater::bar(&self.hub, cx))
             .when(
                 !self
                     .hub

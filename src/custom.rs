@@ -118,6 +118,13 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowStrata", "Open Strata", &[]),
     shortcut("lattice::NewNote", "New note", &[]),
     shortcut("lattice::NewWebTab", "New web tab", &[]),
+    shortcut(
+        "lattice::ZoomIn",
+        "Zoom in",
+        &["ctrl-=", "ctrl-+", "ctrl-shift-="],
+    ),
+    shortcut("lattice::ZoomOut", "Zoom out", &["ctrl--"]),
+    shortcut("lattice::ZoomReset", "Normal size", &["ctrl-0"]),
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
 ];

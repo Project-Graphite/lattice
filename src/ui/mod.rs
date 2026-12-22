@@ -30,6 +30,7 @@ mod snapshot;
 mod source;
 mod suite;
 mod table;
+mod updater;
 mod usage;
 mod viewer;
 mod web;
@@ -142,6 +143,7 @@ pub enum HubEvent {
     SettingsChanged,
     Undoable(SharedString),
     Customised,
+    Restart,
 }
 
 pub struct Hub {
@@ -163,6 +165,7 @@ pub struct Hub {
     pub grouping: groups::Grouping,
     pub plain: bool,
     pub mods: Vec<Mod>,
+    pub update: updater::Update,
     left: Left,
     _asks: Option<Task<()>>,
     _mods_watch: Option<Task<()>>,
@@ -223,6 +226,7 @@ impl Hub {
             remote: None,
             plain,
             mods: Vec::new(),
+            update: Default::default(),
             left,
             _asks: None,
             _mods_watch: None,
@@ -286,6 +290,7 @@ impl Hub {
         };
         this.pipe(cx);
         this.watch_mods(cx);
+        this.watch_releases(cx);
         this
     }
 
