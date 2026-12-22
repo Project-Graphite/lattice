@@ -5,6 +5,7 @@ mod alerts;
 mod assets;
 mod away;
 mod beacon;
+mod council;
 mod credentials;
 mod devsuite;
 mod files;

@@ -37,7 +37,8 @@ icon_assets!(
         ServerCog,
         SquarePen,
         Trash,
-        Unplug
+        Unplug,
+        Users
     ]
 );
 

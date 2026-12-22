@@ -72,6 +72,7 @@ pub enum SavedTab {
     Web { url: String },
     Strata,
     Usage,
+    Table,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

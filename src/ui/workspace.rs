@@ -14,12 +14,14 @@ use super::services::ServicesPanel;
 use super::session::{SessionEvent, SessionTab};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::source::{SourceEvent, SourcePanel};
+use super::table::TableTab;
 use super::usage::UsageTab;
 use super::viewer::{FileEvent, FileTab};
 use super::web::{WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
 use crate::beacon::Source;
+use crate::council::convening;
 use crate::devsuite::ServiceState;
 use crate::files;
 use crate::frame::Frame;
@@ -66,6 +68,7 @@ actions!(
         ShowGit,
         ShowServices,
         ShowUsage,
+        ShowTable,
         ShowPreferences,
         ShowStrata,
         TogglePanel,
@@ -134,6 +137,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::House, "Overview", Box::new(ShowOverview)),
         (IconName::Layers, "Open Strata", Box::new(ShowStrata)),
         (IconName::ChartColumn, "Usage", Box::new(ShowUsage)),
+        (IconName::Users, "Round table", Box::new(ShowTable)),
         (IconName::Settings, "Settings", Box::new(ShowPreferences)),
         (
             IconName::FolderOpen,
@@ -210,6 +214,7 @@ enum View {
     Changes(Entity<ChangesTab>),
     Log(Entity<ServiceLog>),
     Usage(Entity<UsageTab>),
+    Table(Entity<TableTab>),
     Preferences(Entity<Preferences>),
 }
 
@@ -222,6 +227,7 @@ impl View {
             Self::Changes(view) => view.clone().into_any_element(),
             Self::Log(view) => view.clone().into_any_element(),
             Self::Usage(view) => view.clone().into_any_element(),
+            Self::Table(view) => view.clone().into_any_element(),
             Self::Preferences(view) => view.clone().into_any_element(),
         }
     }
@@ -238,6 +244,7 @@ impl View {
             Self::Changes(_) => IconName::GitCommitHorizontal,
             Self::Log(_) => IconName::ScrollText,
             Self::Usage(_) => IconName::ChartColumn,
+            Self::Table(_) => IconName::Users,
             Self::Preferences(_) => IconName::Settings,
         })
     }
@@ -269,6 +276,7 @@ impl View {
             Self::Changes(view) => view.read(cx).title(),
             Self::Log(view) => view.read(cx).name.clone(),
             Self::Usage(_) => "Usage".to_owned(),
+            Self::Table(_) => "Round table".to_owned(),
             Self::Preferences(_) => "Settings".to_owned(),
         }
     }
@@ -293,6 +301,7 @@ impl View {
             }),
             Self::Strata(_) => Some(SavedTab::Strata),
             Self::Usage(_) => Some(SavedTab::Usage),
+            Self::Table(_) => Some(SavedTab::Table),
             Self::Changes(_) | Self::Log(_) | Self::Preferences(_) => None,
         }
     }
@@ -309,6 +318,7 @@ impl View {
             }
             Self::File(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Log(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
@@ -478,6 +488,10 @@ impl Workspace {
                 let view = cx.new(|cx| UsageTab::new(hub, cx));
                 self.add(View::Usage(view), None)
             }
+            SavedTab::Table => {
+                let view = cx.new(|cx| TableTab::new(hub, window, cx));
+                self.add(View::Table(view), None)
+            }
         }
     }
 
@@ -613,6 +627,9 @@ impl Workspace {
                     let view = cx.new(|cx| UsageTab::new(hub, cx));
                     self.add(View::Usage(view), None)
                 }),
+            Open::Table => self
+                .find(|view| matches!(view, View::Table(_)))
+                .unwrap_or_else(|| self.restore(SavedTab::Table, window, cx)),
             Open::Preferences => self
                 .find(|view| matches!(view, View::Preferences(_)))
                 .unwrap_or_else(|| {
@@ -1308,8 +1325,9 @@ impl Workspace {
             .and_then(|open| Panel::ALL.iter().position(|(panel, _)| *panel == open));
         let open_view = self.active.and_then(|id| self.view(id)).and_then(|view| {
             Some(match view {
-                View::Web(_) => 4,
-                View::Strata(_) => 3,
+                View::Web(_) => 5,
+                View::Strata(_) => 4,
+                View::Table(_) => 2,
                 View::Usage(_) => 1,
                 View::Preferences(_) => 0,
                 _ => return None,
@@ -1335,7 +1353,7 @@ impl Workspace {
         });
         let notes_mark = self
             .notes_shown(window)
-            .then(|| slot(div().bottom(px(RAIL_EDGE + 2. * RAIL_STEP))));
+            .then(|| slot(div().bottom(px(RAIL_EDGE + 3. * RAIL_STEP))));
         v_flex()
             .relative()
             .w(px(44.))
@@ -1414,6 +1432,18 @@ impl Workspace {
                     None,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_notes(window, cx))),
+            )
+            .child(
+                button(
+                    "rail-table",
+                    IconName::Users,
+                    "Round table",
+                    is(|view| matches!(view, View::Table(_))),
+                    convening(&self.hub.read(cx).live.sessions).then_some(ink.text),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open(Open::Table, window, cx);
+                })),
             )
             .child(
                 button(
@@ -1695,6 +1725,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| {
                 this.open(Open::Usage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowTable, window, cx| {
+                this.open(Open::Table, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowPreferences, window, cx| {
                 this.open(Open::Preferences, window, cx);

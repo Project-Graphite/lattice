@@ -1,4 +1,5 @@
 mod beacon_settings;
+mod cast;
 mod changes;
 mod explorer;
 mod home;
@@ -16,6 +17,7 @@ mod session;
 mod sessions;
 mod snapshot;
 mod source;
+mod table;
 mod usage;
 mod viewer;
 mod web;
@@ -73,6 +75,7 @@ pub enum Open {
     Strata(&'static str),
     StrataPage(String),
     Usage,
+    Table,
     Preferences,
     Diff {
         root: PathBuf,

@@ -1,3 +1,4 @@
+use super::cast::{self, Persona, Tones};
 use super::motion::{glide, rise, settle};
 use super::requests::{RequestCard, sync};
 use super::services::ServicesPanel;
@@ -7,12 +8,13 @@ use super::{
     workspace,
 };
 use crate::agents::{Agent, Origin};
+use crate::council::{Mood, convening, sharing};
 use crate::devsuite::ServiceState;
 use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -345,6 +347,74 @@ impl Home {
             }))
     }
 
+    fn gathering(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let ink = ink(cx);
+        let live = &self.hub.read(cx).live.sessions;
+        let working = live
+            .iter()
+            .filter(|session| session.activity == Activity::Working)
+            .collect::<Vec<_>>();
+        let news = if convening(live) {
+            "A council is sitting".to_owned()
+        } else if live.iter().any(sharing) {
+            "The shared book is open".to_owned()
+        } else if working.len() > 1 {
+            format!("{} agents are at work", working.len())
+        } else {
+            return None;
+        };
+        let tones = Tones::of(ink, cx.theme().is_dark());
+        let faces = working
+            .iter()
+            .take(6)
+            .map(|session| {
+                (
+                    Persona::of(session.agent, session.model.as_deref()),
+                    Mood::of(session.activity, session.doing.as_deref()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let wide = faces.len() as f32 * 44.;
+        Some(
+            h_flex()
+                .id("gathering")
+                .h(px(56.))
+                .px_4()
+                .gap_3()
+                .border_1()
+                .border_color(ink.outline_strong)
+                .rounded(px(10.))
+                .bg(ink.background)
+                .cursor_pointer()
+                .hover(|style| style.bg(ink.raised))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            for (at, &(persona, mood)) in faces.iter().enumerate() {
+                                let origin = bounds.origin + point(px(at as f32 * 44.), px(0.));
+                                cast::draw(window, origin, 40., persona, mood, 0., tones);
+                            }
+                        },
+                    )
+                    .w(px(wide))
+                    .h(px(40.))
+                    .flex_shrink_0(),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(news))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(ink.muted)
+                        .child("Round table"),
+                )
+                .child(icon(IconName::ArrowRight, 14.).text_color(ink.muted))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(workspace::ShowTable), cx);
+                }),
+        )
+    }
+
     fn suite(&self, cx: &mut Context<Self>) -> Option<Div> {
         let ink = ink(cx);
         let suite = &self.services.read(cx).suite;
@@ -570,6 +640,7 @@ impl Render for Home {
                                 ),
                         ))
                     })
+                    .children(self.gathering(cx).map(|row| rise("gathering", 1, row)))
                     .when(nothing || !sessions.is_empty(), |this| {
                         this.child(rise(
                             "now",
