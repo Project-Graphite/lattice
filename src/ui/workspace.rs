@@ -639,6 +639,19 @@ impl Workspace {
         self.activate(Some(id), window, cx);
     }
 
+    pub fn open_all(
+        &mut self,
+        tabs: Vec<SavedTab>,
+        _split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for saved in tabs {
+            let id = self.restore(saved, window, cx);
+            self.activate(Some(id), window, cx);
+        }
+    }
+
     fn find(&self, wanted: impl Fn(&View) -> bool) -> Option<u64> {
         self.tabs
             .iter()
