@@ -16,6 +16,7 @@
 - **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together, then open them all at once or side by side from the Groups panel, the overview or search. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice, with everything its own app does: answer permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. If the Beacon app is open, Lattice joins it instead.
+- **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
 - **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
 - **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab, and quick notes and to-dos sit in a side panel.
 - **The web.** Pages open in tabs on the WebView2 runtime that Windows already has.
@@ -130,6 +131,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
 | `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
+| `src/council.rs` | Which agents sit together: delegated jobs, subagents and shared rules |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
 | `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |

@@ -32,6 +32,7 @@ impl View {
             | Self::Changes(_)
             | Self::Log(_)
             | Self::Usage(_)
+            | Self::Table(_)
             | Self::Preferences(_) => None,
         }
     }

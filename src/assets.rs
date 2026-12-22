@@ -47,7 +47,8 @@ icon_assets!(
         Star,
         Trash,
         Triangle,
-        Unplug
+        Unplug,
+        Users
     ]
 );
 

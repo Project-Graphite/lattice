@@ -8,6 +8,7 @@ pub enum Subject {
     Page(String),
     Strata,
     Usage,
+    Table,
     Settings,
     Log,
     Diff(PathBuf, What),
@@ -25,6 +26,7 @@ pub enum Sort {
     Strata,
     Log,
     Usage,
+    Table,
     Settings,
 }
 
@@ -41,7 +43,7 @@ impl Sort {
             Self::Terminal | Self::Conversation | Self::Log => Some(Kin::Running),
             Self::File | Self::Diff => Some(Kin::Documents),
             Self::Web | Self::Strata => Some(Kin::Pages),
-            Self::Usage | Self::Settings => None,
+            Self::Usage | Self::Table | Self::Settings => None,
         }
     }
 

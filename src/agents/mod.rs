@@ -4,7 +4,7 @@ mod codex;
 mod index;
 pub mod launch;
 pub mod limits;
-mod text;
+pub mod text;
 pub mod transcript;
 
 pub use index::{Index, Indexer, Usage, UsageRow};

@@ -1,0 +1,797 @@
+use crate::agents::Agent;
+use crate::council::Mood;
+use crate::theme::Ink;
+use gpui_kit::*;
+use std::f32::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Persona {
+    Opus,
+    Sonnet,
+    Haiku,
+    Fable,
+    Claude,
+    Coder,
+    Mini,
+    Senior,
+    Gpt,
+    Pro,
+    Flash,
+    Gemini,
+    Visitor,
+    Open,
+    Stranger,
+}
+
+impl Persona {
+    pub fn of(agent: Option<Agent>, model: Option<&str>) -> Self {
+        let model = model.unwrap_or_default().to_ascii_lowercase();
+        let has = |part: &str| model.split(['-', ' ', '.', '_']).any(|piece| piece == part);
+        match agent {
+            Some(Agent::Claude) if has("opus") => Self::Opus,
+            Some(Agent::Claude) if has("sonnet") => Self::Sonnet,
+            Some(Agent::Claude) if has("haiku") => Self::Haiku,
+            Some(Agent::Claude) if has("fable") => Self::Fable,
+            Some(Agent::Claude) => Self::Claude,
+            Some(Agent::Codex) if has("mini") || has("nano") || has("spark") => Self::Mini,
+            Some(Agent::Codex) if has("codex") => Self::Coder,
+            Some(Agent::Codex) if has("astra") || has("sol") || has("pro") || has("max") => {
+                Self::Senior
+            }
+            Some(Agent::Codex) => Self::Gpt,
+            Some(Agent::Antigravity) if has("claude") => Self::Visitor,
+            Some(Agent::Antigravity) if has("oss") || has("gpt") => Self::Open,
+            Some(Agent::Antigravity) if has("flash") => Self::Flash,
+            Some(Agent::Antigravity) if has("pro") || has("neon") => Self::Pro,
+            Some(Agent::Antigravity) => Self::Gemini,
+            None => Self::Stranger,
+        }
+    }
+
+    fn size(self) -> f32 {
+        match self {
+            Self::Haiku | Self::Mini => 0.76,
+            Self::Flash => 0.9,
+            Self::Sonnet | Self::Gpt | Self::Coder => 0.95,
+            _ => 1.,
+        }
+    }
+}
+
+pub fn model_name(model: &str) -> String {
+    let mut words = Vec::<String>::new();
+    for piece in model
+        .split('-')
+        .filter(|piece| !piece.is_empty() && *piece != "claude")
+    {
+        let version = piece.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if version && piece.len() >= 8 || ["high", "low", "medium", "preview"].contains(&piece) {
+            continue;
+        }
+        match words.last_mut() {
+            Some(last) if version && last.ends_with(|c: char| c.is_ascii_digit()) => {
+                last.push('.');
+                last.push_str(piece);
+            }
+            Some(last) if version && last == "GPT" => {
+                last.push('-');
+                last.push_str(piece);
+            }
+            _ if piece.eq_ignore_ascii_case("gpt") => words.push("GPT".to_owned()),
+            _ => {
+                let mut letters = piece.chars();
+                words.extend(
+                    letters
+                        .next()
+                        .map(|first| first.to_uppercase().chain(letters).collect()),
+                );
+            }
+        }
+    }
+    words.join(" ")
+}
+
+#[derive(Clone, Copy)]
+pub struct Tones {
+    pub body: Hsla,
+    pub metal: Hsla,
+    pub shade: Hsla,
+    pub deep: Hsla,
+    pub paper: Hsla,
+    pub warning: Hsla,
+    pub positive: Hsla,
+    pub danger: Hsla,
+    pub muted: Hsla,
+}
+
+impl Tones {
+    pub fn of(ink: &Ink, dark: bool) -> Self {
+        let grey = |light_mode: u32, dark_mode: u32| -> Hsla {
+            rgb(if dark { dark_mode } else { light_mode }).into()
+        };
+        Self {
+            body: grey(0x3A3A43, 0xDADAE0),
+            metal: grey(0x55555F, 0xA6A6B1),
+            shade: grey(0x86868F, 0x6B6B76),
+            deep: grey(0xFFFFFF, 0x16161A),
+            paper: grey(0xFFFFFF, 0xF4F4F6),
+            warning: ink.warning,
+            positive: ink.positive,
+            danger: ink.danger,
+            muted: ink.muted,
+        }
+    }
+}
+
+pub type At = (f32, f32);
+
+pub struct Pen<'a> {
+    pub window: &'a mut Window,
+    pub origin: Point<Pixels>,
+    pub scale: f32,
+}
+
+impl Pen<'_> {
+    fn spot(&self, (x, y): At) -> Point<Pixels> {
+        self.origin + point(px(x * self.scale), px(y * self.scale))
+    }
+
+    fn paint(&mut self, path: PathBuilder, color: Hsla) {
+        if let Ok(path) = path.build() {
+            self.window.paint_path(path, color);
+        }
+    }
+
+    pub fn shape(&mut self, start: At, curves: &[[At; 3]], color: Hsla) {
+        let mut path = PathBuilder::fill();
+        path.move_to(self.spot(start));
+        for [first, second, end] in curves {
+            path.cubic_bezier_to(self.spot(*end), self.spot(*first), self.spot(*second));
+        }
+        path.close();
+        self.paint(path, color);
+    }
+
+    pub fn polygon(&mut self, points: &[At], color: Hsla) {
+        let mut path = PathBuilder::fill();
+        let points = points.iter().map(|&at| self.spot(at)).collect::<Vec<_>>();
+        path.add_polygon(&points, true);
+        self.paint(path, color);
+    }
+
+    pub fn line(&mut self, points: &[At], width: f32, color: Hsla) {
+        let mut path = PathBuilder::default();
+        path.style = PathStyle::Stroke(StrokeOptions {
+            line_width: width * self.scale,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            miter_limit: 4.,
+        });
+        for (order, &at) in points.iter().enumerate() {
+            if order == 0 {
+                path.move_to(self.spot(at));
+            } else {
+                path.line_to(self.spot(at));
+            }
+        }
+        self.paint(path, color);
+    }
+
+    pub fn bend(&mut self, from: At, over: At, to: At, width: f32, color: Hsla) {
+        let points = (0..=16)
+            .map(|step| along(from, over, to, step as f32 / 16.))
+            .collect::<Vec<_>>();
+        self.line(&points, width, color);
+    }
+
+    fn ellipse_points((x, y): At, (rx, ry): At, turn: f32, from: f32, to: f32) -> Vec<At> {
+        let (sin, cos) = turn.sin_cos();
+        (0..=40)
+            .map(|step| {
+                let (up, across) = (from + (to - from) * step as f32 / 40.).sin_cos();
+                let (dx, dy) = (across * rx, up * ry);
+                (x + dx * cos - dy * sin, y + dx * sin + dy * cos)
+            })
+            .collect()
+    }
+
+    pub fn oval(&mut self, middle: At, radii: At, turn: f32, color: Hsla) {
+        self.polygon(&Self::ellipse_points(middle, radii, turn, 0., TAU), color);
+    }
+
+    pub fn dot(&mut self, middle: At, radius: f32, color: Hsla) {
+        self.oval(middle, (radius, radius), 0., color);
+    }
+
+    pub fn arc(
+        &mut self,
+        middle: At,
+        radii: At,
+        turn: f32,
+        (from, to): (f32, f32),
+        width: f32,
+        color: Hsla,
+    ) {
+        let points = Self::ellipse_points(middle, radii, turn, from, to);
+        self.line(&points, width, color);
+    }
+
+    pub fn block(&mut self, (x, y): At, (w, h): At, radius: f32, color: Hsla) {
+        let bounds = Bounds::new(
+            self.spot((x, y)),
+            size(px(w * self.scale), px(h * self.scale)),
+        );
+        self.window
+            .paint_quad(fill(bounds, color).corner_radii(px(radius * self.scale)));
+    }
+}
+
+pub fn along(from: At, over: At, to: At, share: f32) -> At {
+    let rest = 1. - share;
+    (
+        rest * rest * from.0 + 2. * rest * share * over.0 + share * share * to.0,
+        rest * rest * from.1 + 2. * rest * share * over.1 + share * share * to.1,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Body {
+    middle: f32,
+    top: f32,
+    eyes: f32,
+}
+
+pub fn draw(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    height: f32,
+    persona: Persona,
+    mood: Mood,
+    time: f32,
+    tones: Tones,
+) {
+    let scale = height / 100. * persona.size();
+    let mut pen = Pen {
+        window,
+        origin: origin + point(px(height / 2. - 50. * scale), px(height - 100. * scale)),
+        scale,
+    };
+    let breath = match mood {
+        Mood::Dozing => (time * 1.4).sin() * 1.6,
+        Mood::Typing | Mood::Scribbling => (time * 5.).sin() * 0.5,
+        _ => (time * 2.).sin() * 0.6,
+    };
+    match persona {
+        Persona::Coder | Persona::Mini | Persona::Senior | Persona::Gpt => {
+            codex(&mut pen, persona, mood, time, breath, tones)
+        }
+        Persona::Pro | Persona::Flash | Persona::Gemini | Persona::Visitor | Persona::Open => {
+            antigravity(&mut pen, persona, mood, time, tones)
+        }
+        _ => claude(&mut pen, persona, mood, time, breath, tones),
+    }
+    signs(&mut pen, mood, time, tones);
+}
+
+fn blinking(time: f32) -> bool {
+    time.rem_euclid(4.3) > 4.16
+}
+
+fn eyes(pen: &mut Pen, at: f32, gap: f32, mood: Mood, time: f32, color: Hsla) {
+    for side in [-1., 1.] {
+        let x = 50. + side * gap;
+        match mood {
+            Mood::Dozing => pen.bend((x - 4., at), (x, at + 3.5), (x + 4., at), 2.4, color),
+            Mood::LeaningBack | Mood::Sipping => pen.bend(
+                (x - 4., at + 1.5),
+                (x, at - 4.5),
+                (x + 4., at + 1.5),
+                2.6,
+                color,
+            ),
+            Mood::Broken => {
+                pen.line(&[(x - 3., at - 3.), (x + 3., at + 3.)], 2.4, color);
+                pen.line(&[(x - 3., at + 3.), (x + 3., at - 3.)], 2.4, color);
+            }
+            Mood::Staring => {
+                pen.arc((x, at), (5., 5.), 0., (0., TAU), 1.8, color);
+                pen.dot((x, at), 1.7, color);
+            }
+            _ if blinking(time) => pen.line(&[(x - 3., at), (x + 3., at)], 2.4, color),
+            Mood::Thinking => pen.dot((x + 1.2, at - 1.6), 3.1, color),
+            Mood::Typing | Mood::Scribbling => pen.dot((x, at + 1.4), 3.1, color),
+            Mood::Calling => pen.dot((x, at), 3.6, color),
+        }
+    }
+}
+
+fn mouth(pen: &mut Pen, at: f32, mood: Mood, color: Hsla) {
+    match mood {
+        Mood::Calling => pen.oval((50., at + 1.), (3.6, 4.4), 0., color),
+        Mood::Staring => pen.line(&[(46., at), (54., at)], 2.2, color),
+        Mood::Broken => pen.bend((45., at + 2.), (50., at - 3.), (55., at + 2.), 2.2, color),
+        Mood::Dozing => pen.dot((50., at), 2.2, color),
+        Mood::LeaningBack | Mood::Sipping => {
+            pen.bend((43., at - 1.), (50., at + 7.), (57., at - 1.), 2.4, color)
+        }
+        _ => pen.bend((46., at), (50., at + 3.5), (54., at), 2.2, color),
+    }
+}
+
+fn hands(mood: Mood, time: f32) -> [At; 2] {
+    let tap = |phase: f32| (time * 13. + phase).sin().max(0.) * 3.5;
+    match mood {
+        Mood::Typing => [(26., 95. - tap(0.)), (74., 95. - tap(PI))],
+        Mood::Scribbling => [(30., 95.), (62. + (time * 9.).sin() * 4., 90.)],
+        Mood::Thinking => [(32., 95.), (60., 72. + (time * 2.).sin() * 0.8)],
+        Mood::Calling => [(32., 95.), (90. + (time * 7.).sin() * 5., 26.)],
+        Mood::LeaningBack => [(30., 34.), (70., 34.)],
+        Mood::Sipping => [
+            (30., 95.),
+            (68., 84. - (time * 0.9).sin().max(0.).powi(6) * 20.),
+        ],
+        _ => [(36., 94.), (64., 94.)],
+    }
+}
+
+fn folded(pen: &mut Pen, mood: Mood, color: Hsla) {
+    if mood == Mood::LeaningBack {
+        for side in [-1., 1.] {
+            let shoulder = (50. + side * 22., 80.);
+            let elbow = (50. + side * 47., 49.);
+            pen.line(&[shoulder, elbow, (50. + side * 18., 33.)], 10., color);
+        }
+    }
+}
+
+fn reaching(pen: &mut Pen, mood: Mood, time: f32, color: Hsla, gap: Hsla) {
+    if mood == Mood::Calling {
+        for (width, color) in [(12., gap), (9., color)] {
+            pen.bend((74., 84.), (94., 66.), hands(mood, time)[1], width, color);
+        }
+    }
+}
+
+fn floating(mood: Mood, time: f32) -> [At; 2] {
+    let lift = (time * 1.9 + 1.).sin() * 2.5;
+    match mood {
+        Mood::Typing | Mood::Scribbling | Mood::Sipping => hands(mood, time),
+        Mood::Calling => [(12., 80. + lift), hands(mood, time)[1]],
+        _ => [(12., 80. + lift), (88., 80. - lift)],
+    }
+}
+
+fn props(pen: &mut Pen, mood: Mood, time: f32, tones: Tones, hand: Hsla, held: [At; 2]) {
+    let [left, right] = held;
+    match mood {
+        Mood::Typing => {
+            pen.block((31., 76.), (38., 24.), 4., tones.deep);
+            pen.block((33., 78.), (34., 22.), 3., tones.shade);
+            pen.dot((50., 89.), 2.6, tones.deep);
+            pen.block((27., 99.), (46., 3.), 1.5, tones.metal);
+        }
+        Mood::Scribbling => {
+            pen.polygon(
+                &[(34., 91.), (68., 90.), (73., 101.), (30., 102.)],
+                tones.paper,
+            );
+            for line in 0..3 {
+                let y = 93.5 + line as f32 * 2.8;
+                pen.line(&[(37., y), (52. + line as f32 * 3., y)], 1., tones.shade);
+            }
+            pen.line(
+                &[(right.0 - 3., right.1 + 7.), (right.0 + 9., right.1 - 12.)],
+                3.6,
+                tones.shade,
+            );
+            pen.dot((right.0 - 3.5, right.1 + 7.5), 1.6, tones.deep);
+        }
+        Mood::Sipping => {
+            pen.arc(
+                (right.0 + 8., right.1),
+                (4.5, 5.),
+                0.,
+                (-PI / 2., PI / 2.),
+                2.4,
+                tones.paper,
+            );
+            pen.block((right.0 - 7., right.1 - 8.), (15., 16.), 3., tones.paper);
+            pen.line(
+                &[(right.0 - 4., right.1 - 3.), (right.0 + 5., right.1 - 3.)],
+                1.6,
+                tones.shade,
+            );
+        }
+        _ => {}
+    }
+    let shown: &[At] = match mood {
+        Mood::LeaningBack if held == hands(mood, time) => &[],
+        Mood::Sipping => &[left],
+        _ => &[left, right],
+    };
+    for &at in shown {
+        pen.oval(at, (7.6, 6.4), 0., tones.deep);
+        pen.oval(at, (6.2, 5.), 0., hand);
+    }
+}
+
+fn spark(pen: &mut Pen, (x, y): At, reach: f32, time: f32, color: Hsla) {
+    for ray in 0..8 {
+        let (sin, cos) = (ray as f32 * PI / 4. + time).sin_cos();
+        let length = if ray % 2 == 0 { reach } else { reach * 0.62 };
+        pen.line(&[(x, y), (x + cos * length, y + sin * length)], 2.6, color);
+    }
+}
+
+fn claude(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, tones: Tones) {
+    let top = breath
+        + match persona {
+            Persona::Opus => 12.,
+            Persona::Haiku => 34.,
+            _ => 22.,
+        };
+    let body = Body {
+        middle: 50.,
+        top,
+        eyes: top + if persona == Persona::Haiku { 25. } else { 29. },
+    };
+    if persona == Persona::Fable {
+        pen.shape(
+            (10., 100.),
+            &[
+                [(8., 46.), (22., top - 12.), (52., top - 12.)],
+                [(68., top - 12.), (76., top - 24.), (92., top - 16.)],
+                [(82., top - 12.), (80., top), (84., top + 14.)],
+                [(94., 54.), (90., 80.), (90., 100.)],
+            ],
+            tones.shade,
+        );
+        spark(pen, (91., top - 17.), 7., 0., tones.body);
+    }
+    folded(pen, mood, tones.body);
+    let wide = if persona == Persona::Haiku { 36. } else { 33. };
+    pen.shape(
+        (body.middle - wide, 101.),
+        &[
+            [
+                (body.middle - wide, 56.),
+                (body.middle - wide + 8., body.top),
+                (body.middle, body.top),
+            ],
+            [
+                (body.middle + wide - 8., body.top),
+                (body.middle + wide, 56.),
+                (body.middle + wide, 101.),
+            ],
+        ],
+        tones.body,
+    );
+    match persona {
+        Persona::Sonnet => {
+            pen.oval((45., top + 4.), (25., 9.), -0.2, tones.shade);
+            pen.line(&[(43., top - 4.), (40., top - 10.)], 3., tones.shade);
+            pen.line(&[(70., top + 27.), (86., top + 9.)], 4.4, tones.metal);
+            pen.dot((70., top + 27.), 1.8, tones.deep);
+        }
+        Persona::Haiku => {
+            pen.bend(
+                (50., top + 1.),
+                (47., top - 8.),
+                (52., top - 13.),
+                2.6,
+                tones.metal,
+            );
+            pen.oval((43.5, top - 12.), (8., 4.2), 0.45, tones.body);
+            pen.oval((59., top - 16.), (8.5, 4.4), -0.55, tones.body);
+        }
+        Persona::Fable => {}
+        Persona::Stranger => {}
+        _ => spark(
+            pen,
+            (50., top - 7.),
+            if persona == Persona::Opus { 8. } else { 9. },
+            if mood.busy() { time * 0.9 } else { 0. },
+            tones.body,
+        ),
+    }
+    eyes(pen, body.eyes, 11., mood, time, tones.deep);
+    mouth(pen, body.eyes + 12., mood, tones.deep);
+    if persona == Persona::Opus {
+        for side in [-1., 1.] {
+            pen.arc(
+                (50. + side * 11., body.eyes),
+                (8.6, 8.6),
+                0.,
+                (0., TAU),
+                2.,
+                tones.shade,
+            );
+        }
+        pen.bend(
+            (47.6, body.eyes - 1.),
+            (50., body.eyes - 4.),
+            (52.4, body.eyes - 1.),
+            2.,
+            tones.shade,
+        );
+        let tie = body.eyes + 29.;
+        pen.polygon(&[(50., tie), (39., tie - 6.), (39., tie + 6.)], tones.deep);
+        pen.polygon(&[(50., tie), (61., tie - 6.), (61., tie + 6.)], tones.deep);
+        pen.dot((50., tie), 3., tones.shade);
+    }
+    reaching(pen, mood, time, tones.body, tones.deep);
+    props(pen, mood, time, tones, tones.body, hands(mood, time));
+}
+
+fn codex(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, tones: Tones) {
+    let y = 41. + breath;
+    folded(pen, mood, tones.metal);
+    pen.block((43., y + 18.), (14., 16.), 2., tones.shade);
+    pen.shape(
+        (21., 101.),
+        &[
+            [(21., 80.), (24., 70.), (38., 70.)],
+            [(46., 70.), (54., 70.), (62., 70.)],
+            [(76., 70.), (79., 80.), (79., 101.)],
+        ],
+        tones.metal,
+    );
+    if persona == Persona::Senior {
+        pen.polygon(&[(45., 70.), (55., 70.), (50., 77.)], tones.deep);
+        pen.polygon(
+            &[(50., 76.), (55.5, 90.), (50., 97.), (44.5, 90.)],
+            tones.deep,
+        );
+    }
+    pen.polygon(
+        &[
+            (18., y),
+            (33., y - 25.),
+            (67., y - 25.),
+            (82., y),
+            (67., y + 25.),
+            (33., y + 25.),
+        ],
+        tones.metal,
+    );
+    pen.block((27., y - 13.), (46., 26.), 8., tones.deep);
+    let glyph = tones.body;
+    match mood {
+        Mood::Thinking | Mood::Typing | Mood::Scribbling if !blinking(time) => {
+            pen.line(&[(35., y - 6.), (43., y), (35., y + 6.)], 3.2, glyph);
+            if mood == Mood::Thinking || time.rem_euclid(1.) < 0.62 {
+                pen.line(&[(52., y + 6.), (64., y + 6.)], 3.2, glyph);
+            }
+        }
+        _ => eyes(pen, y, 12., mood, time, glyph),
+    }
+    match persona {
+        Persona::Coder => {
+            pen.bend(
+                (17., y - 4.),
+                (50., y - 62.),
+                (83., y - 4.),
+                4.6,
+                tones.shade,
+            );
+            pen.block((10., y - 11.), (13., 22.), 5., tones.body);
+            pen.block((77., y - 11.), (13., 22.), 5., tones.body);
+        }
+        Persona::Mini => {
+            pen.shape(
+                (35., y - 24.),
+                &[[(37., y - 38.), (63., y - 38.), (65., y - 24.)]],
+                tones.body,
+            );
+            pen.line(&[(50., y - 34.), (50., y - 41.)], 2.6, tones.body);
+            let turn = if mood.busy() { time * 9. } else { 0.4 };
+            let reach = 5. + 11. * turn.cos().abs();
+            pen.oval(
+                (50. - reach / 2. - 1., y - 42.),
+                (reach / 2. + 1., 3.),
+                0.,
+                tones.shade,
+            );
+            pen.oval(
+                (50. + reach / 2. + 1., y - 42.),
+                (reach / 2. + 1., 3.),
+                0.,
+                tones.body,
+            );
+        }
+        Persona::Senior => {
+            pen.polygon(
+                &[
+                    (37., y - 26.),
+                    (35., y - 40.),
+                    (43., y - 33.),
+                    (50., y - 43.),
+                    (57., y - 33.),
+                    (65., y - 40.),
+                    (63., y - 26.),
+                ],
+                tones.body,
+            );
+        }
+        _ => {
+            pen.line(&[(50., y - 25.), (50., y - 37.)], 2.8, tones.metal);
+            let lit = mood.busy() && time.rem_euclid(1.4) < 0.7;
+            pen.dot(
+                (50., y - 39.),
+                4.4,
+                if lit { tones.paper } else { tones.body },
+            );
+        }
+    }
+    reaching(pen, mood, time, tones.metal, tones.deep);
+    props(pen, mood, time, tones, tones.body, hands(mood, time));
+}
+
+fn antigravity(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, tones: Tones) {
+    let float = match mood {
+        Mood::Dozing => 5. + (time * 1.1).sin() * 1.5,
+        _ => (time * 1.9).sin() * 3.,
+    };
+    let y = 49. + float;
+    let middle = (50., y + 8.);
+    let (tilt, ring) = (-0.24, (45., 13.));
+    pen.oval(
+        (50., 97.),
+        (22. - float * 0.6, 3.6),
+        0.,
+        tones.shade.opacity(0.45),
+    );
+    pen.arc(middle, ring, tilt, (PI, TAU), 3.2, tones.shade);
+    if persona == Persona::Flash {
+        pen.polygon(
+            &[
+                (54., y - 46.),
+                (42., y - 27.),
+                (50., y - 27.),
+                (45., y - 14.),
+                (61., y - 33.),
+                (52., y - 33.),
+                (60., y - 46.),
+            ],
+            tones.body,
+        );
+        for line in 0..3 {
+            let at = y - 8. + line as f32 * 9.;
+            pen.line(&[(2. + line as f32 * 3., at), (14., at)], 2., tones.shade);
+        }
+    } else if persona == Persona::Visitor {
+        spark(
+            pen,
+            (50., y - 36.),
+            9.,
+            if mood.busy() { time * 0.9 } else { 0. },
+            tones.body,
+        );
+    } else {
+        pen.line(&[(50., y - 28.), (50., y - 36.)], 2.4, tones.shade);
+        pen.dot((50., y - 37.), 3.4, tones.body);
+    }
+    pen.dot((50., y), 30., tones.body);
+    pen.arc(
+        (50., y),
+        (24., 24.),
+        0.,
+        (PI * 1.1, PI * 1.38),
+        3.4,
+        tones.paper.opacity(0.7),
+    );
+    if persona == Persona::Open {
+        pen.block((29., y - 10.), (42., 18.), 9., tones.deep);
+        eyes(pen, y - 1., 10., mood, time, tones.body);
+    } else {
+        eyes(pen, y - 3., 11., mood, time, tones.deep);
+        mouth(pen, y + 9., mood, tones.deep);
+    }
+    pen.arc(middle, ring, tilt, (0., PI), 6., tones.deep);
+    pen.arc(middle, ring, tilt, (0., PI), 3.2, tones.shade);
+    let moons = match persona {
+        Persona::Pro => 2,
+        Persona::Flash => 0,
+        _ => 1,
+    };
+    for moon in 0..moons {
+        let turn = if mood.busy() { time * 1.3 } else { 0.55 } + moon as f32 * PI;
+        let at = Pen::ellipse_points(middle, ring, tilt, turn, turn)[0];
+        let radius = 4.6 + turn.sin() * 1.2;
+        pen.dot(at, radius + 1.6, tones.deep);
+        pen.dot(at, radius, if moon == 0 { tones.body } else { tones.metal });
+    }
+    props(pen, mood, time, tones, tones.body, floating(mood, time));
+}
+
+fn signs(pen: &mut Pen, mood: Mood, time: f32, tones: Tones) {
+    match mood {
+        Mood::Dozing => {
+            for letter in 0..3 {
+                let rise = (time * 0.35 + letter as f32 / 3.).rem_euclid(1.);
+                let (x, y) = (76. + rise * 20., 40. - rise * 40.);
+                let side = 4. + rise * 5.;
+                pen.line(
+                    &[(x, y), (x + side, y), (x, y + side), (x + side, y + side)],
+                    1.8,
+                    tones.muted.opacity(1. - rise * 0.7),
+                );
+            }
+        }
+        Mood::Thinking => {
+            let shown = (time * 2.2).rem_euclid(4.) as usize;
+            for (order, (at, radius)) in [((79., 28.), 2.4), ((87., 19.), 3.4), ((96., 8.), 4.8)]
+                .into_iter()
+                .enumerate()
+            {
+                let strength = if time == 0. || order < shown {
+                    1.
+                } else {
+                    0.25
+                };
+                pen.dot(at, radius, tones.muted.opacity(strength));
+            }
+        }
+        Mood::Calling => {
+            let beat = 0.55 + 0.45 * (time * 6.).sin().abs();
+            for (from, to) in [
+                ((86., 12.), (82., 4.)),
+                ((95., 11.), (97., 2.)),
+                ((101., 19.), (109., 15.)),
+            ] {
+                pen.line(&[from, to], 3., tones.warning.opacity(beat));
+            }
+        }
+        Mood::Broken => {
+            pen.shape(
+                (80., 24.),
+                &[
+                    [(82., 30.), (88., 34.), (86., 40.)],
+                    [(83., 46.), (74., 43.), (75., 37.)],
+                    [(76., 33.), (79., 30.), (80., 24.)],
+                ],
+                tones.danger,
+            );
+        }
+        Mood::Staring => {
+            for dot in 0..3 {
+                pen.dot((80. + dot as f32 * 8., 24.), 2.2, tones.warning);
+            }
+        }
+        Mood::LeaningBack => {
+            pen.line(&[(82., 16.), (87., 21.), (97., 8.)], 3.4, tones.positive);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn every_model_gets_its_own_character() {
+        let of = |agent, model| Persona::of(Some(agent), Some(model));
+        assert_eq!(of(Agent::Claude, "claude-opus-5-6"), Persona::Opus);
+        assert_eq!(
+            of(Agent::Claude, "claude-haiku-4-5-20251001"),
+            Persona::Haiku
+        );
+        assert_eq!(of(Agent::Codex, "gpt-6.3-astra"), Persona::Senior);
+        assert_eq!(of(Agent::Codex, "gpt-6-codex"), Persona::Coder);
+        assert_eq!(of(Agent::Codex, "gpt-6-mini"), Persona::Mini);
+        assert_eq!(of(Agent::Antigravity, "gemini-4-neon-high"), Persona::Pro);
+        assert_eq!(of(Agent::Antigravity, "Gemini 4 Flash"), Persona::Flash);
+        assert_eq!(of(Agent::Antigravity, "claude-opus-5-6"), Persona::Visitor);
+        assert_eq!(Persona::of(None, None), Persona::Stranger);
+    }
+
+    #[test]
+    fn model_names_read_like_names() {
+        assert_eq!(model_name("claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(model_name("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        assert_eq!(model_name("gpt-6.3-astra"), "GPT-6.3 Astra");
+        assert_eq!(model_name("gemini-4-neon-high"), "Gemini 4 Neon");
+    }
+}

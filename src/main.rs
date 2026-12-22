@@ -6,6 +6,7 @@ mod assets;
 mod autostart;
 mod away;
 mod beacon;
+mod council;
 mod credentials;
 mod devsuite;
 mod files;

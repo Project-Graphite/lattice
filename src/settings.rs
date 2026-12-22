@@ -107,6 +107,7 @@ pub enum SavedTab {
     Web { url: String },
     Strata,
     Usage,
+    Table,
 }
 
 impl From<SavedTab> for crate::ui::Open {
@@ -118,6 +119,7 @@ impl From<SavedTab> for crate::ui::Open {
             SavedTab::Web { url } => Self::Web(url),
             SavedTab::Strata => Self::Strata("/"),
             SavedTab::Usage => Self::Usage,
+            SavedTab::Table => Self::Table,
         }
     }
 }
