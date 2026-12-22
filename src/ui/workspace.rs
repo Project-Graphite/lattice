@@ -1,4 +1,6 @@
 mod custom;
+#[cfg(test)]
+mod file_tests;
 mod grouped;
 mod layout;
 mod rules;
@@ -20,6 +22,7 @@ use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
+use super::search_panel::{SearchEvent, SearchPanel};
 use super::service_log::ServiceLog;
 use super::services::ServicesPanel;
 use super::session::{SessionEvent, SessionTab};
@@ -103,6 +106,10 @@ actions!(
         ShowGroups,
         NewGroup,
         GroupOpenTabs,
+        QuickOpen,
+        SearchFiles,
+        NextResult,
+        PreviousResult,
     ]
 );
 
@@ -145,6 +152,22 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Users, "Round table", Box::new(ShowTable)),
         (IconName::Settings, "Settings", Box::new(ShowPreferences)),
         (IconName::Blocks, "Customise", Box::new(ShowCustomise)),
+        (
+            IconName::FileSearch,
+            "Open a file by name",
+            Box::new(QuickOpen),
+        ),
+        (IconName::Search, "Search in files", Box::new(SearchFiles)),
+        (
+            IconName::ArrowDown,
+            "Next search result",
+            Box::new(NextResult),
+        ),
+        (
+            IconName::ArrowUp,
+            "Previous search result",
+            Box::new(PreviousResult),
+        ),
         (
             IconName::FolderOpen,
             "Change folder",
@@ -230,16 +253,18 @@ enum Panel {
     Services,
     Groups,
     Mods,
+    Search,
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 6] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
         (Self::Services, "services"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
+        (Self::Search, "search"),
     ];
 
     fn key(self) -> &'static str {
@@ -513,6 +538,7 @@ pub struct Workspace {
     home: Entity<Home>,
     sessions: Entity<SessionsPanel>,
     explorer: Entity<Explorer>,
+    search: Entity<SearchPanel>,
     source: Entity<SourcePanel>,
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
@@ -550,6 +576,7 @@ impl Workspace {
         let services = cx.new(|cx| ServicesPanel::new(hub.clone(), cx));
         let sessions = cx.new(|cx| SessionsPanel::new(hub.clone(), window, cx));
         let explorer = cx.new(|cx| Explorer::new(hub.clone(), cx));
+        let search = cx.new(|cx| SearchPanel::new(hub.clone(), window, cx));
         let source = cx.new(|cx| SourcePanel::new(hub.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(hub.clone(), window, cx));
         let mod_panel = cx.new(|cx| ModPanel::new(hub.clone(), cx));
@@ -591,9 +618,40 @@ impl Workspace {
                 let SessionsEvent::Menu(at, menu) = event;
                 this.show_menu(*at, menu.clone(), window, cx);
             }),
-            cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
-                let ExplorerEvent::Menu(at, menu) = event;
-                this.show_menu(*at, menu.clone(), window, cx);
+            cx.subscribe_in(
+                &explorer,
+                window,
+                |this, _, event, window, cx| match event {
+                    ExplorerEvent::Menu(at, menu) => this.show_menu(*at, menu.clone(), window, cx),
+                    ExplorerEvent::Moved(pairs) => this.files_moved(pairs, cx),
+                    ExplorerEvent::Removed(paths) => this.files_removed(paths, window, cx),
+                    ExplorerEvent::Find(include) => {
+                        this.show_panel(Some(Panel::Search), window, cx);
+                        this.search.update(cx, |search, cx| {
+                            search.find_in(include.clone(), window, cx);
+                        });
+                    }
+                },
+            ),
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+                SearchEvent::Replace(target) => {
+                    let unsaved = this
+                        .tabs
+                        .iter()
+                        .filter_map(|tab| match &tab.view {
+                            View::File(view) if view.read(cx).unsaved => {
+                                Some(view.read(cx).path.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    this.search
+                        .update(cx, |search, cx| search.replace(*target, unsaved, cx));
+                }
+                SearchEvent::Written => {
+                    this.reload_files(window, cx);
+                    this.source.update(cx, |source, cx| source.refresh(cx));
+                }
             }),
             cx.subscribe_in(&source, window, |this, _, event, window, cx| {
                 let SourceEvent::Menu(at, menu) = event;
@@ -628,6 +686,7 @@ impl Workspace {
             home,
             sessions,
             explorer,
+            search,
             source,
             services,
             notes,
@@ -794,6 +853,13 @@ impl Workspace {
                 self.session_view(view, window, cx)
             }
             Open::Kept(open) => self.make(*open, window, cx),
+            Open::FileAt { path, .. } => self.make(Open::File(path), window, cx),
+            Open::Compare { left, right } => {
+                let root = right.parent().map(Path::to_owned).unwrap_or_default();
+                let what = What::Compare { left, right };
+                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
+                (View::Changes(view), None)
+            }
             Open::Folder | Open::Page(_) | Open::Member(_) | Open::Group { .. } => unreachable!(),
         }
     }
@@ -970,10 +1036,20 @@ impl Workspace {
                 (Subject::Own, Sort::Terminal)
             }
             Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
-            Open::File(path) => match pdf(path) {
+            Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
                 Some(url) => (Subject::Page(url), Sort::Web),
                 None => (Subject::File(path.clone()), Sort::File),
             },
+            Open::Compare { left, right } => (
+                Subject::Diff(
+                    right.parent().map(Path::to_owned).unwrap_or_default(),
+                    What::Compare {
+                        left: left.clone(),
+                        right: right.clone(),
+                    },
+                ),
+                Sort::Diff,
+            ),
             Open::Tab { private: true, .. } => (Subject::Own, Sort::Web),
             Open::Web(url) | Open::Tab { url, .. } => (Subject::Page(url.clone()), Sort::Web),
             Open::Strata(_) | Open::StrataPage(_) => (Subject::Strata, Sort::Strata),
@@ -1079,6 +1155,9 @@ impl Workspace {
                 view.update(cx, |view, cx| view.switch(name, cx));
             }
             (View::Changes(view), _) if known => view.update(cx, |view, cx| view.refresh(cx)),
+            (View::File(view), Open::FileAt { line, column, .. }) => {
+                view.update(cx, |view, cx| view.go_to(line, column, window, cx));
+            }
             _ => {}
         }
         id
@@ -1299,10 +1378,9 @@ impl Workspace {
             }
             Some(View::File(view)) => {
                 let path = view.read(cx).path.clone();
-                self.explorer.update(cx, |explorer, cx| {
-                    explorer.selected = Some(path);
-                    cx.notify();
-                });
+                self.hub.update(cx, |hub, cx| hub.used_file(&path, cx));
+                self.explorer
+                    .update(cx, |explorer, cx| explorer.follow(&path, cx));
             }
             _ => {}
         }
@@ -1380,6 +1458,9 @@ impl Workspace {
         });
         self.mod_panel.update(cx, |panel, cx| {
             panel.set_watching(awake && self.panel == Some(Panel::Mods), cx);
+        });
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.set_watching(awake && self.panel == Some(Panel::Files), cx);
         });
     }
 
@@ -1715,13 +1796,85 @@ impl Workspace {
             if self.notes_open {
                 self.notes.update(cx, |notes, cx| notes.refresh(cx));
             }
-            for pane in self.panes.leaves() {
-                if let Some(view @ View::File(_)) = pane.active.and_then(|id| self.view(id)) {
-                    view.show(true, window, cx);
+            self.reload_files(window, cx);
+        }
+        self.watch(window, cx);
+    }
+
+    fn reload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for pane in self.panes.leaves() {
+            if let Some(view @ View::File(_)) = pane.active.and_then(|id| self.view(id)) {
+                view.show(true, window, cx);
+            }
+        }
+    }
+
+    fn files_moved(&mut self, pairs: &[(PathBuf, PathBuf)], cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let View::File(view) = &tab.view {
+                let path = &view.read(cx).path;
+                let moved = pairs
+                    .iter()
+                    .find_map(|(from, to)| Some((to, path.strip_prefix(from).ok()?.to_owned())));
+                if let Some((to, rest)) = moved {
+                    let next = if rest.as_os_str().is_empty() {
+                        to.clone()
+                    } else {
+                        to.join(rest)
+                    };
+                    view.update(cx, |view, cx| {
+                        view.path = next;
+                        cx.notify();
+                    });
                 }
             }
         }
-        self.watch(window, cx);
+        self.source.update(cx, |source, cx| source.refresh(cx));
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn files_removed(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self
+            .tabs
+            .iter()
+            .filter(|tab| match &tab.view {
+                View::File(view) => {
+                    let view = view.read(cx);
+                    !view.unsaved && paths.iter().any(|path| view.path.starts_with(path))
+                }
+                _ => false,
+            })
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>();
+        let explorer = self.explorer.focus_handle(cx);
+        let focused = explorer.contains_focused(window, cx);
+        for id in gone {
+            self.drop_tab(id, window, cx);
+        }
+        if focused {
+            window.focus(&explorer, cx);
+        }
+        self.source.update(cx, |source, cx| source.refresh(cx));
+    }
+
+    fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hub.read(cx).on("files") {
+            self.show_palette(Mode::Files, window, cx);
+        }
+    }
+
+    fn search_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self
+            .active()
+            .and_then(|id| self.view(id))
+            .and_then(|view| view.selection(cx))
+            .filter(|text| !text.contains('\n'));
+        self.show_panel(Some(Panel::Search), window, cx);
+        if self.panel == Some(Panel::Search) {
+            self.search
+                .update(cx, |search, cx| search.start(selected, window, cx));
+        }
     }
 
     fn restyle(&mut self, cx: &mut Context<Self>) {
@@ -1785,7 +1938,7 @@ impl Workspace {
             return;
         }
         let choices = match mode {
-            Mode::Everything => self.choices(cx),
+            Mode::Everything | Mode::Files => self.choices(cx),
             Mode::Folders => Vec::new(),
         };
         let open_files = self
@@ -1927,7 +2080,7 @@ impl Workspace {
 
     fn show_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
         let off = match panel {
-            Some(Panel::Files) => !self.hub.read(cx).on("files"),
+            Some(Panel::Files | Panel::Search) => !self.hub.read(cx).on("files"),
             Some(Panel::Git) => !self.hub.read(cx).on("git"),
             Some(Panel::Services) => !self.hub.read(cx).on("devsuite"),
             _ => false,
@@ -1935,7 +2088,16 @@ impl Workspace {
         if off {
             return;
         }
+        let focused = [
+            (Panel::Files, self.explorer.focus_handle(cx)),
+            (Panel::Search, self.search.focus_handle(cx)),
+        ]
+        .into_iter()
+        .any(|(of, focus)| panel != Some(of) && focus.contains_focused(window, cx));
         self.panel = panel;
+        if focused {
+            self.focus_active(window, cx);
+        }
         if let Some(panel) = panel {
             self.last_panel = panel;
             self.notes_open &= window.viewport_size().width >= BOTH_PANELS_FIT;
@@ -2201,6 +2363,7 @@ impl Render for Workspace {
             Panel::Services => self.services.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
             Panel::Mods => self.mod_panel.clone().into_any_element(),
+            Panel::Search => self.search.clone().into_any_element(),
         };
         v_flex()
             .key_context("Workspace")
@@ -2290,6 +2453,21 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
                 this.show_panel(Some(Panel::Files), window, cx);
+                if this.panel == Some(Panel::Files) {
+                    window.focus(&this.explorer.focus_handle(cx), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                this.quick_open(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
+                this.search_files(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextResult, _, cx| {
+                this.search.update(cx, |search, cx| search.step(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousResult, _, cx| {
+                this.search.update(cx, |search, cx| search.step(-1, cx));
             }))
             .on_action(cx.listener(|this, _: &ShowGit, window, cx| {
                 this.show_panel(Some(Panel::Git), window, cx);

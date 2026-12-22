@@ -1,18 +1,34 @@
 use crate::mailbox::Mailbox;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
-    FILE_NOTIFY_CHANGE_SIZE, FindFirstChangeNotificationW, FindNextChangeNotification,
+    FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification,
 };
-use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+};
 
 const SETTLE: Duration = Duration::from_millis(300);
 
-pub fn folder(folder: &Path) -> Mailbox<()> {
+pub struct Watch {
+    pub changes: Mailbox<()>,
+    stop: Arc<OwnedHandle>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe { SetEvent(self.stop.as_raw_handle()) };
+    }
+}
+
+pub fn folder(folder: &Path) -> Watch {
     let changes = Mailbox::new();
     let outbox = changes.clone();
     let wide = folder
@@ -20,8 +36,12 @@ pub fn folder(folder: &Path) -> Mailbox<()> {
         .encode_wide()
         .chain([0])
         .collect::<Vec<_>>();
+    let stop = Arc::new(unsafe {
+        OwnedHandle::from_raw_handle(CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()))
+    });
+    let stopped = stop.clone();
     let watching = thread::Builder::new()
-        .name("mods".to_owned())
+        .name("watch".to_owned())
         .spawn(move || unsafe {
             let handle = FindFirstChangeNotificationW(
                 wide.as_ptr(),
@@ -34,16 +54,18 @@ pub fn folder(folder: &Path) -> Mailbox<()> {
             if handle == INVALID_HANDLE_VALUE {
                 return;
             }
-            while WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0 {
+            let waits = [handle, stopped.as_raw_handle()];
+            while WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 {
                 thread::sleep(SETTLE);
                 if FindNextChangeNotification(handle) == 0 {
                     break;
                 }
                 outbox.replace(());
             }
+            FindCloseChangeNotification(handle);
         });
     if let Err(error) = watching {
-        eprintln!("The mods folder is not watched: {error}");
+        eprintln!("A folder is not watched: {error}");
     }
-    changes
+    Watch { changes, stop }
 }

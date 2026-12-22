@@ -10,6 +10,7 @@ mod drag;
 mod explorer;
 mod groups;
 mod home;
+mod kinds;
 mod launcher;
 mod log_lines;
 mod mod_panel;
@@ -21,6 +22,7 @@ mod pill;
 mod preferences;
 mod request_body;
 mod requests;
+mod search_panel;
 mod service_log;
 mod services;
 mod session;
@@ -66,6 +68,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FOLDERS_KEPT: usize = 40;
+const FILES_KEPT: usize = 50;
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
@@ -132,6 +135,15 @@ pub enum Open {
         split: bool,
     },
     Suite,
+    FileAt {
+        path: PathBuf,
+        line: u32,
+        column: u32,
+    },
+    Compare {
+        left: Option<PathBuf>,
+        right: PathBuf,
+    },
 }
 
 pub enum HubEvent {
@@ -456,6 +468,16 @@ impl Hub {
         cx.notify();
     }
 
+    pub fn used_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let used = &mut self.state.recent_files;
+        if used.first().is_none_or(|first| first != path) {
+            used.retain(|known| known != path);
+            used.insert(0, path.to_owned());
+            used.truncate(FILES_KEPT);
+            self.save_state(cx);
+        }
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let used = &mut self.state.folders_used;
         if used.first() != Some(&folder) {
@@ -496,6 +518,15 @@ impl Hub {
             }
         }
         limits
+    }
+
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.state
+            .folder
+            .iter()
+            .filter(|_| self.on("files"))
+            .cloned()
+            .collect()
     }
 
     pub fn folders(&self) -> Vec<PathBuf> {

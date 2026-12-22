@@ -3,7 +3,7 @@ use crate::files;
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -54,6 +54,7 @@ pub struct FileTab {
     pub unsaved: bool,
     preview: bool,
     changed_outside: bool,
+    wanted: Option<Position>,
     _working: Option<Task<()>>,
 }
 
@@ -64,6 +65,32 @@ pub enum FileEvent {
 impl EventEmitter<FileEvent> for FileTab {}
 
 impl FileTab {
+    pub fn go_to(&mut self, line: u32, column: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = Some(Position::new(line - 1, column - 1));
+        self.reach(window, cx);
+    }
+
+    fn reach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Body::Text { editor, .. } = &self.body
+            && let Some(position) = self.wanted.take()
+        {
+            self.preview = false;
+            editor.update(cx, |editor, cx| {
+                editor.set_cursor_position(position, window, cx)
+            });
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn cursor(&self, cx: &App) -> Option<(u32, u32)> {
+        let Body::Text { editor, .. } = &self.body else {
+            return None;
+        };
+        let at = editor.read(cx).cursor_position();
+        Some((at.line + 1, at.character + 1))
+    }
+
     pub fn selection(&self, cx: &App) -> Option<String> {
         let Body::Text { editor, .. } = &self.body else {
             return None;
@@ -137,6 +164,7 @@ impl FileTab {
             unsaved: false,
             preview: matches!(extension(&path).as_str(), "md" | "markdown" | "mdx"),
             changed_outside: false,
+            wanted: None,
             path,
             _working: None,
         };
@@ -168,6 +196,7 @@ impl FileTab {
                     ),
                     Err(error) => Body::Other("This file could not be read", error.to_string()),
                 };
+                this.reach(window, cx);
                 cx.emit(FileEvent::Changed);
                 cx.notify();
             })

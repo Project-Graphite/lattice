@@ -173,6 +173,8 @@ pub struct State {
     pub groups: Groups,
     pub mod_panel: Option<String>,
     pub source: Option<PathBuf>,
+    pub recent_files: Vec<PathBuf>,
+    pub reveal_off: bool,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

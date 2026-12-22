@@ -1,9 +1,12 @@
+pub mod clipboard;
+pub mod ops;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const HUBS: [&str; 2] = [".agents", ".archive"];
-const MARKS: [&str; 4] = [".hg", ".svn", "node_modules", "target"];
+pub const MARKS: [&str; 4] = [".hg", ".svn", "node_modules", "target"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -32,6 +35,19 @@ pub fn list(folder: &Path) -> io::Result<Vec<Item>> {
         .collect::<Vec<_>>();
     items.sort_by_cached_key(|item| (!item.folder, item.name.to_lowercase()));
     Ok(items)
+}
+
+pub fn stem_end(name: &str, folder: bool) -> usize {
+    name.rfind('.')
+        .filter(|&at| at > 0 && !folder)
+        .unwrap_or(name.len())
+}
+
+pub fn only_folder(folder: &Path) -> Option<PathBuf> {
+    let mut entries = fs::read_dir(folder).ok()?.flatten();
+    let only = entries.next()?;
+    (entries.next().is_none() && only.file_type().is_ok_and(|kind| kind.is_dir()))
+        .then(|| only.path())
 }
 
 pub fn hubs(folder: &Path) -> Vec<PathBuf> {

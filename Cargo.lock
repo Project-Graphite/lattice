@@ -4702,6 +4702,7 @@ dependencies = [
  "beacon-core",
  "gpui-kit",
  "gpui-webview",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

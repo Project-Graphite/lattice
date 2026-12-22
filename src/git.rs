@@ -52,6 +52,7 @@ pub struct Status {
     pub behind: u32,
     pub staged: Vec<FileChange>,
     pub unstaged: Vec<FileChange>,
+    pub ignored: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,15 +69,22 @@ pub fn root(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+pub fn command(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
-        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
-        .args(args)
+        .args(["-c", "core.quotepath=false"])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = command(root)
+        .args(["-c", "color.ui=false"])
+        .args(args)
         .output()
         .map_err(|error| format!("git could not start: {error}"))?;
     if output.status.success() {
@@ -91,7 +99,15 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn status(root: &Path) -> Result<Status, String> {
-    let mut status = parse_status(&git(
+    read_status(root, "--ignored=no")
+}
+
+pub fn status_with_ignored(root: &Path) -> Result<Status, String> {
+    read_status(root, "--ignored=matching")
+}
+
+fn read_status(root: &Path, ignored: &str) -> Result<Status, String> {
+    let mut status = parse_status(&run(
         root,
         &[
             "status",
@@ -99,6 +115,7 @@ pub fn status(root: &Path) -> Result<Status, String> {
             "--branch",
             "-z",
             "--untracked-files=all",
+            ignored,
         ],
     )?);
     status.root = root.to_owned();
@@ -107,12 +124,12 @@ pub fn status(root: &Path) -> Result<Status, String> {
 
 pub fn repository(root: &Path) -> Result<Repository, String> {
     let status = status(root)?;
-    let commits = git(
+    let commits = run(
         root,
         &["log", "-n", LOG_LIMIT, "--format=%h%x1f%s%x1f%an%x1f%cr"],
     )
     .unwrap_or_default();
-    let branches = git(
+    let branches = run(
         root,
         &[
             "for-each-ref",
@@ -161,6 +178,7 @@ fn parse_status(output: &str) -> Status {
         }
         let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
         match kind {
+            "!" => status.ignored.push(rest.to_owned()),
             "?" => status.unstaged.push(FileChange {
                 path: rest.to_owned(),
                 change: Change::Untracked,
@@ -215,7 +233,7 @@ pub fn diff(root: &Path, file: &FileChange, staged: bool) -> Result<String, Stri
         args.push("--cached");
     }
     args.extend(["--", &file.path]);
-    git(root, &args)
+    run(root, &args)
 }
 
 fn untracked_diff(root: &Path, path: &str) -> Result<String, String> {
@@ -243,8 +261,49 @@ fn untracked_diff(root: &Path, path: &str) -> Result<String, String> {
     ))
 }
 
+pub fn compare(left: &Path, right: &Path) -> Result<String, String> {
+    let output = command(right.parent().unwrap_or(right))
+        .args(["diff", "--no-index", "--no-ext-diff", "--no-color", "--"])
+        .args([left, right])
+        .output()
+        .map_err(|error| format!("git could not start: {error}"))?;
+    if matches!(output.status.code(), Some(0 | 1)) {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+pub fn since_commit(file: &Path) -> Result<String, String> {
+    let root = file
+        .parent()
+        .and_then(root)
+        .ok_or_else(|| "This file is not in a Git repository".to_owned())?;
+    let path = file
+        .strip_prefix(&root)
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let exact = format!(":(literal){path}");
+    if run(&root, &["ls-files", "--error-unmatch", "--", &exact]).is_err() {
+        return untracked_diff(&root, &path);
+    }
+    run(
+        &root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--find-renames",
+            "HEAD",
+            "--",
+            &exact,
+        ],
+    )
+}
+
 pub fn commit_diff(root: &Path, hash: &str) -> Result<String, String> {
-    git(
+    run(
         root,
         &[
             "show",
@@ -280,30 +339,30 @@ fn with_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<(), String
         .copied()
         .chain(paths.iter().map(String::as_str))
         .collect::<Vec<_>>();
-    git(root, &args).map(drop)
+    run(root, &args).map(drop)
 }
 
 pub fn commit(root: &Path, message: &str) -> Result<(), String> {
-    git(root, &["commit", "-m", message]).map(drop)
+    run(root, &["commit", "-m", message]).map(drop)
 }
 
 pub fn switch(root: &Path, branch: &str) -> Result<(), String> {
-    git(root, &["switch", branch]).map(drop)
+    run(root, &["switch", branch]).map(drop)
 }
 
 pub fn fetch(root: &Path) -> Result<(), String> {
-    git(root, &["fetch", "--prune"]).map(drop)
+    run(root, &["fetch", "--prune"]).map(drop)
 }
 
 pub fn pull(root: &Path) -> Result<(), String> {
-    git(root, &["pull", "--ff-only"]).map(drop)
+    run(root, &["pull", "--ff-only"]).map(drop)
 }
 
 pub fn push(root: &Path, status: &Status) -> Result<(), String> {
     if status.upstream.is_some() {
-        git(root, &["push"]).map(drop)
+        run(root, &["push"]).map(drop)
     } else {
-        git(root, &["push", "-u", "origin", &status.branch]).map(drop)
+        run(root, &["push", "-u", "origin", &status.branch]).map(drop)
     }
 }
 
@@ -349,7 +408,7 @@ mod tests {
             &["config", "user.email", "test@example.com"],
             &["config", "core.autocrlf", "false"],
         ] {
-            git(&root, args).unwrap();
+            run(&root, args).unwrap();
         }
         fs::write(root.join("a b.txt"), "one\n").unwrap();
         let before = status(&root).unwrap();
@@ -362,6 +421,17 @@ mod tests {
         stage(&root, &["a b.txt".to_owned()]).unwrap();
         commit(&root, "first").unwrap();
         fs::write(root.join("a b.txt"), "two\n").unwrap();
+        assert!(
+            since_commit(&root.join("a b.txt"))
+                .unwrap()
+                .contains("-one\n+two")
+        );
+        fs::write(root.join("b.txt"), "new\n").unwrap();
+        assert!(since_commit(&root.join("b.txt")).unwrap().contains("+new"));
+        let patch = compare(&root.join("a b.txt"), &root.join("b.txt")).unwrap();
+        let files = gpui_kit::component::diff::DiffFile::parse(&patch).unwrap();
+        assert_eq!((files[0].additions(), files[0].deletions()), (1, 1));
+        fs::remove_file(root.join("b.txt")).unwrap();
         let changed = repository(&root).unwrap();
         assert_eq!(changed.commits[0].subject, "first");
         assert_eq!(changed.branches, ["main"]);
