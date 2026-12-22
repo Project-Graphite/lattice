@@ -1,12 +1,14 @@
-use super::drag::Dragged;
+use super::drag::{Dragged, Load};
 use super::groups::add_menu;
 use super::{
     Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool, until,
 };
 use crate::agents::launch::can_resume;
 use crate::agents::{Agent, Origin, SessionRecord};
+use crate::custom;
 use crate::files;
 use crate::live::{Activity, LiveSession};
+use crate::settings::State;
 use crate::theme::ink;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
@@ -16,7 +18,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
@@ -25,6 +27,51 @@ const HEADER_HEIGHT: Pixels = px(30.);
 const SESSION_HEIGHT: Pixels = px(46.);
 const DAY_MS: u64 = 86_400_000;
 const FOLDED: [&str; 2] = ["Hidden", "Archived"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    Pinned,
+    Own,
+}
+
+fn list_of(state: &State, session: &SessionRecord) -> Option<List> {
+    if session.archived || state.archived.contains(&session.id) {
+        None
+    } else if state.pinned.contains(&session.id) {
+        Some(List::Pinned)
+    } else {
+        state.own_order.then_some(List::Own)
+    }
+}
+
+impl Hub {
+    pub(super) fn arrange_session(&mut self, id: &str, onto: &str, cx: &mut Context<Self>) {
+        let list = self
+            .session(onto)
+            .and_then(|session| list_of(&self.state, session));
+        let Some(list) = list else {
+            return;
+        };
+        let ids = self
+            .index
+            .sessions
+            .iter()
+            .filter(|session| list_of(&self.state, session) == Some(list))
+            .map(|session| session.id.as_str())
+            .collect::<Vec<_>>();
+        let saved = match list {
+            List::Pinned => &self.state.pinned_order,
+            List::Own => &self.state.session_order,
+        };
+        let order = custom::moved(&custom::arranged(ids, saved), id, onto);
+        match list {
+            List::Pinned => self.state.pinned_order = order,
+            List::Own => self.state.session_order = order,
+        }
+        self.save_state(cx);
+        cx.notify();
+    }
+}
 
 type HubAct = Box<dyn Fn(&mut Hub, &mut Context<Hub>)>;
 
@@ -127,6 +174,7 @@ impl SessionsPanel {
             ("Last 7 days", Vec::new()),
             ("Last 30 days", Vec::new()),
             ("Older", Vec::new()),
+            ("My order", Vec::new()),
             ("Archived", Vec::new()),
         ];
         for (index, session) in hub.index.sessions.iter().enumerate() {
@@ -138,9 +186,11 @@ impl SessionsPanel {
             }
             let age = now.saturating_sub(session.updated_ms);
             let group = if session.archived || hub.state.archived.contains(&session.id) {
-                7
+                8
             } else if hub.state.pinned.contains(&session.id) {
                 2
+            } else if hub.state.own_order {
+                7
             } else if age < DAY_MS {
                 3
             } else if age < 7 * DAY_MS {
@@ -151,6 +201,19 @@ impl SessionsPanel {
                 6
             };
             groups[group].1.push(Line::Past(index));
+        }
+        for (group, saved) in [(2, &hub.state.pinned_order), (7, &hub.state.session_order)] {
+            let lines = &mut groups[group].1;
+            let id = |line: &Line| match line {
+                Line::Past(at) => hub.index.sessions[*at].id.as_str(),
+                _ => "",
+            };
+            let order = custom::arranged(lines.iter().map(id).collect(), saved)
+                .into_iter()
+                .enumerate()
+                .map(|(at, id)| (id, at))
+                .collect::<HashMap<_, _>>();
+            lines.sort_by_key(|line| order.get(id(line)).copied());
         }
         self.lines.clear();
         for (name, lines) in groups {
@@ -272,6 +335,13 @@ impl SessionsPanel {
         }
     }
 
+    fn place_of(&self, id: &str, cx: &App) -> Option<usize> {
+        let sessions = &self.hub.read(cx).index.sessions;
+        self.lines.iter().position(|line| {
+            matches!(line, Line::Past(at) if sessions.get(*at).is_some_and(|known| known.id == id))
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn session_row(
         &self,
@@ -290,8 +360,43 @@ impl SessionsPanel {
         let menu = id.clone();
         let dragged = Dragged::opening(Open::Session(id.clone()), title.clone())
             .holding(self.hub.read(cx).session_member(&id));
+        let hub = self.hub.read(cx);
+        let list = hub
+            .session(&id)
+            .and_then(|session| list_of(&hub.state, session));
+        let (hub, panel, onto, over) = (self.hub.clone(), cx.entity(), id.clone(), id.clone());
+        let line = ink.text;
+        let takes = move |dragged: &Dragged, onto: &str, cx: &App| match &dragged.load {
+            Load::Open(Open::Session(carried)) if list.is_some() && carried != onto => {
+                let hub = hub.read(cx);
+                let theirs = hub
+                    .session(carried)
+                    .and_then(|session| list_of(&hub.state, session));
+                (theirs == list).then(|| carried.clone())
+            }
+            _ => None,
+        };
+        let marks = takes.clone();
         row(SharedString::from(id), selected, cx)
             .h(SESSION_HEIGHT)
+            .drag_over::<Dragged>(move |style, dragged, _, cx| {
+                let Some(carried) = marks(dragged, &over, cx) else {
+                    return style;
+                };
+                let panel = panel.read(cx);
+                let style = style.border_color(line);
+                if panel.place_of(&carried, cx) < panel.place_of(&over, cx) {
+                    style.border_b_2()
+                } else {
+                    style.border_t_2()
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+                if let Some(carried) = takes(dragged, &onto, cx) {
+                    this.hub
+                        .update(cx, |hub, cx| hub.arrange_session(&carried, &onto, cx));
+                }
+            }))
             .cursor_pointer()
             .child(
                 v_flex()
@@ -687,6 +792,7 @@ impl Render for SessionsPanel {
         let hub = self.hub.read(cx);
         let folder = hub.state.folder.as_deref().map(files::name);
         let reading = hub.index.reading;
+        let own_order = hub.state.own_order;
         let agents = Agent::ALL
             .into_iter()
             .filter(|agent| hub.on(agent.key()))
@@ -779,6 +885,23 @@ impl Render for SessionsPanel {
                                     })),
                             )
                         })
+                        .child(
+                            filter("own-order", own_order)
+                                .child(icon(IconName::ListOrdered, 13.))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "My own order, drag sessions to arrange them",
+                                    )
+                                    .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.hub.update(cx, |hub, cx| {
+                                        hub.state.own_order = !hub.state.own_order;
+                                        hub.save_state(cx);
+                                        cx.notify();
+                                    });
+                                })),
+                        )
                         .child(
                             filter("headless", self.headless)
                                 .child(icon(IconName::Bot, 13.))

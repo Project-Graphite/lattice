@@ -1,5 +1,5 @@
 use super::layout::Aim;
-use super::{Dragged, Load, NewSession, View, Workspace};
+use super::{BOTTOM, Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::theme::ink;
@@ -17,6 +17,7 @@ const ROW: f32 = 36.;
 const PILL: f32 = 28.;
 const MARK: f32 = 44.;
 const WINDOW_BUTTONS: f32 = 102.;
+const AREA_BUTTONS: f32 = 78.;
 const PLUS: f32 = 34.;
 const GRIP: f32 = 40.;
 const WIDEST: f32 = 208.;
@@ -34,7 +35,7 @@ struct Strip {
 
 impl Strip {
     fn fit(count: usize, window: f32) -> Self {
-        Self::within(count, window, MARK, WINDOW_BUTTONS + GRIP)
+        Self::within(count, window, MARK, WINDOW_BUTTONS + AREA_BUTTONS + GRIP)
     }
 
     fn within(count: usize, width: f32, lead: f32, trail: f32) -> Self {
@@ -105,7 +106,8 @@ impl Workspace {
             .holder(id)
             .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
         let hub = self.hub.clone();
-        let splits = hub.read(cx).on("panes");
+        let below = self.holder(id) == Some(BOTTOM);
+        let splits = hub.read(cx).on("panes") && !below;
         let member = self.tab_member(id, cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
@@ -125,6 +127,19 @@ impl Workspace {
                     }))
                     .separator();
             }
+            menu = if below {
+                menu.item(item(
+                    "Move up with the tabs",
+                    IconName::ArrowUp,
+                    |this, id, window, cx| this.move_to_pane(id, this.editor_pane(), window, cx),
+                ))
+            } else {
+                menu.item(item(
+                    "Move to the bottom",
+                    IconName::PanelBottom,
+                    |this, id, window, cx| this.move_to_pane(id, BOTTOM, window, cx),
+                ))
+            };
             menu.when(splits, |menu| {
                 menu.item(item(
                     "Split right",
@@ -180,7 +195,7 @@ impl Workspace {
         let tab = self.entry(id);
         let preview = tab.preview;
         let focused = self.focused == pane;
-        let active = known.active == Some(id);
+        let active = known.active == Some(id) && (pane != BOTTOM || self.tabs_shown_below(cx));
         let held = self.held == Some(id) && cx.has_active_drag();
         let title = tab.view.title(cx);
         let place = tab.view.place(self.hub.read(cx), cx);
@@ -345,14 +360,20 @@ impl Workspace {
         let ink = ink(cx);
         let single = self.order().len() == 1;
         let count = self.pane(pane).tabs.len();
-        let strip = if single {
+        let below = pane == BOTTOM;
+        let covered = below && !self.tabs_shown_below(cx);
+        let strip = if single && !below {
             Strip::fit(count, width)
         } else {
             Strip::within(
                 count,
                 width,
                 if mark { MARK } else { EDGE },
-                if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
+                if buttons {
+                    WINDOW_BUTTONS + AREA_BUTTONS + GRIP
+                } else {
+                    0.
+                },
             )
         };
         let moves = self.pane(pane).drawn == width;
@@ -362,6 +383,7 @@ impl Workspace {
         let focused = self.focused == pane;
         let pill = match known
             .active
+            .filter(|_| !covered)
             .and_then(|active| known.tabs.iter().position(|&id| id == active))
         {
             Some(at) => {
@@ -450,12 +472,27 @@ impl Workspace {
                     .h(px(ROW))
                     .flex()
                     .items_center()
-                    .child(tool(("new-tab", pane), IconName::Plus, "New tab").on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.focus_pane(pane, cx);
-                            window.dispatch_action(Box::new(NewSession), cx);
-                        }),
-                    )),
+                    .child(
+                        tool(
+                            ("new-tab", pane),
+                            IconName::Plus,
+                            if below {
+                                "New terminal here"
+                            } else {
+                                "New tab"
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if below {
+                                    this.new_bottom_terminal(window, cx);
+                                } else {
+                                    this.focus_pane(pane, cx);
+                                    window.dispatch_action(Box::new(NewSession), cx);
+                                }
+                            },
+                        )),
+                    ),
             )
             .children(caret.map(|(row, x)| {
                 div()
@@ -597,7 +634,11 @@ impl Workspace {
                         count,
                         wide,
                         if mark { MARK } else { EDGE },
-                        if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
+                        if buttons {
+                            WINDOW_BUTTONS + AREA_BUTTONS + GRIP
+                        } else {
+                            0.
+                        },
                     )
                     .rows
                 };
@@ -634,6 +675,14 @@ impl Workspace {
                 )
             })
             .children(strips)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(px(WINDOW_BUTTONS))
+                    .h(px(ROW))
+                    .child(self.area_buttons(window, cx)),
+            )
     }
 }
 
