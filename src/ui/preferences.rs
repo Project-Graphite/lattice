@@ -1,33 +1,14 @@
 use super::beacon_settings::BeaconSettings;
 use super::notes::NotesPanel;
-use super::{Hub, icon, segments, setting, settings_section, tool};
+use super::{Hub, Open, icon, segments, setting, settings_section, tool};
 use crate::agents::{Agent, launch};
 use crate::settings::Appearance;
 use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::*;
-
-const SHORTCUTS: [(&str, &str); 15] = [
-    ("ctrl-k", "Search everything"),
-    ("ctrl-n", "New tab"),
-    ("ctrl-t", "New terminal"),
-    ("ctrl-w", "Close the tab"),
-    ("ctrl-shift-t", "Reopen the last closed tab"),
-    ("ctrl-tab", "Next tab"),
-    ("ctrl-1", "Go to a tab by its place"),
-    ("ctrl-b", "Show or hide the side panel"),
-    ("ctrl-j", "Show or hide notes"),
-    ("ctrl-shift-s", "Sessions"),
-    ("ctrl-shift-e", "Files"),
-    ("ctrl-shift-g", "Git"),
-    ("ctrl-shift-d", "Dev suite"),
-    ("ctrl-shift-k", "Search, from inside a terminal"),
-    ("ctrl-alt-t", "New terminal, from inside a terminal"),
-];
 
 pub struct Preferences {
     hub: Entity<Hub>,
@@ -177,6 +158,9 @@ impl Render for Preferences {
         let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
         let connected = self.notes.read(cx).connected();
+        let hub = self.hub.read(cx);
+        let [beacon, strata] = ["beacon", "strata"].map(|feature| hub.on(feature));
+        let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
         div().id("preferences").size_full().overflow_y_scroll().child(
             v_flex()
                 .max_w(px(760.))
@@ -232,7 +216,7 @@ impl Render for Preferences {
                         ),
                 )
                 .child(
-                    settings_section("Agents", cx).children(Agent::ALL.iter().enumerate().map(
+                    settings_section("Agents", cx).children(Agent::ALL.iter().enumerate().filter(|(at, _)| agents[*at]).map(
                         |(at, agent)| {
                             setting(agent.name())
                                 .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
@@ -252,7 +236,7 @@ impl Render for Preferences {
                         },
                     )),
                 )
-                .child(self.beacon.clone())
+                .children(beacon.then(|| self.beacon.clone()))
                 .child(
                     settings_section("Programs and addresses", cx)
                         .child(
@@ -263,11 +247,11 @@ impl Render for Preferences {
                             setting("New web tab opens")
                                 .child(div().flex_1().child(Input::new(&self.home_page).small())),
                         )
-                        .child(
+                        .children(strata.then(|| {
                             setting("Strata address")
-                                .child(div().flex_1().child(Input::new(&self.strata).small())),
-                        )
-                        .child(setting("Strata notes").child(if connected {
+                                .child(div().flex_1().child(Input::new(&self.strata).small()))
+                        }))
+                        .children(strata.then(|| setting("Strata notes").child(if connected {
                             Button::new("disconnect")
                                 .small()
                                 .label("Disconnect")
@@ -280,7 +264,7 @@ impl Render for Preferences {
                                 .text_color(ink.muted)
                                 .child("Not connected. Open notes with Ctrl+J to connect.")
                                 .into_any_element()
-                        })),
+                        }))),
                 )
                 .child(
                     settings_section("Folders", cx)
@@ -326,19 +310,24 @@ impl Render for Preferences {
                         ),
                 )
                 .child(
-                    settings_section("Shortcuts", cx).child(
-                        div().grid().grid_cols(2).gap_x_8().gap_y_2().children(
-                            SHORTCUTS.iter().filter_map(|(keys, what)| {
-                                Some(
-                                    h_flex()
-                                        .justify_between()
-                                        .text_size(px(13.))
-                                        .child(*what)
-                                        .child(Kbd::new(Keystroke::parse(keys).ok()?)),
-                                )
-                            }),
+                    settings_section("Customise", cx)
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(ink.muted)
+                                .child("Turn features on and off, change shortcuts and the side rail, add your own, or ask an agent to change Lattice."),
+                        )
+                        .child(
+                            h_flex().child(
+                                Button::new("customise")
+                                    .small()
+                                    .label("Customise Lattice")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hub
+                                            .update(cx, |hub, cx| hub.open(Open::Customise, cx));
+                                    })),
+                            ),
                         ),
-                    ),
                 )
                 .child(
                     div()

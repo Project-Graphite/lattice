@@ -40,7 +40,7 @@ impl ServicesPanel {
     }
 
     pub fn find(&mut self, cx: &mut Context<Self>) {
-        if self.looked {
+        if self.looked || !self.hub.read(cx).on("devsuite") {
             return;
         }
         let folders = self.hub.read(cx).folders();
@@ -104,7 +104,12 @@ impl ServicesPanel {
     }
 
     fn poll(&mut self, repeat: bool, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder.clone() else {
+        let on = self.hub.read(cx).on("devsuite");
+        let Some(folder) = self.folder.clone().filter(|_| on) else {
+            self._polling = None;
+            self.suite = Suite::default();
+            self.read = false;
+            cx.notify();
             return;
         };
         let cache = self.hub.read(cx).paths.data.join("services.json");

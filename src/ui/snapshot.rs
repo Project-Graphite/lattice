@@ -76,14 +76,19 @@ impl Hub {
                 folders.push(folder);
             }
         }
-        let used = summarise(&self.index.usage, self.index.today, DAYS, None);
+        let usage: &[_] = if self.on("usage") {
+            &self.index.usage
+        } else {
+            &[]
+        };
+        let used = summarise(usage, self.index.today, DAYS, None);
         let now = now_ms();
         json!({
             "sessions": sessions,
             "folders": folders,
             "agents": Agent::ALL
                 .into_iter()
-                .filter(|agent| binary(*agent, &self.paths.home).is_some())
+                .filter(|agent| self.on(agent.key()) && binary(*agent, &self.paths.home).is_some())
                 .map(Agent::key)
                 .collect::<Vec<_>>(),
             "days": used.bars.iter().map(|(_, tokens)| tokens).collect::<Vec<_>>(),

@@ -2,16 +2,20 @@
 
 mod agents;
 mod alerts;
+mod ask;
 mod assets;
 mod away;
 mod beacon;
 mod credentials;
+mod custom;
 mod devsuite;
+mod features;
 mod files;
 mod frame;
 mod git;
 mod live;
 mod mailbox;
+mod mods;
 mod remote;
 mod settings;
 mod strata;
@@ -19,20 +23,27 @@ mod terminal;
 mod theme;
 mod tray;
 mod ui;
+mod versions;
+mod watch;
 
 use frame::Frame;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use settings::{Settings, State};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 use ui::{Hub, Paths, Workspace};
+use versions::{Install, Start};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, MB_ICONERROR, MB_OK, MessageBoxW};
 use windows_sys::w;
 
 const TITLE: &str = "Lattice";
 const IDENTITY: &str = "ProjectGraphite.Lattice";
+const PROVEN_AFTER: Duration = Duration::from_secs(3);
 
 fn paths() -> Result<Paths, String> {
     let folder = |name: &str| {
@@ -134,7 +145,96 @@ fn window_options(state: &State, cx: &App) -> WindowOptions {
     }
 }
 
+fn check_mod(folder: &Path) -> i32 {
+    let found = mods::read(folder);
+    match &found.manifest {
+        Ok(manifest) => {
+            println!("{} is a valid mod. It may run or open:", manifest.name);
+            for (when, what) in mods::may_run(manifest, &found.files) {
+                println!("  {when}: {what}");
+            }
+            0
+        }
+        Err(problem) => {
+            println!("{problem}");
+            1
+        }
+    }
+}
+
+fn self_check() -> Result<(), String> {
+    let folder = std::env::temp_dir().join(format!("lattice-self-check-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let paths = Paths {
+        home: folder.clone(),
+        beacon: folder.join("beacon"),
+        data: folder.clone(),
+        settings: folder.join("settings.json"),
+        state: folder.join("state.json"),
+    };
+    let mut settings = Settings::default();
+    settings
+        .custom
+        .off
+        .extend(["strata", "slate", "beacon"].map(str::to_owned));
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let shown = opened.clone();
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            theme::init(settings.appearance, cx);
+            ui::bind_keys(cx);
+            let options = WindowOptions {
+                show: false,
+                focus: false,
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let hub = cx.new(|cx| Hub::new(paths, settings, State::default(), false, cx));
+                cx.new(|cx| Workspace::new(hub, window, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(PROVEN_AFTER).await;
+                cx.update(|cx| {
+                    shown.set(!cx.windows().is_empty());
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    if let Err(error) = std::fs::remove_dir_all(&folder) {
+        eprintln!("{} was left behind: {error}", folder.display());
+    }
+    opened
+        .get()
+        .then_some(())
+        .ok_or_else(|| "The window did not open".to_owned())
+}
+
 fn main() {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let first = args.first().and_then(|arg| arg.to_str());
+    if first == Some("--check-mod") {
+        std::process::exit(match args.get(1) {
+            Some(folder) => check_mod(Path::new(folder)),
+            None => {
+                println!("Give the mod's folder after --check-mod");
+                2
+            }
+        });
+    }
+    if first == Some("--self-check") {
+        std::process::exit(match self_check() {
+            Ok(()) => 0,
+            Err(problem) => {
+                eprintln!("{problem}");
+                1
+            }
+        });
+    }
+    let plain = first == Some("--plain") || unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) } < 0;
     forget_the_parent_session();
     let loaded = paths().and_then(|paths| {
         let settings = settings::load::<Settings>(&paths.settings).map_err(|e| e.to_string())?;
@@ -148,6 +248,22 @@ fn main() {
     if !is_first() {
         return;
     }
+    let install = std::env::current_exe().map(|exe| Install { exe });
+    let trying = match install.as_ref().map(Install::start) {
+        Ok(Ok(Start::RolledBack)) => {
+            if let Ok(install) = &install
+                && let Err(error) = Command::new(&install.exe).spawn()
+            {
+                refuse(&format!(
+                    "The last version did not start and was undone: {error}"
+                ));
+            }
+            return;
+        }
+        Ok(Ok(start)) => start == Start::Trying,
+        Ok(Err(error)) => return refuse(&format!("Lattice could not undo a version: {error}")),
+        Err(_) => false,
+    };
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -163,7 +279,28 @@ fn main() {
                     }
                 })
                 .detach();
-                let hub = cx.new(|cx| Hub::new(paths, settings, state, cx));
+                if let Ok(install) = install
+                    && trying
+                {
+                    let install = std::rc::Rc::new(install);
+                    let proven = move || {
+                        if let Err(error) = install.confirm() {
+                            eprintln!("The new version could not be confirmed: {error}");
+                        }
+                    };
+                    let closing = proven.clone();
+                    cx.on_app_quit(move |_| {
+                        closing();
+                        async {}
+                    })
+                    .detach();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(PROVEN_AFTER).await;
+                        proven();
+                    })
+                    .detach();
+                }
+                let hub = cx.new(|cx| Hub::new(paths, settings, state, plain, cx));
                 cx.new(|cx| Workspace::new(hub, window, cx))
             })
             .detach_and_log_err(cx);

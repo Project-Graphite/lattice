@@ -24,6 +24,8 @@ pub struct SessionTab {
     pub id: Option<String>,
     pub cwd: Option<PathBuf>,
     account: Option<PathBuf>,
+    prompt: Option<String>,
+    program: Option<(String, Launch)>,
     known: HashSet<String>,
     pub terminal: Option<Entity<Terminal>>,
     reading: bool,
@@ -78,6 +80,8 @@ impl SessionTab {
             id: None,
             cwd,
             account: None,
+            prompt: None,
+            program: None,
             known: HashSet::new(),
             terminal: None,
             reading: false,
@@ -127,6 +131,27 @@ impl SessionTab {
         this
     }
 
+    pub fn program(
+        hub: Entity<Hub>,
+        title: String,
+        launch: Launch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(hub, None, launch.cwd.clone(), window, cx);
+        this.program = Some((title, launch));
+        this
+    }
+
+    pub fn prompted(mut self, prompt: String) -> Self {
+        self.prompt = Some(prompt);
+        self
+    }
+
+    pub fn runs_a_program(&self) -> bool {
+        self.program.is_some()
+    }
+
     pub fn past(hub: Entity<Hub>, id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (agent, cwd) = {
             let hub = hub.read(cx);
@@ -151,6 +176,9 @@ impl SessionTab {
                 .or_else(|| hub.live_session(id).map(|session| session.title.clone()))
         });
         let folder = || self.cwd.as_deref().map(files::name);
+        if let Some((title, _)) = &self.program {
+            return title.clone();
+        }
         known.unwrap_or_else(|| match self.agent {
             Some(agent) => format!("New {} session", agent.name()),
             None => self
@@ -219,10 +247,18 @@ impl SessionTab {
         let hub = self.hub.read(cx);
         let home = &hub.paths.home;
         match (self.agent, &self.id) {
+            (None, _) if let Some((_, launch)) = &self.program => Ok(launch.clone()),
             (None, _) => Ok(launch::shell(self.cwd.clone(), &hub.settings)),
             (_, Some(id)) => launch::resume(
                 hub.session(id)
                     .ok_or("Lattice has not read this session's history yet")?,
+                &hub.settings,
+                home,
+            ),
+            (Some(agent), None) if let Some(prompt) = &self.prompt => launch::ask(
+                agent,
+                prompt,
+                self.cwd.clone().unwrap_or_else(|| home.clone()),
                 &hub.settings,
                 home,
             ),
@@ -274,7 +310,7 @@ impl SessionTab {
                     .terminal
                     .as_ref()
                     .is_some_and(|terminal| terminal.read(cx).exit_code() == Some(0));
-                if self.agent.is_none() && clean {
+                if self.agent.is_none() && self.program.is_none() && clean {
                     cx.emit(SessionEvent::Finished);
                 }
             }

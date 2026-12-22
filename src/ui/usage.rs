@@ -396,48 +396,60 @@ impl Render for UsageTab {
                         .border_color(ink.outline_strong)
                         .rounded(px(10.))
                         .overflow_hidden()
-                        .children(Agent::ALL.iter().enumerate().map(|(at, &agent)| {
-                            let usage = shown.agents[at];
-                            let on = self.agent == Some(agent);
-                            v_flex()
-                                .id(agent.key())
-                                .flex_1()
-                                .p_4()
-                                .gap_1()
-                                .cursor_pointer()
-                                .when(at > 0, |this| {
-                                    this.border_l_1().border_color(ink.outline_strong)
-                                })
-                                .when(on, |this| this.bg(ink.soft))
-                                .hover(|style| style.bg(ink.raised))
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .text_size(px(12.5))
-                                        .text_color(ink.muted)
+                        .children(
+                            Agent::ALL
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, agent)| self.hub.read(cx).on(agent.key()))
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .map(|(at, &agent)| {
+                                    let usage = shown.agents[at];
+                                    let on = self.agent == Some(agent);
+                                    v_flex()
+                                        .id(agent.key())
+                                        .flex_1()
+                                        .p_4()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .when(at > 0, |this| {
+                                            this.border_l_1().border_color(ink.outline_strong)
+                                        })
+                                        .when(on, |this| this.bg(ink.soft))
+                                        .hover(|style| style.bg(ink.raised))
                                         .child(
-                                            div().size(px(9.)).rounded(px(2.)).bg(shade(at, ink)),
+                                            h_flex()
+                                                .gap_2()
+                                                .text_size(px(12.5))
+                                                .text_color(ink.muted)
+                                                .child(
+                                                    div()
+                                                        .size(px(9.))
+                                                        .rounded(px(2.))
+                                                        .bg(shade(at, ink)),
+                                                )
+                                                .child(agent.name()),
                                         )
-                                        .child(agent.name()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(DISPLAY_FONT)
-                                        .font_semibold()
-                                        .text_size(px(20.))
-                                        .child(tokens(usage.total())),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(ink.muted)
-                                        .child(format!("{} written", tokens(usage.output))),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.agent = (this.agent != Some(agent)).then_some(agent);
-                                    cx.notify();
-                                }))
-                        })),
+                                        .child(
+                                            div()
+                                                .font_family(DISPLAY_FONT)
+                                                .font_semibold()
+                                                .text_size(px(20.))
+                                                .child(tokens(usage.total())),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(ink.muted)
+                                                .child(format!("{} written", tokens(usage.output))),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.agent =
+                                                (this.agent != Some(agent)).then_some(agent);
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
                 )
                 .child(self.chart(&shown, cx))
                 .when(!limits.is_empty(), |this| {

@@ -37,6 +37,21 @@ icon_assets!(
         ServerCog,
         SquarePen,
         Trash,
+        Blocks,
+        BookOpen,
+        Bookmark,
+        Gauge,
+        GitPullRequest,
+        Info,
+        List,
+        Package,
+        Puzzle,
+        Sparkles,
+        Star,
+        Table,
+        Tablet,
+        Zap,
+        RefreshCw,
         Unplug
     ]
 );

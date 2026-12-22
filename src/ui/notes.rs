@@ -72,7 +72,8 @@ impl NotesPanel {
                     _ => {}
                 }),
                 cx.subscribe(&hub, |this, _, event, cx| {
-                    if matches!(event, HubEvent::SettingsChanged) {
+                    if matches!(event, HubEvent::SettingsChanged) && this.hub.read(cx).on("strata")
+                    {
                         this.reconnect(cx);
                     }
                 }),
@@ -99,6 +100,10 @@ impl NotesPanel {
 
     fn reconnect(&mut self, cx: &mut Context<Self>) {
         let url = self.hub.read(cx).settings.strata_url.clone();
+        if !self.hub.read(cx).on("strata") {
+            self.client = None;
+            return;
+        }
         match credentials::read(CREDENTIAL) {
             Ok(token) => self.client = token.map(|token| Client::new(&url, &token)),
             Err(error) => self.problem = Some(format!("Windows kept the token back: {error}")),

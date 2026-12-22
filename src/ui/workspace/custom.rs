@@ -1,0 +1,432 @@
+use super::{GoToTab, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View, Workspace};
+use crate::custom::{self, Custom, SHORTCUTS};
+use crate::devsuite::ServiceState;
+use crate::features;
+use crate::frame::Frame;
+use crate::live::Activity;
+use crate::theme::{self, ink};
+use crate::ui::customised::{Item, ModPart};
+use crate::ui::motion::{fade, glide};
+use crate::ui::{Hub, Open, icon};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::v_flex;
+use gpui_kit::*;
+use std::rc::Rc;
+
+const NOT_TERMINAL: &str = "Workspace && !Terminal";
+const ANY: &str = "Workspace";
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = lattice, no_json)]
+pub struct RunMod(pub SharedString);
+
+#[derive(Default)]
+struct Bound(Vec<(String, &'static str)>);
+
+impl Global for Bound {}
+
+fn binding(keys: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Option<KeyBinding> {
+    let predicate = KeyBindingContextPredicate::parse(context).ok().map(Rc::new);
+    KeyBinding::load(keys, action, predicate, false, None, cx).ok()
+}
+
+pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: &mut App) {
+    let before = std::mem::take(&mut cx.default_global::<Bound>().0);
+    let unbound = before
+        .into_iter()
+        .filter_map(|(keys, context)| binding(&keys, Box::new(NoAction), context, cx))
+        .collect::<Vec<_>>();
+    cx.bind_keys(unbound);
+    let mut wanted = Vec::<(String, Box<dyn Action>)>::new();
+    for shortcut in SHORTCUTS {
+        if features::of_action(shortcut.action).is_some_and(|feature| !custom.on(feature)) {
+            continue;
+        }
+        for keys in custom::keys_of(shortcut, custom) {
+            if let Ok(action) = cx.build_action(shortcut.action, None) {
+                wanted.push((keys, action));
+            }
+        }
+    }
+    for (keys, at) in custom::FIXED.into_iter().zip(1..) {
+        wanted.push((keys.to_owned(), Box::new(GoToTab(at))));
+    }
+    for (key, keys) in commands {
+        wanted.push((keys.clone(), Box::new(RunMod(key.clone()))));
+    }
+    let mut bound = Vec::new();
+    let mut bindings = Vec::new();
+    for (keys, action) in wanted {
+        let context = if custom::reaches_the_terminal(&keys) {
+            NOT_TERMINAL
+        } else {
+            ANY
+        };
+        if let Some(binding) = binding(&keys, action, context, cx) {
+            bound.push((keys, context));
+            bindings.push(binding);
+        }
+    }
+    cx.bind_keys(bindings);
+    cx.set_global(Bound(bound));
+}
+
+pub fn mod_keys(hub: &Hub) -> Vec<(SharedString, String)> {
+    hub.active_mods()
+        .flat_map(|(found, manifest)| {
+            manifest
+                .commands
+                .iter()
+                .enumerate()
+                .filter_map(|(at, command)| {
+                    let key = ModPart::Command.key(&found.id, at);
+                    let keys = hub
+                        .custom()
+                        .shortcuts
+                        .get(key.as_ref())
+                        .or(command.keys.as_ref())
+                        .filter(|keys| !keys.is_empty())?
+                        .clone();
+                    Some((key, keys))
+                })
+        })
+        .collect()
+}
+
+pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
+    Some(match view {
+        View::Session(view) => view.read(cx).agent?.key(),
+        View::File(_) => "files",
+        View::Web(_) => "web",
+        View::Strata(_) => "strata",
+        View::Changes(_) => "git",
+        View::Log(_) => "devsuite",
+        View::Usage(_) => "usage",
+        View::Preferences(_) | View::Customise(_) => return None,
+    })
+}
+
+pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
+    Some(match saved {
+        SavedTab::File { .. } => "files",
+        SavedTab::Web { .. } => "web",
+        SavedTab::Strata => "strata",
+        SavedTab::Usage => "usage",
+        SavedTab::Session { .. } | SavedTab::Shell { .. } => return None,
+    })
+}
+
+impl Workspace {
+    pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
+        let feature = match open {
+            Open::File(_) => "files",
+            Open::Web(_) | Open::Page(_) => "web",
+            Open::Strata(_) | Open::StrataPage(_) => "strata",
+            Open::Diff { .. } | Open::Commit { .. } => "git",
+            Open::ServiceLog(_) => "devsuite",
+            Open::Usage => "usage",
+            Open::NewSession { agent, .. } | Open::Ask { agent, .. } => agent.key(),
+            _ => return false,
+        };
+        if self.hub.read(cx).on(feature) {
+            return false;
+        }
+        match open {
+            Open::File(path) => cx.open_with_system(path),
+            Open::Web(url) | Open::Page(url) => cx.open_url(url),
+            _ => {
+                let name = features::FEATURES
+                    .iter()
+                    .find(|known| known.id == feature)
+                    .map_or(feature, |known| known.name);
+                self.say(
+                    format!("{name} is turned off in Customise").into(),
+                    true,
+                    cx,
+                );
+            }
+        }
+        true
+    }
+
+    pub(super) fn customised(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let (look, custom, commands) = (hub.look(), hub.custom().clone(), mod_keys(hub));
+        let [top, _] = hub.rail();
+        theme::paint(&look, cx);
+        let size = look.size.unwrap_or(100);
+        if size != self.zoomed
+            && let Some(frame) = Frame::of(window)
+        {
+            self.zoomed = size;
+            cx.spawn(async move |_, _| frame.zoom(size)).detach();
+        }
+        bind_shortcuts(&custom, &commands, cx);
+        let mut kept = 0;
+        let gone = self
+            .tabs
+            .iter()
+            .filter(|tab| tab_feature(&tab.view, cx).is_some_and(|feature| !custom.on(feature)))
+            .filter_map(|tab| {
+                let busy = match &tab.view {
+                    View::Session(view) => view.read(cx).is_busy(cx),
+                    View::File(view) => view.read(cx).unsaved,
+                    _ => false,
+                };
+                kept += usize::from(busy);
+                (!busy).then_some(tab.id)
+            })
+            .collect::<Vec<_>>();
+        for id in gone {
+            self.drop_tab(id, window, cx);
+        }
+        if kept > 0 {
+            self.say(
+                "Tabs with running work or unsaved changes stay until you close them".into(),
+                false,
+                cx,
+            );
+        }
+        let open = self.panel.map(|panel| self.rail_key(panel, cx));
+        if open.is_some_and(|open| !top.iter().any(|item| item.key == open)) {
+            self.show_panel(None, window, cx);
+        }
+        if !top
+            .iter()
+            .any(|item| item.key == self.rail_key(self.last_panel, cx))
+            && let Some(first) = top.first().map(|item| item.key.clone())
+        {
+            self.last_panel = Panel::from_key(&first).unwrap_or(Panel::Sessions);
+        }
+        self.notes_open &= custom.on("strata");
+        self.services.update(cx, |services, cx| {
+            services.refresh(cx);
+            services.find(cx);
+        });
+        self.watch(window, cx);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn rail_key(&self, panel: Panel, cx: &App) -> SharedString {
+        match panel {
+            Panel::Mods => self.mod_panel.read(cx).key.clone().unwrap_or_default(),
+            panel => panel.key().into(),
+        }
+    }
+
+    pub(super) fn run_mod(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) {
+            let key = SharedString::from(key.to_owned());
+            self.mod_panel.update(cx, |panel, cx| panel.show(key, cx));
+            self.show_panel(Some(Panel::Mods), window, cx);
+        } else {
+            self.hub.update(cx, |hub, cx| hub.run_item(key, cx));
+        }
+    }
+
+    pub(super) fn page_tab(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.find(|view| matches!(view, View::Web(tab) if tab.read(cx).url.starts_with(&url)))
+            .unwrap_or_else(|| self.add_web(url, false, window, cx))
+    }
+
+    fn pressed(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        match key.as_ref() {
+            "web" => self.open_home_page(window, cx),
+            "strata" => self.open(Open::Strata("/"), window, cx),
+            "notes" => self.toggle_notes(window, cx),
+            "usage" => self.open(Open::Usage, window, cx),
+            "customise" => self.open(Open::Customise, window, cx),
+            "settings" => self.open(Open::Preferences, window, cx),
+            key => match Panel::from_key(key) {
+                Some(panel) if panel != Panel::Mods => {
+                    let next = (self.panel != Some(panel)).then_some(panel);
+                    self.show_panel(next, window, cx);
+                }
+                _ if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) => {
+                    let open = self.panel == Some(Panel::Mods)
+                        && self.mod_panel.read(cx).key.as_deref() == Some(key);
+                    if open {
+                        self.show_panel(None, window, cx);
+                    } else {
+                        self.run_mod(key, window, cx);
+                    }
+                }
+                _ => self.run_mod(key, window, cx),
+            },
+        }
+    }
+
+    pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let [top, mut bottom] = hub.rail();
+        let compact = hub.look().compact == Some(true);
+        let step = if compact { RAIL_STEP - 6. } else { RAIL_STEP };
+        let size = if compact {
+            RAIL_BUTTON - 4.
+        } else {
+            RAIL_BUTTON
+        };
+        let gap = step - size;
+        let waiting = hub
+            .live
+            .sessions
+            .iter()
+            .any(|session| session.activity == Activity::NeedsYou);
+        let active_page = match self.active.and_then(|id| self.view(id)) {
+            Some(View::Web(view)) => {
+                let url = view.read(cx).url.clone();
+                let pages =
+                    hub.active_mods()
+                        .flat_map(|(found, manifest)| {
+                            manifest.pages.iter().enumerate().map(|(at, page)| {
+                                (ModPart::Page.key(&found.id, at), page.url.clone())
+                            })
+                        })
+                        .find(|(_, page)| url.starts_with(page));
+                Some(pages.map_or_else(|| "web".into(), |(key, _)| key))
+            }
+            Some(View::Strata(_)) => Some("strata".into()),
+            Some(View::Usage(_)) => Some("usage".into()),
+            Some(View::Preferences(_)) => Some("settings".into()),
+            Some(View::Customise(_)) => Some("customise".into()),
+            _ => None,
+        };
+        let fixed = |key: &'static str, glyph, title: &'static str| Item {
+            key: key.into(),
+            icon: glyph,
+            title: title.into(),
+            feature: "",
+        };
+        bottom.push(fixed("customise", IconName::Blocks, "Customise"));
+        bottom.push(fixed("settings", IconName::Settings, "Settings"));
+        let crashed = self
+            .services
+            .read(cx)
+            .suite
+            .services
+            .iter()
+            .any(|service| service.state == ServiceState::Crashed);
+        let open_panel = self.panel.map(|panel| self.rail_key(panel, cx));
+        let notes = self.notes_shown(window);
+        let button = |item: &Item, cx: &mut Context<Self>| {
+            let on = open_panel.as_ref() == Some(&item.key)
+                || active_page.as_ref() == Some(&item.key)
+                || (item.key == "notes" && notes);
+            let badge = match item.key.as_ref() {
+                "sessions" => waiting.then_some(ink.warning),
+                "services" => crashed.then_some(ink.danger),
+                _ => None,
+            };
+            let (key, tip) = (item.key.clone(), item.title.clone());
+            div()
+                .id(item.key.clone())
+                .relative()
+                .flex_shrink_0()
+                .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if on { ink.text } else { ink.muted })
+                .hover(|style| {
+                    let style = style.text_color(ink.text);
+                    if on { style } else { style.bg(ink.raised) }
+                })
+                .child(icon(item.icon, 17.))
+                .children(badge.map(|color| {
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(ink.surface)
+                        .bg(color)
+                }))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)))
+        };
+        let slot = |place: Div| {
+            place
+                .absolute()
+                .left_0()
+                .w_full()
+                .h(px(size))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px((43. - size) / 2.))
+                        .size(px(size))
+                        .rounded(px(8.))
+                        .bg(ink.overlay),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px((size - 16.) / 2.))
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded_r(px(2.))
+                        .bg(ink.text),
+                )
+        };
+        let place = |items: &[Item], key: Option<&SharedString>| {
+            key.and_then(|key| items.iter().position(|item| item.key == *key))
+        };
+        let panel_mark = place(&top, open_panel.as_ref()).map(|at| {
+            slot(div().top(glide(
+                "rail-panel",
+                RAIL_EDGE + at as f32 * step,
+                true,
+                window,
+                cx,
+            )))
+        });
+        let view_mark = place(&bottom, active_page.as_ref()).map(|at| {
+            slot(div().bottom(glide(
+                "rail-view",
+                RAIL_EDGE + (bottom.len() - 1 - at) as f32 * step,
+                true,
+                window,
+                cx,
+            )))
+        });
+        let notes_mark = place(&bottom, Some(&"notes".into()))
+            .filter(|_| notes)
+            .map(|at| slot(div().bottom(px(RAIL_EDGE + (bottom.len() - 1 - at) as f32 * step))));
+        let top = top.iter().map(|item| button(item, cx)).collect::<Vec<_>>();
+        let bottom = bottom
+            .iter()
+            .map(|item| button(item, cx))
+            .collect::<Vec<_>>();
+        v_flex()
+            .relative()
+            .w(px(44.))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .py_2()
+            .gap(px(gap))
+            .overflow_hidden()
+            .bg(ink.surface)
+            .border_r_1()
+            .border_color(ink.outline)
+            .children(panel_mark.map(|mark| fade("panel-mark", mark)))
+            .children(view_mark.map(|mark| fade("view-mark", mark)))
+            .children(notes_mark.map(|mark| fade("notes-mark", mark)))
+            .children(top)
+            .child(div().flex_1())
+            .children(bottom)
+    }
+}

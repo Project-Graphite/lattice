@@ -1,0 +1,451 @@
+use super::{Hub, HubEvent, Open};
+use crate::agents::Agent;
+use crate::beacon::Source;
+use crate::custom::{self, Custom};
+use crate::live::Live;
+use crate::mods::{self, Look, Manifest, Mod, Run};
+use crate::remote::Remote;
+use crate::terminal::Launch;
+use crate::watch;
+use gpui_kit::assets::IconName;
+use gpui_kit::*;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+static STANDARD: LazyLock<Custom> = LazyLock::new(Custom::default);
+
+impl Hub {
+    pub fn custom(&self) -> &Custom {
+        if self.plain {
+            &STANDARD
+        } else {
+            &self.settings.custom
+        }
+    }
+
+    pub fn on(&self, feature: &str) -> bool {
+        self.custom().on(feature)
+    }
+
+    pub fn mods_folder(&self) -> PathBuf {
+        self.paths.data.join("mods")
+    }
+
+    pub fn active_mods(&self) -> impl Iterator<Item = (&Mod, &Manifest)> {
+        self.mods
+            .iter()
+            .filter_map(|found| Some((found, found.active(&self.custom().mods)?)))
+    }
+
+    pub fn look(&self) -> Look {
+        let mut look = Look::default();
+        for (_, manifest) in self.active_mods() {
+            let next = &manifest.look;
+            look.dark.extend(next.dark.clone());
+            look.light.extend(next.light.clone());
+            look.size = next.size.or(look.size);
+            look.compact = next.compact.or(look.compact);
+            look.radius = next.radius.or(look.radius);
+            look.hide.extend(next.hide.iter().cloned());
+        }
+        look
+    }
+
+    pub fn change_custom(&mut self, change: impl FnOnce(&mut Custom), cx: &mut Context<Self>) {
+        self.change_settings(|settings| change(&mut settings.custom), cx);
+    }
+
+    pub fn switch_feature(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.change_settings(
+            |settings| {
+                if on {
+                    settings.custom.off.remove(id);
+                } else {
+                    settings.custom.off.insert(id.to_owned());
+                }
+                if id == "beacon" {
+                    settings.beacon_inside = on;
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn keep_what_is_on(&self, live: &mut Live) {
+        let gone = live
+            .sessions
+            .iter()
+            .filter(|session| session.agent.is_some_and(|agent| !self.on(agent.key())))
+            .map(|session| session.id.clone())
+            .collect::<HashSet<_>>();
+        live.sessions.retain(|session| !gone.contains(&session.id));
+        if !self.on("beacon") {
+            live.source = Source::Files;
+            live.app_open = false;
+            live.config = None;
+            live.requests.clear();
+            for session in &mut live.sessions {
+                session.beacon = None;
+            }
+        }
+        live.requests
+            .retain(|request| !gone.contains(&request.session_id));
+        if live
+            .limits
+            .as_ref()
+            .is_some_and(|limits| !self.on("usage") || !self.on(limits.agent.key()))
+        {
+            live.limits = None;
+        }
+    }
+
+    pub(super) fn apply_custom(&mut self, cx: &mut Context<Self>) {
+        let agents_changed = self.left.set(|agent| !self.custom().on(agent.key()));
+        self.host.listen(self.on("beacon"));
+        self.host
+            .want(self.on("beacon") && self.settings.beacon_inside);
+        let mut live = std::mem::take(&mut self.live);
+        self.keep_what_is_on(&mut live);
+        self.live = live;
+        if agents_changed {
+            self.index
+                .sessions
+                .retain(|session| !self.left.out(session.agent));
+            self.index.usage.retain(|row| !self.left.out(row.agent));
+            self.index
+                .limits
+                .retain(|limits| !self.left.out(limits.agent));
+            self.indexer.refresh();
+        }
+        self.watcher.wake();
+        self.pipe(cx);
+    }
+
+    pub(super) fn pipe(&mut self, cx: &mut Context<Self>) {
+        if !self.on("slate") {
+            self.remote = None;
+            self._asks = None;
+            return;
+        }
+        if self.remote.is_some() {
+            return;
+        }
+        match Remote::start(&self.paths.data) {
+            Ok((remote, asked)) => {
+                self.remote = Some(remote);
+                self._asks = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        for (ask, reply) in asked.receive().await {
+                            let Ok(answer) = this.update(cx, |this, cx| this.answer(ask, cx))
+                            else {
+                                return;
+                            };
+                            let _ = reply.send(answer);
+                        }
+                    }
+                }));
+            }
+            Err(error) => fail_later(format!("Slate cannot reach Lattice: {error}"), cx),
+        }
+    }
+
+    pub(super) fn watch_mods(&mut self, cx: &mut Context<Self>) {
+        let folder = self.mods_folder();
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            fail_later(format!("The mods folder could not be made: {error}"), cx);
+            return;
+        }
+        self.reload_mods(cx);
+        if self.plain {
+            return;
+        }
+        let changed = watch::folder(&folder);
+        self._mods_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                changed.receive().await;
+                if this.update(cx, |this, cx| this.reload_mods(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn reload_mods(&mut self, cx: &mut Context<Self>) {
+        let folder = self.mods_folder();
+        let loading = cx.background_spawn(async move { mods::load(&folder) });
+        self._mods_loading = Some(cx.spawn(async move |this, cx| {
+            let found = loading.await;
+            this.update(cx, |this, cx| {
+                if this.mods != found {
+                    this.mods = found;
+                    cx.emit(HubEvent::Customised);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub fn run_mod(
+        &mut self,
+        run: &Run,
+        title: &str,
+        quietly: bool,
+        own: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let folder =
+            mods::working_folder(run, &own, self.state.folder.as_deref(), &self.paths.home);
+        if !quietly {
+            let program = mods::program(&run.program, &folder, std::env::var_os("PATH").as_deref());
+            let script = program
+                .extension()
+                .is_some_and(|end| end == "cmd" || end == "bat");
+            let program = program.to_string_lossy().into_owned();
+            let mut args = run.args.clone();
+            let program = if script {
+                args.splice(0..0, ["/c".to_owned(), program]);
+                "cmd.exe".to_owned()
+            } else {
+                program
+            };
+            let launch = Launch {
+                program,
+                args,
+                cwd: Some(folder),
+                env: HashMap::new(),
+                image_paste: b"\x16",
+            };
+            self.open(
+                Open::Run {
+                    title: title.to_owned(),
+                    launch,
+                },
+                cx,
+            );
+            return;
+        }
+        let (run, title) = (run.clone(), title.to_owned());
+        let running = cx.background_spawn(async move { mods::run_quietly(&run, &folder) });
+        cx.spawn(async move |this, cx| {
+            let done = running.await;
+            this.update(cx, |this, cx| match done {
+                Ok(output) => {
+                    let first = output.lines().map(str::trim).find(|line| !line.is_empty());
+                    this.say(format!("{title}: {}", first.unwrap_or("done")), cx);
+                }
+                Err(problem) => this.fail(format!("{title}: {problem}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+fn fail_later(problem: String, cx: &mut Context<Hub>) {
+    cx.spawn(async move |this, cx| {
+        this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+    })
+    .detach();
+}
+
+#[derive(Clone)]
+pub struct Item {
+    pub key: SharedString,
+    pub icon: IconName,
+    pub title: SharedString,
+    pub feature: &'static str,
+}
+
+pub fn mod_icon(name: Option<&str>) -> IconName {
+    match name {
+        Some("bell") => IconName::Bell,
+        Some("book") => IconName::BookOpen,
+        Some("bookmark") => IconName::Bookmark,
+        Some("file") => IconName::File,
+        Some("folder") => IconName::Folder,
+        Some("gauge") => IconName::Gauge,
+        Some("globe") => IconName::Globe,
+        Some("list") => IconName::List,
+        Some("package") => IconName::Package,
+        Some("pull-request") => IconName::GitPullRequest,
+        Some("sparkles") => IconName::Sparkles,
+        Some("star") => IconName::Star,
+        Some("table") => IconName::Table,
+        Some("terminal") => IconName::SquareTerminal,
+        Some("zap") => IconName::Zap,
+        _ => IconName::Puzzle,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ModPart {
+    Page,
+    Command,
+    Panel,
+    Place,
+}
+
+impl ModPart {
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Page, "page"),
+        (Self::Command, "command"),
+        (Self::Panel, "panel"),
+        (Self::Place, "place"),
+    ];
+
+    pub fn key(self, id: &str, at: usize) -> SharedString {
+        let part = Self::ALL.iter().find(|(part, _)| *part == self);
+        format!("{id}/{}/{at}", part.map_or("page", |(_, name)| name)).into()
+    }
+
+    pub fn read(key: &str) -> Option<(&str, Self, usize)> {
+        let mut parts = key.rsplitn(3, '/');
+        let at = parts.next()?.parse().ok()?;
+        let name = parts.next()?;
+        let part = Self::ALL.iter().find(|(_, known)| *known == name)?.0;
+        Some((parts.next()?, part, at))
+    }
+}
+
+fn item(
+    key: impl Into<SharedString>,
+    icon: IconName,
+    title: impl Into<SharedString>,
+    feature: &'static str,
+) -> Item {
+    Item {
+        key: key.into(),
+        icon,
+        title: title.into(),
+        feature,
+    }
+}
+
+impl Hub {
+    pub fn mod_items(&self, wanted: ModPart) -> Vec<Item> {
+        let mut items = Vec::new();
+        for (found, manifest) in self.active_mods() {
+            let id = &found.id;
+            let own = manifest.icon.as_deref();
+            match wanted {
+                ModPart::Page if self.on("web") => {
+                    items.extend(manifest.pages.iter().enumerate().map(|(at, page)| {
+                        item(
+                            wanted.key(id, at),
+                            mod_icon(page.icon.as_deref().or(own)),
+                            page.title.clone(),
+                            "web",
+                        )
+                    }));
+                }
+                ModPart::Panel => {
+                    items.extend(manifest.panels.iter().enumerate().map(|(at, panel)| {
+                        item(
+                            wanted.key(id, at),
+                            mod_icon(panel.icon.as_deref().or(own)),
+                            panel.title.clone(),
+                            "",
+                        )
+                    }));
+                }
+                ModPart::Command => {
+                    items.extend(manifest.commands.iter().enumerate().map(|(at, command)| {
+                        item(wanted.key(id, at), mod_icon(own), command.title.clone(), "")
+                    }));
+                }
+                ModPart::Place => {
+                    items.extend(manifest.places.iter().enumerate().map(|(at, place)| {
+                        item(
+                            wanted.key(id, at),
+                            IconName::Folder,
+                            place.title.clone(),
+                            "",
+                        )
+                    }));
+                }
+                ModPart::Page => {}
+            }
+        }
+        items
+    }
+
+    pub fn rail(&self) -> [Vec<Item>; 2] {
+        let sessions = Agent::ALL.iter().any(|agent| self.on(agent.key()));
+        let mut top = vec![
+            item("sessions", IconName::MessageSquareText, "Sessions", ""),
+            item("files", IconName::FolderTree, "Files", "files"),
+            item("git", IconName::GitBranch, "Git", "git"),
+            item("services", IconName::ServerCog, "Dev suite", "devsuite"),
+        ];
+        top.retain(|item| item.key != "sessions" || sessions);
+        top.extend(self.mod_items(ModPart::Panel));
+        let mut bottom = vec![
+            item("web", IconName::Globe, "New web tab", "web"),
+            item("strata", IconName::Layers, "Strata", "strata"),
+            item("notes", IconName::NotebookPen, "Notes", "strata"),
+            item("usage", IconName::ChartColumn, "Usage", "usage"),
+        ];
+        bottom.extend(self.mod_items(ModPart::Page));
+        [top, bottom].map(|mut group| {
+            group.retain(|item| self.on(item.feature));
+            let keys = group
+                .iter()
+                .map(|item| item.key.as_ref())
+                .collect::<Vec<_>>();
+            custom::in_order(&keys, &self.custom().rail)
+                .into_iter()
+                .filter_map(|key| group.iter().find(|item| item.key == key).cloned())
+                .collect()
+        })
+    }
+
+    pub fn run_item(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some((id, part, at)) = ModPart::read(key) else {
+            return;
+        };
+        let Some((found, manifest)) = self.active_mods().find(|(found, _)| found.id == id) else {
+            return;
+        };
+        let own = found.folder.clone();
+        match part {
+            ModPart::Page => {
+                if let Some(page) = manifest.pages.get(at) {
+                    let url = page.url.clone();
+                    self.open(Open::Page(url), cx);
+                }
+            }
+            ModPart::Command => {
+                if let Some(command) = manifest.commands.get(at).cloned() {
+                    self.run_mod(&command.run, &command.title, command.quietly, own, cx);
+                }
+            }
+            ModPart::Place => {
+                if let Some(place) = manifest.places.get(at) {
+                    let path = mods::resolve(&place.path, &own, &self.paths.home);
+                    self.open_path(path, cx);
+                }
+            }
+            ModPart::Panel => {}
+        }
+    }
+
+    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let looked = path.clone();
+        let looking = cx.background_spawn(async move { std::fs::metadata(looked) });
+        cx.spawn(async move |this, cx| {
+            let found = looking.await;
+            this.update(cx, |this, cx| match found {
+                Ok(found) if found.is_dir() => {
+                    this.set_folder(path, cx);
+                    this.open(Open::Folder, cx);
+                }
+                Ok(_) => this.open(Open::File(path), cx),
+                Err(error) => this.fail(format!("{}: {error}", path.display()), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

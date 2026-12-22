@@ -81,6 +81,7 @@ impl SessionsPanel {
 
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
+        self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
         let folder = hub.state.folder.as_deref().filter(|_| self.here);
         let matches = |title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
@@ -491,18 +492,25 @@ impl Render for SessionsPanel {
                     .gap_1()
                     .border_b_1()
                     .border_color(ink.outline)
-                    .children(Agent::ALL.map(|agent| {
-                        filter(agent.key(), self.agent == Some(agent))
-                            .child(icon(agent.icon(), 13.))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(agent.name())
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.agent = (this.agent != Some(agent)).then_some(agent);
-                                this.arrange(cx);
-                            }))
-                    }))
+                    .children(
+                        Agent::ALL
+                            .into_iter()
+                            .filter(|agent| self.hub.read(cx).on(agent.key()))
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .map(|agent| {
+                                filter(agent.key(), self.agent == Some(agent))
+                                    .child(icon(agent.icon(), 13.))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(agent.name())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.agent = (this.agent != Some(agent)).then_some(agent);
+                                        this.arrange(cx);
+                                    }))
+                            }),
+                    )
                     .child(div().flex_1())
                     .when_some(folder, |this, folder| {
                         this.child(

@@ -92,7 +92,7 @@ impl Notifier {
         let hub = self.hub.read(cx);
         let settings = &hub.settings;
         let raised = self.alerts.observe(&hub.live);
-        if !raised.is_empty() && !hub.live.app_open {
+        if !raised.is_empty() && !hub.live.app_open && hub.on("beacon") {
             if settings.sounds && !self.in_front {
                 let waiting = raised.iter().any(|raised| raised.needs != FINISHED);
                 if waiting || settings.notify_finished {
@@ -316,7 +316,8 @@ impl Notifier {
     }
 
     fn show_tray(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.hub.read(cx).settings.keep_running;
+        let hub = self.hub.read(cx);
+        let wanted = hub.settings.keep_running && hub.on("beacon");
         if wanted == self.tray.is_some() {
             return;
         }

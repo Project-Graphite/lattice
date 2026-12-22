@@ -1,12 +1,13 @@
 use gpui_kit::{Bounds, Pixels, Window};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_DPICHANGED,
 };
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -42,6 +43,21 @@ impl Frame {
 
     pub fn hide(self) {
         unsafe { ShowWindow(self.0 as HWND, SW_HIDE) };
+    }
+
+    pub fn zoom(self, percent: u32) {
+        let window = self.0 as HWND;
+        unsafe {
+            let dpi = (GetDpiForWindow(window) * percent / 100) as usize;
+            let mut outer = RECT::default();
+            GetWindowRect(window, &mut outer);
+            SendMessageW(
+                window,
+                WM_DPICHANGED,
+                dpi | dpi << 16,
+                &raw const outer as isize,
+            );
+        }
     }
 
     pub fn place(self, bounds: Bounds<Pixels>, scale: f32) {

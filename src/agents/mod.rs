@@ -12,6 +12,8 @@ pub use index::{Index, Indexer, Usage, UsageRow};
 use beacon_core::Provider;
 use gpui_kit::assets::IconName;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Agent {
@@ -58,6 +60,23 @@ impl Agent {
             Provider::Antigravity => Some(Self::Antigravity),
             Provider::Copilot | Provider::External => None,
         }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Left(Arc<AtomicU8>);
+
+impl Left {
+    pub fn set(&self, out: impl Fn(Agent) -> bool) -> bool {
+        let next = Agent::ALL
+            .into_iter()
+            .filter(|&agent| out(agent))
+            .fold(0, |mask, agent| mask | 1 << agent as u8);
+        self.0.swap(next, Ordering::Relaxed) != next
+    }
+
+    pub fn out(&self, agent: Agent) -> bool {
+        self.0.load(Ordering::Relaxed) & (1 << agent as u8) != 0
     }
 }
 

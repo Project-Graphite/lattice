@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
@@ -46,6 +46,9 @@ struct Shared {
     latest: Mutex<(u64, Arc<str>)>,
     changed: Condvar,
     watchers: AtomicUsize,
+    name: String,
+    closed: AtomicBool,
+    endpoint: PathBuf,
 }
 
 impl Remote {
@@ -74,12 +77,16 @@ impl Remote {
             latest: Mutex::default(),
             changed: Condvar::new(),
             watchers: AtomicUsize::new(0),
+            name: name.clone(),
+            closed: AtomicBool::new(false),
+            endpoint: data.join("endpoint"),
         });
         let serving = shared.clone();
         thread::Builder::new()
             .name("remote".to_owned())
             .spawn(move || {
                 while accept(&waiting).is_ok()
+                    && !serving.closed.load(Ordering::SeqCst)
                     && let Ok(next) = instance(&name, 0)
                 {
                     let pipe = std::mem::replace(&mut waiting, next);
@@ -101,6 +108,16 @@ impl Remote {
             *latest = (latest.0 + 1, line);
             self.0.changed.notify_all();
         }
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::SeqCst);
+        let _ = fs::remove_file(&self.0.endpoint);
+        let _ = File::open(&self.0.name);
+        let _latest = self.0.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        self.0.changed.notify_all();
     }
 }
 
@@ -137,9 +154,12 @@ impl Shared {
                     .changed
                     .wait_while(
                         self.latest.lock().unwrap_or_else(PoisonError::into_inner),
-                        |latest| latest.0 == seen,
+                        |latest| latest.0 == seen && !self.closed.load(Ordering::SeqCst),
                     )
                     .unwrap_or_else(PoisonError::into_inner);
+                if self.closed.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
                 seen = latest.0;
                 latest.1.clone()
             };

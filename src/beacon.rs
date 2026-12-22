@@ -24,6 +24,7 @@ pub enum Source {
 pub struct Host {
     home: PathBuf,
     wanted: AtomicBool,
+    deaf: AtomicBool,
     core: Mutex<Option<CoreHandle>>,
 }
 
@@ -32,6 +33,7 @@ impl Host {
         Arc::new(Self {
             home,
             wanted: AtomicBool::new(wanted),
+            deaf: AtomicBool::new(false),
             core: Mutex::default(),
         })
     }
@@ -41,6 +43,14 @@ impl Host {
         if !wanted {
             self.finish(CoreHandle::shutdown);
         }
+    }
+
+    pub fn listen(&self, listen: bool) {
+        self.deaf.store(!listen, Ordering::SeqCst);
+    }
+
+    pub fn listens(&self) -> bool {
+        !self.deaf.load(Ordering::SeqCst)
     }
 
     pub fn start(&self) -> Result<(), String> {

@@ -219,7 +219,7 @@ impl Palette {
                 when: String::new(),
                 act: Act::ChooseFolder,
             });
-        } else if let Some(folder) = hub.state.folder.clone() {
+        } else if let Some(folder) = hub.state.folder.clone().filter(|_| hub.on("files")) {
             self.read_files(folder, cx);
         }
     }
