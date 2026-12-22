@@ -137,6 +137,29 @@ fn links(path: &Path) -> u32 {
     }
 }
 
+pub type Disk = Arc<Mutex<Option<Stamp>>>;
+
+pub fn save(
+    disk: &Disk,
+    path: &Path,
+    bytes: &[u8],
+    known: Stamp,
+    after_own: bool,
+) -> io::Result<Option<Stamp>> {
+    let mut last = disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let changed = fs::metadata(path).is_ok_and(|metadata| {
+        let found = Stamp::of(&metadata);
+        found != known && !(after_own && *last == Some(found))
+    });
+    if changed {
+        return Ok(None);
+    }
+    write(path, bytes)?;
+    let stamp = Stamp::of(&fs::metadata(path)?);
+    *last = Some(stamp);
+    Ok(Some(stamp))
+}
+
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if links(&target) > 1 {

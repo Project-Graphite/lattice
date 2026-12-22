@@ -26,6 +26,7 @@ pub struct Code {
     pub rules: super::Rules,
     pub stamp: Stamp,
     pub writing: bool,
+    pub disk: super::safety::Disk,
     pub converted: bool,
     pub tidied: Option<String>,
     pub drafting: Option<Task<()>>,
@@ -37,6 +38,7 @@ pub struct Code {
     pub finds: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
     cursor: usize,
+    followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     _changes: [Subscription; 2],
 }
@@ -280,6 +282,7 @@ impl FileTab {
             rules,
             stamp,
             writing: false,
+            disk: Default::default(),
             converted,
             tidied: None,
             drafting: None,
@@ -291,6 +294,7 @@ impl FileTab {
             finds,
             brackets,
             cursor: usize::MAX,
+            followed: 0,
             area: Rc::default(),
             _changes: changes,
         }));
@@ -492,11 +496,14 @@ impl FileTab {
         if self.shown != Shown::Both {
             return;
         }
-        if let Some(code) = self.code()
+        if let Some(code) = self.code_mut()
             && let Some(preview) = &code.preview
         {
             let editor = code.editor.read(cx);
-            if let Some(visible) = editor.visible_row_range() {
+            if let Some(visible) = editor.visible_row_range()
+                && visible.start != code.followed
+            {
+                code.followed = visible.start;
                 let part = visible.start as f32 / editor.text().lines_len().max(1) as f32;
                 preview.scroll_to(part, cx);
             }

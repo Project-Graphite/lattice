@@ -1,7 +1,8 @@
 use super::{FileTab, commands};
+use crate::settings::Autosave;
 use crate::ui::{Hub, Paths};
 use gpui_kit::component::input::Position;
-use gpui_kit::{AppContext as _, Entity, KeyBinding, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Context, Entity, KeyBinding, TestAppContext, VisualTestContext};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -162,5 +163,36 @@ fn a_changed_line_ending_survives_further_typing(cx: &mut TestAppContext) {
         fs::read(opened.folder.join("endings.txt")).unwrap(),
         b"one\r\n"
     );
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn closing_saves_when_autosave_is_on_and_keeps_text_it_cannot_write(cx: &mut TestAppContext) {
+    let opened = open(cx, "closing.txt", "one\n");
+    let path = opened.folder.join("closing.txt");
+    let drafts = opened.folder.join("drafts");
+    let file = opened.file.clone();
+    let autosave = |file: &FileTab, cx: &mut Context<FileTab>, autosave| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.editor.autosave = autosave, cx);
+        });
+    };
+    opened.cx.simulate_input("new ");
+    opened.cx.run_until_parked();
+    assert!(file.read_with(opened.cx, |file, cx| file.loses_text(cx)));
+    file.update(opened.cx, |file, cx| {
+        autosave(file, cx, Autosave::AfterPause);
+    });
+    assert!(!file.read_with(opened.cx, |file, cx| file.loses_text(cx)));
+    file.update(opened.cx, |file, cx| file.close(cx));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new one\n");
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input("mine ");
+    opened.cx.run_until_parked();
+    fs::write(&path, "someone else\n").unwrap();
+    file.update(opened.cx, |file, cx| file.close(cx));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "someone else\n");
+    assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
     opened.done();
 }

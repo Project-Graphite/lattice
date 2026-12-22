@@ -48,6 +48,13 @@ enum Shown {
     Both,
 }
 
+struct Outgoing {
+    before: SharedString,
+    tidied: String,
+    shape: Shape,
+    bytes: Vec<u8>,
+}
+
 struct Loaded {
     text: String,
     shape: Shape,
@@ -356,7 +363,7 @@ impl FileTab {
 
     fn leave(&mut self, cx: &mut Context<Self>) {
         if self.settings(cx).autosave == Autosave::OnLeave {
-            self.save(cx);
+            self.write(false, cx);
         }
     }
 
@@ -510,7 +517,7 @@ impl FileTab {
                 .await;
             this.update(cx, |this, cx| {
                 if this.settings(cx).autosave == Autosave::AfterPause {
-                    this.save(cx);
+                    this.write(false, cx);
                 }
             })
             .ok();
@@ -549,57 +556,89 @@ impl FileTab {
         self.hub.update(cx, |hub, cx| hub.fail(message, cx));
     }
 
-    pub fn discard(&mut self, cx: &mut Context<Self>) {
+    pub fn loses_text(&self, cx: &App) -> bool {
+        self.unsaved && (self.conflict.is_some() || self.settings(cx).autosave == Autosave::Off)
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         if !self.unsaved {
             return;
         }
-        self.unsaved = false;
+        let autosaved = !self.loses_text(cx);
         if let Some(code) = self.code_mut() {
             code.drafting = None;
         }
+        if autosaved && let Err(problem) = self.write_now(cx) {
+            self.keep_draft_now(cx);
+            let name = files::name(&self.path);
+            let message = format!("{name} was not saved, your text is kept: {problem}");
+            self.hub.update(cx, |hub, cx| hub.fail(message, cx));
+            return;
+        }
+        self.unsaved = false;
         if let Err(error) = self.drafts.put_now(None) {
             self.unkept(&error, cx);
         }
     }
 
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.unsaved || self.conflict.is_some() {
-            return;
-        }
-        self.write(cx);
-    }
-
-    fn write(&mut self, cx: &mut Context<Self>) {
-        let path = self.path.clone();
-        let Some(code) = self.code_mut() else {
-            return;
-        };
-        if code.writing {
-            return;
-        }
+    fn outgoing(&self, code: &Code, cx: &App) -> Result<Outgoing, String> {
         let before = code.editor.read(cx).value();
         let tidied = code.rules.tidy(&before);
         let mut shape = code.shape;
         shape.encoding = code.rules.encoding.unwrap_or(shape.encoding);
         shape.windows_lines = code.rules.windows_lines.unwrap_or(shape.windows_lines);
-        let bytes = match shape.write(&tidied) {
-            Ok(bytes) => bytes,
+        let bytes = shape.write(&tidied)?;
+        Ok(Outgoing {
+            before,
+            tidied,
+            shape,
+            bytes,
+        })
+    }
+
+    fn write_now(&self, cx: &App) -> Result<(), String> {
+        let Some(code) = self.code() else {
+            return Ok(());
+        };
+        let outgoing = self.outgoing(code, cx)?;
+        safety::save(&code.disk, &self.path, &outgoing.bytes, code.stamp, true)
+            .map_err(|error| error.to_string())?
+            .map(drop)
+            .ok_or_else(|| "the file changed on disk".to_owned())
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.write(true, cx);
+    }
+
+    fn write(&mut self, by_hand: bool, cx: &mut Context<Self>) {
+        if !self.unsaved || self.conflict.is_some() {
+            return;
+        }
+        let path = self.path.clone();
+        let Some(code) = self.code().filter(|code| !code.writing) else {
+            return;
+        };
+        let Outgoing {
+            before,
+            tidied,
+            shape,
+            bytes,
+        } = match self.outgoing(code, cx) {
+            Ok(outgoing) => outgoing,
             Err(problem) => {
                 self.hub
                     .update(cx, |hub, cx| hub.fail(format!("Not saved: {problem}"), cx));
                 return;
             }
         };
+        let Some(code) = self.code_mut() else {
+            return;
+        };
         code.writing = true;
-        let known = code.stamp;
-        let target = path.clone();
-        let writing = cx.background_spawn(async move {
-            if fs::metadata(&target).is_ok_and(|metadata| Stamp::of(&metadata) != known) {
-                return Ok(None);
-            }
-            safety::write(&target, &bytes)?;
-            fs::metadata(&target).map(|metadata| Some(Stamp::of(&metadata)))
-        });
+        let (known, disk) = (code.stamp, code.disk.clone());
+        let writing =
+            cx.background_spawn(async move { safety::save(&disk, &path, &bytes, known, false) });
         self._working = Some(cx.spawn(async move |this, cx| {
             let written = writing.await;
             this.update(cx, |this, cx| {
@@ -619,8 +658,10 @@ impl FileTab {
                         }
                         this.settle(cx);
                         this.keep_draft(cx);
-                        this.hub
-                            .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
+                        if by_hand {
+                            this.hub
+                                .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
+                        }
                         cx.emit(FileEvent::Changed);
                     }
                     Ok(None) => {}
