@@ -1,3 +1,4 @@
+use crate::groups::Groups;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,6 +97,7 @@ pub struct State {
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
     pub pill: Option<(f32, f32)>,
+    pub groups: Groups,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

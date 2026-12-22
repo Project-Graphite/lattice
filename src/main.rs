@@ -10,6 +10,7 @@ mod devsuite;
 mod files;
 mod frame;
 mod git;
+mod groups;
 mod live;
 mod mailbox;
 mod remote;
