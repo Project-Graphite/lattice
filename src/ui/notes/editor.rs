@@ -59,6 +59,7 @@ impl NotesPanel {
     ) {
         self.leave(cx);
         self.editing = None;
+        let turn = self.turn;
         self.ask(
             move |client| {
                 let note = client.note(&id)?;
@@ -66,6 +67,9 @@ impl NotesPanel {
                 Ok((note, text))
             },
             move |this, (note, text): (Note, String), window, cx| {
+                if this.turn != turn {
+                    return;
+                }
                 this.editing = Some(Editing {
                     note: Some(note),
                     saved: text.clone(),
@@ -87,21 +91,21 @@ impl NotesPanel {
 
     fn leave(&mut self, cx: &mut Context<Self>) {
         let text = self.text.read(cx).value().to_string();
-        let Some(editing) = self
+        if let Some(editing) = self
             .editing
             .as_ref()
             .filter(|editing| editing.unsaved(&text))
-        else {
-            return;
-        };
-        if !editing.page && editing.problem.is_none() && !self.saving {
-            self.save(cx);
-        } else {
-            copy_away(text, cx);
-            self.hub.update(cx, |hub, cx| {
-                hub.say("Your unsaved text is on the clipboard", cx)
-            });
+        {
+            if !editing.page && editing.problem.is_none() && !self.saving {
+                self.save(cx);
+            } else {
+                copy_away(text, cx);
+                self.hub.update(cx, |hub, cx| {
+                    hub.say("Your unsaved text is on the clipboard", cx)
+                });
+            }
         }
+        self.turn += 1;
     }
 
     pub(super) fn close_note(&mut self, cx: &mut Context<Self>) {
@@ -136,8 +140,7 @@ impl NotesPanel {
         if !editing.unsaved(&text) || editing.problem.is_some() || editing.locked {
             return;
         }
-        let (note, page) = (editing.note.clone(), editing.page);
-        let editing_id = note.as_ref().map(|note| note.id.clone());
+        let (note, page, turn) = (editing.note.clone(), editing.page, self.turn);
         self.saving = true;
         cx.notify();
         let sent = text.clone();
@@ -152,9 +155,7 @@ impl NotesPanel {
             let result = saving.await;
             this.update(cx, |this, cx| {
                 this.saving = false;
-                let still_open = this.editing.as_ref().is_some_and(|editing| {
-                    editing.note.as_ref().map(|note| &note.id) == editing_id.as_ref()
-                });
+                let still_open = this.turn == turn;
                 match result {
                     Ok(note) => {
                         if !page {
@@ -164,8 +165,8 @@ impl NotesPanel {
                         if let Some(editing) = this.editing.as_mut().filter(|_| still_open) {
                             editing.note = Some(note);
                             editing.saved = text;
-                            this.save_soon(cx);
                         }
+                        this.save_soon(cx);
                     }
                     Err(problem) => match this.editing.as_mut().filter(|_| still_open) {
                         Some(editing) => editing.problem = Some(problem),
@@ -192,10 +193,11 @@ impl NotesPanel {
         else {
             return;
         };
+        let turn = self.turn;
         self.ask(
             move |client| client.note(&id),
-            |this, note, _, cx| {
-                if let Some(editing) = &mut this.editing {
+            move |this, note, _, cx| {
+                if let Some(editing) = this.editing.as_mut().filter(|_| this.turn == turn) {
                     editing.note = Some(note);
                     editing.problem = None;
                     this.save(cx);
@@ -401,5 +403,118 @@ impl NotesPanel {
                         .text_size(px(13.)),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::custom::Custom;
+    use crate::settings::{Settings, State};
+    use crate::strata::Client;
+    use crate::theme;
+    use crate::ui::{Hub, Paths};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Root;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::prelude::v1::test;
+    use std::sync::mpsc;
+
+    fn strata_that_keeps_everything() -> (String, mpsc::Receiver<(String, String)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (at, stream) in listener.incoming().enumerate() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let mut first = String::new();
+                stream.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(found) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = found.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).unwrap();
+                let note =
+                    format!(r#"{{"id":"n{at}","slug":"n{at}","title":"T","updatedAt":"1"}}"#);
+                write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{note}",
+                    note.len()
+                )
+                .unwrap();
+                let asked = first.rsplit_once(' ').unwrap().0.to_owned();
+                if tell
+                    .send((asked, String::from_utf8(body).unwrap()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        (address, told)
+    }
+
+    #[gpui_kit::test]
+    fn a_second_new_note_never_lands_in_the_first(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(Default::default(), cx);
+        });
+        let paths = Paths {
+            home: folder.clone(),
+            beacon: folder.join("beacon"),
+            data: folder.clone(),
+            settings: folder.join("settings.json"),
+            state: folder.join("state.json"),
+        };
+        let mut custom = Custom::default();
+        custom.off.insert("strata".to_owned());
+        let settings = Settings {
+            custom,
+            ..Settings::default()
+        };
+        let mut panel = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let hub = cx.new(|cx| Hub::new(paths, settings, State::default(), false, false, cx));
+            let view = cx.new(|cx| NotesPanel::new(hub, window, cx));
+            panel = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let panel = panel.unwrap();
+        let (address, told) = strata_that_keeps_everything();
+        panel.update_in(window, |panel, window, cx| {
+            panel.client = Some(Client::new(&address, "made-up"));
+            panel.write("first", window, cx);
+            panel.write("second", window, cx);
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(SAVE_AFTER * 2);
+        window.run_until_parked();
+        let saved = told.try_iter().collect::<Vec<_>>();
+        assert_eq!(saved.len(), 2, "{saved:?}");
+        for ((asked, body), text) in saved.iter().zip(["first", "second"]) {
+            assert_eq!(asked, "POST /api/v1/me/notes");
+            assert!(body.contains(&format!(r#""text":"{text}""#)));
+        }
+        drop(panel);
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        let started = std::time::Instant::now();
+        while std::fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }

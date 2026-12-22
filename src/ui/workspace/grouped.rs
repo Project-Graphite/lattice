@@ -298,7 +298,19 @@ mod tests {
         state.groups.create(files.to_vec());
         let mut workspace = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let hub = cx.new(|cx| Hub::new(paths, Settings::default(), state, false, false, cx));
+            let hub = cx.new(|cx| {
+                Hub::new(
+                    paths,
+                    Settings {
+                        strata_url: "none".to_owned(),
+                        ..Settings::default()
+                    },
+                    state,
+                    false,
+                    false,
+                    cx,
+                )
+            });
             let view = cx.new(|cx| Workspace::new(hub, window, cx));
             workspace = Some(view.clone());
             Root::new(view, window, cx)
