@@ -72,6 +72,7 @@ enum Body {
 struct Conflict {
     compare: Entity<DiffState>,
     theirs: String,
+    shape: Shape,
     stamp: Stamp,
 }
 
@@ -86,6 +87,7 @@ pub struct FileTab {
     conflict: Option<Conflict>,
     bar: Option<Bar>,
     going_to: Option<(u32, u32)>,
+    hidden: bool,
     _working: Option<Task<()>>,
     _watching: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
@@ -189,6 +191,7 @@ impl FileTab {
             conflict: None,
             bar: None,
             going_to: None,
+            hidden: false,
             path,
             _working: None,
             _watching: None,
@@ -302,12 +305,15 @@ impl FileTab {
     }
 
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if shown {
-            if self._watching.is_none() {
+        if shown == self.hidden {
+            self.hidden = !shown;
+            if shown {
                 self.watch(window, cx);
+                self.load_history(window, cx);
+            } else {
+                self._watching = None;
+                self.leave(cx);
             }
-        } else if self._watching.take().is_some() {
-            self.leave(cx);
         }
     }
 
@@ -318,7 +324,7 @@ impl FileTab {
     }
 
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.code().is_none() {
+        if self.code().is_none() || self.hidden {
             return;
         }
         let path = self.path.clone();
@@ -387,6 +393,7 @@ impl FileTab {
         if !unsaved || mine.as_ref() == theirs {
             code.stamp = stamp;
             code.shape = shape;
+            code.converted = false;
             code.saved = Rope::from(theirs.as_str());
             let editor = code.editor.clone();
             self.conflict = None;
@@ -400,6 +407,7 @@ impl FileTab {
             self.conflict = Some(Conflict {
                 compare,
                 theirs,
+                shape,
                 stamp,
             });
         }
@@ -412,6 +420,8 @@ impl FileTab {
         };
         if let Some(code) = self.code_mut() {
             code.stamp = conflict.stamp;
+            code.shape = conflict.shape;
+            code.converted = false;
             code.saved = Rope::from(conflict.theirs.as_str());
             let editor = code.editor.clone();
             text::replace_text(&editor, &conflict.theirs, window, cx);
@@ -437,7 +447,7 @@ impl FileTab {
         let Some(code) = self.code() else {
             return;
         };
-        let unsaved = *code.editor.read(cx).text() != code.saved;
+        let unsaved = code.converted || *code.editor.read(cx).text() != code.saved;
         if unsaved != self.unsaved {
             self.unsaved = unsaved;
             cx.emit(FileEvent::Changed);
@@ -565,6 +575,7 @@ impl FileTab {
                     Ok(Some(stamp)) => {
                         code.stamp = stamp;
                         code.shape = shape;
+                        code.converted = false;
                         code.saved = Rope::from(tidied.as_str());
                         if tidied != before.as_ref() && code.editor.read(cx).value() == before {
                             code.tidied = Some(tidied);
@@ -604,6 +615,7 @@ impl FileTab {
         {
             Some((theirs, shape)) => {
                 code.shape = shape;
+                code.converted = false;
                 code.saved = Rope::from(theirs.as_str());
                 let editor = code.editor.clone();
                 text::replace_text(&editor, &theirs, window, cx);
@@ -626,6 +638,7 @@ impl FileTab {
             code.shape = shape;
             code.rules.encoding = None;
             code.rules.windows_lines = None;
+            code.converted = true;
             self.unsaved = true;
             cx.emit(FileEvent::Changed);
             self.keep_draft(cx);
@@ -908,7 +921,9 @@ impl Render for FileTab {
             },
         };
         let bar = self.bar_view(cx);
-        let status = self.status(cx);
+        let status = (self.shown != Shown::Preview)
+            .then(|| self.status(cx))
+            .flatten();
         v_flex()
             .key_context("FileTab")
             .track_focus(&self.focus)

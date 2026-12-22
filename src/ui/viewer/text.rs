@@ -26,6 +26,7 @@ pub struct Code {
     pub rules: super::Rules,
     pub stamp: Stamp,
     pub writing: bool,
+    pub converted: bool,
     pub tidied: Option<String>,
     pub drafting: Option<Task<()>>,
     pub comparing: Option<Entity<DiffState>>,
@@ -216,9 +217,12 @@ impl FileTab {
         let language = language(&self.path, &text);
         let saved = Rope::from(text.as_str());
         let mut conflict = None;
+        let mut converted = false;
         let value = match draft {
-            Some(draft) if draft.text != text => {
+            Some(draft) if draft.text != text || draft.shape() != shape => {
+                let theirs = shape;
                 shape = draft.shape();
+                converted = shape != theirs;
                 if draft.stamp() != stamp {
                     let name = crate::files::name(&self.path);
                     let patch = super::lines::patch(&name, &text, &draft.text);
@@ -226,6 +230,7 @@ impl FileTab {
                     conflict = Some(Conflict {
                         compare: cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split)),
                         theirs: text.clone(),
+                        shape: theirs,
                         stamp,
                     });
                 }
@@ -275,6 +280,7 @@ impl FileTab {
             rules,
             stamp,
             writing: false,
+            converted,
             tidied: None,
             drafting: None,
             comparing: None,
@@ -373,7 +379,8 @@ impl FileTab {
             return None;
         }
         let skipped = around.len().saturating_sub(STICKY_LINES);
-        let left = editor.text_origin_offset()?;
+        let left = editor.input_bounds().origin.x - code.area.get().origin.x
+            + editor.text_origin_offset()?;
         let text = editor.text();
         let rows = around.into_iter().skip(skipped).map(|line| {
             let written = text.slice_line(line).to_string();

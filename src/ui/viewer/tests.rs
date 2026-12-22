@@ -141,3 +141,26 @@ fn a_change_on_disk_reloads_or_asks(cx: &mut TestAppContext) {
     assert_eq!(opened.text(), "theirs\n");
     opened.done();
 }
+
+#[gpui_kit::test]
+fn a_changed_line_ending_survives_further_typing(cx: &mut TestAppContext) {
+    let opened = open(cx, "endings.txt", "one\n");
+    let file = opened.file.clone();
+    file.update(opened.cx, |file, cx| {
+        let mut shape = file.code().unwrap().shape;
+        shape.windows_lines = true;
+        file.convert(shape, cx);
+    });
+    opened.cx.simulate_input("x");
+    opened.cx.run_until_parked();
+    opened.cx.simulate_keystrokes("backspace");
+    opened.cx.run_until_parked();
+    assert!(file.read_with(opened.cx, |file, _| file.unsaved));
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(
+        fs::read(opened.folder.join("endings.txt")).unwrap(),
+        b"one\r\n"
+    );
+    opened.done();
+}

@@ -348,7 +348,7 @@ pub fn language(path: &Path, text: &str) -> &'static str {
         }
         "cargo.lock" | ".editorconfig" | ".gitconfig" => return "toml",
         ".prettierrc" | ".eslintrc" | ".babelrc" | ".swcrc" => return "json",
-        "cmakelists.txt" => return "text",
+        "cmakelists.txt" => return "cmake",
         name if name == ".env" || name.starts_with(".env.") => return "bash",
         _ => {}
     }
@@ -372,14 +372,12 @@ pub fn language(path: &Path, text: &str) -> &'static str {
         "cs" | "csx" => "csharp",
         "go" => "go",
         "java" => "java",
-        "kt" | "kts" => "kotlin",
-        "swift" => "swift",
         "lua" => "lua",
         "php" | "phtml" => "php",
         "rb" | "rake" | "gemspec" => "ruby",
-        "sql" => "sql",
         "diff" | "patch" => "diff",
         "mk" | "mak" => "make",
+        "cmake" => "cmake",
         "ps1" | "psm1" | "psd1" => "powershell",
         "ini" | "cfg" | "conf" => "ini",
         _ if name == "dockerfile" || name.starts_with("dockerfile.") => "dockerfile",

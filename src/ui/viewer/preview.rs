@@ -38,7 +38,7 @@ impl Rich {
                 PREVIEW,
                 (Shown::Both, "Side by side", IconName::Columns2),
             ],
-            Self::Drawing => &[SOURCE, (Shown::Preview, "Picture", IconName::Image)],
+            Self::Drawing => &[SOURCE, (Shown::Preview, "Picture", IconName::Eye)],
             Self::Table(_) => &[SOURCE, (Shown::Preview, "Table", IconName::Table)],
             Self::Notebook => &[SOURCE, PREVIEW],
         }

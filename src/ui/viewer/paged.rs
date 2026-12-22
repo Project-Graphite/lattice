@@ -253,6 +253,8 @@ impl Render for Paged {
                                         .children(numbered.then(|| {
                                             div()
                                                 .w(px(digits * 8. + 4.))
+                                                .flex()
+                                                .justify_end()
                                                 .flex_shrink_0()
                                                 .text_color(ink.faint)
                                                 .child((row + 1).to_string())

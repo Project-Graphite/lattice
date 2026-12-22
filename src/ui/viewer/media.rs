@@ -159,16 +159,21 @@ fn checkerboard(bounds: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Windo
 impl Render for Picture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let size_of = self
-            .image
-            .clone()
-            .and_then(|image| image.use_render_image(window, cx))
-            .map(|drawn| drawn.size(0));
+        let size_of = self.image.clone().and_then(|image| {
+            let sharper = if image.format == ImageFormat::Svg {
+                SMOOTH_SVG_SCALE_FACTOR
+            } else {
+                1.
+            };
+            let size = image.use_render_image(window, cx)?.size(0);
+            Some((
+                i32::from(size.width) as f32 / sharper,
+                i32::from(size.height) as f32 / sharper,
+            ))
+        });
         let area = self.area.clone();
         let measured = area.get().size;
-        let (width, height) = size_of.map_or((0., 0.), |size| {
-            (u32::from(size.width) as f32, u32::from(size.height) as f32)
-        });
+        let (width, height) = size_of.unwrap_or_default();
         let fitted = if width > 0. && measured.width > px(0.) {
             (f32::from(measured.width - px(32.)) / width)
                 .min(f32::from(measured.height - px(32.)) / height)
