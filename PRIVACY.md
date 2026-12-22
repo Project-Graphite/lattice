@@ -1,0 +1,62 @@
+# Lattice privacy policy
+
+Last updated: 22 December 2026
+
+This policy covers Lattice for Windows, published by Project Graphite at
+<https://github.com/Project-Graphite/lattice>.
+
+## In short
+
+Lattice runs on your PC and has no account, no analytics, no advertising and no tracking. Project
+Graphite receives nothing from it, unless you use Strata or suggest a change on GitHub yourself.
+Lattice goes on the internet only for the things listed below.
+
+## What Lattice connects to
+
+| Where | When | What is sent |
+|---|---|---|
+| GitHub | Shortly after Lattice starts and every 12 hours, to look for a new version. Switch it off in **Settings > About**. | A plain request for the newest release. Like every web request it shows your IP address. It holds no name, id or usage. |
+| GitHub | When you choose **Update** | A request for the setup file |
+| GitHub | When you ask an agent to change Lattice itself | A request for the source code |
+| Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
+| The service you choose for alerts on your phone | Only if you turn this on in **Settings > Beacon** | The session's title and project, what it waits for and the start of the request |
+| Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
+
+Everything else stays on the PC: your agents' sessions, terminals, folders, Git, usage and limits. The
+dev suite and Slate connect over your PC only.
+
+Mods can run programs and open pages. A mod does nothing until you allow it, and Lattice shows what it
+wants to run first.
+
+## Programs you run from Lattice
+
+Claude Code, Codex, Antigravity, Git, language servers and anything you start in a terminal are
+programs of their own. What they send, and to whom, is up to them and their own policies. Lattice does
+not add to it.
+
+## What Lattice reads
+
+- The session files that Claude Code, Codex and Antigravity keep on your PC, to list and show them.
+- The folders you open.
+- The bookmarks and history of your other browsers, only if you turn on their suggestions. They are
+  used on the PC and are not sent anywhere.
+
+## What Lattice keeps
+
+| Where | What |
+|---|---|
+| `%LOCALAPPDATA%\Lattice` | Settings, open tabs, groups, mods, an index of your sessions, and the web tabs' cookies and history |
+| `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
+| Windows Credential Manager | The Strata access token |
+| Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |
+
+To remove all of it, choose **Disconnect** for each agent, uninstall Lattice in Windows' settings, and
+delete the two folders and the `Lattice/Strata` entry in Credential Manager.
+
+Web tabs run on Microsoft Edge WebView2, part of Windows, which has
+[its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy). Private tabs keep nothing once closed.
+
+## Changes and questions
+
+Changes to this policy are listed in this file's history. For questions, open an issue at
+<https://github.com/Project-Graphite/lattice/issues>.

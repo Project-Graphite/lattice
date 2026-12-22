@@ -16,13 +16,24 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "gpui-fast",
     "component",
     "assets",
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cmake",
+    "tree-sitter-cpp",
     "tree-sitter-csharp",
     "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-go",
     "tree-sitter-html",
+    "tree-sitter-java",
     "tree-sitter-javascript",
+    "tree-sitter-lua",
+    "tree-sitter-make",
     "tree-sitter-markdown",
     "tree-sitter-markdown-inline",
+    "tree-sitter-php",
     "tree-sitter-python",
+    "tree-sitter-ruby",
     "tree-sitter-rust",
     "tree-sitter-toml",
     "tree-sitter-tsx",
@@ -31,9 +42,11 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = [
 ] }
 gpui-webview = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
 lsp-types = "0.97"
+regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+similar = "2.7"
 ureq = { version = "3.6", features = ["json"] }
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
@@ -47,11 +60,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

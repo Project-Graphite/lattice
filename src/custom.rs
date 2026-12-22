@@ -1,8 +1,9 @@
+use crate::docks::Area;
 use crate::mods;
 use crate::settings::{Appearance, Settings};
 use gpui_kit::{Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path};
 
@@ -13,11 +14,19 @@ pub struct Custom {
     pub rail: Vec<String>,
     pub shortcuts: BTreeMap<String, String>,
     pub mods: BTreeMap<String, String>,
+    pub areas: BTreeMap<String, Area>,
 }
 
 impl Custom {
     pub fn on(&self, feature: &str) -> bool {
         !self.off.contains(feature)
+    }
+
+    pub fn area(&self, panel: &str) -> Area {
+        self.areas
+            .get(panel)
+            .copied()
+            .unwrap_or_else(|| Area::standard(panel))
     }
 }
 
@@ -51,6 +60,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["ctrl-n", "ctrl-shift-n"],
     ),
     shortcut(
+        "lattice::AskAgent",
+        "Ask an agent",
+        &["ctrl-i", "ctrl-alt-i"],
+    ),
+    shortcut(
         "lattice::NewTerminal",
         "New terminal",
         &["ctrl-t", "ctrl-alt-t"],
@@ -69,7 +83,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-shift-tab"]),
     shortcut(
         "lattice::TogglePanel",
-        "Show or hide the side panel",
+        "Show or hide the left side",
         &["ctrl-b", "ctrl-shift-b"],
     ),
     shortcut(
@@ -81,6 +95,18 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "lattice::SendToStrata",
         "Send the selection to Strata",
         &["ctrl-shift-y"],
+    ),
+    shortcut(
+        "lattice::QuickOpen",
+        "Open a file by name",
+        &["ctrl-p", "ctrl-alt-p"],
+    ),
+    shortcut("lattice::SearchFiles", "Search in files", &["ctrl-shift-f"]),
+    shortcut("lattice::NextResult", "Next search result", &["f4"]),
+    shortcut(
+        "lattice::PreviousResult",
+        "Previous search result",
+        &["shift-f4"],
     ),
     shortcut("lattice::ShowSessions", "Sessions", &["ctrl-shift-s"]),
     shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
@@ -118,13 +144,83 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowStrata", "Open Strata", &[]),
     shortcut("lattice::NewNote", "New note", &[]),
     shortcut("lattice::NewWebTab", "New web tab", &[]),
+    shortcut(
+        "lattice::ZoomIn",
+        "Zoom in",
+        &["ctrl-=", "ctrl-+", "ctrl-shift-="],
+    ),
+    shortcut("lattice::ZoomOut", "Zoom out", &["ctrl--"]),
+    shortcut("lattice::ZoomReset", "Normal size", &["ctrl-0"]),
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
+    shortcut("lattice::NewWorkspace", "Open a workspace", &["ctrl-alt-n"]),
+    shortcut(
+        "lattice::NextWorkspace",
+        "Next workspace",
+        &["ctrl-alt-pagedown"],
+    ),
+    shortcut(
+        "lattice::PreviousWorkspace",
+        "Previous workspace",
+        &["ctrl-alt-pageup"],
+    ),
+    shortcut(
+        "lattice::CloseWorkspace",
+        "Close workspace",
+        &["ctrl-alt-w"],
+    ),
+    shortcut("lattice::RenameWorkspace", "Rename workspace", &[]),
+    shortcut(
+        "lattice::AddWorkspaceFolder",
+        "Add a folder to the workspace",
+        &[],
+    ),
+    shortcut(
+        "lattice::ToggleRight",
+        "Show or hide the right side",
+        &["ctrl-alt-b"],
+    ),
+    shortcut(
+        "lattice::ToggleBottom",
+        "Show or hide the bottom area",
+        &["ctrl-`"],
+    ),
+    shortcut(
+        "lattice::NewBottomTerminal",
+        "New terminal at the bottom",
+        &["ctrl-shift-`", "ctrl-~"],
+    ),
+    shortcut("lattice::ResetLayout", "Reset the layout", &[]),
+];
+
+pub const FILE_SHORTCUTS: &[Shortcut] = &[
+    shortcut("editor::Find", "Find in the file", &["ctrl-f"]),
+    shortcut("editor::Replace", "Replace in the file", &["ctrl-h"]),
+    shortcut("editor::FindNext", "Next match", &["f3"]),
+    shortcut("editor::FindPrevious", "Previous match", &["shift-f3"]),
+    shortcut("editor::GoToLine", "Go to line", &["ctrl-g"]),
+    shortcut("editor::ToggleWordWrap", "Word wrap", &["alt-z"]),
+    shortcut(
+        "editor::TogglePreview",
+        "Preview or source",
+        &["ctrl-shift-v"],
+    ),
+    shortcut("editor::NextChange", "Next change", &["alt-f5"]),
+    shortcut(
+        "editor::PreviousChange",
+        "Previous change",
+        &["shift-alt-f5"],
+    ),
+    shortcut(
+        "editor::CompareWithCommit",
+        "Compare with the last commit",
+        &[],
+    ),
+    shortcut("editor::FormatJson", "Format file", &["shift-alt-f"]),
     shortcut("lattice::Definition", "Go to definition", &["f12"]),
     shortcut("lattice::References", "Find references", &["shift-f12"]),
     shortcut("lattice::Rename", "Rename symbol", &["f2"]),
     shortcut("lattice::QuickFix", "Quick fix", &["ctrl-."]),
-    shortcut("lattice::FormatFile", "Format file", &["shift-alt-f"]),
     shortcut("lattice::Suggest", "Suggest here", &["ctrl-space"]),
     shortcut("lattice::NextProblem", "Next problem", &["f8"]),
     shortcut(
@@ -147,8 +243,70 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::GoForward", "Go forward", &["alt-right"]),
 ];
 
+pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
+    shortcut(
+        "editor::SelectNextMatch",
+        "Select the next match",
+        &["ctrl-d"],
+    ),
+    shortcut(
+        "editor::SelectAllMatches",
+        "Select every match",
+        &["ctrl-shift-l"],
+    ),
+    shortcut(
+        "input::AddCursorAbove",
+        "Add a cursor above",
+        &["ctrl-alt-shift-up"],
+    ),
+    shortcut(
+        "input::AddCursorBelow",
+        "Add a cursor below",
+        &["ctrl-alt-shift-down"],
+    ),
+    shortcut("editor::MoveLineUp", "Move the line up", &["alt-up"]),
+    shortcut("editor::MoveLineDown", "Move the line down", &["alt-down"]),
+    shortcut("editor::CopyLineUp", "Copy the line up", &["shift-alt-up"]),
+    shortcut(
+        "editor::CopyLineDown",
+        "Copy the line down",
+        &["shift-alt-down"],
+    ),
+    shortcut("editor::DeleteLine", "Delete the line", &["ctrl-shift-k"]),
+    shortcut(
+        "editor::InsertLineBelow",
+        "Insert a line below",
+        &["ctrl-enter"],
+    ),
+    shortcut(
+        "editor::InsertLineAbove",
+        "Insert a line above",
+        &["ctrl-shift-enter"],
+    ),
+    shortcut("editor::ToggleComment", "Comment or uncomment", &["ctrl-/"]),
+    shortcut("editor::SelectLine", "Select the line", &["ctrl-l"]),
+    shortcut("editor::JumpToBracket", "Jump to the bracket", &["ctrl-m"]),
+    shortcut("editor::Fold", "Fold", &["ctrl-shift-[", "ctrl-{"]),
+    shortcut("editor::Unfold", "Unfold", &["ctrl-shift-]", "ctrl-}"]),
+    shortcut("editor::FoldAll", "Fold all", &["ctrl-alt-["]),
+    shortcut("editor::UnfoldAll", "Unfold all", &["ctrl-alt-]"]),
+    shortcut("input::Redo", "Redo", &["ctrl-shift-z"]),
+];
+
 pub const FIXED: [&str; 9] = [
     "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+];
+
+pub const WORKSPACES: [&str; 9] = [
+    "ctrl-alt-1",
+    "ctrl-alt-2",
+    "ctrl-alt-3",
+    "ctrl-alt-4",
+    "ctrl-alt-5",
+    "ctrl-alt-6",
+    "ctrl-alt-7",
+    "ctrl-alt-8",
+    "ctrl-alt-9",
 ];
 
 pub const GROUPS: [&str; 9] = [
@@ -190,9 +348,10 @@ pub fn valid_keys(keys: &str) -> bool {
 }
 
 pub fn reaches_the_terminal(keys: &str) -> bool {
-    keys.strip_prefix("ctrl-").is_some_and(|key| {
-        key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic() || c == '\\')
-    })
+    matches!(keys, "f4" | "shift-f4")
+        || keys.strip_prefix("ctrl-").is_some_and(|key| {
+            key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic() || c == '\\')
+        })
 }
 
 pub fn clashes(bound: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
@@ -229,6 +388,28 @@ pub fn moved(order: &[&str], key: &str, onto: &str) -> Vec<String> {
         next.insert(to, taken);
     }
     next
+}
+
+pub fn dropped(order: &[&str], key: &str, onto: Option<&str>) -> Vec<String> {
+    match onto {
+        Some(onto) => moved(order, key, onto),
+        None => order
+            .iter()
+            .filter(|&&known| known != key)
+            .chain([&key])
+            .map(|&key| key.to_owned())
+            .collect(),
+    }
+}
+
+pub fn arranged<'a>(mut ids: Vec<&'a str>, saved: &[String]) -> Vec<&'a str> {
+    let places = saved
+        .iter()
+        .enumerate()
+        .map(|(at, id)| (id.as_str(), at))
+        .collect::<HashMap<_, _>>();
+    ids.sort_by_key(|id| places.get(id).copied());
+    ids
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -374,6 +555,19 @@ mod tests {
         assert_eq!(
             moved(&standard, "sessions", "git"),
             ["files", "git", "sessions", "services"]
+        );
+    }
+
+    #[test]
+    fn a_dropped_entry_takes_the_place_it_was_dropped_on_and_new_ones_come_first() {
+        let order = ["a", "b", "c"];
+        assert_eq!(dropped(&order, "a", Some("c")), ["b", "c", "a"]);
+        assert_eq!(dropped(&order, "c", Some("a")), ["c", "a", "b"]);
+        assert_eq!(dropped(&order, "a", None), ["b", "c", "a"]);
+        let saved = ["c", "gone", "a"].map(str::to_owned);
+        assert_eq!(
+            arranged(vec!["a", "b", "c", "d"], &saved),
+            ["b", "d", "c", "a"]
         );
     }
 

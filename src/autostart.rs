@@ -1,3 +1,4 @@
+use crate::versions::is_installed;
 use beacon_core::{AUTOSTART_FILE, BACKGROUND_ARG};
 use std::fs;
 use std::io;
@@ -42,10 +43,7 @@ pub fn now(home: &Path) -> Start {
 
 pub fn set(home: &Path, start: Start) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
-    if program
-        .components()
-        .any(|part| part.as_os_str() == "target")
-    {
+    if !is_installed() {
         return Err("Only an installed Lattice can start by itself".to_owned());
     }
     mark(home, start == Start::WithSession, &program)?;

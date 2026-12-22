@@ -49,7 +49,14 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::FolderTree,
         needs: "Nothing",
         check: Check::Nothing,
-        actions: &["lattice::ShowFiles", "lattice::Save"],
+        actions: &[
+            "lattice::ShowFiles",
+            "lattice::Save",
+            "lattice::QuickOpen",
+            "lattice::SearchFiles",
+            "lattice::NextResult",
+            "lattice::PreviousResult",
+        ],
     },
     Feature {
         id: "git",

@@ -71,7 +71,12 @@ impl Workspace {
         })
         .detach();
         let (view, subscription) = self.session_view(view, window, cx);
-        self.insert(target.unwrap_or(self.focused), view, subscription, None)
+        self.insert(
+            target.unwrap_or_else(|| self.editor_pane()),
+            view,
+            subscription,
+            None,
+        )
     }
 
     pub(super) fn member_tab(
@@ -92,7 +97,7 @@ impl Workspace {
             .grouping
             .opened
             .iter()
-            .find(|opened| opened.member.same(&member) && self.view(opened.tab).is_some())
+            .find(|opened| opened.member.same(&member) && self.holder(opened.tab).is_some())
             .map(|opened| opened.tab)
         {
             return Some(tab);
@@ -112,7 +117,7 @@ impl Workspace {
             }
             Member::Terminal { folder, command } => {
                 let open = self.tabs.iter().find_map(|tab| match &tab.view {
-                    View::Session(view) if command.is_none() => {
+                    View::Session(view) if command.is_none() && self.holder(tab.id).is_some() => {
                         let shell = view.read(cx);
                         (shell.agent.is_none()
                             && shell.id.is_none()
@@ -151,9 +156,15 @@ impl Workspace {
                 return None;
             }
         };
+        let parked = self
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|&tab| self.holder(tab).is_none())
+            .collect::<Vec<_>>();
         self.hub.update(cx, |hub, cx| {
             let opened = &mut hub.grouping.opened;
-            opened.retain(|opened| !opened.member.same(&member));
+            opened.retain(|opened| !opened.member.same(&member) || parked.contains(&opened.tab));
             opened.push(Opened {
                 member,
                 tab,
@@ -176,19 +187,35 @@ impl Workspace {
             return;
         };
         let name = group.name.clone();
-        let (folders, tabs): (Vec<_>, Vec<_>) = group
+        let elsewhere = |member: &&Member| match member {
+            Member::Session { id, .. } => self.parked_session(id, cx).is_some(),
+            _ => false,
+        };
+        let (parked, here): (Vec<_>, Vec<_>) = group
             .members
             .iter()
             .filter(|member| !hub.member_gone(member))
+            .partition(elsewhere);
+        let parked = parked.len();
+        let (folders, tabs): (Vec<_>, Vec<_>) = here
+            .into_iter()
             .cloned()
             .partition(|member| matches!(member, Member::Folder { .. }));
+        if parked > 0 {
+            let said = if parked == 1 {
+                "1 session of the group is open in another workspace".to_owned()
+            } else {
+                format!("{parked} sessions of the group are open in other workspaces")
+            };
+            self.say(said.into(), false, cx);
+        }
         if let Some(Member::Folder { path }) = folders.into_iter().next() {
             if tabs.is_empty() {
                 self.member_tab(Member::Folder { path }, None, window, cx);
                 return;
             }
             self.hub.update(cx, |hub, cx| hub.set_folder(path, cx));
-        } else if tabs.is_empty() {
+        } else if tabs.is_empty() && parked == 0 {
             self.hub.update(cx, |hub, cx| {
                 hub.say(format!("{name} has nothing to open"), cx)
             });
@@ -227,6 +254,7 @@ impl Workspace {
         let members = self
             .tabs
             .iter()
+            .filter(|tab| self.holder(tab.id).is_some())
             .filter_map(|tab| self.tab_member(tab.id, cx))
             .collect::<Vec<_>>();
         if members.is_empty() {
@@ -244,7 +272,8 @@ impl Workspace {
     ) -> Stateful<Div> {
         button.on_drag_move(
             cx.listener(|this, event: &DragMoveEvent<Dragged>, window, cx| {
-                if event.bounds.contains(&event.event.position) && this.panel != Some(Panel::Groups)
+                if event.bounds.contains(&event.event.position)
+                    && !this.shows(Panel::Groups.key(), window, cx)
                 {
                     this.show_panel(Some(Panel::Groups), window, cx);
                 }

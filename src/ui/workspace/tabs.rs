@@ -1,5 +1,5 @@
 use super::layout::Aim;
-use super::{Dragged, Load, NewSession, View, Workspace};
+use super::{BOTTOM, Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::theme::ink;
@@ -17,6 +17,7 @@ const ROW: f32 = 36.;
 const PILL: f32 = 28.;
 const MARK: f32 = 44.;
 const WINDOW_BUTTONS: f32 = 102.;
+const AREA_BUTTONS: f32 = 78.;
 const PLUS: f32 = 34.;
 const GRIP: f32 = 40.;
 const WIDEST: f32 = 208.;
@@ -34,7 +35,7 @@ struct Strip {
 
 impl Strip {
     fn fit(count: usize, window: f32) -> Self {
-        Self::within(count, window, MARK, WINDOW_BUTTONS + GRIP)
+        Self::within(count, window, MARK, WINDOW_BUTTONS + AREA_BUTTONS + GRIP)
     }
 
     fn within(count: usize, width: f32, lead: f32, trail: f32) -> Self {
@@ -60,6 +61,23 @@ impl Strip {
         }
     }
 
+    fn of(count: usize, width: f32, mark: bool, buttons: bool, single: bool) -> Self {
+        if single && buttons {
+            Self::fit(count, width)
+        } else {
+            Self::within(
+                count,
+                width,
+                if mark { MARK } else { EDGE },
+                if buttons {
+                    WINDOW_BUTTONS + AREA_BUTTONS + GRIP
+                } else {
+                    0.
+                },
+            )
+        }
+    }
+
     fn place(self, at: usize) -> (usize, f32) {
         let (row, column) = if self.rows == 1 || at < self.first {
             (0, at)
@@ -71,10 +89,10 @@ impl Strip {
 
     fn at(self, x: f32, y: f32) -> usize {
         let column = ((x - self.lead).max(0.) / self.tab) as usize;
-        if self.rows == 2 && y >= ROW {
-            self.first + column
-        } else {
-            column.min(self.first.saturating_sub(1))
+        match self.rows {
+            1 => column.min(self.first),
+            _ if y >= ROW => self.first + column,
+            _ => column.min(self.first.saturating_sub(1)),
         }
     }
 }
@@ -105,8 +123,16 @@ impl Workspace {
             .holder(id)
             .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
         let hub = self.hub.clone();
-        let splits = hub.read(cx).on("panes");
+        let below = self.holder(id) == Some(BOTTOM);
+        let splits = hub.read(cx).on("panes") && !below;
         let member = self.tab_member(id, cx);
+        let others = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != self.shown)
+            .map(|(_, space)| (space.id, SharedString::from(space.name())))
+            .collect::<Vec<_>>();
         PopupMenu::build(window, cx, move |menu, window, cx| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
             let item = |label: &'static str, glyph, act: Act| {
@@ -125,6 +151,19 @@ impl Workspace {
                     }))
                     .separator();
             }
+            menu = if below {
+                menu.item(item(
+                    "Move up with the tabs",
+                    IconName::ArrowUp,
+                    |this, id, window, cx| this.move_to_pane(id, this.editor_pane(), window, cx),
+                ))
+            } else {
+                menu.item(item(
+                    "Move to the bottom",
+                    IconName::PanelBottom,
+                    |this, id, window, cx| this.move_to_pane(id, BOTTOM, window, cx),
+                ))
+            };
             menu.when(splits, |menu| {
                 menu.item(item(
                     "Split right",
@@ -144,6 +183,29 @@ impl Workspace {
             })
             .when_some(member, |menu, member| {
                 add_menu(menu.separator(), &hub, member, window, cx)
+            })
+            .when(!others.is_empty(), |menu| {
+                let (this, others) = (this.clone(), others.clone());
+                menu.separator().submenu_with_icon(
+                    Some(icon(IconName::AppWindow, 14.)),
+                    "Move to workspace",
+                    window,
+                    cx,
+                    move |mut menu, _, _| {
+                        for (space, name) in others.clone() {
+                            let this = this.clone();
+                            menu = menu.item(PopupMenuItem::new(name).on_click(
+                                move |_, window, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.move_to_space(id, space, window, cx);
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    },
+                )
             })
             .separator()
             .item(item("Close", IconName::Close, |this, id, window, cx| {
@@ -180,7 +242,7 @@ impl Workspace {
         let tab = self.entry(id);
         let preview = tab.preview;
         let focused = self.focused == pane;
-        let active = known.active == Some(id);
+        let active = known.active == Some(id) && (pane != BOTTOM || self.tabs_shown_below(cx));
         let held = self.held == Some(id) && cx.has_active_drag();
         let title = tab.view.title(cx);
         let place = tab.view.place(self.hub.read(cx), cx);
@@ -345,16 +407,9 @@ impl Workspace {
         let ink = ink(cx);
         let single = self.order().len() == 1;
         let count = self.pane(pane).tabs.len();
-        let strip = if single {
-            Strip::fit(count, width)
-        } else {
-            Strip::within(
-                count,
-                width,
-                if mark { MARK } else { EDGE },
-                if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
-            )
-        };
+        let strip = Strip::of(count, width, mark, buttons, single);
+        let below = pane == BOTTOM;
+        let covered = below && !self.tabs_shown_below(cx);
         let moves = self.pane(pane).drawn == width;
         self.pane_mut(pane).drawn = width;
         let height = strip.rows as f32 * ROW;
@@ -362,6 +417,7 @@ impl Workspace {
         let focused = self.focused == pane;
         let pill = match known
             .active
+            .filter(|_| !covered)
             .and_then(|active| known.tabs.iter().position(|&id| id == active))
         {
             Some(at) => {
@@ -450,12 +506,27 @@ impl Workspace {
                     .h(px(ROW))
                     .flex()
                     .items_center()
-                    .child(tool(("new-tab", pane), IconName::Plus, "New tab").on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.focus_pane(pane, cx);
-                            window.dispatch_action(Box::new(NewSession), cx);
-                        }),
-                    )),
+                    .child(
+                        tool(
+                            ("new-tab", pane),
+                            IconName::Plus,
+                            if below {
+                                "New terminal here"
+                            } else {
+                                "New tab"
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if below {
+                                    this.new_bottom_terminal(window, cx);
+                                } else {
+                                    this.focus_pane(pane, cx);
+                                    window.dispatch_action(Box::new(NewSession), cx);
+                                }
+                            },
+                        )),
+                    ),
             )
             .children(caret.map(|(row, x)| {
                 div()
@@ -582,30 +653,21 @@ impl Workspace {
                 })
                 .collect()
         };
-        let mut height = ROW;
+        let above = if self.spaces.len() > 1 { ROW } else { 0. };
+        let mut height = above + ROW;
         let strips = spans
             .into_iter()
             .map(|(pane, x, wide)| {
                 let count = self.pane(pane).tabs.len();
                 let mark = pane == order[0];
-                let buttons = x + wide >= width - 1.;
+                let buttons = above == 0. && x + wide >= width - 1.;
                 let strip = self.strip(pane, wide, mark, buttons, window, cx);
-                let rows = if order.len() == 1 {
-                    Strip::fit(count, wide).rows
-                } else {
-                    Strip::within(
-                        count,
-                        wide,
-                        if mark { MARK } else { EDGE },
-                        if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
-                    )
-                    .rows
-                };
-                height = height.max(rows as f32 * ROW);
+                let rows = Strip::of(count, wide, mark, buttons, order.len() == 1).rows;
+                height = height.max(above + rows as f32 * ROW);
                 div()
                     .absolute()
                     .left(px(x))
-                    .top_0()
+                    .top(px(above))
                     .w(px(wide))
                     .when(x > 0., |this| this.border_l_1().border_color(ink.outline))
                     .child(strip)
@@ -634,6 +696,35 @@ impl Workspace {
                 )
             })
             .children(strips)
+            .when(above > 0., |this| {
+                let room = width - WINDOW_BUTTONS - AREA_BUTTONS - GRIP - PLUS;
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(ROW - 1.))
+                        .h(px(1.))
+                        .bg(ink.outline),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(room + PLUS))
+                        .h(px(ROW))
+                        .child(self.switcher(room, cx)),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(px(WINDOW_BUTTONS))
+                    .h(px(ROW))
+                    .child(self.area_buttons(window, cx)),
+            )
     }
 }
 

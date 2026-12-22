@@ -42,6 +42,7 @@ impl Kind {
 pub enum Picked {
     Row(Spot),
     Apply,
+    Ask(Vec<(Spot, String)>),
     Typed(String),
     Closed,
 }
@@ -129,6 +130,18 @@ impl List {
         }
     }
 
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let items = self
+            .shown
+            .iter()
+            .filter_map(|at| {
+                let row = &self.rows[*at];
+                Some((row.spot.clone()?, row.label.clone()))
+            })
+            .collect();
+        cx.emit(Picked::Ask(items));
+    }
+
     fn choose(&mut self, cx: &mut Context<Self>) {
         if self.kind == Kind::Rename {
             cx.emit(Picked::Apply);
@@ -182,6 +195,15 @@ impl Render for List {
                                 .primary()
                                 .label("Rename")
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Apply))),
+                        )
+                    })
+                    .when(self.kind == Kind::Problems && count > 0, |this| {
+                        this.child(
+                            Button::new("ask-about-problems")
+                                .xsmall()
+                                .label("Ask an agent")
+                                .tooltip("Ask an agent about these problems")
+                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
                         )
                     }),
             )

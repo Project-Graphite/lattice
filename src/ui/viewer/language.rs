@@ -8,7 +8,8 @@ use crate::lsp::client::Reply;
 use crate::lsp::servers;
 use crate::lsp::text;
 use crate::theme::ink;
-use crate::ui::{Hub, HubEvent, Open, icon, tool};
+use crate::ui::asker::About;
+use crate::ui::{Hub, HubEvent, Open, icon};
 use answers::{Spot, Stop, Texts};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -18,6 +19,7 @@ use gpui_kit::component::input::{
     OverviewRulerDecoration, OverviewRulerDecorationCollection, Rope, ShowCompletions, ShowHover,
     ToggleCodeActions,
 };
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -36,6 +38,7 @@ const ANSWER: Duration = Duration::from_secs(10);
 const LONG_ANSWER: Duration = Duration::from_secs(30);
 const OUTLINE_AFTER: Duration = Duration::from_millis(600);
 const PLACES_KEPT: usize = 50;
+const ASKED_ABOUT: usize = 40;
 
 actions!(
     lattice,
@@ -44,7 +47,6 @@ actions!(
         References,
         Rename,
         QuickFix,
-        FormatFile,
         Suggest,
         ExplainHere,
         NextProblem,
@@ -69,7 +71,6 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Search, "Find references", Box::new(References)),
         (IconName::SquarePen, "Rename symbol", Box::new(Rename)),
         (IconName::Zap, "Quick fix", Box::new(QuickFix)),
-        (IconName::Code, "Format file", Box::new(FormatFile)),
         (IconName::ListPlus, "Suggest here", Box::new(Suggest)),
         (IconName::Eye, "Explain what is here", Box::new(ExplainHere)),
         (IconName::ArrowDown, "Next problem", Box::new(NextProblem)),
@@ -146,7 +147,7 @@ pub fn attach(
     cx.new(|cx| Language::new(editor, path, hub, window, cx))
 }
 
-pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
+pub fn bind(language: &Entity<Language>, element: Div) -> Div {
     macro_rules! on {
         ($element:expr, $action:ty, $method:ident) => {{
             let language = language.clone();
@@ -155,12 +156,10 @@ pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
             })
         }};
     }
-    let element = v_flex().flex_1().min_h_0().key_context("Language");
     let element = on!(element, Definition, definition);
     let element = on!(element, References, references);
     let element = on!(element, Rename, rename);
     let element = on!(element, QuickFix, quick_fix);
-    let element = on!(element, FormatFile, format_now);
     let element = on!(element, Suggest, suggest);
     let element = on!(element, ExplainHere, explain);
     let element = on!(element, NextProblem, next_problem);
@@ -171,9 +170,13 @@ pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
     let element = on!(element, GoBack, back);
     let element = on!(element, GoForward, forward);
     let element = on!(element, ToggleFormatOnSave, toggle_format_on_save);
-    let element = on!(element, ToggleInlayHints, toggle_inlay_hints);
+    on!(element, ToggleInlayHints, toggle_inlay_hints)
+}
+
+pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
     let escaping = language.clone();
-    element
+    v_flex()
+        .size_full()
         .capture_action(move |_: &input::Escape, _, cx| {
             escaping.update(cx, |language, cx| {
                 if language.signature.take().is_some() | language.renaming.take().is_some() {
@@ -183,18 +186,61 @@ pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
             });
         })
         .child(language.clone())
-        .child(editor)
+        .child(div().flex_1().min_h_0().child(editor))
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Offered {
+    pub definition: bool,
+    pub references: bool,
+    pub rename: bool,
+    pub quick_fix: bool,
+    pub format: bool,
+}
+
+impl Offered {
+    pub fn add(self, mut menu: NativeMenu) -> NativeMenu {
+        let entries: [(bool, &str, Box<dyn Action>); 4] = [
+            (self.definition, "Go to definition", Box::new(Definition)),
+            (self.references, "Find references", Box::new(References)),
+            (self.rename, "Rename symbol", Box::new(Rename)),
+            (self.quick_fix, "Quick fix", Box::new(QuickFix)),
+        ];
+        let any = entries.iter().any(|(offered, ..)| *offered);
+        for (_, label, action) in entries.into_iter().filter(|(offered, ..)| *offered) {
+            menu = menu.menu(label, action);
+        }
+        if any { menu.separator() } else { menu }
+    }
 }
 
 fn folder_of(hub: &Hub, path: &Path) -> Option<PathBuf> {
-    hub.state
-        .folder
-        .iter()
-        .chain(&hub.state.folders_used)
-        .chain(&hub.settings.folders)
-        .filter(|folder| path.starts_with(folder))
-        .max_by_key(|folder| folder.components().count())
-        .cloned()
+    let deepest = |folders: &mut dyn Iterator<Item = &PathBuf>| {
+        folders
+            .filter(|folder| path.starts_with(folder))
+            .max_by_key(|folder| folder.components().count())
+            .cloned()
+    };
+    deepest(&mut hub.roots().iter()).or_else(|| {
+        deepest(
+            &mut hub
+                .state
+                .folder
+                .iter()
+                .chain(&hub.state.folders_used)
+                .chain(&hub.settings.folders),
+        )
+    })
+}
+
+fn inside_any(path: &Path, folders: &[PathBuf]) -> String {
+    let Some(folder) = folders.iter().find(|folder| path.starts_with(folder)) else {
+        return path.display().to_string();
+    };
+    match folders.len() {
+        1 => inside(path, folder),
+        _ => format!("{}\\{}", files::name(folder), inside(path, folder)),
+    }
 }
 
 fn indented(text: &str) -> Value {
@@ -366,7 +412,7 @@ impl Language {
                 PoolEvent::Refresh => this.refresh(cx),
             }),
             cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::SettingsChanged) {
+                if matches!(event, HubEvent::SettingsChanged | HubEvent::FolderChanged) {
                     this.consider(cx);
                 }
             }),
@@ -404,6 +450,46 @@ impl Language {
 
     fn path(&self) -> PathBuf {
         self.provide.document.borrow().path.clone()
+    }
+
+    fn folders(&self, cx: &App) -> Vec<PathBuf> {
+        let Some(folder) = &self.folder else {
+            return Vec::new();
+        };
+        let roots = self.hub.read(cx).roots();
+        if roots.contains(folder) {
+            roots
+        } else {
+            vec![folder.clone()]
+        }
+    }
+
+    pub fn moved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let id = self.provide.view.entity_id();
+        self.pool.update(cx, |pool, cx| pool.leave(id, cx));
+        let document = Document::new(
+            path,
+            self.editor.read(cx).value().to_string(),
+            self.hub.read(cx).settings.language.inlay_hints,
+        );
+        *self.provide.document.borrow_mut() = document;
+        self.keys.clear();
+        self.symbols.clear();
+        self.mark(cx);
+        self.consider(cx);
+        self.outline(cx);
+    }
+
+    pub fn offered(&self) -> Offered {
+        let document = self.provide.document.borrow();
+        let can = |provider| document.links.iter().any(|link| link.can(provider));
+        Offered {
+            definition: can("definitionProvider"),
+            references: can("referencesProvider"),
+            rename: can("renameProvider"),
+            quick_fix: can("codeActionProvider"),
+            format: can("documentFormattingProvider"),
+        }
     }
 
     fn say(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -831,6 +917,7 @@ impl Language {
                 Picked::Typed(typed) => return this.search_symbols(typed.clone(), cx),
                 Picked::Row(spot) => this.go(spot.clone(), cx),
                 Picked::Apply => this.apply_rename(cx),
+                Picked::Ask(items) => this.ask_about_problems(items.clone(), cx),
                 Picked::Closed => {}
             }
             this.list = None;
@@ -852,14 +939,10 @@ impl Language {
     }
 
     fn search_symbols(&mut self, typed: String, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder.clone() else {
-            return;
-        };
-        let asked = self
-            .pool
-            .read(cx)
-            .links_in(&folder)
-            .into_iter()
+        let folders = self.folders(cx);
+        let asked = folders
+            .iter()
+            .flat_map(|folder| self.pool.read(cx).links_in(folder))
             .filter(|(_, link)| link.can("workspaceSymbolProvider"))
             .map(|(_, link)| {
                 link.connection
@@ -873,12 +956,12 @@ impl Language {
             for reply in asked {
                 if let Ok(result) = within(reply.receive(), LONG_ANSWER, executor.clone()).await {
                     rows.extend(
-                        answers::symbols(&result, &folder, &mut texts)
+                        answers::symbols(&result, Path::new(""), &mut texts)
                             .into_iter()
                             .map(|symbol| Row {
                                 detail: format!(
                                     "{}:{}",
-                                    inside(&symbol.spot.path, &folder),
+                                    inside_any(&symbol.spot.path, &folders),
                                     symbol.spot.line
                                 ),
                                 label: symbol.name,
@@ -948,13 +1031,18 @@ impl Language {
     }
 
     fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.folder.clone().unwrap_or_default();
+        let folders = self.folders(cx);
         let mut found = self
             .pool
             .read(cx)
             .problems
             .iter()
-            .filter(|problem| problem.severity() < 4 && problem.path.starts_with(&folder))
+            .filter(|problem| {
+                problem.severity() < 4
+                    && folders
+                        .iter()
+                        .any(|folder| problem.path.starts_with(folder))
+            })
             .map(|problem| {
                 (
                     problem.severity(),
@@ -975,7 +1063,7 @@ impl Language {
                     Row {
                         detail: format!(
                             "{}:{}",
-                            inside(&place.spot.path, &folder),
+                            inside_any(&place.spot.path, &folders),
                             place.spot.line
                         ),
                         label: if severity == 1 {
@@ -996,6 +1084,25 @@ impl Language {
             })
             .ok();
         }));
+    }
+
+    fn ask_about_problems(&mut self, items: Vec<(Spot, String)>, cx: &mut Context<Self>) {
+        let count = items.len().min(ASKED_ABOUT);
+        let label = match count {
+            1 => "1 problem".to_owned(),
+            _ => format!("{count} problems"),
+        };
+        let mut about = About::list(
+            label,
+            "These problems were found:",
+            items
+                .into_iter()
+                .take(ASKED_ABOUT)
+                .map(|(spot, message)| format!("{}:{}: {message}", spot.path.display(), spot.line)),
+        );
+        about.folder = self.folder.clone();
+        self.hub
+            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
 
     fn step_problem(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1256,10 +1363,9 @@ impl Language {
         self.format(cx)
     }
 
-    fn format_now(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        match self.format(cx) {
-            Some(formatting) => formatting.detach(),
-            None => self.say("Nothing here can format this file", cx),
+    pub fn format_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(formatting) = self.format(cx) {
+            formatting.detach();
         }
     }
 
@@ -1285,18 +1391,7 @@ impl Language {
     }
 
     fn crumbs(&self, cx: &App) -> Vec<String> {
-        let path = self.path();
-        let inside = self
-            .folder
-            .as_deref()
-            .and_then(|folder| path.strip_prefix(folder).ok());
-        let mut crumbs = match inside {
-            Some(inside) => inside
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                .collect(),
-            None => vec![files::name(&path)],
-        };
+        let mut crumbs = Vec::new();
         let line = self
             .editor
             .read(cx)
@@ -1312,6 +1407,40 @@ impl Language {
             }
         }
         crumbs
+    }
+
+    pub fn status(&mut self, cx: &mut Context<Self>) -> (Div, Vec<AnyElement>) {
+        let ink = ink(cx);
+        let crumbs = self.crumbs(cx);
+        let last = crumbs.len().saturating_sub(1);
+        let chain = (!crumbs.is_empty()).then(|| {
+            h_flex()
+                .id("symbol-chain")
+                .flex_shrink_0()
+                .gap_1()
+                .cursor_pointer()
+                .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
+                    let text = div()
+                        .when(at == last, |this| this.text_color(ink.text))
+                        .child(crumb)
+                        .into_any_element();
+                    let mark =
+                        (at < last).then(|| icon(IconName::ChevronRight, 11.).into_any_element());
+                    std::iter::once(text).chain(mark)
+                }))
+                .on_click(cx.listener(|this, _, window, cx| this.file_symbols(window, cx)))
+        });
+        let place = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .overflow_hidden()
+            .children(chain)
+            .children(
+                self.here_problem(cx)
+                    .map(|problem| div().min_w_0().truncate().child(problem)),
+            );
+        (place, self.note(cx))
     }
 
     fn note(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1365,15 +1494,15 @@ impl Language {
             };
             notes.push(element);
         }
+        let folders = self.folders(cx);
         let count = |severity: u64| {
             pool.problems
                 .iter()
                 .filter(|problem| {
                     problem.severity() == severity
-                        && self
-                            .folder
-                            .as_ref()
-                            .is_some_and(|folder| problem.path.starts_with(folder))
+                        && folders
+                            .iter()
+                            .any(|folder| problem.path.starts_with(folder))
                 })
                 .count()
         };
@@ -1454,8 +1583,6 @@ impl Language {
 impl Render for Language {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let crumbs = self.crumbs(cx);
-        let last = crumbs.len().saturating_sub(1);
         let signature = self
             .signature
             .clone()
@@ -1477,8 +1604,6 @@ impl Render for Language {
                 cx,
             )
         });
-        let problem = self.here_problem(cx);
-        let notes = self.note(cx);
         v_flex()
             .relative()
             .flex_shrink_0()
@@ -1509,53 +1634,6 @@ impl Render for Language {
                         ),
                 )
             })
-            .child(
-                h_flex()
-                    .h(px(26.))
-                    .px_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(ink.outline)
-                    .text_size(px(11.5))
-                    .text_color(ink.muted)
-                    .child(
-                        h_flex()
-                            .id("breadcrumbs")
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
-                                let text = div()
-                                    .flex_shrink_0()
-                                    .when(at == last, |this| this.text_color(ink.text))
-                                    .child(crumb)
-                                    .into_any_element();
-                                let mark = (at < last).then(|| {
-                                    icon(IconName::ChevronRight, 11.).into_any_element()
-                                });
-                                std::iter::once(text).chain(mark)
-                            }))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.file_symbols(window, cx)),
-                            ),
-                    )
-                    .children(problem.map(|problem| {
-                        div()
-                            .max_w(px(360.))
-                            .truncate()
-                            .text_color(ink.text)
-                            .child(problem)
-                    }))
-                    .children(notes)
-                    .child(
-                        tool("file-symbols", IconName::Layers, "Go to a symbol")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.file_symbols(window, cx);
-                            })),
-                    ),
-            )
             .children(self.list.as_ref().map(|(list, _)| {
                 deferred(
                     div()

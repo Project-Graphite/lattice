@@ -1,4 +1,5 @@
 mod alert_settings;
+pub mod asker;
 mod beacon_settings;
 mod browser_links;
 mod browser_settings;
@@ -10,6 +11,7 @@ mod drag;
 mod explorer;
 mod groups;
 mod home;
+mod kinds;
 mod launcher;
 mod log_lines;
 mod mod_panel;
@@ -21,6 +23,7 @@ mod pill;
 mod preferences;
 mod request_body;
 mod requests;
+mod search_panel;
 mod service_log;
 mod services;
 mod session;
@@ -30,8 +33,9 @@ mod snapshot;
 mod source;
 mod suite;
 mod table;
+mod updater;
 mod usage;
-pub mod viewer;
+mod viewer;
 mod web;
 mod web_state;
 mod work;
@@ -66,6 +70,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FOLDERS_KEPT: usize = 40;
+const FILES_KEPT: usize = 50;
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
@@ -132,10 +137,16 @@ pub enum Open {
         split: bool,
     },
     Suite,
+    Workspace(PathBuf),
+    About(asker::About),
     FileAt {
         path: PathBuf,
         line: u32,
         column: u32,
+    },
+    Compare {
+        left: Option<PathBuf>,
+        right: PathBuf,
     },
 }
 
@@ -147,6 +158,7 @@ pub enum HubEvent {
     SettingsChanged,
     Undoable(SharedString),
     Customised,
+    Restart,
 }
 
 pub struct Hub {
@@ -168,12 +180,14 @@ pub struct Hub {
     pub grouping: groups::Grouping,
     pub plain: bool,
     pub mods: Vec<Mod>,
+    pub update: updater::Update,
     left: Left,
     _asks: Option<Task<()>>,
     _mods_watch: Option<Task<()>>,
     _mods_loading: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
+    pub workspace: Vec<PathBuf>,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
 }
 
@@ -229,6 +243,7 @@ impl Hub {
             remote: None,
             plain,
             mods: Vec::new(),
+            update: Default::default(),
             left,
             _asks: None,
             _mods_watch: None,
@@ -242,6 +257,7 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            workspace: Vec::new(),
             language: None,
             grouping: Default::default(),
             _tasks: [
@@ -293,6 +309,7 @@ impl Hub {
         };
         this.pipe(cx);
         this.watch_mods(cx);
+        this.watch_releases(cx);
         this
     }
 
@@ -463,6 +480,16 @@ impl Hub {
         cx.notify();
     }
 
+    pub fn used_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let used = &mut self.state.recent_files;
+        if used.first().is_none_or(|first| first != path) {
+            used.retain(|known| known != path);
+            used.insert(0, path.to_owned());
+            used.truncate(FILES_KEPT);
+            self.save_state(cx);
+        }
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let used = &mut self.state.folders_used;
         if used.first() != Some(&folder) {
@@ -476,6 +503,39 @@ impl Hub {
             self.save_state(cx);
             cx.emit(HubEvent::FolderChanged);
             cx.notify();
+        }
+    }
+
+    pub fn enter(
+        &mut self,
+        folders: Vec<PathBuf>,
+        folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace = folders;
+        self.state.folder = None;
+        match folder {
+            Some(folder) => self.set_folder(folder, cx),
+            None => {
+                cx.emit(HubEvent::FolderChanged);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn here(&self) -> Vec<PathBuf> {
+        if self.workspace.len() > 1 {
+            self.workspace.clone()
+        } else {
+            self.state.folder.clone().into_iter().collect()
+        }
+    }
+
+    pub fn roots(&self) -> Vec<PathBuf> {
+        if self.on("files") {
+            self.here()
+        } else {
+            Vec::new()
         }
     }
 

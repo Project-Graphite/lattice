@@ -1,3 +1,4 @@
+use crate::agents::{Agent, launch};
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ const MOD_BRIEF: &str = include_str!("../assets/briefs/mod.md");
 const APP_BRIEF: &str = include_str!("../assets/briefs/app.md");
 const FORMAT: &str = include_str!("../docs/mods.md");
 const BRANCH: &str = "custom-";
+const LONGEST_ARGUMENT: usize = 8_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
@@ -57,6 +59,20 @@ pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
         "Read the file {} and do what it says.",
         file.display()
     ))
+}
+
+fn fits_a_command(program: &Path, text: &str) -> bool {
+    let script = program.extension().is_some_and(|end| end == "cmd");
+    text.len() < LONGEST_ARGUMENT
+        && !text.starts_with('-')
+        && !(script && text.contains(['\n', '"', '%', '&', '|', '<', '>', '^', '!']))
+}
+
+pub fn for_agent(agent: Agent, home: &Path, data: &Path, text: &str) -> Result<String, String> {
+    match launch::binary(agent, home) {
+        Some(program) if !fits_a_command(&program, text) => prompt(data, text),
+        _ => Ok(text.to_owned()),
+    }
 }
 
 pub fn is_source(folder: &Path) -> bool {
@@ -117,6 +133,17 @@ pub fn prepare_source(folder: &Path, repository: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_text_a_command_line_can_carry_goes_on_one() {
+        let (program, script) = (Path::new("claude.exe"), Path::new("codex.cmd"));
+        assert!(fits_a_command(program, "Fix \"this\".\n\nIt is in a.rs."));
+        assert!(!fits_a_command(script, "Fix this.\n\nIt is in a.rs."));
+        assert!(!fits_a_command(script, "a & b"));
+        assert!(fits_a_command(script, "Fix this"));
+        assert!(!fits_a_command(program, "--help"));
+        assert!(!fits_a_command(program, &"a".repeat(LONGEST_ARGUMENT)));
+    }
 
     #[test]
     fn a_brief_carries_the_request_the_folders_and_the_format() {

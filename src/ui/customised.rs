@@ -2,6 +2,7 @@ use super::{Hub, HubEvent, Open};
 use crate::agents::Agent;
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
+use crate::docks::Area;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
@@ -165,7 +166,7 @@ impl Hub {
         let changed = watch::folder(&folder);
         self._mods_watch = Some(cx.spawn(async move |this, cx| {
             loop {
-                changed.receive().await;
+                changed.changes.receive().await;
                 if this.update(cx, |this, cx| this.reload_mods(cx)).is_err() {
                     break;
                 }
@@ -311,6 +312,14 @@ impl ModPart {
     }
 }
 
+fn place_of(panel: &str) -> &str {
+    if panel == "notes" {
+        "notes-panel"
+    } else {
+        panel
+    }
+}
+
 fn item(
     key: impl Into<SharedString>,
     icon: IconName,
@@ -373,17 +382,39 @@ impl Hub {
         items
     }
 
-    pub fn rail(&self) -> [Vec<Item>; 2] {
+    pub fn panels(&self) -> Vec<Item> {
         let sessions = Agent::ALL.iter().any(|agent| self.on(agent.key()));
         let mut top = vec![
             item("sessions", IconName::MessageSquareText, "Sessions", ""),
             item("files", IconName::FolderTree, "Files", "files"),
+            item("search", IconName::Search, "Search", "files"),
             item("git", IconName::GitBranch, "Git", "git"),
             item("services", IconName::ServerCog, "Dev suite", "devsuite"),
             item("groups", IconName::Boxes, "Groups", "groups"),
         ];
         top.retain(|item| item.key != "sessions" || sessions);
         top.extend(self.mod_items(ModPart::Panel));
+        top.push(item("notes", IconName::NotebookPen, "Notes", "strata"));
+        top.retain(|item| self.on(item.feature));
+        let keys = top
+            .iter()
+            .map(|item| place_of(&item.key))
+            .collect::<Vec<_>>();
+        custom::in_order(&keys, &self.custom().rail)
+            .into_iter()
+            .filter_map(|key| top.iter().find(|item| place_of(&item.key) == key).cloned())
+            .collect()
+    }
+
+    pub fn panels_in(&self, area: Area) -> Vec<Item> {
+        let mut panels = self.panels();
+        panels.retain(|item| self.custom().area(&item.key) == area);
+        panels
+    }
+
+    pub fn rail(&self) -> [Vec<Item>; 2] {
+        let mut top = self.panels_in(Area::Left);
+        top.retain(|item| item.key != "notes");
         let mut bottom = vec![
             item("web", IconName::Globe, "New web tab", "web"),
             item("strata", IconName::Layers, "Strata", "strata"),
@@ -392,17 +423,88 @@ impl Hub {
             item("usage", IconName::ChartColumn, "Usage", "usage"),
         ];
         bottom.extend(self.mod_items(ModPart::Page));
-        [top, bottom].map(|mut group| {
-            group.retain(|item| self.on(item.feature));
-            let keys = group
-                .iter()
-                .map(|item| item.key.as_ref())
-                .collect::<Vec<_>>();
-            custom::in_order(&keys, &self.custom().rail)
-                .into_iter()
-                .filter_map(|key| group.iter().find(|item| item.key == key).cloned())
-                .collect()
-        })
+        bottom.retain(|item| self.on(item.feature));
+        let keys = bottom
+            .iter()
+            .map(|item| item.key.as_ref())
+            .collect::<Vec<_>>();
+        let bottom = custom::in_order(&keys, &self.custom().rail)
+            .into_iter()
+            .filter_map(|key| bottom.iter().find(|item| item.key == key).cloned())
+            .collect();
+        [top, bottom]
+    }
+
+    fn rail_places(&self) -> Vec<String> {
+        let [_, tools] = self.rail();
+        self.panels()
+            .iter()
+            .map(|item| place_of(&item.key).to_owned())
+            .chain(tools.iter().map(|item| item.key.to_string()))
+            .collect()
+    }
+
+    pub fn lands_after(&self, key: &str, onto: &str, panel: bool) -> bool {
+        let places = self.rail_places();
+        let place = |key| {
+            let wanted = if panel { place_of(key) } else { key };
+            places.iter().position(|known| known == wanted)
+        };
+        place(key) < place(onto)
+    }
+
+    fn reorder_rail(&self, key: &str, onto: Option<&str>, panel: bool) -> Vec<String> {
+        let places = self.rail_places();
+        let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
+        let named = |key| if panel { place_of(key) } else { key };
+        let mut order = custom::dropped(&shown, named(key), onto.map(named));
+        let away = self
+            .settings
+            .custom
+            .rail
+            .iter()
+            .filter(|key| !order.contains(key))
+            .cloned()
+            .collect::<Vec<_>>();
+        order.extend(away);
+        order
+    }
+
+    pub fn reset_arrangement(&mut self, cx: &mut Context<Self>) {
+        self.change_custom(
+            |custom| {
+                custom.rail.clear();
+                custom.areas.clear();
+            },
+            cx,
+        );
+    }
+
+    pub fn arrange_rail(&mut self, key: &str, onto: Option<&str>, cx: &mut Context<Self>) {
+        let order = self.reorder_rail(key, onto, false);
+        self.change_custom(|custom| custom.rail = order, cx);
+    }
+
+    pub fn arrange_panel(
+        &mut self,
+        key: &str,
+        area: Area,
+        onto: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.reorder_rail(key, onto, true);
+        let key = key.to_owned();
+        self.change_custom(
+            |custom| {
+                custom.rail = order;
+                if area == Area::standard(&key) {
+                    custom.areas.remove(&key);
+                } else {
+                    custom.areas.insert(key, area);
+                }
+            },
+            cx,
+        );
     }
 
     pub fn run_item(&mut self, key: &str, cx: &mut Context<Self>) {

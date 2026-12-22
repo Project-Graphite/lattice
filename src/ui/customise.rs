@@ -1,8 +1,12 @@
 use super::customised::{ModPart, mod_icon};
+use super::workspace::ResetLayout;
 use super::{Hub, Open, heading, icon, segments, setting, tool};
 use crate::agents::{Agent, launch};
 use crate::ask::{self, Level};
-use crate::custom::{self, Custom, FIXED, GROUPS, SHORTCUTS};
+use crate::custom::{
+    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, WORKSPACES,
+};
+use crate::docks::Area;
 use crate::features::{self, Check, FEATURES, Feature};
 use crate::mods::{self, Mod, Run};
 use crate::strata::CREDENTIAL;
@@ -13,6 +17,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -318,29 +323,47 @@ impl Customise {
             return;
         }
         self.hub.update(cx, |hub, cx| {
-            let shown = hub.rail().concat();
-            let keys = shown
-                .iter()
-                .map(|item| item.key.as_ref())
-                .collect::<Vec<_>>();
-            let mut order = custom::moved(&keys, &dragged.key, onto);
-            let away = hub
-                .settings
-                .custom
-                .rail
-                .iter()
-                .filter(|key| !order.contains(key));
-            let away = away.cloned().collect::<Vec<_>>();
-            order.extend(away);
-            hub.change_custom(|custom| custom.rail = order, cx);
+            if group == 0 {
+                let area = hub.custom().area(&dragged.key);
+                hub.arrange_panel(&dragged.key, area, Some(onto), cx);
+            } else {
+                hub.arrange_rail(&dragged.key, Some(onto), cx);
+            }
         });
+    }
+
+    fn area_picker(&self, key: SharedString, cx: &App) -> impl IntoElement + use<> {
+        let area = self.hub.read(cx).custom().area(&key);
+        let hub = self.hub.clone();
+        Button::new(SharedString::from(format!("area-{key}")))
+            .ghost()
+            .xsmall()
+            .label(area.name())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for known in [Area::Left, Area::Right, Area::Bottom, Area::Hidden] {
+                    let (hub, key) = (hub.clone(), key.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(known.name())
+                            .checked(known == area)
+                            .on_click(move |_, _, cx| {
+                                hub.update(cx, |hub, cx| hub.arrange_panel(&key, known, None, cx));
+                            }),
+                    );
+                }
+                menu
+            })
     }
 
     fn layout(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let groups = self.hub.read(cx).rail();
+        let hub = self.hub.read(cx);
+        let [_, tools] = hub.rail();
+        let groups = [hub.panels(), tools];
         let rail = groups.into_iter().enumerate().map(|(group, items)| {
-            let name = ["Side panels, at the top", "Pages and tools, at the bottom"][group];
+            let name = [
+                "Panels, and where each one sits",
+                "Pages and tools, at the bottom",
+            ][group];
             v_flex()
                 .flex_1()
                 .gap_1()
@@ -353,6 +376,7 @@ impl Customise {
                         title: item.title.clone(),
                     };
                     let onto = item.key.clone();
+                    let picker = (group == 0).then(|| self.area_picker(item.key.clone(), cx));
                     h_flex()
                         .id(item.key.clone())
                         .h(px(34.))
@@ -363,7 +387,14 @@ impl Customise {
                         .hover(|style| style.bg(ink.raised))
                         .child(icon(IconName::GripVertical, 13.).text_color(ink.faint))
                         .child(icon(item.icon, 14.).text_color(ink.muted))
-                        .child(div().truncate().child(item.title.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(item.title.clone()),
+                        )
+                        .children(picker)
                         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                         .drag_over::<Dragged>(move |style, dragged, _, _| {
                             if dragged.group == group {
@@ -388,6 +419,16 @@ impl Customise {
                         "Drag to change the order. Customise and Settings stay at the bottom.",
                         cx,
                     ))
+                    .child(
+                        h_flex().child(
+                            Button::new("reset-layout")
+                                .small()
+                                .label("Reset the layout")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ResetLayout), cx);
+                                }),
+                        ),
+                    )
                     .child(h_flex().items_start().gap_3().children(rail)),
             )
             .child(self.shortcuts(cx))
@@ -396,11 +437,16 @@ impl Customise {
     fn shortcut_rows(&self, cx: &App) -> Vec<(SharedString, SharedString, Vec<String>)> {
         let hub = self.hub.read(cx);
         let custom = &hub.settings.custom;
+        let in_files = FILE_SHORTCUTS
+            .iter()
+            .chain(EDITOR_SHORTCUTS)
+            .filter(|_| custom.on("files"));
         let built_in = SHORTCUTS
             .iter()
             .filter(|shortcut| {
                 features::of_action(shortcut.action).is_none_or(|feature| custom.on(feature))
             })
+            .chain(in_files)
             .map(|shortcut| {
                 (
                     shortcut.action.into(),
@@ -472,20 +518,35 @@ impl Customise {
     fn shortcuts(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let rows = self.shortcut_rows(cx);
+        let in_files =
+            |action: &str| action.starts_with("editor::") || action.starts_with("input::");
+        let file_keys = rows
+            .iter()
+            .filter(|(action, _, _)| in_files(action))
+            .flat_map(|(_, label, keys)| {
+                keys.iter()
+                    .map(move |keys| (label.to_string(), keys.clone()))
+            })
+            .collect::<Vec<_>>();
         let mut bound = rows
             .iter()
+            .filter(|(action, _, _)| !in_files(action))
             .flat_map(|(_, label, keys)| {
                 keys.iter()
                     .map(move |keys| (label.to_string(), keys.clone()))
             })
             .collect::<Vec<_>>();
         bound.extend(FIXED.map(|keys| ("Go to a tab by its place".to_owned(), keys.to_owned())));
+        bound.extend(
+            WORKSPACES.map(|keys| ("Go to a workspace by its place".to_owned(), keys.to_owned())),
+        );
         if self.hub.read(cx).settings.custom.on("groups") {
             bound.extend(
                 GROUPS.map(|keys| ("Open a group by its place".to_owned(), keys.to_owned())),
             );
         }
         let clashes = custom::clashes(&bound);
+        let file_clashes = custom::clashes(&file_keys);
         let changed = self.hub.read(cx).settings.custom.shortcuts.clone();
         let lines = rows
             .into_iter()
@@ -496,7 +557,11 @@ impl Customise {
                     .as_ref()
                     .is_some_and(|(known, _)| *known == action);
                 let clash = keys.iter().find_map(|keys| {
-                    let others = clashes.get(keys)?;
+                    let others = if in_files(&action) {
+                        file_clashes.get(keys)?
+                    } else {
+                        clashes.get(keys)?
+                    };
                     let others = others
                         .iter()
                         .filter(|other| **other != *label)

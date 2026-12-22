@@ -1,0 +1,519 @@
+use super::commands::*;
+use super::edit::{self, Change};
+use super::format::{Indent, Shape, language};
+use super::history::History;
+use super::language::{self, Language, Offered};
+use super::preview::{Preview, Rich};
+use super::safety::Stamp;
+use super::{Body, Conflict, FileTab, Loaded, Shown};
+use crate::settings::EditorSettings;
+use crate::theme::ink;
+use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEvent, Position, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle, Rope, RopeExt, TabSize,
+};
+use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+const STICKY_LINES: usize = 5;
+
+pub struct Code {
+    pub editor: Entity<EditorState>,
+    pub saved: Rope,
+    pub shape: Shape,
+    pub rules: super::Rules,
+    pub stamp: Stamp,
+    pub writing: bool,
+    pub disk: super::safety::Disk,
+    pub converted: bool,
+    pub tidied: Option<String>,
+    pub drafting: Option<Task<()>>,
+    pub comparing: Option<Entity<DiffState>>,
+    pub preview: Option<Preview>,
+    pub history: History,
+    pub language: &'static str,
+    pub help: Entity<Language>,
+    pub indent: Indent,
+    pub finds: RangeDecorationCollection,
+    brackets: RangeDecorationCollection,
+    cursor: usize,
+    followed: usize,
+    pub area: Rc<Cell<Bounds<Pixels>>>,
+    _changes: [Subscription; 2],
+}
+
+impl Code {
+    pub fn in_git(&self) -> bool {
+        self.history.base.is_some()
+    }
+}
+
+fn new_editor(
+    text: String,
+    language: &'static str,
+    window: &mut Window,
+    cx: &mut Context<FileTab>,
+) -> Entity<EditorState> {
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language(language)
+            .searchable(false)
+            .default_value(text)
+    })
+}
+
+pub fn apply(
+    editor: &Entity<EditorState>,
+    settings: &EditorSettings,
+    window: &mut Window,
+    cx: &mut Context<FileTab>,
+) {
+    editor.update(cx, |editor, cx| {
+        editor.set_soft_wrap(settings.word_wrap, window, cx);
+        editor.set_show_whitespaces(settings.whitespace, window, cx);
+        editor.set_indent_guides(settings.indent_guides, window, cx);
+        editor.set_line_number(settings.line_numbers, window, cx);
+        editor.set_auto_close(settings.auto_close, window, cx);
+    });
+}
+
+pub fn set_indent(editor: &Entity<EditorState>, indent: Indent, cx: &mut Context<FileTab>) {
+    editor.update(cx, |editor, cx| {
+        editor.set_tab_size(
+            TabSize {
+                tab_size: indent.width,
+                hard_tabs: indent.tabs,
+            },
+            cx,
+        );
+    });
+}
+
+pub fn apply_change(
+    editor: &Entity<EditorState>,
+    change: Change,
+    window: &mut Window,
+    cx: &mut Context<FileTab>,
+) {
+    editor.update(cx, |editor, cx| {
+        editor.begin_undo_group();
+        editor.set_selected_range(change.range, cx);
+        editor.replace(change.text, window, cx);
+        editor.set_selections(change.selections, cx);
+        editor.end_undo_group();
+        cx.emit(InputEvent::Change);
+    });
+}
+
+pub fn replace_text(
+    editor: &Entity<EditorState>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut Context<FileTab>,
+) {
+    let state = editor.read(cx);
+    let old = state.value();
+    let scroll = state.scroll_offset();
+    let folded: Vec<usize> = state
+        .display_map()
+        .folded_ranges()
+        .iter()
+        .map(|fold| fold.start_line)
+        .collect();
+    let cursor = state.cursor_position();
+    let Some(change) = edit::difference(&old, text, Vec::new()) else {
+        return;
+    };
+    let before = old[..change.range.start].matches('\n').count();
+    let removed = old[change.range.clone()].matches('\n').count();
+    let added = change.text.matches('\n').count();
+    let moved = |line: usize| {
+        if line <= before {
+            line
+        } else if line >= before + removed {
+            line - removed + added
+        } else {
+            line.min(before + added)
+        }
+    };
+    apply_change(editor, change, window, cx);
+    editor.update(cx, |editor, cx| {
+        let position = Position::new(moved(cursor.line as usize) as u32, cursor.character);
+        let offset = editor.text().position_to_offset(&position);
+        editor.set_selected_range(offset..offset, cx);
+        for line in folded {
+            editor.set_folded(moved(line), true, cx);
+        }
+        editor.set_scroll_offset(scroll, cx);
+    });
+}
+
+pub fn centre_cursor(editor: &mut EditorState, cx: &mut Context<EditorState>) {
+    let cursor = editor.cursor();
+    if let Some(bounds) = editor.range_to_bounds(&(cursor..cursor)) {
+        let view = editor.input_bounds();
+        let mut scroll = editor.scroll_offset();
+        scroll.y += view.center().y - bounds.center().y;
+        scroll.y = scroll.y.min(px(0.));
+        editor.set_scroll_offset(scroll, cx);
+    }
+}
+
+pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorState>) {
+    let (Some(visible), Some(height)) = (editor.visible_row_range(), editor.line_height()) else {
+        return;
+    };
+    let shown = (editor.input_bounds().size.height / height) as usize;
+    if line <= visible.start + 1 || line + 2 >= visible.start + shown {
+        let mut scroll = editor.scroll_offset();
+        let wanted = line.saturating_sub(shown / 2);
+        scroll.y = (scroll.y - height * (wanted as f32 - visible.start as f32)).min(px(0.));
+        editor.set_scroll_offset(scroll, cx);
+    }
+}
+
+fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> NativeMenu {
+    use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
+    let menu = menu
+        .menu("Cut", Box::new(Cut))
+        .menu("Copy", Box::new(Copy))
+        .menu("Paste", Box::new(Paste))
+        .menu("Select all", Box::new(SelectAll))
+        .separator();
+    let menu = offered.add(menu);
+    let menu = menu
+        .menu("Select every match", Box::new(SelectAllMatches))
+        .menu("Comment or uncomment", Box::new(ToggleComment))
+        .menu("Find", Box::new(Find))
+        .menu("Go to line", Box::new(GoToLine))
+        .separator()
+        .menu("Fold all", Box::new(FoldAll))
+        .menu("Unfold all", Box::new(UnfoldAll))
+        .menu("Word wrap on or off", Box::new(ToggleWordWrap));
+    let menu = if language == "json" || offered.format {
+        menu.menu("Format file", Box::new(FormatJson))
+    } else {
+        menu
+    };
+    if in_git {
+        menu.separator()
+            .menu("Compare with the last commit", Box::new(CompareWithCommit))
+    } else {
+        menu
+    }
+}
+
+impl FileTab {
+    pub(super) fn open_text(
+        &mut self,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Body {
+        let Loaded {
+            text,
+            mut shape,
+            stamp,
+            rules,
+            draft,
+        } = loaded;
+        let language = language(&self.path, &text);
+        let saved = Rope::from(text.as_str());
+        let mut conflict = None;
+        let mut converted = false;
+        let value = match draft {
+            Some(draft) if draft.text != text || draft.shape() != shape => {
+                let theirs = shape;
+                shape = draft.shape();
+                converted = shape != theirs;
+                if draft.stamp() != stamp {
+                    let name = crate::files::name(&self.path);
+                    let patch = super::lines::patch(&name, &text, &draft.text);
+                    let files = DiffFile::parse(&patch).unwrap_or_default();
+                    conflict = Some(Conflict {
+                        compare: cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split)),
+                        theirs: text.clone(),
+                        shape: theirs,
+                        stamp,
+                    });
+                }
+                self.unsaved = true;
+                draft.text
+            }
+            Some(_) => {
+                if let Err(error) = self.drafts.put_now(None) {
+                    self.unkept(&error, cx);
+                }
+                text
+            }
+            None => text,
+        };
+        self.conflict = conflict;
+        let mut indent = Indent::detect(&value);
+        indent.tabs = rules.tabs.unwrap_or(indent.tabs);
+        indent.width = rules.width.unwrap_or(indent.width);
+        let editor = new_editor(value, language, window, cx);
+        let settings = self.settings(cx).clone();
+        apply(&editor, &settings, window, cx);
+        set_indent(&editor, indent, cx);
+        let (finds, brackets) = editor.update(cx, |editor, cx| {
+            editor.set_gutter_decorations_width(px(6.), cx);
+            (
+                editor.create_range_decorations_collection(Vec::new(), cx),
+                editor.create_range_decorations_collection(Vec::new(), cx),
+            )
+        });
+        let history = History::new(&editor, cx);
+        let help = language::attach(&editor, &self.path, &self.hub, window, cx);
+        let changes = [
+            cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.edited(window, cx),
+                InputEvent::Blur => this.leave(cx),
+                _ => {}
+            }),
+            cx.observe_in(&editor, window, |this, _, window, cx| {
+                this.moved(window, cx)
+            }),
+        ];
+        let preview = Rich::of(&self.path)
+            .map(|rich| Preview::new(rich, self.hub.clone(), &self.path, &editor, window, cx));
+        self.body = Body::Text(Box::new(Code {
+            editor,
+            saved,
+            shape,
+            rules,
+            stamp,
+            writing: false,
+            disk: Default::default(),
+            converted,
+            tidied: None,
+            drafting: None,
+            comparing: None,
+            preview,
+            history,
+            language,
+            help,
+            indent,
+            finds,
+            brackets,
+            cursor: usize::MAX,
+            followed: 0,
+            area: Rc::default(),
+            _changes: changes,
+        }));
+        self.load_history(window, cx);
+        std::mem::replace(&mut self.body, Body::Waiting)
+    }
+
+    fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let color = ink(cx).muted;
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        let cursor = code.editor.read(cx).cursor();
+        if cursor != code.cursor {
+            code.cursor = cursor;
+            let text = code.editor.read(cx).text();
+            let row = text.offset_to_point(cursor).row;
+            let near = text.line_start_offset(row.saturating_sub(2_000))
+                ..text.line_end_offset((row + 2_000).min(text.lines_len().saturating_sub(1)));
+            let part = text.slice(near.clone()).to_string();
+            let marks = edit::matching_bracket(&part, cursor - near.start)
+                .map(|(here, there)| {
+                    [here, there].map(|at| {
+                        RangeDecoration::new(near.start + at..near.start + at + 1)
+                            .with_style(RangeDecorationStyle::Frame)
+                            .with_color(color)
+                    })
+                })
+                .into_iter()
+                .flatten()
+                .collect();
+            code.brackets.set(marks, cx);
+            self.blame(window, cx);
+        }
+        self.follow_preview(cx);
+        cx.notify();
+    }
+
+    fn typed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        if keys.modifiers.control && !keys.modifiers.alt || !self.settings(cx).auto_close {
+            return;
+        }
+        let mut typed = keys.key_char.as_deref().unwrap_or_default().chars();
+        let (Some(open), None) = (typed.next(), typed.next()) else {
+            return;
+        };
+        let focused = self.editor().is_some_and(|editor| {
+            editor
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        });
+        if focused
+            && self.change_text(
+                |value, selections| edit::surround(value, selections, open),
+                window,
+                cx,
+            )
+        {
+            cx.stop_propagation();
+        }
+    }
+
+    fn sticky(&self, code: &Code, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.settings(cx).sticky_headers {
+            return None;
+        }
+        let ink = ink(cx);
+        let editor = code.editor.read(cx);
+        let height = editor.line_height()?;
+        let scrolled = -editor.scroll_offset().y;
+        if scrolled <= px(0.) {
+            return None;
+        }
+        let map = editor.display_map();
+        let top_row = (scrolled / height) as usize;
+        let top = map.display_row_to_buffer_line(top_row);
+        let mut around: Vec<usize> = Vec::new();
+        for fold in editor.fold_candidates() {
+            if fold.start_line < top + around.len() + 1 && fold.end_line > top + around.len() + 1 {
+                around.push(fold.start_line);
+            }
+        }
+        if around.is_empty() {
+            return None;
+        }
+        let skipped = around.len().saturating_sub(STICKY_LINES);
+        let left = editor.input_bounds().origin.x - code.area.get().origin.x
+            + editor.text_origin_offset()?;
+        let text = editor.text();
+        let rows = around.into_iter().skip(skipped).map(|line| {
+            let written = text.slice_line(line).to_string();
+            let written = written
+                .trim_end()
+                .replace('\t', &" ".repeat(code.indent.width));
+            let target = code.editor.clone();
+            div()
+                .id(("sticky", line))
+                .h(height)
+                .pl(left)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover(|style| style.bg(ink.raised))
+                .child(SharedString::from(written))
+                .on_click(move |_, window, cx| {
+                    target.update(cx, |editor, cx| {
+                        editor.set_cursor_position(Position::new(line as u32, 0), window, cx);
+                    });
+                })
+        });
+        Some(
+            gpui_kit::component::v_flex()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right(px(14.))
+                .occlude()
+                .bg(ink.background)
+                .border_b_1()
+                .border_color(ink.outline)
+                .font_family(
+                    gpui_kit::component::ActiveTheme::theme(&**cx)
+                        .mono_font_family
+                        .clone(),
+                )
+                .text_size(px(self.settings(cx).text_size))
+                .text_color(ink.muted)
+                .children(rows),
+        )
+    }
+
+    pub(super) fn code_area(
+        &self,
+        code: &Code,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let size = self.settings(cx).text_size;
+        let area = code.area.clone();
+        let this = cx.weak_entity();
+        let watch = canvas(
+            move |bounds, _, _| area.set(bounds),
+            move |bounds, _, window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture
+                        || !event.modifiers.control
+                        || !bounds.contains(&window.mouse_position())
+                    {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let turned = event.delta.pixel_delta(px(20.)).y;
+                    if turned != px(0.) {
+                        let step = if turned > px(0.) { 1. } else { -1. };
+                        this.update(cx, |this, cx| {
+                            this.change_editor(
+                                move |settings| {
+                                    settings.text_size = (settings.text_size + step).clamp(8., 32.);
+                                },
+                                cx,
+                            );
+                        })
+                        .ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        let (language, in_git) = (code.language, code.in_git());
+        let offered = code.help.read(cx).offered();
+        div()
+            .id("code")
+            .key_context("FileEditor")
+            .relative()
+            .size_full()
+            .capture_key_down(cx.listener(Self::typed))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.clicked_gutter(event.position, cx);
+                }),
+            )
+            .child(watch)
+            .child(
+                Editor::new(&code.editor)
+                    .h_full()
+                    .appearance(false)
+                    .text_size(px(size))
+                    .context_menu(move |empty, _, _| menu(empty, language, in_git, offered)),
+            )
+            .children(self.sticky(code, cx))
+            .children(self.blame_note(code, cx))
+            .children(self.change_popover(code, cx))
+    }
+
+    pub(super) fn follow_preview(&mut self, cx: &mut Context<Self>) {
+        if self.shown != Shown::Both {
+            return;
+        }
+        if let Some(code) = self.code_mut()
+            && let Some(preview) = &code.preview
+        {
+            let editor = code.editor.read(cx);
+            if let Some(visible) = editor.visible_row_range()
+                && visible.start != code.followed
+            {
+                code.followed = visible.start;
+                let part = visible.start as f32 / editor.text().lines_len().max(1) as f32;
+                preview.scroll_to(part, cx);
+            }
+        }
+    }
+}

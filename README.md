@@ -11,7 +11,9 @@
 ## What it does
 
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
+- **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
+- **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
 - **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together, then open them all at once or side by side from the Groups panel, the overview or search. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
@@ -74,21 +76,40 @@ animates while the window is in the background.
 
 ## Install
 
-Needs Windows 11, Rust 1.100 or later and Visual Studio Build Tools with the C++ workload.
+Download `Lattice-Setup-<version>.exe` from the
+[newest release](https://github.com/Project-Graphite/lattice/releases/latest) and open it. It needs
+Windows 11 and no administrator rights. The setup file isn't code signed yet, so Windows may say it
+doesn't know the publisher; choose **More info**, then **Run anyway**. Each release also carries
+[proof of where it was built](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations):
+`gh attestation verify <file> --repo Project-Graphite/lattice`.
+
+Then open **Settings > Beacon** and choose **Connect** for each agent. It shows what changes in that
+agent's settings before it writes, and keeps a backup. If you already use the Beacon app, its
+connections work here as they are.
+
+### Update
+
+When a new version is out, a bar at the bottom of the window offers it. **Update** downloads it, checks
+it and puts it in place while you keep working, and it starts the next time you open Lattice or when you
+choose **Restart now**. If the new version doesn't start, the one you had comes back. **Settings > About**
+looks for a new version straight away and switches the automatic look off.
+
+### Remove
+
+Choose **Disconnect** for each agent in **Settings > Beacon**, unless you keep the Beacon app, then
+uninstall Lattice in Windows' settings. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
+that folder.
+
+### Build it yourself
+
+Needs Rust 1.100 or later and Visual Studio Build Tools with the C++ workload.
 
 ```powershell
 .\scripts\install.ps1
 ```
 
 This builds the app and Beacon's helper, copies both to `%LOCALAPPDATA%\Programs\Lattice` and adds a
-Start menu shortcut. It can run while Lattice is open: the new version starts the next time you open it.
-
-Then open **Settings > Beacon** and choose **Connect** for each agent. It shows what changes in that
-agent's settings before it writes, and keeps a backup. If you already use the Beacon app, its
-connections work here as they are.
-
-To remove Lattice, choose **Disconnect** for each agent unless you keep the Beacon app, then delete
-that folder, the shortcut and `%LOCALAPPDATA%\Lattice`.
+Start menu shortcut. It can run while Lattice is open.
 
 ### Connect Strata's notes
 
@@ -108,6 +129,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | Keys | Action |
 |---|---|
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
+| `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page, then the folder |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
@@ -116,6 +138,9 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+\`, `Ctrl+Alt+\` | Split right |
 | `Ctrl+Shift+\` | Split down |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
+| `Ctrl+Alt+N` | Open a workspace. `Ctrl+Enter` on a folder in search does the same |
+| `Ctrl+Alt+PageDown`, `Ctrl+Alt+PageUp`, `Ctrl+Alt+1` to `Ctrl+Alt+9` | Move between workspaces |
+| `Ctrl+Alt+W` | Close the workspace |
 | `Ctrl+Shift+U` | Groups |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Open a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the side panel |
@@ -123,6 +148,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
 | `Ctrl+S` | Save the open file |
+| `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
 | `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
 | `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
 
@@ -135,7 +161,13 @@ with `--plain`, to open it with all your changes and mods switched off.
 cargo run
 cargo test
 cargo clippy --all-targets -- -D warnings
+.\scripts\notices.ps1
+.\scripts\setup.ps1
 ```
+
+`notices.ps1` rewrites the third-party notices and has to run after a dependency changes. `setup.ps1`
+makes the setup file in `dist`. Pushing a tag such as `v0.2.0`, with the version from `Cargo.toml`,
+builds and publishes a release with the tag's message as its notes.
 
 Set `LATTICE_DATA` to a folder to keep a test run away from your own settings and tabs, and
 `BEACON_HOME` to another to give it its own Beacon engine.
@@ -155,23 +187,31 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/remote.rs` | The local pipe that Slate connects to |
 | `src/features.rs`, `src/custom.rs`, `src/mods.rs` | The features that can be switched off, your changes, and the mod format |
 | `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |
+| `src/updates.rs` | Looks for a new release, downloads it and checks it |
 | `examples/mods/` | Two mods to start from |
 | `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
 | `src/browsers.rs` | Finds installed browsers and their profiles, bookmarks and history |
 | `src/log_text.rs`, `src/pictures.rs` | Searches service logs, and takes page screenshots and program icons |
-| `assets/` | The icon and the Graphite theme |
+| `assets/` | The icon, the Graphite theme and licence texts that packages leave out |
+| `scripts/` | Builds, installs, makes the setup file and the third-party notices |
 
 ## Credits
-
-The idea of one control centre for coding agents comes from Mourad ElSheraey, whose own control
-centre for Claude Code inspired this app. Lattice shares no code with it.
 
 Beacon's engine and its rules for alerts and risky commands come from
 [Beacon](https://github.com/Project-Graphite/beacon), also part of Project Graphite.
 
 Built on [gpui-kit](https://crates.io/crates/gpui-kit), [alacritty_terminal](https://github.com/alacritty/alacritty)
-and [wry](https://github.com/tauri-apps/wry).
+and [wry](https://github.com/tauri-apps/wry), with [Lucide](https://lucide.dev) icons.
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists everything inside with its licence.
 
-## Licence
+## Legal
 
-MIT, see [LICENSE](LICENSE). Part of [Project Graphite](https://project-graphite.com).
+MIT licensed, without a warranty; see [LICENSE](LICENSE). Read what Lattice connects to and keeps in
+[PRIVACY.md](PRIVACY.md), and how to report a security problem in [SECURITY.md](SECURITY.md).
+
+Lattice is an independent project. Anthropic, OpenAI, Google and Microsoft did not make it and do not
+endorse it. Claude, Codex, Gemini, Antigravity, Windows, Edge and the other product names belong to
+their owners and are used only to say what Lattice works with. The agents are not included: install them
+yourself and use them under their own terms.
+
+Part of [Project Graphite](https://project-graphite.com).

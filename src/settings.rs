@@ -1,5 +1,6 @@
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
+use crate::docks::Docks;
 use crate::groups::Groups;
 use crate::panes::Tree;
 use serde::de::DeserializeOwned;
@@ -46,6 +47,45 @@ pub enum PillOpens {
     WhileWorking,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autosave {
+    #[default]
+    Off,
+    AfterPause,
+    OnLeave,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub text_size: f32,
+    pub word_wrap: bool,
+    pub whitespace: bool,
+    pub indent_guides: bool,
+    pub sticky_headers: bool,
+    pub line_numbers: bool,
+    pub auto_close: bool,
+    pub autosave: Autosave,
+    pub blame: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            text_size: 13.,
+            word_wrap: false,
+            whitespace: false,
+            indent_guides: true,
+            sticky_headers: true,
+            line_numbers: true,
+            auto_close: true,
+            autosave: Autosave::Off,
+            blame: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -74,7 +114,23 @@ pub struct Settings {
     pub links_in: LinksIn,
     pub suggest_from: BTreeSet<PathBuf>,
     pub start_page: bool,
+    pub check_updates: bool,
+    pub zoom: u32,
+    pub editor: EditorSettings,
     pub language: crate::lsp::Config,
+}
+
+const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
+
+impl Settings {
+    pub fn zoom_by(&mut self, step: i32) {
+        self.zoom = match step {
+            0 => Some(100),
+            1.. => ZOOMS.into_iter().find(|zoom| *zoom > self.zoom),
+            _ => ZOOMS.into_iter().rev().find(|zoom| *zoom < self.zoom),
+        }
+        .unwrap_or(self.zoom);
+    }
 }
 
 impl Default for Settings {
@@ -105,6 +161,9 @@ impl Default for Settings {
             links_in: LinksIn::Lattice,
             suggest_from: BTreeSet::new(),
             start_page: true,
+            check_updates: true,
+            zoom: 100,
+            editor: EditorSettings::default(),
             language: Default::default(),
         }
     }
@@ -175,6 +234,15 @@ pub struct State {
     pub groups: Groups,
     pub mod_panel: Option<String>,
     pub source: Option<PathBuf>,
+    pub update_put_off: Option<String>,
+    pub workspace: Option<u64>,
+    pub docks: Option<Docks>,
+    pub bottom: SavedPane,
+    pub pinned_order: Vec<String>,
+    pub session_order: Vec<String>,
+    pub own_order: bool,
+    pub recent_files: Vec<PathBuf>,
+    pub reveal_off: bool,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

@@ -1,9 +1,12 @@
+use super::docking::CarriedPanel;
 use super::{
-    GoToTab, OpenGroup, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View, Workspace,
+    GoToTab, GoToWorkspace, OpenGroup, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View,
+    Workspace,
 };
 use crate::council::convening;
-use crate::custom::{self, Custom, SHORTCUTS};
+use crate::custom::{self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS};
 use crate::devsuite::ServiceState;
+use crate::docks::{Area, RAIL};
 use crate::features;
 use crate::frame::Frame;
 use crate::live::Activity;
@@ -19,7 +22,8 @@ use std::rc::Rc;
 
 const NOT_TERMINAL: &str = "Workspace && !Terminal";
 const ANY: &str = "Workspace";
-const IN_EDITOR: &str = "Language > Input";
+const IN_FILE: &str = "FileTab";
+const IN_EDITOR: &str = "FileEditor > Input";
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -56,6 +60,9 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
     for (keys, at) in custom::FIXED.into_iter().zip(1..) {
         wanted.push((keys.to_owned(), Box::new(GoToTab(at))));
     }
+    for (keys, at) in custom::WORKSPACES.into_iter().zip(1..) {
+        wanted.push((keys.to_owned(), Box::new(GoToWorkspace(at))));
+    }
     if custom.on("groups") {
         for (keys, at) in custom::GROUPS.into_iter().zip(1..) {
             wanted.push((keys.to_owned(), Box::new(OpenGroup(at))));
@@ -64,24 +71,41 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
     for (key, keys) in commands {
         wanted.push((keys.clone(), Box::new(RunMod(key.clone()))));
     }
+    let mut placed = wanted
+        .into_iter()
+        .map(|(keys, action)| {
+            let context = if custom::reaches_the_terminal(&keys) {
+                NOT_TERMINAL
+            } else {
+                ANY
+            };
+            (keys, action, context)
+        })
+        .collect::<Vec<_>>();
+    if custom.on("files") {
+        let file = FILE_SHORTCUTS
+            .iter()
+            .flat_map(|shortcut| [(shortcut, IN_FILE), (shortcut, IN_EDITOR)]);
+        let editor = EDITOR_SHORTCUTS
+            .iter()
+            .map(|shortcut| (shortcut, IN_EDITOR));
+        let panes = SHORTCUTS
+            .iter()
+            .filter(|shortcut| matches!(shortcut.action, "lattice::FocusUp" | "lattice::FocusDown"))
+            .map(|shortcut| (shortcut, IN_EDITOR));
+        for (shortcut, context) in file.chain(editor).chain(panes) {
+            for keys in custom::keys_of(shortcut, custom) {
+                if let Ok(action) = cx.build_action(shortcut.action, None) {
+                    placed.push((keys, action, context));
+                }
+            }
+        }
+    }
     let mut bound = Vec::new();
     let mut bindings = Vec::new();
-    for (keys, action) in wanted {
-        let name = action.name();
-        let context = if custom::reaches_the_terminal(&keys) {
-            NOT_TERMINAL
-        } else {
-            ANY
-        };
+    for (keys, action, context) in placed {
         if let Some(binding) = binding(&keys, action, context, cx) {
-            bound.push((keys.clone(), context));
-            bindings.push(binding);
-        }
-        if matches!(name, "lattice::GoBack" | "lattice::GoForward")
-            && let Ok(action) = cx.build_action(name, None)
-            && let Some(binding) = self::binding(&keys, action, IN_EDITOR, cx)
-        {
-            bound.push((keys, IN_EDITOR));
+            bound.push((keys, context));
             bindings.push(binding);
         }
     }
@@ -140,7 +164,7 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
 impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
-            Open::File(_) => "files",
+            Open::File(_) | Open::FileAt { .. } => "files",
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Diff { .. } | Open::Commit { .. } => "git",
@@ -155,7 +179,7 @@ impl Workspace {
             return false;
         }
         match open {
-            Open::File(path) => cx.open_with_system(path),
+            Open::File(path) | Open::FileAt { path, .. } => cx.open_with_system(path),
             Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => cx.open_url(url),
             _ => {
                 let name = features::FEATURES
@@ -172,18 +196,27 @@ impl Workspace {
         true
     }
 
+    pub(super) fn keep_zoom(&self, window: &Window, cx: &mut Context<Self>) {
+        let zoomed = self.zoomed;
+        if let Some(frame) = Frame::of(window)
+            && window.scale_factor() != frame.scale(zoomed)
+        {
+            cx.spawn(async move |_, _| frame.zoom(zoomed)).detach();
+        }
+    }
+
+    pub(super) fn zoom(&mut self, step: i32, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.zoom_by(step), cx);
+        });
+    }
+
     pub(super) fn customised(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let (look, custom, commands) = (hub.look(), hub.custom().clone(), mod_keys(hub));
-        let [top, _] = hub.rail();
+        self.zoomed = (look.size.unwrap_or(100) * hub.settings.zoom / 100).clamp(40, 300);
         theme::paint(&look, cx);
-        let size = look.size.unwrap_or(100);
-        if size != self.zoomed
-            && let Some(frame) = Frame::of(window)
-        {
-            self.zoomed = size;
-            cx.spawn(async move |_, _| frame.zoom(size)).detach();
-        }
+        self.keep_zoom(window, cx);
         bind_shortcuts(&custom, &commands, cx);
         let mut kept = 0;
         let gone = self
@@ -209,20 +242,11 @@ impl Workspace {
                 cx,
             );
         }
-        let open = self.panel.map(|panel| self.rail_key(panel, cx));
-        if open.is_some_and(|open| !top.iter().any(|item| item.key == open)) {
-            self.show_panel(None, window, cx);
-        }
-        if !top
-            .iter()
-            .any(|item| item.key == self.rail_key(self.last_panel, cx))
-            && let Some(first) = top.first().map(|item| item.key.clone())
-        {
-            self.last_panel = Panel::from_key(&first).unwrap_or(Panel::Sessions);
-        }
-        self.notes_open &= custom.on("strata");
+        self.close_what_is_gone(cx);
         if !custom.on("panes") {
-            self.join_panes();
+            for at in 0..self.spaces.len() {
+                self.within(at, Self::join_panes);
+            }
         }
         self.services.update(cx, |services, cx| {
             services.refresh(cx);
@@ -233,18 +257,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn rail_key(&self, panel: Panel, cx: &App) -> SharedString {
-        match panel {
-            Panel::Mods => self.mod_panel.read(cx).key.clone().unwrap_or_default(),
-            panel => panel.key().into(),
-        }
-    }
-
     pub(super) fn run_mod(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) {
-            let key = SharedString::from(key.to_owned());
-            self.mod_panel.update(cx, |panel, cx| panel.show(key, cx));
-            self.show_panel(Some(Panel::Mods), window, cx);
+            self.show_key(&key.to_owned().into(), window, cx);
         } else {
             self.hub.update(cx, |hub, cx| hub.run_item(key, cx));
         }
@@ -257,9 +272,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let open = self.tabs.iter().find(
-            |tab| matches!(&tab.view, View::Web(view) if view.read(cx).url.starts_with(&url)),
-        );
+        let open = self.tabs.iter().find(|tab| {
+            self.holder(tab.id).is_some()
+                && matches!(&tab.view, View::Web(view) if view.read(cx).url.starts_with(&url))
+        });
         match open {
             Some(tab) => tab.id,
             None => self.fetch(Open::Kept(Box::new(Open::Web(url))), target, window, cx),
@@ -275,26 +291,19 @@ impl Workspace {
             "usage" => self.open(Open::Usage, window, cx),
             "customise" => self.open(Open::Customise, window, cx),
             "settings" => self.open(Open::Preferences, window, cx),
-            key => match Panel::from_key(key) {
-                Some(panel) if panel != Panel::Mods => {
-                    let next = (self.panel != Some(panel)).then_some(panel);
-                    self.show_panel(next, window, cx);
+            key if Panel::of(key).is_some() => {
+                let key = SharedString::from(key.to_owned());
+                if self.shows(&key, window, cx) {
+                    self.close_area(self.area_of(&key, cx), window, cx);
+                } else {
+                    self.show_key(&key, window, cx);
                 }
-                _ if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) => {
-                    let open = self.panel == Some(Panel::Mods)
-                        && self.mod_panel.read(cx).key.as_deref() == Some(key);
-                    if open {
-                        self.show_panel(None, window, cx);
-                    } else {
-                        self.run_mod(key, window, cx);
-                    }
-                }
-                _ => self.run_mod(key, window, cx),
-            },
+            }
+            key => self.run_mod(key, window, cx),
         }
     }
 
-    pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let [top, mut bottom] = hub.rail();
@@ -347,8 +356,12 @@ impl Workspace {
             .iter()
             .any(|service| service.state == ServiceState::Crashed);
         let gathered = convening(&hub.live.sessions);
-        let open_panel = self.panel.map(|panel| self.rail_key(panel, cx));
-        let notes = self.notes_shown(window);
+        let open_panel = self.shown_in(Area::Left, window, cx);
+        let notes = self.notes_shown(window, cx);
+        let tools = bottom
+            .iter()
+            .map(|item| item.key.clone())
+            .collect::<Vec<_>>();
         let button = |item: &Item, cx: &mut Context<Self>| {
             let on = open_panel.as_ref() == Some(&item.key)
                 || active_page.as_ref() == Some(&item.key)
@@ -361,6 +374,9 @@ impl Workspace {
             };
             let (key, tip) = (item.key.clone(), item.title.clone());
             let groups = item.key == "groups";
+            let panel = Panel::of(&item.key).is_some();
+            let movable = !matches!(item.key.as_ref(), "customise" | "settings");
+            let fixed_tool = tools.contains(&item.key);
             let button = div()
                 .id(item.key.clone())
                 .relative()
@@ -390,6 +406,11 @@ impl Workspace {
                 }))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)));
+            let button = if movable {
+                self.movable(button, item, Area::Left, panel, fixed_tool, cx)
+            } else {
+                button
+            };
             if groups {
                 self.groups_button(button, cx)
             } else {
@@ -451,8 +472,30 @@ impl Workspace {
             .map(|item| button(item, cx))
             .collect::<Vec<_>>();
         v_flex()
+            .id("rail")
+            .drag_over::<CarriedPanel>({
+                let shade = ink.raised;
+                move |style, carried, _, _| {
+                    if carried.panel {
+                        style.bg(shade)
+                    } else {
+                        style
+                    }
+                }
+            })
+            .on_drop(cx.listener(|this, carried: &CarriedPanel, window, cx| {
+                if carried.panel {
+                    if !carried.tool {
+                        this.move_panel(&carried.key, Area::Left, None, window, cx);
+                    }
+                } else {
+                    this.hub.update(cx, |hub, cx| {
+                        hub.arrange_rail(&carried.key, None, cx);
+                    });
+                }
+            }))
             .relative()
-            .w(px(44.))
+            .w(px(RAIL))
             .h_full()
             .flex_shrink_0()
             .items_center()

@@ -135,8 +135,8 @@ fn problems_renames_and_formatting_reach_the_editor_and_the_disk(cx: &mut TestAp
         })
     };
     until(cx, |cx| problems(cx) == Some(1));
-    let editor = cx.read(|cx| file.read(cx).editor().unwrap().clone());
-    let language = cx.read(|cx| file.read(cx).language().unwrap().clone());
+    let editor = cx.read(|cx| file.read(cx).editor().unwrap());
+    let language = cx.read(|cx| file.read(cx).help().unwrap());
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| editor.focus(window, cx));
     });
@@ -236,7 +236,7 @@ fn a_server_needs_trust_and_one_that_keeps_stopping_stays_off(cx: &mut TestAppCo
         Root::new(view, window, cx)
     });
     let tab = tab.unwrap();
-    until(cx, |cx| cx.read(|cx| tab.read(cx).language().is_some()));
+    until(cx, |cx| cx.read(|cx| tab.read(cx).help().is_some()));
     cx.read(|cx| assert!(pool.read(cx).states().is_empty()));
     cx.update(|_, cx| {
         hub.update(cx, |hub, cx| {

@@ -440,7 +440,7 @@ pub fn files(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(files)
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     let mut hash = [0u8; 32];
     let status = unsafe {
         BCryptHash(

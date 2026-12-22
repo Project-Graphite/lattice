@@ -1,0 +1,262 @@
+use super::*;
+use crate::settings::{Settings, State};
+use crate::ui::Paths;
+use gpui_kit::component::Root;
+use gpui_kit::component::dialog::Confirm;
+use gpui_kit::{TestAppContext, VisualTestContext};
+use std::fs;
+use std::prelude::v1::test;
+
+fn project(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join(r"src\alpha.rs"), "one\ntwo needle\n").unwrap();
+    fs::write(root.join("beta.txt"), "needle\r\nother\r\n").unwrap();
+    root
+}
+
+fn open<'a>(
+    folder: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(Default::default(), cx);
+        bind_keys(cx);
+    });
+    let paths = Paths {
+        home: folder.to_owned(),
+        beacon: folder.join(".data"),
+        data: folder.join(".data"),
+        settings: folder.join(r".data\settings.json"),
+        state: folder.join(r".data\state.json"),
+    };
+    fs::create_dir_all(&paths.data).unwrap();
+    let state = State {
+        folder: Some(folder.to_owned()),
+        ..State::default()
+    };
+    let mut workspace = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let hub = cx.new(|cx| {
+            Hub::new(
+                paths,
+                Settings {
+                    strata_url: "none".to_owned(),
+                    ..Settings::default()
+                },
+                state,
+                false,
+                false,
+                cx,
+            )
+        });
+        let view = cx.new(|cx| Workspace::new(hub, window, cx));
+        workspace = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1_400.), px(900.)));
+    cx.run_until_parked();
+    (workspace.unwrap(), cx)
+}
+
+#[track_caller]
+fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+    let started = std::time::Instant::now();
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestContext) {
+    drop(workspace);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let started = std::time::Instant::now();
+    while fs::remove_dir_all(&folder).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+    workspace.read_with(cx, |this, cx| {
+        match this.active().and_then(|id| this.view(id)) {
+            Some(View::File(view)) => Some(view.read(cx).path.clone()),
+            _ => None,
+        }
+    })
+}
+
+#[gpui_kit::test]
+fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let root = project("explorer");
+    let (workspace, cx) = open(&root, cx);
+    cx.simulate_keystrokes("ctrl-shift-e");
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        assert!(this.explorer.focus_handle(cx).contains_focused(window, cx));
+        this.explorer
+            .update(cx, |explorer, cx| explorer.show(&root.join("beta.txt"), cx));
+    });
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |this, window, cx| {
+        this.explorer
+            .update(cx, |explorer, cx| explorer.name(None, false, window, cx));
+        assert_eq!(this.explorer.read(cx).here(), Some(root.clone()));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("deep/er/new.rs");
+    cx.simulate_keystrokes("enter");
+    let made = root.join(r"deep\er\new.rs");
+    until(cx, |cx| shown(&workspace, cx) == Some(made.clone()));
+
+    cx.simulate_keystrokes("ctrl-shift-e");
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    cx.simulate_input("renamed");
+    cx.simulate_keystrokes("enter");
+    let renamed = root.join(r"deep\er\renamed.rs");
+    until(cx, |cx| shown(&workspace, cx) == Some(renamed.clone()));
+    assert!(renamed.is_file() && !made.exists());
+
+    cx.simulate_keystrokes("ctrl-shift-e ctrl-c ctrl-v");
+    let copy = root.join(r"deep\er\renamed copy.rs");
+    until(cx, |_| copy.is_file());
+    cx.simulate_keystrokes("ctrl-z");
+    until(cx, |_| !copy.exists());
+
+    fs::write(&renamed, "kept").unwrap();
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        this.explorer.update(cx, |explorer, cx| {
+            explorer.show(&renamed, cx);
+            window.focus(&explorer.focus_handle(cx), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert!(renamed.is_file());
+    cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    cx.dispatch_action(Confirm { secondary: false });
+    until(cx, |_| !renamed.exists());
+    workspace.read_with(cx, |this, _| assert!(this.tabs.is_empty()));
+    cx.simulate_keystrokes("ctrl-z");
+    until(cx, |_| renamed.is_file());
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "kept");
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn a_file_is_opened_by_name_at_a_line_and_column(cx: &mut TestAppContext) {
+    let root = project("quick");
+    let (workspace, cx) = open(&root, cx);
+    cx.simulate_keystrokes("ctrl-p");
+    cx.run_until_parked();
+    cx.simulate_input("alp:2:3");
+    cx.simulate_keystrokes("enter");
+    let alpha = root.join("src").join("alpha.rs");
+    until(cx, |cx| shown(&workspace, cx) == Some(alpha.clone()));
+    until(cx, |cx| {
+        workspace.read_with(cx, |this, cx| {
+            let Some(View::File(view)) = this.active().and_then(|id| this.view(id)) else {
+                return false;
+            };
+            view.read(cx).cursor(cx) == Some((2, 3))
+        })
+    });
+    workspace.read_with(cx, |this, cx| {
+        assert_eq!(
+            this.hub.read(cx).state.recent_files,
+            std::slice::from_ref(&alpha)
+        );
+        assert!(this.palette.is_none());
+    });
+    cx.simulate_keystrokes("ctrl-p");
+    cx.run_until_parked();
+    cx.simulate_input(">customise");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, _| {
+        assert!(
+            this.tabs
+                .iter()
+                .any(|tab| matches!(tab.view, View::Customise(_)))
+        );
+    });
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn results_are_stepped_through_replaced_and_put_back(cx: &mut TestAppContext) {
+    let root = project("results");
+    let (workspace, cx) = open(&root, cx);
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.run_until_parked();
+    cx.simulate_input("needle");
+    let count = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| this.search.read(cx).count())
+    };
+    until(cx, |cx| count(cx) == Some(2));
+    cx.simulate_keystrokes("f4");
+    until(cx, |cx| {
+        shown(&workspace, cx) == Some(root.join("beta.txt"))
+    });
+    cx.simulate_keystrokes("f4");
+    let alpha = root.join(r"src/alpha.rs");
+    until(cx, |cx| shown(&workspace, cx) == Some(alpha.clone()));
+    cx.simulate_keystrokes("shift-f4");
+    until(cx, |cx| {
+        shown(&workspace, cx) == Some(root.join("beta.txt"))
+    });
+
+    let replace = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| {
+            this.search.update(cx, |search, cx| {
+                search.replace_with("thread", window, cx);
+                cx.emit(SearchEvent::Replace(crate::ui::search_panel::Target::All));
+            });
+        });
+    };
+    replace(cx);
+    until(cx, |cx| count(cx) == Some(0));
+    assert_eq!(
+        fs::read_to_string(root.join("beta.txt")).unwrap(),
+        "thread\r\nother\r\n"
+    );
+    workspace.update_in(cx, |this, _, cx| {
+        this.search.update(cx, |search, cx| search.undo(cx));
+    });
+    until(cx, |cx| count(cx) == Some(2));
+    assert_eq!(
+        fs::read_to_string(root.join("beta.txt")).unwrap(),
+        "needle\r\nother\r\n"
+    );
+
+    workspace.update_in(cx, |this, _, cx| {
+        let Some(View::File(view)) = this.active().and_then(|id| this.view(id)) else {
+            panic!("a file is in front");
+        };
+        view.update(cx, |view, _| view.unsaved = true);
+    });
+    replace(cx);
+    until(cx, |_| {
+        fs::read_to_string(&alpha).unwrap() == "one\ntwo thread\n"
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("beta.txt")).unwrap(),
+        "needle\r\nother\r\n"
+    );
+    close(root, workspace, cx);
+}
