@@ -1002,7 +1002,7 @@ mod tests {
         workspace.update_in(&mut window, |this, window, cx| {
             assert!(!view.read(cx).shown);
             assert!(view.read(cx).is_running(cx));
-            assert!(!this.nothing_is_lost(window, cx));
+            assert!(!this.nothing_is_lost(false, window, cx));
             window.close_dialog(cx);
         });
         window.simulate_keystrokes("ctrl-alt-pageup");
