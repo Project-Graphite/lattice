@@ -1,8 +1,9 @@
 use crate::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
@@ -65,17 +66,50 @@ pub struct Service {
     pub state: ServiceState,
     #[serde(default)]
     pub needs_restart: bool,
-    #[serde(default, deserialize_with = "problem_text")]
-    pub problem: Option<String>,
+    #[serde(default, deserialize_with = "problem_of")]
+    pub problem: Option<Problem>,
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub repo: Option<String>,
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub command: Option<String>,
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub folder: Option<String>,
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub dir: Option<String>,
+    #[serde(default)]
+    pub on_worktree: bool,
+    #[serde(default)]
+    pub watched: bool,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub outside: Option<Outside>,
 }
 
-fn problem_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Outside {
+    #[serde(default)]
+    pub name: String,
+    pub pid: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Problem {
+    pub text: String,
+    pub fix: Option<String>,
+    pub key: Option<String>,
+}
+
+fn problem_of<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Problem>, D::Error> {
     Ok(match Value::deserialize(from)? {
-        Value::String(text) => Some(text),
-        Value::Object(fields) => fields
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        Value::String(text) => Some(Problem {
+            text,
+            ..Problem::default()
+        }),
+        fields @ Value::Object(_) => serde_json::from_value(fields).ok(),
         _ => None,
     })
 }
@@ -94,13 +128,107 @@ pub struct Dependency {
     pub mode: String,
     #[serde(default)]
     pub up: bool,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub logs: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Setting {
+    pub key: String,
+    pub value: String,
+    pub options: Vec<String>,
+    pub about: Option<String>,
+    pub choices: Option<BTreeMap<String, String>>,
+    pub from_environment: bool,
+    pub group: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EnvKey {
+    pub key: String,
+    pub about: Option<String>,
+    pub secret: bool,
+    pub set: bool,
+    pub value: Option<String>,
+    pub from_environment: bool,
+    pub required: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub label: String,
+    pub url: String,
+    pub up: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Activity {
+    pub id: String,
+    pub command: String,
+    pub name: Option<String>,
+    pub command_line: Option<String>,
+    pub title: String,
+    pub source: String,
+    pub state: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub exit_code: Option<i64>,
+    pub cancellable: bool,
+}
+
+impl Activity {
+    pub fn pending(&self) -> bool {
+        matches!(self.state.as_str(), "running" | "queued")
+    }
+
+    pub fn names(&self, service: &str) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|names| names.split(',').any(|name| name == service))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    pub id: u64,
+    pub r#type: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Server {
+    commands: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 struct ConsoleState {
     services: Vec<Service>,
     #[serde(default)]
     infra: Vec<Dependency>,
+    #[serde(default)]
+    server: Server,
+    #[serde(default)]
+    settings: Vec<Setting>,
+    #[serde(default)]
+    env: Vec<EnvKey>,
+    #[serde(default)]
+    links: Vec<Link>,
+    #[serde(default)]
+    problems: Vec<Problem>,
+    #[serde(default)]
+    activities: Vec<Activity>,
+    #[serde(default)]
+    selected: Vec<String>,
+    #[serde(default)]
+    events: Vec<Event>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -108,7 +236,27 @@ pub struct Suite {
     pub console: Option<String>,
     pub services: Vec<Service>,
     pub infra: Vec<Dependency>,
+    pub commands: Vec<String>,
+    pub settings: Vec<Setting>,
+    pub env: Vec<EnvKey>,
+    pub links: Vec<Link>,
+    pub problems: Vec<Problem>,
+    pub activities: Vec<Activity>,
+    pub selected: Vec<String>,
+    pub events: Vec<Event>,
     pub problem: Option<String>,
+}
+
+impl Suite {
+    pub fn working(&self, service: &str) -> bool {
+        self.activities
+            .iter()
+            .any(|activity| activity.pending() && activity.names(service))
+    }
+
+    pub fn can(&self, command: &str) -> bool {
+        self.commands.iter().any(|known| known == command)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +264,18 @@ pub enum Action {
     Start,
     Stop,
     Restart,
+    Select,
+    Enable,
+    Disable,
+    Setup,
+    DownloadModels,
+    Exec,
+    Worktree,
+    InfraUp,
+    InfraDown,
+    InfraReset,
+    DbMigrate,
+    DbReset,
 }
 
 impl Action {
@@ -124,8 +284,90 @@ impl Action {
             Self::Start => "start",
             Self::Stop => "stop",
             Self::Restart => "restart",
+            Self::Select => "select",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+            Self::Setup => "setup",
+            Self::DownloadModels => "download-models",
+            Self::Exec => "exec",
+            Self::Worktree => "worktree",
+            Self::InfraUp => "infra-up",
+            Self::InfraDown => "infra-down",
+            Self::InfraReset => "infra-reset",
+            Self::DbMigrate => "db-migrate",
+            Self::DbReset => "db-reset",
         }
     }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [
+            Self::Start,
+            Self::Stop,
+            Self::Restart,
+            Self::Select,
+            Self::Enable,
+            Self::Disable,
+            Self::Setup,
+            Self::DownloadModels,
+            Self::Exec,
+            Self::Worktree,
+            Self::InfraUp,
+            Self::InfraDown,
+            Self::InfraReset,
+            Self::DbMigrate,
+            Self::DbReset,
+        ]
+        .into_iter()
+        .find(|action| action.key() == key)
+    }
+
+    fn may_cover_everything(self) -> bool {
+        !matches!(
+            self,
+            Self::Select | Self::Enable | Self::Disable | Self::Exec | Self::Worktree
+        )
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Order {
+    action: Action,
+    names: Option<String>,
+    line: Option<String>,
+}
+
+fn order(action: Action, services: &[String], line: Option<&str>) -> Result<Order, String> {
+    if services.is_empty() || services.iter().any(|name| name.trim().is_empty()) {
+        return Err("Choose at least one service".to_owned());
+    }
+    let line = line.map(str::trim).filter(|line| !line.is_empty());
+    if matches!(action, Action::Exec | Action::Worktree) && line.is_none() {
+        return Err("Say what to run".to_owned());
+    }
+    Ok(Order {
+        action,
+        names: Some(services.join(",")),
+        line: line.map(str::to_owned),
+    })
+}
+
+fn everything(action: Action) -> Result<Order, String> {
+    if !action.may_cover_everything() {
+        return Err("Choose at least one service".to_owned());
+    }
+    Ok(Order {
+        action,
+        names: None,
+        line: None,
+    })
+}
+
+pub fn fix(text: &str) -> Option<(Action, Option<String>, Option<String>)> {
+    let mut words = text.split_whitespace();
+    let action = Action::from_key(words.next()?)?;
+    let name = words.next().map(str::to_owned);
+    let line = words.collect::<Vec<_>>().join(" ");
+    Some((action, name, (!line.is_empty()).then_some(line)))
 }
 
 #[derive(Deserialize)]
@@ -182,6 +424,52 @@ fn session(suite: &Path) -> Option<Session> {
     alive(session.pid).then_some(session)
 }
 
+impl Session {
+    fn at(&self, path: &str) -> String {
+        format!("{}/{path}", self.url.trim_end_matches('/'))
+    }
+
+    fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ureq::Error> {
+        agent()
+            .get(self.at(path))
+            .header("X-Dev-Env-Token", &self.token)
+            .call()
+            .and_then(|mut response| response.body_mut().read_json::<T>())
+    }
+
+    fn send(&self, method: &str, path: &str, body: Value) -> Result<(), String> {
+        let url = self.at(path);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let request = match method {
+            "PUT" => agent.put(url),
+            _ => agent.post(url),
+        };
+        let mut response = request
+            .header("X-Dev-Env-Token", &self.token)
+            .header("X-Dev-Env-Client", "lattice")
+            .send_json(body)
+            .map_err(|error| format!("The dev suite console did not answer: {error}"))?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        let why = response
+            .body_mut()
+            .read_json::<Value>()
+            .ok()
+            .and_then(|body| body["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| response.status().to_string());
+        Err(format!("The dev suite refused: {why}"))
+    }
+}
+
+fn console(suite: &Path) -> Result<Session, String> {
+    session(suite).ok_or_else(|| "The dev suite console is not running".to_owned())
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(4)))
@@ -192,11 +480,7 @@ fn agent() -> ureq::Agent {
 pub fn read(suite: &Path, cache: &Path) -> Suite {
     let mut problem = None;
     if let Some(session) = session(suite) {
-        let state = agent()
-            .get(format!("{}/api/state", session.url.trim_end_matches('/')))
-            .header("X-Dev-Env-Token", &session.token)
-            .call()
-            .and_then(|mut response| response.body_mut().read_json::<ConsoleState>());
+        let state = session.get::<ConsoleState>("api/state");
         match state {
             Ok(state) => {
                 let _ = fs::write(
@@ -207,6 +491,14 @@ pub fn read(suite: &Path, cache: &Path) -> Suite {
                     console: Some(session.url),
                     services: state.services,
                     infra: state.infra,
+                    commands: state.server.commands,
+                    settings: state.settings,
+                    env: without_secrets(state.env),
+                    links: state.links,
+                    problems: state.problems,
+                    activities: state.activities,
+                    selected: state.selected,
+                    events: state.events,
                     problem: None,
                 };
             }
@@ -232,11 +524,17 @@ pub fn read(suite: &Path, cache: &Path) -> Suite {
         service.problem = None;
     }
     Suite {
-        console: None,
         services,
-        infra: Vec::new(),
         problem,
+        ..Suite::default()
     }
+}
+
+fn without_secrets(mut keys: Vec<EnvKey>) -> Vec<EnvKey> {
+    for key in keys.iter_mut().filter(|key| key.secret) {
+        key.value = None;
+    }
+    keys
 }
 
 fn state_of(process: Option<bool>, listening: bool) -> ServiceState {
@@ -297,32 +595,94 @@ fn listeners() -> HashMap<u16, u32> {
 }
 
 pub fn act(suite: &Path, action: Action, services: &[String]) -> Result<(), String> {
-    if services.is_empty() || services.iter().any(|name| name.trim().is_empty()) {
-        return Err("Choose at least one service".to_owned());
-    }
-    let names = services.join(",");
-    match session(suite) {
-        Some(session) => {
-            agent()
-                .post(format!(
-                    "{}/api/activities",
-                    session.url.trim_end_matches('/')
-                ))
-                .header("X-Dev-Env-Token", &session.token)
-                .header("X-Dev-Env-Client", "lattice")
-                .send_json(json!({
-                    "command": action.key(),
-                    "name": names,
-                    "commandLine": format!("dev {} {names}", action.key()),
-                }))
-                .map_err(|error| format!("The dev suite refused: {error}"))?;
-        }
-        None => run_script(suite, action, &names).map_err(|error| error.to_string())?,
-    }
-    Ok(())
+    send(suite, order(action, services, None)?)
 }
 
-fn run_script(suite: &Path, action: Action, names: &str) -> io::Result<()> {
+pub fn act_with(suite: &Path, action: Action, name: &str, line: &str) -> Result<(), String> {
+    send(suite, order(action, &[name.to_owned()], Some(line))?)
+}
+
+pub fn act_on_everything(suite: &Path, action: Action) -> Result<(), String> {
+    send(suite, everything(action)?)
+}
+
+fn send(suite: &Path, order: Order) -> Result<(), String> {
+    match session(suite) {
+        Some(session) => session.send("POST", "api/activities", request(&order)),
+        None => run_script(suite, &order).map_err(|error| error.to_string()),
+    }
+}
+
+pub fn apply_fix(suite: &Path, text: &str) -> Result<(), String> {
+    let (action, name, line) =
+        fix(text).ok_or_else(|| format!("Lattice does not know how to run {text}"))?;
+    match (name, line) {
+        (None, _) => act_on_everything(suite, action),
+        (Some(name), None) => act(suite, action, &[name]),
+        (Some(name), Some(line)) => act_with(suite, action, &name, &line),
+    }
+}
+
+pub fn millis(time: &str) -> Option<u64> {
+    let number = |from: usize, to: usize| time.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let year = year - i64::from(month <= 2);
+    let days = year / 400 * 146_097 + (year % 400) * 365 + (year % 400) / 4 - (year % 400) / 100
+        + (153 * ((month + 9) % 12) + 2) / 5
+        + day
+        - 1
+        - 719_468;
+    let seconds = days * 86_400 + number(11, 13)? * 3_600 + number(14, 16)? * 60 + number(17, 19)?;
+    u64::try_from(seconds * 1_000).ok()
+}
+
+pub fn env_files(suite: &Path) -> Vec<PathBuf> {
+    let mut found = [suite.join(".env")]
+        .into_iter()
+        .filter(|file| file.is_file())
+        .collect::<Vec<_>>();
+    let mut others = fs::read_dir(suite.join("envs"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|end| end == "env"))
+        .collect::<Vec<_>>();
+    others.sort();
+    found.append(&mut others);
+    found
+}
+
+fn request(order: &Order) -> Value {
+    let mut body = json!({"command": order.action.key()});
+    if let Some(names) = &order.names {
+        body["name"] = json!(names);
+    }
+    if let Some(line) = &order.line {
+        body["commandLine"] = json!(line);
+    }
+    body
+}
+
+fn arguments(order: &Order) -> Vec<String> {
+    [
+        Some(order.action.key().to_owned()),
+        order.names.clone(),
+        order.line.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn powershell(suite: &Path, script: &str) -> Command {
+    let mut command = Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(suite.join(script));
+    command
+}
+
+fn run_script(suite: &Path, order: &Order) -> io::Result<()> {
     let logs = suite.join(r"logs\activity");
     fs::create_dir_all(&logs)?;
     let id = format!(
@@ -333,10 +693,8 @@ fn run_script(suite: &Path, action: Action, names: &str) -> io::Result<()> {
             .as_millis()
     );
     let output = File::create(logs.join(format!("{id}.log")))?;
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(suite.join("dev.ps1"))
-        .args([action.key(), names])
+    powershell(suite, "dev.ps1")
+        .args(arguments(order))
         .env("DEV_ENV_ACTIVITY_ID", &id)
         .env("DEV_ENV_ACTIVITY_SOURCE", "lattice")
         .stdin(Stdio::null())
@@ -345,6 +703,115 @@ fn run_script(suite: &Path, action: Action, names: &str) -> io::Result<()> {
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(drop)
+}
+
+pub fn start_console(suite: &Path) -> Result<(), String> {
+    powershell(suite, "dev.ps1")
+        .arg("console")
+        .env(
+            "DEV_ENV_CONSOLE_TOKEN",
+            format!(
+                "{:016x}{:016x}",
+                RandomState::new().hash_one(0),
+                RandomState::new().hash_one(1)
+            ),
+        )
+        .env("DEV_ENV_CONSOLE_OWNER", std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map(drop)
+        .map_err(|error| format!("The console could not start: {error}"))
+}
+
+pub fn stop_console(suite: &Path) -> Result<(), String> {
+    console(suite)?.send("POST", "api/shutdown", json!({}))
+}
+
+pub fn set_setting(suite: &Path, key: &str, value: &str) -> Result<(), String> {
+    console(suite)?.send("PUT", "api/settings", json!({"key": key, "value": value}))
+}
+
+pub fn set_env(suite: &Path, key: &str, value: &str) -> Result<(), String> {
+    console(suite)?.send("PUT", "api/env", json!({"key": key, "value": value}))
+}
+
+pub fn cancel(suite: &Path, activity: &str) -> Result<(), String> {
+    console(suite)?.send(
+        "POST",
+        &format!("api/activities/{activity}/cancel"),
+        json!({}),
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Worktree {
+    pub path: String,
+    pub label: String,
+    pub branch: Option<String>,
+    pub current: bool,
+    pub default: bool,
+}
+
+pub fn worktrees(suite: &Path, service: &str) -> Result<Vec<Worktree>, String> {
+    #[derive(Deserialize)]
+    struct Listed {
+        worktrees: Vec<Worktree>,
+    }
+    console(suite)?
+        .get::<Listed>(&format!("api/services/{service}/worktrees"))
+        .map(|listed| listed.worktrees)
+        .map_err(|error| format!("The worktrees could not be listed: {error}"))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Usage {
+    pub cpu: Option<f32>,
+    pub memory: u64,
+}
+
+pub fn metrics(suite: &Path) -> HashMap<String, Usage> {
+    #[derive(Deserialize)]
+    struct Measured {
+        services: HashMap<String, Usage>,
+    }
+    session(suite)
+        .and_then(|session| session.get::<Measured>("api/metrics").ok())
+        .map(|measured| measured.services)
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Output {
+    pub text: String,
+    pub next: i64,
+    pub reset: bool,
+}
+
+pub fn activity_output(suite: &Path, activity: &str, from: i64) -> Result<Output, String> {
+    console(suite)?
+        .get(&format!("api/activities/{activity}/log?from={from}"))
+        .map_err(|error| format!("Its output could not be read: {error}"))
+}
+
+pub fn command_line(suite: &Path, script: &str, args: &[&str]) -> (String, Vec<String>) {
+    let mut all = [
+        "-NoLogo",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    all.push(suite.join(script).to_string_lossy().into_owned());
+    all.extend(args.iter().map(|arg| (*arg).to_owned()));
+    ("powershell.exe".to_owned(), all)
 }
 
 pub fn log_path(suite: &Path, service: &str) -> PathBuf {
@@ -406,9 +873,85 @@ mod tests {
             "infra": [{"name": "db", "mode": "docker", "up": true, "connection": "secret"}]
         }))
         .unwrap();
-        assert_eq!(state.services[0].problem.as_deref(), Some("Port is taken"));
+        let problem = state.services[0].problem.as_ref().unwrap();
+        assert_eq!(
+            (problem.text.as_str(), problem.fix.as_deref()),
+            ("Port is taken", Some("x"))
+        );
         assert_eq!(state.services[0].branch, None);
         assert_eq!(state.services[1].branch.as_deref(), Some("main"));
         assert!(!format!("{state:?}").contains("secret"));
+    }
+
+    #[test]
+    fn secret_values_are_dropped_even_if_sent() {
+        let keys = without_secrets(vec![EnvKey {
+            key: "API_KEY".to_owned(),
+            secret: true,
+            set: true,
+            value: Some("hidden".to_owned()),
+            ..EnvKey::default()
+        }]);
+        assert_eq!(keys[0].value, None);
+    }
+
+    #[test]
+    fn everything_is_only_sent_when_asked_for_without_a_name() {
+        let stop = everything(Action::Stop).unwrap();
+        assert_eq!(request(&stop), json!({"command": "stop"}));
+        assert_eq!(arguments(&stop), ["stop"]);
+        assert!(everything(Action::Select).is_err());
+        assert!(everything(Action::Disable).is_err());
+        assert!(order(Action::Exec, &["api".to_owned()], Some(" ")).is_err());
+        assert_eq!(
+            arguments(&order(Action::Exec, &["api".to_owned()], Some("npm test")).unwrap()),
+            ["exec", "api", "npm test"]
+        );
+    }
+
+    #[test]
+    fn a_time_from_the_console_is_read() {
+        assert_eq!(millis("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(millis("2024-03-01T12:30:45.123Z"), Some(1_709_296_245_000));
+        assert_eq!(millis("soon"), None);
+    }
+
+    #[test]
+    fn a_suggested_fix_is_understood() {
+        assert_eq!(
+            fix("worktree api default"),
+            Some((
+                Action::Worktree,
+                Some("api".to_owned()),
+                Some("default".to_owned())
+            ))
+        );
+        assert_eq!(fix("setup"), Some((Action::Setup, None, None)));
+        assert_eq!(fix("format c:"), None);
+    }
+
+    #[test]
+    fn a_script_without_a_console_is_told_exactly_what_was_asked() {
+        let suite = std::env::temp_dir().join(format!("lattice-suite-{}", std::process::id()));
+        fs::create_dir_all(&suite).unwrap();
+        fs::write(
+            suite.join("dev.ps1"),
+            "Add-Content (Join-Path $PSScriptRoot 'calls.log') ($args -join ' ')",
+        )
+        .unwrap();
+        act_with(&suite, Action::Worktree, "api", "default").unwrap();
+        let calls = suite.join("calls.log");
+        for _ in 0..150 {
+            if fs::read_to_string(&calls).is_ok_and(|calls| calls.ends_with('\n')) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap().trim(),
+            "worktree api default"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        fs::remove_dir_all(suite).ok();
     }
 }

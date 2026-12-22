@@ -3,6 +3,7 @@ mod changes;
 mod explorer;
 mod home;
 mod launcher;
+mod log_lines;
 mod motion;
 mod notes;
 mod notifier;
@@ -16,6 +17,7 @@ mod session;
 mod sessions;
 mod snapshot;
 mod source;
+mod suite;
 mod usage;
 mod viewer;
 mod web;
@@ -85,6 +87,7 @@ pub enum Open {
         subject: String,
     },
     ServiceLog(String),
+    Suite,
 }
 
 pub enum HubEvent {

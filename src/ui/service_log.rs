@@ -1,26 +1,39 @@
 use super::services::ServicesPanel;
-use super::{Hub, Open, tool};
+use super::{Hub, Open, log_lines, tool};
 use crate::devsuite::{self, Action};
+use crate::log_text::{Level, LogText};
 use crate::terminal::{Terminal, TerminalEvent};
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::HashMap;
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_millis(700);
 const SIZE: (usize, usize) = (120, 30);
 
+#[derive(Default)]
+struct Kept {
+    screen: Option<Entity<Terminal>>,
+    read_to: u64,
+    problem: Option<String>,
+    text: LogText,
+    _links: Option<Subscription>,
+}
+
 pub struct ServiceLog {
     hub: Entity<Hub>,
     services: Entity<ServicesPanel>,
     pub name: String,
-    screen: Option<Entity<Terminal>>,
-    read_to: u64,
-    problem: Option<String>,
+    kept: HashMap<String, Kept>,
+    search: Option<(Entity<InputState>, Subscription)>,
+    level: Level,
+    scroll: UniformListScrollHandle,
     _reading: Option<Task<()>>,
-    _subscriptions: Vec<Subscription>,
+    _observation: Subscription,
 }
 
 impl ServiceLog {
@@ -31,13 +44,14 @@ impl ServiceLog {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _subscriptions: vec![cx.observe(&services, |_, _, cx| cx.notify())],
+            _observation: cx.observe(&services, |_, _, cx| cx.notify()),
             hub,
             services,
             name,
-            screen: None,
-            read_to: 0,
-            problem: None,
+            kept: HashMap::new(),
+            search: None,
+            level: Level::Plain,
+            scroll: UniformListScrollHandle::new(),
             _reading: None,
         }
     }
@@ -54,31 +68,34 @@ impl ServiceLog {
         let name = self.name.clone();
         self._reading = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(from) = this.update(cx, |this, _| this.read_to) else {
+                let Ok(from) = this.update(cx, |this, _| this.kept(&name).read_to) else {
                     break;
                 };
-                let (path, folder, name) = (path.clone(), folder.clone(), name.clone());
+                let (path, folder, wanted) = (path.clone(), folder.clone(), name.clone());
                 let (read, size) = cx
                     .background_spawn(async move {
                         (
                             devsuite::read_log(&path, from),
-                            devsuite::log_size(&folder, &name),
+                            devsuite::log_size(&folder, &wanted),
                         )
                     })
                     .await;
                 let shown = this.update(cx, |this, cx| {
+                    let kept = this.kept(&name);
                     match read {
                         Ok((end, bytes)) => {
                             if end < from {
-                                this.screen = None;
+                                kept.screen = None;
+                                kept.text = LogText::default();
                             }
-                            this.read_to = end;
-                            this.problem = None;
+                            kept.read_to = end;
+                            kept.problem = None;
                             if !bytes.is_empty() {
-                                this.write(&bytes, size.unwrap_or(SIZE), cx);
+                                kept.text.add(&name, &bytes);
+                                this.write(&name, &bytes, size.unwrap_or(SIZE), cx);
                             }
                         }
-                        Err(error) => this.problem = Some(error.to_string()),
+                        Err(error) => kept.problem = Some(error.to_string()),
                     }
                     cx.notify();
                 });
@@ -90,36 +107,70 @@ impl ServiceLog {
         }));
     }
 
-    fn write(&mut self, bytes: &[u8], size: (usize, usize), cx: &mut Context<Self>) {
-        if self.screen.is_none() {
-            let screen = Terminal::replay(size, self.hub.read(cx).settings.terminal_font_size, cx);
-            self._subscriptions.truncate(1);
-            self._subscriptions
-                .push(cx.subscribe(&screen, |this, _, event, cx| {
-                    if let TerminalEvent::OpenUrl(url) = event {
-                        let url = url.clone();
-                        this.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
-                    }
-                }));
-            self.screen = Some(screen);
+    pub fn switch(&mut self, name: String, shown: bool, cx: &mut Context<Self>) {
+        if self.name != name {
+            self.name = name;
+            self._reading = None;
+            self.show(shown, cx);
+            cx.notify();
         }
-        if let Some(screen) = &self.screen {
+    }
+
+    fn kept(&mut self, name: &str) -> &mut Kept {
+        self.kept.entry(name.to_owned()).or_default()
+    }
+
+    fn write(&mut self, name: &str, bytes: &[u8], size: (usize, usize), cx: &mut Context<Self>) {
+        if self.kept(name).screen.is_none() {
+            let screen = Terminal::replay(size, self.hub.read(cx).settings.terminal_font_size, cx);
+            let links = cx.subscribe(&screen, |this, _, event, cx| {
+                if let TerminalEvent::OpenUrl(url) = event {
+                    let url = url.clone();
+                    this.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
+                }
+            });
+            let kept = self.kept(name);
+            kept.screen = Some(screen);
+            kept._links = Some(links);
+        }
+        if let Some(screen) = &self.kept(name).screen {
             screen.update(cx, |screen, cx| screen.feed(bytes, cx));
         }
+    }
+
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some((search, _)) = &self.search {
+            return search.clone();
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the log"));
+        let changes = cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.search = Some((search.clone(), changes));
+        search
     }
 }
 
 impl Render for ServiceLog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let service = self
-            .services
-            .read(cx)
+        let search = self.search(window, cx);
+        let query = search.read(cx).value().to_string();
+        let filtering = !query.is_empty() || self.level != Level::Plain;
+        let services = self.services.read(cx);
+        let service = services
             .suite
             .services
             .iter()
             .find(|service| service.name == self.name)
             .cloned();
+        let infra = services
+            .suite
+            .infra
+            .iter()
+            .any(|piece| piece.name == self.name);
         let up = service
             .as_ref()
             .is_some_and(|service| service.state.is_up());
@@ -130,11 +181,13 @@ impl Render for ServiceLog {
                     .update(cx, |services, cx| services.act(action, names, cx));
             }))
         };
+        let this = cx.entity();
+        let kept = self.kept.get(&self.name);
         v_flex()
             .size_full()
             .child(
                 h_flex()
-                    .h(px(38.))
+                    .h(px(40.))
                     .flex_shrink_0()
                     .px_3()
                     .gap_2()
@@ -153,12 +206,24 @@ impl Render for ServiceLog {
                             .truncate()
                             .text_color(ink.muted)
                             .child(service.map_or(String::new(), |service| {
-                                service
-                                    .problem
-                                    .unwrap_or_else(|| service.state.label().to_owned())
+                                service.problem.map_or_else(
+                                    || service.state.label().to_owned(),
+                                    |problem| problem.text,
+                                )
                             })),
                     )
-                    .map(|this| {
+                    .child(log_lines::filter_bar(
+                        &search,
+                        self.level,
+                        cx,
+                        move |level, cx| {
+                            this.update(cx, |this, cx| {
+                                this.level = level;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .when(!infra, |this| {
                         if up {
                             this.child(act(
                                 "log-restart",
@@ -179,18 +244,29 @@ impl Render for ServiceLog {
                         }
                     }),
             )
-            .map(|this| match (&self.screen, &self.problem) {
-                (Some(screen), _) => this.child(div().flex_1().min_h_0().child(screen.clone())),
-                (None, problem) => this.child(super::empty(
-                    IconName::ScrollText,
-                    "No output yet",
-                    match problem {
-                        Some(_) => "This service has not been started by the dev suite.",
-                        None => "Its output appears here as soon as it writes some.",
-                    },
-                    None,
-                    cx,
-                )),
+            .map(|this| {
+                match kept.and_then(|kept| kept.screen.as_ref().map(|screen| (kept, screen))) {
+                    Some((kept, _)) if filtering => {
+                        this.child(div().flex_1().min_h_0().py_1().child(log_lines::list(
+                            "log-matches",
+                            kept.text.matching(&query, self.level, |_| false),
+                            false,
+                            &self.scroll,
+                            cx,
+                        )))
+                    }
+                    Some((_, screen)) => this.child(div().flex_1().min_h_0().child(screen.clone())),
+                    None => this.child(super::empty(
+                        IconName::ScrollText,
+                        "No output yet",
+                        match kept.and_then(|kept| kept.problem.as_ref()) {
+                            Some(_) => "This service has not been started by the dev suite.",
+                            None => "Its output appears here as soon as it writes some.",
+                        },
+                        None,
+                        cx,
+                    )),
+                }
             })
     }
 }

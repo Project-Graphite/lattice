@@ -37,7 +37,15 @@ icon_assets!(
         ServerCog,
         SquarePen,
         Trash,
-        Unplug
+        Unplug,
+        Eraser,
+        KeyRound,
+        ListChecks,
+        Package,
+        Table,
+        Terminal,
+        Wrench,
+        X
     ]
 );
 

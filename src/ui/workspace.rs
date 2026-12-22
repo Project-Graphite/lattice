@@ -14,6 +14,7 @@ use super::services::ServicesPanel;
 use super::session::{SessionEvent, SessionTab};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::source::{SourceEvent, SourcePanel};
+use super::suite::SuitePage;
 use super::usage::UsageTab;
 use super::viewer::{FileEvent, FileTab};
 use super::web::{WebEvent, WebTab};
@@ -211,6 +212,7 @@ enum View {
     Log(Entity<ServiceLog>),
     Usage(Entity<UsageTab>),
     Preferences(Entity<Preferences>),
+    Suite(Entity<SuitePage>),
 }
 
 impl View {
@@ -223,6 +225,7 @@ impl View {
             Self::Log(view) => view.clone().into_any_element(),
             Self::Usage(view) => view.clone().into_any_element(),
             Self::Preferences(view) => view.clone().into_any_element(),
+            Self::Suite(view) => view.clone().into_any_element(),
         }
     }
 
@@ -239,6 +242,7 @@ impl View {
             Self::Log(_) => IconName::ScrollText,
             Self::Usage(_) => IconName::ChartColumn,
             Self::Preferences(_) => IconName::Settings,
+            Self::Suite(_) => IconName::ServerCog,
         })
     }
 
@@ -270,6 +274,7 @@ impl View {
             Self::Log(view) => view.read(cx).name.clone(),
             Self::Usage(_) => "Usage".to_owned(),
             Self::Preferences(_) => "Settings".to_owned(),
+            Self::Suite(_) => "Dev suite".to_owned(),
         }
     }
 
@@ -293,6 +298,7 @@ impl View {
             }),
             Self::Strata(_) => Some(SavedTab::Strata),
             Self::Usage(_) => Some(SavedTab::Usage),
+            Self::Suite(_) => Some(SavedTab::Suite),
             Self::Changes(_) | Self::Log(_) | Self::Preferences(_) => None,
         }
     }
@@ -309,6 +315,7 @@ impl View {
             }
             Self::File(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Log(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, cx)),
             Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
@@ -478,7 +485,14 @@ impl Workspace {
                 let view = cx.new(|cx| UsageTab::new(hub, cx));
                 self.add(View::Usage(view), None)
             }
+            SavedTab::Suite => self.add_suite(cx),
         }
+    }
+
+    fn add_suite(&mut self, cx: &mut Context<Self>) -> u64 {
+        let (hub, services) = (self.hub.clone(), self.services.clone());
+        let view = cx.new(|cx| SuitePage::new(hub, services, cx));
+        self.add(View::Suite(view), None)
     }
 
     fn add(&mut self, view: View, subscription: Option<Subscription>) -> u64 {
@@ -628,6 +642,9 @@ impl Workspace {
                 hash,
                 subject,
             } => self.changes_tab(root, What::Commit { hash, subject }, cx),
+            Open::Suite => self
+                .find(|view| matches!(view, View::Suite(_)))
+                .unwrap_or_else(|| self.add_suite(cx)),
             Open::ServiceLog(name) => self
                 .find(|view| matches!(view, View::Log(tab) if tab.read(cx).name == name))
                 .unwrap_or_else(|| {
@@ -751,7 +768,13 @@ impl Workspace {
         let awake = window.is_window_active();
         self.services.update(cx, |services, cx| {
             services.set_watching(
-                awake && (self.panel == Some(Panel::Services) || self.active.is_none()),
+                awake
+                    && (self.panel == Some(Panel::Services)
+                        || self.active.is_none()
+                        || matches!(
+                            self.active.and_then(|id| self.view(id)),
+                            Some(View::Suite(_))
+                        )),
                 cx,
             );
         });
@@ -784,6 +807,9 @@ impl Workspace {
                 } else {
                     "Something is still running in this terminal. Closing stops it."
                 })
+            }
+            View::Suite(view) if view.read(cx).is_busy(cx) => {
+                Some("A dev suite command is still running here. Closing stops it.")
             }
             View::File(view) if view.read(cx).unsaved => {
                 Some("This file has changes you have not saved. Closing loses them.")

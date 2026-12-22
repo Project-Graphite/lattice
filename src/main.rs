@@ -11,6 +11,7 @@ mod files;
 mod frame;
 mod git;
 mod live;
+mod log_text;
 mod mailbox;
 mod remote;
 mod settings;
