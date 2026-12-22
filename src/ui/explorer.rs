@@ -45,7 +45,7 @@ impl Explorer {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             _subscription: cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::FolderChanged) {
+                if matches!(event, HubEvent::FolderChanged | HubEvent::Customised) {
                     this.show_folder(cx);
                 }
             }),
@@ -64,7 +64,12 @@ impl Explorer {
     }
 
     fn show_folder(&mut self, cx: &mut Context<Self>) {
-        self.folder = self.hub.read(cx).state.folder.clone();
+        let hub = self.hub.read(cx);
+        let folder = hub.state.folder.clone().filter(|_| hub.on("files"));
+        if folder.is_some() && folder == self.folder {
+            return;
+        }
+        self.folder = folder;
         self.hubs = self.folder.as_deref().map(files::hubs).unwrap_or_default();
         self.open.clear();
         self.open.extend(self.folder.clone());

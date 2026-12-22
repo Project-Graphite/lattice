@@ -119,6 +119,20 @@ pub fn start(
     launch(agent, &[], Some(cwd), account, settings, home)
 }
 
+pub fn ask(
+    agent: Agent,
+    prompt: &str,
+    cwd: PathBuf,
+    settings: &Settings,
+    home: &Path,
+) -> Result<Launch, String> {
+    let first: &[&str] = match agent {
+        Agent::Claude | Agent::Codex => &[prompt],
+        Agent::Antigravity => &["--prompt-interactive", prompt],
+    };
+    launch(agent, first, Some(cwd), None, settings, home)
+}
+
 pub fn can_resume(session: &SessionRecord) -> bool {
     !(session.agent == Agent::Antigravity && session.origin == Origin::App)
 }
@@ -211,6 +225,17 @@ mod tests {
         assert_eq!(args(Agent::Codex), ["resume", "abc"]);
         assert_eq!(args(Agent::Antigravity), ["--conversation", "abc"]);
         assert!(resume(&session(Agent::Antigravity, Origin::App), &settings, &home).is_err());
+        let asked = |agent| {
+            ask(agent, "Read it", home.clone(), &settings, &home)
+                .unwrap()
+                .args
+        };
+        assert_eq!(asked(Agent::Claude), ["Read it", "--verbose"]);
+        assert_eq!(asked(Agent::Codex), ["Read it"]);
+        assert_eq!(
+            asked(Agent::Antigravity),
+            ["--prompt-interactive", "Read it"]
+        );
         fs::remove_dir_all(home).unwrap();
     }
 }

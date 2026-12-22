@@ -1,5 +1,5 @@
-use crate::agents::Agent;
 use crate::agents::limits::{self, Limits};
+use crate::agents::{Agent, Left};
 use crate::beacon::{self, Host, Source};
 use crate::mailbox::Mailbox;
 use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
@@ -98,7 +98,12 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    pub fn start(home: PathBuf, beacon: PathBuf, host: Arc<Host>) -> (Self, Mailbox<Live>) {
+    pub fn start(
+        home: PathBuf,
+        beacon: PathBuf,
+        host: Arc<Host>,
+        left: Left,
+    ) -> (Self, Mailbox<Live>) {
         let updates = Mailbox::new();
         let outbox = updates.clone();
         let active = Arc::new(AtomicBool::new(true));
@@ -110,12 +115,13 @@ impl Watcher {
                 let mut lost = false;
                 loop {
                     let problem = host.start().err();
-                    if let Ok(replies) =
-                        ControlClient::connect(&beacon).and_then(ControlClient::subscribe)
+                    if host.listens()
+                        && let Ok(replies) =
+                            ControlClient::connect(&beacon).and_then(ControlClient::subscribe)
                     {
                         let source = host.source();
                         let mut notices = Vec::new();
-                        for reply in replies.map_while(Result::ok) {
+                        for reply in replies.map_while(Result::ok).take_while(|_| host.listens()) {
                             notices.extend(reply.notices);
                             if let Some(snapshot) = reply.snapshot {
                                 let next = Live {
@@ -131,7 +137,12 @@ impl Watcher {
                         continue;
                     }
                     if watching.load(Ordering::Relaxed) || std::mem::take(&mut lost) {
-                        publish(without_beacon(&home, problem), &mut last, &outbox);
+                        let next = if left.out(Agent::Claude) {
+                            Live::default()
+                        } else {
+                            without_beacon(&home, problem)
+                        };
+                        publish(next, &mut last, &outbox);
                     }
                     thread::park_timeout(RETRY);
                 }

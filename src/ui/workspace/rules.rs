@@ -10,6 +10,7 @@ pub enum Subject {
     Usage,
     Table,
     Settings,
+    Customise,
     Log,
     Diff(PathBuf, What),
     Shell(Option<PathBuf>),

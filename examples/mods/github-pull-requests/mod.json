@@ -1,0 +1,27 @@
+{
+  "name": "GitHub pull requests",
+  "about": "Your open pull requests and the ones waiting for your review. Needs the gh command line, signed in.",
+  "icon": "pull-request",
+  "panels": [
+    {
+      "title": "My pull requests",
+      "icon": "pull-request",
+      "run": [
+        "gh", "search", "prs", "--author=@me", "--state=open", "--limit=30",
+        "--json=title,url,repository,isDraft",
+        "--jq=map({title, detail: .repository.nameWithOwner, state: (if .isDraft then \"busy\" else \"good\" end), actions: [{label: \"Open\", url}]})"
+      ],
+      "every": 300
+    },
+    {
+      "title": "Waiting for my review",
+      "icon": "bell",
+      "run": [
+        "gh", "search", "prs", "--review-requested=@me", "--state=open", "--limit=30",
+        "--json=title,url,repository",
+        "--jq=map({title, detail: .repository.nameWithOwner, state: \"warning\", actions: [{label: \"Open\", url}]})"
+      ],
+      "every": 300
+    }
+  ]
+}

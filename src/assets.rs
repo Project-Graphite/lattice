@@ -48,7 +48,21 @@ icon_assets!(
         Trash,
         Triangle,
         Unplug,
-        Users
+        Users,
+        Blocks,
+        BookOpen,
+        Bookmark,
+        Gauge,
+        GitPullRequest,
+        Info,
+        List,
+        Package,
+        Puzzle,
+        Sparkles,
+        Table,
+        Tablet,
+        Zap,
+        RefreshCw
     ]
 );
 

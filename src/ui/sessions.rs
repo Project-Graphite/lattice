@@ -87,6 +87,7 @@ impl SessionsPanel {
 
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
+        self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
         let folder = hub.state.folder.as_deref().filter(|_| self.here);
         let matches = |title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
@@ -686,6 +687,10 @@ impl Render for SessionsPanel {
         let hub = self.hub.read(cx);
         let folder = hub.state.folder.as_deref().map(files::name);
         let reading = hub.index.reading;
+        let agents = Agent::ALL
+            .into_iter()
+            .filter(|agent| hub.on(agent.key()))
+            .collect::<Vec<_>>();
         let filter = |id: &'static str, on: bool| {
             h_flex()
                 .id(id)
@@ -750,7 +755,7 @@ impl Render for SessionsPanel {
                         .gap_1()
                         .border_b_1()
                         .border_color(ink.outline)
-                        .children(Agent::ALL.map(|agent| {
+                        .children(agents.into_iter().map(|agent| {
                             filter(agent.key(), self.agent == Some(agent))
                                 .child(icon(agent.icon(), 13.))
                                 .tooltip(move |window, cx| {

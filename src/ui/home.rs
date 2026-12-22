@@ -123,26 +123,31 @@ impl Home {
             .child(
                 lattice(ink.outline_strong)
                     .flex()
-                    .children(Agent::ALL.map(|agent| {
-                        let folder = folder.clone();
-                        tile(agent.key(), icon(agent.icon(), 18.), agent.name()).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let cwd = folder
-                                    .clone()
-                                    .unwrap_or_else(|| this.hub.read(cx).paths.home.clone());
-                                this.hub.update(cx, |hub, cx| {
-                                    hub.open(
-                                        Open::NewSession {
-                                            agent,
-                                            cwd,
-                                            account: None,
-                                        },
-                                        cx,
-                                    );
-                                });
+                    .children(
+                        Agent::ALL
+                            .into_iter()
+                            .filter(|agent| self.hub.read(cx).on(agent.key()))
+                            .map(|agent| {
+                                let folder = folder.clone();
+                                tile(agent.key(), icon(agent.icon(), 18.), agent.name()).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let cwd = folder.clone().unwrap_or_else(|| {
+                                            this.hub.read(cx).paths.home.clone()
+                                        });
+                                        this.hub.update(cx, |hub, cx| {
+                                            hub.open(
+                                                Open::NewSession {
+                                                    agent,
+                                                    cwd,
+                                                    account: None,
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                                )
                             }),
-                        )
-                    }))
+                    )
                     .child(
                         tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal").on_click(
                             |_, window, cx| {
@@ -150,13 +155,13 @@ impl Home {
                             },
                         ),
                     )
-                    .child(
+                    .children(self.hub.read(cx).on("web").then(|| {
                         tile("web", icon(IconName::Globe, 18.), "Web page").on_click(
                             |_, window, cx| {
                                 window.dispatch_action(Box::new(workspace::NewWebTab), cx);
                             },
-                        ),
-                    ),
+                        )
+                    })),
             )
     }
 
@@ -599,6 +604,13 @@ impl Render for Home {
         });
         let limits = limits(plans, cx);
         let suite = self.suite(cx);
+        let look = self.hub.read(cx).look();
+        let shows = |part: &str| !look.hide.iter().any(|hidden| hidden == part);
+        let hub = self.hub.read(cx);
+        let recent = shows("overview-recent") && Agent::ALL.iter().any(|agent| hub.on(agent.key()));
+        let groups = shows("overview-groups") && hub.on("groups");
+        let table = shows("overview-table") && hub.on("table");
+        let compact = look.compact == Some(true);
         let strength = glide(
             "glow",
             if self.pointer.is_some() { 1. } else { 0. },
@@ -636,10 +648,19 @@ impl Render for Home {
                     .max_w(px(1_120.))
                     .mx_auto()
                     .px_8()
-                    .py_10()
-                    .gap_10()
-                    .child(rise("start", 0, self.start(cx)))
-                    .children(cards(&self.hub, cx).map(|cards| rise("groups", 1, cards)))
+                    .map(|this| {
+                        if compact {
+                            this.py_5().gap_5()
+                        } else {
+                            this.py_10().gap_10()
+                        }
+                    })
+                    .when(shows("overview-start"), |this| {
+                        this.child(rise("start", 0, self.start(cx)))
+                    })
+                    .when(groups, |this| {
+                        this.children(cards(&self.hub, cx).map(|cards| rise("groups", 1, cards)))
+                    })
                     .when(!self.cards.is_empty(), |this| {
                         this.child(rise(
                             "waiting",
@@ -656,7 +677,9 @@ impl Render for Home {
                                 ),
                         ))
                     })
-                    .children(self.gathering(cx).map(|row| rise("gathering", 1, row)))
+                    .when(table, |this| {
+                        this.children(self.gathering(cx).map(|row| rise("gathering", 1, row)))
+                    })
                     .when(nothing || !sessions.is_empty(), |this| {
                         this.child(rise(
                             "now",
@@ -693,13 +716,18 @@ impl Render for Home {
                         h_flex()
                             .items_start()
                             .gap_12()
-                            .child(v_flex().flex_1().min_w_0().child(self.recent(idle, cx)))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(recent, |this| this.child(self.recent(idle, cx))),
+                            )
                             .child(
                                 v_flex()
                                     .w(px(340.))
                                     .flex_shrink_0()
                                     .gap_8()
-                                    .when(!limits.is_empty(), |this| {
+                                    .when(shows("overview-limits") && !limits.is_empty(), |this| {
                                         this.child(
                                             v_flex()
                                                 .gap_4()
@@ -707,7 +735,7 @@ impl Render for Home {
                                                 .children(limits),
                                         )
                                     })
-                                    .children(suite),
+                                    .children(suite.filter(|_| shows("overview-suite"))),
                             ),
                     )),
             )

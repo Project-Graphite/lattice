@@ -49,7 +49,7 @@ impl SourcePanel {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             _subscription: cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::FolderChanged) {
+                if matches!(event, HubEvent::FolderChanged | HubEvent::Customised) {
                     this.show_folder(cx);
                 }
             }),
@@ -74,13 +74,17 @@ impl SourcePanel {
     }
 
     fn show_folder(&mut self, cx: &mut Context<Self>) {
-        self.root = self
-            .hub
-            .read(cx)
+        let hub = self.hub.read(cx);
+        let root = hub
             .state
             .folder
             .as_deref()
+            .filter(|_| hub.on("git"))
             .and_then(git::root);
+        if root.is_some() && root == self.root {
+            return;
+        }
+        self.root = root;
         self.repository = None;
         self.lines.clear();
         self.refresh(cx);

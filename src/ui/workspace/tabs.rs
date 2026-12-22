@@ -104,7 +104,9 @@ impl Workspace {
         let alone = self
             .holder(id)
             .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
-        let (hub, member) = (self.hub.clone(), self.tab_member(id, cx));
+        let hub = self.hub.clone();
+        let splits = hub.read(cx).on("panes");
+        let member = self.tab_member(id, cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
             let item = |label: &'static str, glyph, act: Act| {
@@ -123,21 +125,23 @@ impl Workspace {
                     }))
                     .separator();
             }
-            menu.item(item(
-                "Split right",
-                IconName::Columns2,
-                |this, id, window, cx| this.split_tab(id, Side::Right, window, cx),
-            ))
-            .item(item(
-                "Split down",
-                IconName::Rows2,
-                |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
-            ))
-            .item(item(
-                "Move to other side",
-                IconName::ArrowRight,
-                |this, id, window, cx| this.move_across(id, window, cx),
-            ))
+            menu.when(splits, |menu| {
+                menu.item(item(
+                    "Split right",
+                    IconName::Columns2,
+                    |this, id, window, cx| this.split_tab(id, Side::Right, window, cx),
+                ))
+                .item(item(
+                    "Split down",
+                    IconName::Rows2,
+                    |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
+                ))
+                .item(item(
+                    "Move to other side",
+                    IconName::ArrowRight,
+                    |this, id, window, cx| this.move_across(id, window, cx),
+                ))
+            })
             .when_some(member, |menu, member| {
                 add_menu(menu.separator(), &hub, member, window, cx)
             })

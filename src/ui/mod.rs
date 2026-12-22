@@ -2,11 +2,14 @@ mod alert_settings;
 mod beacon_settings;
 mod cast;
 mod changes;
+mod customise;
+mod customised;
 mod drag;
 mod explorer;
 mod groups;
 mod home;
 mod launcher;
+mod mod_panel;
 mod motion;
 mod notes;
 mod notifier;
@@ -32,15 +35,17 @@ mod workspace;
 pub use workspace::Workspace;
 
 use crate::agents::limits::Limits;
-use crate::agents::{Agent, Index, Indexer, SessionRecord};
+use crate::agents::{Agent, Index, Indexer, Left, SessionRecord};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
+use crate::custom::Custom;
 use crate::git::FileChange;
 use crate::groups::Member;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
-use crate::mailbox::Mailbox;
+use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
 use crate::settings::{self, Settings, State};
+use crate::terminal::Launch;
 use crate::theme::{DISPLAY_FONT, ink};
 use beacon_core::Request;
 use beacon_core::history::HistoryEntry;
@@ -88,6 +93,18 @@ pub enum Open {
     Usage,
     Table,
     Preferences,
+    Customise,
+    Folder,
+    Page(String),
+    Run {
+        title: String,
+        launch: Launch,
+    },
+    Ask {
+        agent: Agent,
+        cwd: PathBuf,
+        prompt: String,
+    },
     Diff {
         root: PathBuf,
         file: FileChange,
@@ -114,6 +131,7 @@ pub enum HubEvent {
     FolderChanged,
     SettingsChanged,
     Undoable(SharedString),
+    Customised,
 }
 
 pub struct Hub {
@@ -133,8 +151,14 @@ pub struct Hub {
     pub shortcut_paused: bool,
     pub shortcut_problem: Option<String>,
     pub grouping: groups::Grouping,
+    pub plain: bool,
+    pub mods: Vec<Mod>,
+    left: Left,
+    _asks: Option<Task<()>>,
+    _mods_watch: Option<Task<()>>,
+    _mods_loading: Option<Task<()>>,
     _quit: Subscription,
-    _tasks: [Task<()>; 3],
+    _tasks: [Task<()>; 2],
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -145,19 +169,35 @@ impl Hub {
         settings: Settings,
         mut state: State,
         background: bool,
+        plain: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         state.folder = state.folder.filter(|folder| folder.is_dir());
-        let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.data.join("index.db"));
-        let host = Host::new(paths.beacon.clone(), settings.beacon_inside);
-        let (watcher, watched) =
-            Watcher::start(paths.home.clone(), paths.beacon.clone(), host.clone());
-        indexer.refresh();
-        let (remote, asked, problem) = match Remote::start(&paths.data) {
-            Ok((remote, asked)) => (Some(remote), asked, None),
-            Err(error) => (None, Mailbox::new(), Some(error)),
+        let custom = if plain {
+            Custom::default()
+        } else {
+            settings.custom.clone()
         };
-        Self {
+        let left = Left::default();
+        left.set(|agent| !custom.on(agent.key()));
+        let (indexer, indexed) = Indexer::start(
+            paths.home.clone(),
+            paths.data.join("index.db"),
+            left.clone(),
+        );
+        let host = Host::new(
+            paths.beacon.clone(),
+            settings.beacon_inside && custom.on("beacon"),
+        );
+        host.listen(custom.on("beacon"));
+        let (watcher, watched) = Watcher::start(
+            paths.home.clone(),
+            paths.beacon.clone(),
+            host.clone(),
+            left.clone(),
+        );
+        indexer.refresh();
+        let mut this = Self {
             log: Log::load(&paths.data),
             history: Vec::new(),
             background,
@@ -170,7 +210,13 @@ impl Hub {
             live: Live::default(),
             indexer,
             watcher,
-            remote,
+            remote: None,
+            plain,
+            mods: Vec::new(),
+            left,
+            _asks: None,
+            _mods_watch: None,
+            _mods_loading: None,
             _quit: cx.on_app_quit({
                 let host = host.clone();
                 move |_, _| {
@@ -206,7 +252,8 @@ impl Hub {
                     loop {
                         let update = watched.receive().await.pop_back();
                         let applied = this.update(cx, |this, cx| {
-                            let next = update.unwrap_or_default();
+                            let mut next = update.unwrap_or_default();
+                            this.keep_what_is_on(&mut next);
                             let turns = |live: &Live| {
                                 live.sessions
                                     .iter()
@@ -225,24 +272,11 @@ impl Hub {
                         }
                     }
                 }),
-                cx.spawn(async move |this, cx| {
-                    if let Some(problem) = problem {
-                        let _ = this.update(cx, |this, cx| {
-                            this.fail(format!("Slate cannot reach Lattice: {problem}"), cx);
-                        });
-                    }
-                    loop {
-                        for (ask, reply) in asked.receive().await {
-                            let Ok(answer) = this.update(cx, |this, cx| this.answer(ask, cx))
-                            else {
-                                return;
-                            };
-                            let _ = reply.send(answer);
-                        }
-                    }
-                }),
             ],
-        }
+        };
+        this.pipe(cx);
+        this.watch_mods(cx);
+        this
     }
 
     fn publish(&self) {
@@ -393,7 +427,9 @@ impl Hub {
         if let Err(error) = settings::save(&self.paths.settings, &self.settings) {
             self.fail(format!("Could not save the settings: {error}"), cx);
         }
+        self.apply_custom(cx);
         cx.emit(HubEvent::SettingsChanged);
+        cx.emit(HubEvent::Customised);
         cx.notify();
     }
 
@@ -422,6 +458,9 @@ impl Hub {
     }
 
     pub fn limits(&self) -> Vec<Limits> {
+        if !self.on("usage") {
+            return Vec::new();
+        }
         let mut limits = self.index.limits.clone();
         if let Some(fresh) = &self.live.limits {
             match limits

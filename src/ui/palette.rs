@@ -191,7 +191,7 @@ impl Palette {
 
     fn collect(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        if self.mode == Mode::Everything {
+        if self.mode == Mode::Everything && hub.on("groups") {
             self.choices
                 .extend(hub.state.groups.all().iter().map(|group| {
                     Choice {
@@ -243,7 +243,7 @@ impl Palette {
                 when: String::new(),
                 act: Act::ChooseFolder,
             });
-        } else if let Some(folder) = hub.state.folder.clone() {
+        } else if let Some(folder) = hub.state.folder.clone().filter(|_| hub.on("files")) {
             self.read_files(folder, cx);
         }
     }

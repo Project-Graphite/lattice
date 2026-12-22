@@ -1,6 +1,8 @@
+use crate::mods::Look;
 use crate::settings::Appearance;
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode, ThemeSet};
 use gpui_kit::{App, Global, Hsla, WindowAppearance, rgb, rgba};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -8,6 +10,7 @@ pub const FONT: &str = "Segoe UI Variable Text";
 pub const DISPLAY_FONT: &str = "Segoe UI Variable Display";
 pub const MONO_FONT: &str = "Cascadia Mono";
 
+#[derive(Clone)]
 pub struct Ink {
     pub background: Hsla,
     pub surface: Hsla,
@@ -71,7 +74,133 @@ static LIGHT: LazyLock<Ink> = LazyLock::new(|| Ink {
 });
 
 pub fn ink(cx: &App) -> &'static Ink {
-    if cx.theme().is_dark() { &DARK } else { &LIGHT }
+    let dark = cx.theme().is_dark();
+    match cx.try_global::<Painted>() {
+        Some(Painted(_, inks)) if dark => &inks.0,
+        Some(Painted(_, inks)) => &inks.1,
+        None if dark => &DARK,
+        None => &LIGHT,
+    }
+}
+
+struct Painted(Look, &'static (Ink, Ink));
+
+impl Global for Painted {}
+
+fn inked(standard: &Ink, colours: &BTreeMap<String, u32>) -> Ink {
+    let mut ink = standard.clone();
+    for (name, &colour) in colours {
+        let colour: Hsla = rgb(colour).into();
+        match name.as_str() {
+            "background" => ink.background = colour,
+            "surface" => ink.surface = colour,
+            "raised" => ink.raised = colour,
+            "overlay" => ink.overlay = colour,
+            "outline" => ink.outline = colour,
+            "outline_strong" => ink.outline_strong = colour,
+            "text" => {
+                ink.text = colour;
+                ink.soft = colour.opacity(0.08);
+                ink.selection = colour.opacity(0.2);
+            }
+            "muted" => {
+                ink.muted = colour;
+                ink.faint = colour;
+            }
+            "positive" => ink.positive = colour,
+            "warning" => ink.warning = colour,
+            "danger" => ink.danger = colour,
+            _ => {}
+        }
+    }
+    ink
+}
+
+fn recoloured(key: &str, value: &str, standard: &Ink, painted: &Ink) -> Option<String> {
+    let number = u32::from_str_radix(value.get(1..7)?, 16).ok()?;
+    let colour: Hsla = rgb(number).into();
+    let outline = |ink: &Ink| [ink.outline, ink.outline_strong];
+    let others = |ink: &Ink| {
+        [
+            ink.background,
+            ink.surface,
+            ink.raised,
+            ink.overlay,
+            ink.text,
+            ink.muted,
+            ink.positive,
+            ink.warning,
+            ink.danger,
+        ]
+    };
+    let ordered = |ink: &Ink| {
+        if key.contains("border") {
+            outline(ink)
+                .into_iter()
+                .chain(others(ink))
+                .collect::<Vec<_>>()
+        } else {
+            others(ink).into_iter().chain(outline(ink)).collect()
+        }
+    };
+    let next = ordered(standard)
+        .into_iter()
+        .zip(ordered(painted))
+        .find(|(before, _)| *before == colour)?
+        .1
+        .to_rgb();
+    let byte = |part: f32| (part * 255.).round() as u8;
+    Some(format!(
+        "#{:02X}{:02X}{:02X}{}",
+        byte(next.r),
+        byte(next.g),
+        byte(next.b),
+        &value[7..]
+    ))
+}
+
+fn bundle(look: &Look, inks: &(Ink, Ink)) -> ThemeSet {
+    let mut bundle: serde_json::Value =
+        serde_json::from_str(include_str!("../assets/graphite.json"))
+            .expect("the bundled theme is valid");
+    let themes = bundle["themes"].as_array_mut().into_iter().flatten();
+    for (theme, (standard, painted)) in themes.zip([(&*DARK, &inks.0), (&*LIGHT, &inks.1)]) {
+        for (key, value) in theme["colors"].as_object_mut().into_iter().flatten() {
+            if let Some(next) = value
+                .as_str()
+                .and_then(|value| recoloured(key, value, standard, painted))
+            {
+                *value = next.into();
+            }
+        }
+        if let Some(radius) = look.radius {
+            theme["radius"] = radius.into();
+            theme["radius.lg"] = (radius + 4).into();
+        }
+    }
+    serde_json::from_value(bundle).expect("recolouring keeps the theme valid")
+}
+
+pub fn paint(look: &Look, cx: &mut App) {
+    if cx.try_global::<Painted>().map(|painted| &painted.0) == Some(look) {
+        return;
+    }
+    let inks = Box::leak(Box::new((
+        inked(&DARK, &look.dark),
+        inked(&LIGHT, &look.light),
+    )));
+    load(&bundle(look, inks), cx);
+    cx.set_global(Painted(look.clone(), inks));
+    apply(cx.window_appearance(), cx);
+}
+
+fn load(bundle: &ThemeSet, cx: &mut App) {
+    let mut themes = bundle.themes.iter().cloned().map(Rc::new);
+    let (dark, light) = (themes.next(), themes.next());
+    Theme::update(cx, |theme| {
+        theme.dark_theme = dark.expect("the bundled theme has a dark mode");
+        theme.light_theme = light.expect("the bundled theme has a light mode");
+    });
 }
 
 struct Choice(Appearance);
@@ -79,14 +208,11 @@ struct Choice(Appearance);
 impl Global for Choice {}
 
 pub fn init(appearance: Appearance, cx: &mut App) {
-    let bundle: ThemeSet = serde_json::from_str(include_str!("../assets/graphite.json"))
-        .expect("the bundled theme is valid");
-    let mut themes = bundle.themes.into_iter().map(Rc::new);
-    let (dark, light) = (themes.next(), themes.next());
-    Theme::update(cx, |theme| {
-        theme.dark_theme = dark.expect("the bundled theme has a dark mode");
-        theme.light_theme = light.expect("the bundled theme has a light mode");
-    });
+    load(
+        &serde_json::from_str(include_str!("../assets/graphite.json"))
+            .expect("the bundled theme is valid"),
+        cx,
+    );
     set(appearance, cx);
 }
 

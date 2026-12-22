@@ -412,6 +412,9 @@ pub fn add_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    if !hub.read(cx).on("groups") {
+        return menu;
+    }
     let hub = hub.clone();
     menu.submenu_with_icon(
         Some(icon(IconName::Boxes, 14.)),

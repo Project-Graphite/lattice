@@ -22,6 +22,7 @@
 - **The web.** Pages open in tabs on the WebView2 runtime that Windows already has.
 - **Dev suite.** Start, stop and follow the services of a local dev suite, found on your PC by its layout.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
+- **Customise.** Turn features and integrations on or off, reorder the side rail, change shortcuts, and add [mods](docs/mods.md): pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 
 ## Screens
@@ -114,6 +115,9 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
 | `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
 
+Change any of them in **Customise > Rail and shortcuts**. Hold `Shift` while Lattice starts, or start it
+with `--plain`, to open it with all your changes and mods switched off.
+
 ## Develop
 
 ```powershell
@@ -138,6 +142,9 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The shortcut that works everywhere, starting by itself, the tray icon and window placement |
 | `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
 | `src/remote.rs` | The local pipe that Slate connects to |
+| `src/features.rs`, `src/custom.rs`, `src/mods.rs` | The features that can be switched off, your changes, and the mod format |
+| `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |
+| `examples/mods/` | Two mods to start from |
 | `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
 | `assets/` | The icon and the Graphite theme |
 

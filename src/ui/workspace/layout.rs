@@ -55,20 +55,37 @@ impl Workspace {
             .collect()
     }
 
-    fn room(&self, pane: u64, side: Side) -> bool {
-        self.area.w == 0.
-            || self
-                .panes
-                .rects(self.area)
-                .into_iter()
-                .any(|(known, rect)| {
-                    known.id == pane
-                        && if side.across() {
-                            rect.w >= 2. * NARROWEST
-                        } else {
-                            rect.h >= 2. * SHORTEST
-                        }
-                })
+    pub(super) fn join_panes(&mut self) {
+        let focused = self.active();
+        let tabs = self
+            .panes
+            .leaves()
+            .into_iter()
+            .flat_map(|pane| pane.tabs.clone())
+            .collect();
+        self.panes = Tree::Pane(Pane {
+            tabs,
+            active: focused,
+            ..Pane::new(self.focused)
+        });
+        self.visited.clear();
+    }
+
+    fn room(&self, pane: u64, side: Side, cx: &App) -> bool {
+        self.hub.read(cx).on("panes")
+            && (self.area.w == 0.
+                || self
+                    .panes
+                    .rects(self.area)
+                    .into_iter()
+                    .any(|(known, rect)| {
+                        known.id == pane
+                            && if side.across() {
+                                rect.w >= 2. * NARROWEST
+                            } else {
+                                rect.h >= 2. * SHORTEST
+                            }
+                    }))
     }
 
     fn add_pane(&mut self, beside: u64, side: Side) -> u64 {
@@ -100,7 +117,7 @@ impl Workspace {
         self.tidy(from);
     }
 
-    pub(super) fn spread(&mut self, id: u64, beside: &[u64]) {
+    pub(super) fn spread(&mut self, id: u64, beside: &[u64], cx: &App) {
         let rects = self.panes.rects(self.area);
         let roomiest = beside
             .iter()
@@ -118,7 +135,7 @@ impl Workspace {
         } else {
             Side::Bottom
         };
-        if self.room(pane, side) {
+        if self.room(pane, side, cx) {
             let new = self.add_pane(pane, side);
             self.move_tab_to(id, new, None);
         }
@@ -126,7 +143,7 @@ impl Workspace {
 
     pub(super) fn split(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.focused;
-        if !self.room(pane, side) {
+        if !self.room(pane, side, cx) {
             self.say(
                 "There is no room to split this pane further".into(),
                 false,
@@ -272,7 +289,7 @@ impl Workspace {
         }
         let spot = position - bounds.origin;
         let side = panes::zone(spot.x / bounds.size.width, spot.y / bounds.size.height)
-            .filter(|&side| self.room(pane, side));
+            .filter(|&side| self.room(pane, side, cx));
         let known = self.pane(pane);
         let pointless = dragged.is_some_and(|id| {
             known.tabs.contains(&id) && (known.tabs.len() == 1 || side.is_none())

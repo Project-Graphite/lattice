@@ -25,13 +25,15 @@ enum What {
     Web,
 }
 
-const TILES: [What; 5] = [
-    What::Agent(Agent::ALL[0]),
-    What::Agent(Agent::ALL[1]),
-    What::Agent(Agent::ALL[2]),
-    What::Terminal,
-    What::Web,
-];
+fn tiles(hub: &Hub) -> Vec<What> {
+    Agent::ALL
+        .into_iter()
+        .filter(|agent| hub.on(agent.key()))
+        .map(What::Agent)
+        .chain([What::Terminal])
+        .chain(hub.on("web").then_some(What::Web))
+        .collect()
+}
 
 impl What {
     fn icon(self) -> IconName {
@@ -66,6 +68,7 @@ pub struct Launcher {
     shown: Vec<usize>,
     folder: usize,
     tile: usize,
+    tiles: Vec<What>,
     accounts: Vec<limits::Account>,
     account: usize,
     scroll: ScrollHandle,
@@ -83,7 +86,8 @@ impl Launcher {
         if !folders.contains(&known.paths.home) {
             folders.push(known.paths.home.clone());
         }
-        let tile = TILES
+        let tiles = tiles(known);
+        let tile = tiles
             .iter()
             .position(|what| Some(what.key()) == known.state.last_started.as_deref())
             .unwrap_or(0);
@@ -102,6 +106,7 @@ impl Launcher {
             input,
             folder: 0,
             tile,
+            tiles,
             account: 0,
             scroll: ScrollHandle::new(),
         }
@@ -121,7 +126,7 @@ impl Launcher {
     }
 
     fn start(&mut self, tile: usize, cx: &mut Context<Self>) {
-        let what = TILES[tile];
+        let what = self.tiles[tile];
         self.hub.update(cx, |hub, cx| {
             hub.state.last_started = Some(what.key().to_owned());
             hub.save_state(cx);
@@ -171,13 +176,13 @@ impl Launcher {
     }
 
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.tile = (self.tile as isize + by).rem_euclid(TILES.len() as isize) as usize;
+        self.tile = (self.tile as isize + by).rem_euclid(self.tiles.len() as isize) as usize;
         cx.notify();
     }
 
     fn tiles(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let width = (WIDTH - 2. - EDGE * 2.) / TILES.len() as f32;
+        let width = (WIDTH - 2. - EDGE * 2.) / self.tiles.len() as f32;
         div()
             .relative()
             .h(px(TILE))
@@ -202,30 +207,36 @@ impl Launcher {
                     .border_1()
                     .border_color(ink.outline_strong),
             )
-            .children(TILES.into_iter().enumerate().map(|(at, what)| {
-                v_flex()
-                    .id(what.name())
-                    .absolute()
-                    .left(px(at as f32 * width))
-                    .top_0()
-                    .w(px(width))
-                    .h_full()
-                    .gap_2p5()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .text_color(if at == self.tile { ink.text } else { ink.muted })
-                    .child(icon(what.icon(), 20.))
-                    .child(what.name())
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.tile != at {
-                            this.tile = at;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.start(at, cx)))
-            }))
+            .children(
+                self.tiles
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, what)| {
+                        v_flex()
+                            .id(what.name())
+                            .absolute()
+                            .left(px(at as f32 * width))
+                            .top_0()
+                            .w(px(width))
+                            .h_full()
+                            .gap_2p5()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(if at == self.tile { ink.text } else { ink.muted })
+                            .child(icon(what.icon(), 20.))
+                            .child(what.name())
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.tile != at {
+                                    this.tile = at;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.start(at, cx)))
+                    }),
+            )
     }
 
     fn places(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -354,7 +365,7 @@ impl Render for Launcher {
                 .text_size(px(15.))
                 .child(text)
         };
-        let needs_folder = TILES[self.tile] != What::Web;
+        let needs_folder = self.tiles[self.tile] != What::Web;
         v_flex()
             .w(px(WIDTH))
             .p(px(EDGE))

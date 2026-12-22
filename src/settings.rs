@@ -1,3 +1,4 @@
+use crate::custom::Custom;
 use crate::groups::Groups;
 use crate::panes::Tree;
 use serde::de::DeserializeOwned;
@@ -68,6 +69,7 @@ pub struct Settings {
     pub keep_running: bool,
     pub quit_unused_minutes: u64,
     pub reuse_preview_tabs: bool,
+    pub custom: Custom,
 }
 
 impl Default for Settings {
@@ -94,6 +96,7 @@ impl Default for Settings {
             keep_running: false,
             quit_unused_minutes: 15,
             reuse_preview_tabs: true,
+            custom: Custom::default(),
         }
     }
 }
@@ -159,6 +162,8 @@ pub struct State {
     pub folders_used: Vec<PathBuf>,
     pub last_started: Option<String>,
     pub groups: Groups,
+    pub mod_panel: Option<String>,
+    pub source: Option<PathBuf>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

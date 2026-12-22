@@ -1,5 +1,5 @@
 use super::limits::{self, Limits};
-use super::{Agent, SessionRecord, antigravity, claude, codex};
+use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -72,13 +72,13 @@ pub struct Indexer {
 }
 
 impl Indexer {
-    pub fn start(home: PathBuf, database: PathBuf) -> (Self, Mailbox<Index>) {
+    pub fn start(home: PathBuf, database: PathBuf, left: Left) -> (Self, Mailbox<Index>) {
         let (requests, inbox) = mpsc::channel();
         let updates = Mailbox::new();
         let outbox = updates.clone();
         thread::Builder::new()
             .name("index".to_owned())
-            .spawn(move || run(&home, &database, &inbox, &outbox))
+            .spawn(move || run(&home, &database, left, &inbox, &outbox))
             .expect("the index thread starts");
         (Self { requests }, updates)
     }
@@ -88,8 +88,8 @@ impl Indexer {
     }
 }
 
-fn run(home: &Path, database: &Path, inbox: &Receiver<()>, outbox: &Mailbox<Index>) {
-    let mut library = match Library::open(home.to_owned(), database) {
+fn run(home: &Path, database: &Path, left: Left, inbox: &Receiver<()>, outbox: &Mailbox<Index>) {
+    let mut library = match Library::open(home.to_owned(), database, left) {
         Ok(library) => library,
         Err(error) => {
             outbox.replace(Index {
@@ -140,10 +140,11 @@ struct Library {
     connection: Connection,
     files: HashMap<PathBuf, FileState>,
     codex_limits: Option<Limits>,
+    left: Left,
 }
 
 impl Library {
-    fn open(home: PathBuf, database: &Path) -> rusqlite::Result<Self> {
+    fn open(home: PathBuf, database: &Path, left: Left) -> rusqlite::Result<Self> {
         let connection = Connection::open(database)?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -203,12 +204,14 @@ impl Library {
             connection,
             files,
             codex_limits,
+            left,
         })
     }
 
     fn refresh(&mut self, outbox: &Mailbox<Index>) -> rusqlite::Result<Index> {
         let found = self.find();
-        self.files.retain(|path, _| found.contains_key(path));
+        self.files
+            .retain(|path, file| self.left.out(file.agent) || found.contains_key(path));
         let mut changed = found
             .into_values()
             .filter(|file| {
@@ -279,9 +282,16 @@ impl Library {
             (Agent::Codex, self.home.join(r".codex\sessions")),
             (Agent::Codex, self.home.join(r".codex\archived_sessions")),
         ] {
-            walk(&root, agent, &mut found);
+            if !self.left.out(agent) {
+                walk(&root, agent, &mut found);
+            }
         }
-        for folder in ["antigravity", "antigravity-cli"] {
+        let brains: &[&str] = if self.left.out(Agent::Antigravity) {
+            &[]
+        } else {
+            &["antigravity", "antigravity-cli"]
+        };
+        for &folder in brains {
             for entry in fs::read_dir(gemini.join(folder).join("brain"))
                 .into_iter()
                 .flatten()
@@ -385,15 +395,17 @@ impl Library {
             .iter()
             .filter(|(path, file)| {
                 file.agent == Agent::Claude
+                    && !self.left.out(Agent::Claude)
                     && path.parent().and_then(Path::parent) == Some(projects.as_path())
             })
             .filter_map(|(path, file)| claude::record(path, file.modified, &file.head))
             .collect::<Vec<_>>();
         let mut problem = None;
-        for others in [
-            codex::sessions(&self.home.join(".codex")),
-            antigravity::sessions(&self.home.join(".gemini")),
-        ] {
+        let codex =
+            (!self.left.out(Agent::Codex)).then(|| codex::sessions(&self.home.join(".codex")));
+        let antigravity = (!self.left.out(Agent::Antigravity))
+            .then(|| antigravity::sessions(&self.home.join(".gemini")));
+        for others in [codex, antigravity].into_iter().flatten() {
             match others {
                 Ok(others) => sessions.extend(others),
                 Err(error) => problem = Some(error.to_string()),
@@ -424,9 +436,21 @@ impl Library {
                     },
                 })
             })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut limits = limits::claude(&self.home);
-        limits.extend(self.codex_limits.clone());
+            .collect::<rusqlite::Result<Vec<UsageRow>>>()?;
+        let usage = usage
+            .into_iter()
+            .filter(|row| !self.left.out(row.agent))
+            .collect();
+        let mut limits = if self.left.out(Agent::Claude) {
+            Vec::new()
+        } else {
+            limits::claude(&self.home)
+        };
+        limits.extend(
+            self.codex_limits
+                .clone()
+                .filter(|_| !self.left.out(Agent::Codex)),
+        );
         Ok(Index {
             sessions,
             usage,
@@ -558,7 +582,7 @@ mod tests {
         fs::write(project.join("fork.jsonl"), format!("{}\n", reply("a", 40))).unwrap();
         let outbox = Mailbox::new();
         let database = home.join("index.db");
-        let mut library = Library::open(home.clone(), &database).unwrap();
+        let mut library = Library::open(home.clone(), &database, Left::default()).unwrap();
         let index = library.refresh(&outbox).unwrap();
         assert_eq!(index.sessions.len(), 2);
         assert_eq!(index.usage.len(), 1);
@@ -573,9 +597,15 @@ mod tests {
         file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
             .unwrap();
         drop((file, library));
-        let mut library = Library::open(home.clone(), &database).unwrap();
+        let left = Left::default();
+        let mut library = Library::open(home.clone(), &database, left.clone()).unwrap();
         let index = library.refresh(&outbox).unwrap();
         assert_eq!(index.usage[0].usage.output, 55);
+        assert!(left.set(|agent| agent == Agent::Claude));
+        let index = library.refresh(&outbox).unwrap();
+        assert!(index.sessions.is_empty() && index.usage.is_empty());
+        assert!(left.set(|_| false));
+        assert_eq!(library.refresh(&outbox).unwrap().usage[0].usage.output, 55);
         drop(library);
         fs::remove_dir_all(home).unwrap();
     }
