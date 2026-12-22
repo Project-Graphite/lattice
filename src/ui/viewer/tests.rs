@@ -196,3 +196,25 @@ fn closing_saves_when_autosave_is_on_and_keeps_text_it_cannot_write(cx: &mut Tes
     assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
     opened.done();
 }
+
+#[gpui_kit::test]
+fn unsaved_text_comes_back_when_the_file_is_opened_again(cx: &mut TestAppContext) {
+    let opened = open(cx, "restore.txt", "one\n");
+    opened.cx.simulate_input("new ");
+    opened.cx.run_until_parked();
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    let (hub, path) = opened
+        .file
+        .read_with(opened.cx, |file, _| (file.hub.clone(), file.path.clone()));
+    let again = opened
+        .cx
+        .update(|window, cx| cx.new(|cx| FileTab::new(hub, path, window, cx)));
+    opened.cx.run_until_parked();
+    again.read_with(opened.cx, |file, cx| {
+        assert!(file.unsaved && file.conflict.is_none());
+        let editor = file.code().unwrap().editor.read(cx);
+        assert_eq!(editor.value(), "new one\n");
+    });
+    opened.done();
+}

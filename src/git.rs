@@ -468,6 +468,38 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn a_staged_part_reaches_the_index_and_leaves_the_file_alone() {
+        let folder = std::env::temp_dir().join(format!("lattice-stage-{}", std::process::id()));
+        fs::create_dir_all(folder.join("inner")).unwrap();
+        let path = folder.join("inner").join("a b.txt");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "core.autocrlf", "false"],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "first",
+            ],
+        ] {
+            git(&folder, args).unwrap();
+        }
+        fs::write(&path, "ONE\ntwo\nthree\n").unwrap();
+        stage_content(&path, b"one\ntwo\nthree\n").unwrap();
+        assert_eq!(indexed(&path).unwrap(), b"one\ntwo\nthree\n");
+        assert_eq!(committed(&path).unwrap(), b"one\ntwo\n");
+        assert_eq!(fs::read(&path).unwrap(), b"ONE\ntwo\nthree\n");
+        let told = blame(&path, 2, b"ONE\ntwo\nthree\n").unwrap();
+        assert!(told.contains("author Test"));
+        fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
     fn the_status_format_is_read_with_renames_and_conflicts() {
         let status = parse_status(
             "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
