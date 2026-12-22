@@ -487,7 +487,7 @@ mod tests {
                 "first",
             ],
         ] {
-            git(&folder, args).unwrap();
+            run(&folder, args).unwrap();
         }
         fs::write(&path, "ONE\ntwo\nthree\n").unwrap();
         stage_content(&path, b"one\ntwo\nthree\n").unwrap();

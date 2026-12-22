@@ -431,7 +431,7 @@ pub fn replace(
         None => &file.hits,
     };
     let after = replaced(&before, hits, with).ok_or_else(stale)?;
-    fs::write(&file.path, &after).map_err(problem)?;
+    files::write(&file.path, &after).map_err(problem)?;
     Ok(Change {
         path: file.path.clone(),
         before,
@@ -444,7 +444,7 @@ pub fn undo(changes: &[Change]) -> Result<(), String> {
         .iter()
         .filter(|change| {
             let untouched = fs::read(&change.path).is_ok_and(|now| now == change.after);
-            !untouched || fs::write(&change.path, &change.before).is_err()
+            !untouched || files::write(&change.path, &change.before).is_err()
         })
         .map(|change| files::name(&change.path))
         .collect::<Vec<_>>();
