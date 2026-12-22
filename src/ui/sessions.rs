@@ -1,3 +1,4 @@
+use super::groups::{add_menu, carries};
 use super::{
     Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool, until,
 };
@@ -270,7 +271,9 @@ impl SessionsPanel {
         let selected = self.selected.as_ref() == Some(&id);
         let opened = id.clone();
         let menu = id.clone();
+        let carried = self.hub.read(cx).session_member(&id);
         row(SharedString::from(id), selected, cx)
+            .when_some(carried, carries)
             .h(SESSION_HEIGHT)
             .cursor_pointer()
             .child(
@@ -325,7 +328,8 @@ impl SessionsPanel {
         let live = hub.read(cx).live_session(&id);
         let finished = live.is_some_and(|live| live.activity == Activity::Finished);
         let beacon = live.and_then(|live| live.beacon.clone());
-        PopupMenu::build(window, cx, move |menu, _, _| {
+        let member = hub.read(cx).session_member(&id);
+        PopupMenu::build(window, cx, move |menu, window, cx| {
             let item = |label: &str, name, act: HubAct| {
                 let hub = hub.clone();
                 PopupMenuItem::new(label.to_owned())
@@ -410,6 +414,9 @@ impl SessionsPanel {
                         Box::new(move |hub, cx| hub.tell_beacon(request.clone(), cx)),
                     ));
                 }
+            }
+            if let Some(member) = member {
+                menu = add_menu(menu.separator(), &hub, member, window, cx);
             }
             let (pin, archive, copied) = (id.clone(), id.clone(), id);
             menu.separator()

@@ -198,6 +198,16 @@ impl SessionTab {
         self.follow(window, cx);
     }
 
+    pub fn begin(&mut self, command: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.is_some() {
+            return;
+        }
+        self.launch(window, cx);
+        if let (Some(terminal), Some(command)) = (&self.terminal, command) {
+            terminal.read(cx).write(format!("{command}\r").into_bytes());
+        }
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(terminal) = self.terminal.as_ref().filter(|_| !self.reading) {
             window.focus(&terminal.focus_handle(cx), cx);

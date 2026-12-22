@@ -1,4 +1,5 @@
 use super::{NewSession, View, Workspace};
+use crate::groups::Member;
 use crate::live::Activity;
 use crate::theme::ink;
 use crate::ui::motion::{fade, glide};
@@ -68,9 +69,10 @@ impl Strip {
 }
 
 #[derive(Clone)]
-struct Dragged {
+pub struct Dragged {
     id: u64,
     title: String,
+    pub member: Option<Member>,
 }
 
 impl Render for Dragged {
@@ -239,9 +241,20 @@ impl Workspace {
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
                 )
-                .on_drag(Dragged { id, title }, |dragged, _, _, cx| {
-                    cx.new(|_| dragged.clone())
-                }),
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.tab_menu(id, event.position, window, cx);
+                    }),
+                )
+                .on_drag(
+                    Dragged {
+                        id,
+                        title,
+                        member: self.tab_member(id, cx),
+                    },
+                    |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                ),
         )
     }
 

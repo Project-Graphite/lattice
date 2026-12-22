@@ -64,6 +64,7 @@ impl Glyph {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Tab,
+    Group,
     Session,
     Action,
     File,
@@ -71,8 +72,9 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Tab,
+        Self::Group,
         Self::Session,
         Self::Action,
         Self::File,
@@ -82,6 +84,7 @@ impl Kind {
     fn heading(self) -> &'static str {
         match self {
             Self::Tab => "Open tabs",
+            Self::Group => "Groups",
             Self::Session => "Sessions",
             Self::Action => "Actions",
             Self::File => "Files in this folder",
@@ -92,6 +95,7 @@ impl Kind {
     fn enter(self) -> &'static str {
         match self {
             Self::Tab => "goes to the tab",
+            Self::Group => "opens all",
             Self::Session => "opens the session",
             Self::Action => "does it",
             Self::File => "opens the file",
@@ -102,6 +106,7 @@ impl Kind {
     fn before_typing(self) -> usize {
         match self {
             Self::Tab | Self::Session => 5,
+            Self::Group => 9,
             Self::Action => ALONE,
             Self::File | Self::Folder => 0,
         }
@@ -187,6 +192,25 @@ impl Palette {
     fn collect(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         if self.mode == Mode::Everything {
+            self.choices
+                .extend(hub.state.groups.all().iter().map(|group| {
+                    Choice {
+                        kind: Kind::Group,
+                        glyph: Glyph::Named(group.mark.icon()),
+                        text: group.name.clone(),
+                        detail: group
+                            .members
+                            .iter()
+                            .map(|member| hub.member_title(member))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        when: hub.group_state(group, cx).1,
+                        act: Act::Open(Open::Group {
+                            id: group.id,
+                            split: false,
+                        }),
+                    }
+                }));
             let sessions = hub
                 .index
                 .sessions

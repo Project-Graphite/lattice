@@ -1,6 +1,7 @@
 mod beacon_settings;
 mod changes;
 mod explorer;
+mod groups;
 mod home;
 mod launcher;
 mod motion;
@@ -27,6 +28,7 @@ use crate::agents::limits::Limits;
 use crate::agents::{Agent, Index, Indexer, SessionRecord};
 use crate::beacon::{self, Host};
 use crate::git::FileChange;
+use crate::groups::Member;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mailbox::Mailbox;
 use crate::remote::{Ask, Remote};
@@ -85,6 +87,11 @@ pub enum Open {
         subject: String,
     },
     ServiceLog(String),
+    Member(Member),
+    Group {
+        id: u64,
+        split: bool,
+    },
 }
 
 pub enum HubEvent {
@@ -93,6 +100,7 @@ pub enum HubEvent {
     Said(SharedString, bool),
     FolderChanged,
     SettingsChanged,
+    Undoable(SharedString),
 }
 
 pub struct Hub {
@@ -106,6 +114,7 @@ pub struct Hub {
     remote: Option<Remote>,
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
+    pub grouping: groups::Grouping,
     _quit: Subscription,
     _tasks: [Task<()>; 3],
 }
@@ -142,6 +151,7 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {
                     loop {
