@@ -9,10 +9,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::*;
 
-const SHORTCUTS: [(&str, &str); 15] = [
+const SHORTCUTS: [(&str, &str); 19] = [
     ("ctrl-k", "Search everything"),
     ("ctrl-n", "New tab"),
     ("ctrl-t", "New terminal"),
@@ -20,6 +21,10 @@ const SHORTCUTS: [(&str, &str); 15] = [
     ("ctrl-shift-t", "Reopen the last closed tab"),
     ("ctrl-tab", "Next tab"),
     ("ctrl-1", "Go to a tab by its place"),
+    ("ctrl-\\", "Split right"),
+    ("ctrl-shift-\\", "Split down"),
+    ("ctrl-alt-right", "Move between panes with the arrows"),
+    ("ctrl-alt-\\", "Split right, from inside a terminal"),
     ("ctrl-b", "Show or hide the side panel"),
     ("ctrl-j", "Show or hide notes"),
     ("ctrl-shift-s", "Sessions"),
@@ -233,6 +238,33 @@ impl Render for Preferences {
                                     .child(self.resize("larger", IconName::Plus, 1., cx)),
                             ),
                         ),
+                )
+                .child(
+                    settings_section("Tabs", cx).child(
+                        setting("Reuse preview tabs")
+                            .child(
+                                Switch::new("reuse-previews")
+                                    .small()
+                                    .checked(settings.reuse_preview_tabs)
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        this.hub.update(cx, |hub, cx| {
+                                            hub.change_settings(
+                                                |now| now.reuse_preview_tabs = on,
+                                                cx,
+                                            );
+                                        });
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(ink.muted)
+                                    .child("Files, diffs, past sessions and links you only look at share a tab."),
+                            ),
+                    ),
                 )
                 .child(
                     settings_section("Agents", cx).children(Agent::ALL.iter().enumerate().map(

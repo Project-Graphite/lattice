@@ -41,6 +41,8 @@ pub struct WebTab {
     view: Option<Entity<WebView>>,
     address: Entity<InputState>,
     pub url: String,
+    pub browsed: bool,
+    loaded: bool,
     title: Option<String>,
     loading: bool,
     problem: Option<String>,
@@ -67,7 +69,9 @@ impl WebTab {
                 match event {
                     InputEvent::PressEnter { .. } => {
                         let url = destination(&this.address.read(cx).value());
+                        this.browsed = true;
                         this.go(url, window, cx);
+                        cx.emit(WebEvent::Changed);
                     }
                     InputEvent::Focus => {
                         this.address
@@ -93,6 +97,8 @@ impl WebTab {
             view: None,
             address,
             url,
+            browsed: false,
+            loaded: false,
             title: None,
             loading: false,
             problem: None,
@@ -113,10 +119,12 @@ impl WebTab {
         match message {
             Said::Title(title) => self.title = Some(title),
             Said::Started(url) => {
+                self.browsed |= self.loaded && url != self.url;
                 self.loading = true;
                 self.arrive(url, window, cx);
             }
             Said::Finished(url) => {
+                self.loaded = true;
                 self.loading = false;
                 self.arrive(url, window, cx);
             }
@@ -126,6 +134,7 @@ impl WebTab {
                     .is_none_or(|last| last.elapsed() > BETWEEN_WINDOWS)
                 {
                     self.last_window = Some(Instant::now());
+                    self.browsed = true;
                     self.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
                 }
             }
@@ -197,6 +206,18 @@ impl WebTab {
                 }
                 cx.notify();
             }
+        }
+    }
+
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).visible())
+        {
+            self.with_view(cx, |view| {
+                view.raw().focus_parent().map_err(|error| error.to_string())
+            });
         }
     }
 

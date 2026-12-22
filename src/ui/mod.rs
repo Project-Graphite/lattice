@@ -1,6 +1,7 @@
 mod alert_settings;
 mod beacon_settings;
 mod changes;
+mod drag;
 mod explorer;
 mod home;
 mod launcher;
@@ -50,6 +51,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const FOLDERS_KEPT: usize = 40;
+
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
     pill::bind_keys(cx);
@@ -91,6 +94,7 @@ pub enum Open {
         subject: String,
     },
     ServiceLog(String),
+    Kept(Box<Open>),
 }
 
 pub enum HubEvent {
@@ -381,6 +385,13 @@ impl Hub {
     }
 
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let used = &mut self.state.folders_used;
+        if used.first() != Some(&folder) {
+            used.retain(|known| *known != folder);
+            used.insert(0, folder.clone());
+            used.truncate(FOLDERS_KEPT);
+            self.save_state(cx);
+        }
         if self.state.folder.as_ref() != Some(&folder) {
             self.state.folder = Some(folder);
             self.save_state(cx);
@@ -413,7 +424,19 @@ impl Hub {
     }
 
     pub fn folders(&self) -> Vec<PathBuf> {
-        let mut folders = self.settings.folders.clone();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in (self
+            .state
+            .folders_used
+            .iter()
+            .filter(|folder| folder.is_dir()))
+        .chain(&self.state.folder)
+        .chain(&self.settings.folders)
+        {
+            if !folders.contains(folder) {
+                folders.push(folder.clone());
+            }
+        }
         let recent = self
             .index
             .sessions
@@ -429,7 +452,7 @@ impl Hub {
             {
                 folders.push(folder);
             }
-            if folders.len() >= 40 {
+            if folders.len() >= FOLDERS_KEPT {
                 break;
             }
         }

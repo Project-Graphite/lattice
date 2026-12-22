@@ -1,3 +1,4 @@
+use super::drag::Dragged;
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files::{self, Item};
 use crate::theme::ink;
@@ -145,15 +146,19 @@ impl Explorer {
         }
     }
 
-    fn press(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn press(&mut self, index: usize, keep: bool, cx: &mut Context<Self>) {
         let Some(line) = self.lines.get(index) else {
             return;
         };
         let path = line.item.path.clone();
         self.selected = Some(path.clone());
         if !line.item.folder {
-            self.hub
-                .update(cx, |hub, cx| hub.open(Open::File(path), cx));
+            let open = if keep {
+                Open::Kept(Box::new(Open::File(path)))
+            } else {
+                Open::File(path)
+            };
+            self.hub.update(cx, |hub, cx| hub.open(open, cx));
         } else if self.open.remove(&path) {
             self.arrange(cx);
         } else {
@@ -234,6 +239,14 @@ impl Explorer {
             _ => IconName::File,
         };
         let item = line.item.clone();
+        let dragged = Dragged::opening(
+            if line.item.folder {
+                Open::Shell(Some(line.item.path.clone()))
+            } else {
+                Open::File(line.item.path.clone())
+            },
+            line.item.name.clone(),
+        );
         row(index, self.selected.as_ref() == Some(&line.item.path), cx)
             .h(ROW)
             .pl(px(8. + 14. * line.depth as f32))
@@ -277,7 +290,17 @@ impl Explorer {
                         .child(note),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.press(index, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let keep = event.modifiers().control || event.click_count() > 1;
+                this.press(index, keep, cx);
+            }))
+            .when(!line.item.folder, |this| {
+                this.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| this.press(index, true, cx)),
+                )
+            })
+            .on_drag(dragged, Dragged::preview)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
