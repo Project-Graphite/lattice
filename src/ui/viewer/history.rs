@@ -23,7 +23,7 @@ const SHOWN_OLD_LINES: usize = 12;
 pub struct History {
     pub base: Option<Arc<str>>,
     pub hunks: Vec<Hunk>,
-    open: Option<usize>,
+    pub open: Option<usize>,
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     note: Option<(usize, SharedString)>,
@@ -334,6 +334,10 @@ impl FileTab {
                             at + 1,
                             code.history.hunks.len()
                         )))
+                        .child(
+                            button("ask-about-change", "Ask an agent")
+                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+                        )
                         .child(button("undo-change", "Undo").on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.undo_change(undone.clone(), window, cx);

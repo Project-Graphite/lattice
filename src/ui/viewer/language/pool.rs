@@ -204,7 +204,7 @@ pub fn same(a: &Path, b: &Path) -> bool {
 
 pub struct Pool {
     hub: WeakEntity<Hub>,
-    places: Places,
+    pub places: Places,
     servers: BTreeMap<Key, Server>,
     pub problems: Vec<Problem>,
     pub reached: HashMap<PathBuf, Key>,

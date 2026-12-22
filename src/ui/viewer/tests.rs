@@ -135,6 +135,8 @@ fn a_change_on_disk_reloads_or_asks(cx: &mut TestAppContext) {
     opened.cx.run_until_parked();
     assert!(file.read_with(opened.cx, |file, _| file.conflict.is_some()));
     assert_eq!(opened.text(), "mine one\ntwo\nthree\n");
+    let about = file.read_with(opened.cx, |file, cx| file.about(cx));
+    assert!(about.text.contains("-theirs\n+mine one\n+two\n+three\n"));
     opened
         .cx
         .update(|window, cx| file.update(cx, |file, cx| file.take_theirs(window, cx)));

@@ -121,6 +121,7 @@ pub struct Language {
     provide: Provide,
     folder: Option<PathBuf>,
     trust: Trust,
+    absent: Vec<(String, &'static str)>,
     keys: Vec<Key>,
     symbols: Vec<answers::Symbol>,
     marks: OverviewRulerDecorationCollection,
@@ -429,6 +430,7 @@ impl Language {
             provide,
             folder: None,
             trust: Trust::Outside,
+            absent: Vec::new(),
             keys: Vec::new(),
             symbols: Vec::new(),
             marks,
@@ -527,8 +529,9 @@ impl Language {
         };
         let finding = cx.background_spawn({
             let (folder, config) = (folder.clone(), config.clone());
+            let places = self.pool.read(cx).places.clone();
             async move {
-                match only {
+                let wanted = match only {
                     Some(key) => servers::wanted(&path, &key.root, &config)
                         .into_iter()
                         .filter(|wanted| wanted.id == key.id)
@@ -538,17 +541,27 @@ impl Language {
                         })
                         .collect(),
                     None => servers::wanted(&path, &folder, &config),
-                }
+                };
+                let found = wanted
+                    .iter()
+                    .any(|wanted| servers::command(wanted, &folder, &places, &config).is_some());
+                (wanted, found)
             }
         });
         self._connecting = Some(cx.spawn(async move |this, cx| {
-            let wanted = finding.await;
-            this.update(cx, |this, cx| this.connect(folder, wanted, cx))
+            let (wanted, found) = finding.await;
+            this.update(cx, |this, cx| this.connect(folder, wanted, found, cx))
                 .ok();
         }));
     }
 
-    fn connect(&mut self, folder: PathBuf, wanted: Vec<servers::Wanted>, cx: &mut Context<Self>) {
+    fn connect(
+        &mut self,
+        folder: PathBuf,
+        wanted: Vec<servers::Wanted>,
+        found: bool,
+        cx: &mut Context<Self>,
+    ) {
         if wanted.is_empty() {
             return;
         }
@@ -556,7 +569,17 @@ impl Language {
         self.trust = match folder.ancestors().find_map(|at| trusted.get(at)) {
             Some(true) => Trust::Yes,
             Some(false) => Trust::No,
-            None => Trust::Unasked,
+            None if found => Trust::Unasked,
+            None => Trust::Outside,
+        };
+        self.absent = if self.trust == Trust::Outside {
+            wanted
+                .iter()
+                .filter(|wanted| !wanted.extra)
+                .filter_map(|wanted| Some((wanted.id.clone(), servers::install(&wanted.id)?)))
+                .collect()
+        } else {
+            Vec::new()
         };
         let view = cx.entity();
         let document = self.provide.document.clone();
@@ -1459,6 +1482,18 @@ impl Language {
                 .into_any_element(),
             );
         }
+        let absent = |id: ElementId, name: &str, install: &'static str| {
+            button(id, format!("Add {name} code help"))
+                .tooltip(format!("Copy: {install}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(install.to_owned()));
+                    this.say(format!("Copied: {install}"), cx);
+                }))
+                .into_any_element()
+        };
+        for (at, (name, install)) in self.absent.iter().enumerate() {
+            notes.push(absent(("absent", at).into(), name, install));
+        }
         for (at, (key, status, progress)) in pool.status(&self.keys).into_iter().enumerate() {
             let id = ElementId::from(("server", at));
             let element = match status {
@@ -1477,13 +1512,7 @@ impl Language {
                     let Some(install) = servers::install(&key.id) else {
                         continue;
                     };
-                    button(id, format!("Add {} code help", key.id))
-                        .tooltip(format!("Copy: {install}"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(install.to_owned()));
-                            this.say(format!("Copied: {install}"), cx);
-                        }))
-                        .into_any_element()
+                    absent(id, &key.id, install)
                 }
                 Status::Off(problem) => button(id, problem)
                     .tooltip("Try again")

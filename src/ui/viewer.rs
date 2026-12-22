@@ -13,7 +13,7 @@ mod status;
 mod text;
 
 use super::asker::About;
-use super::{Hub, HubEvent, empty, icon, tool};
+use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::files;
 use crate::settings::{Autosave, EditorSettings};
 use crate::theme::ink;
@@ -23,7 +23,7 @@ use format::{Encoding, Rules, Shape};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{EditorState, Position, Rope, RopeExt};
+use gpui_kit::component::input::{EditorState, Escape, Position, Rope, RopeExt};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -276,12 +276,27 @@ impl FileTab {
             return About::file(&self.path, None);
         };
         let editor = editor.read(cx);
-        About::selected(
-            &self.path,
-            &editor.value(),
-            editor.selected_range(),
-            self.unsaved,
-        )
+        let text = editor.value();
+        if let Some(conflict) = &self.conflict {
+            let mut about = About::file(&self.path, None);
+            about.text += &format!(
+                " Something else changed it while I had unsaved edits. From the file on disk (-) to mine (+):\n\n{}",
+                similar::TextDiff::from_lines(conflict.theirs.as_str(), &text).unified_diff()
+            );
+            return about;
+        }
+        if let Some((lines, change)) = self.code().and_then(|code| code.open_change(&text)) {
+            let mut about = About::file(&self.path, Some(lines));
+            about.text += &format!(" This changed there since the last commit:\n\n{change}");
+            return about;
+        }
+        About::selected(&self.path, &text, editor.selected_range(), self.unsaved)
+    }
+
+    fn ask(&self, cx: &mut Context<Self>) {
+        let about = self.about(cx);
+        self.hub
+            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -830,6 +845,10 @@ impl FileTab {
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     )
             })
+            .child(
+                tool("ask", IconName::BotMessageSquare, "Ask an agent")
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+            )
             .when_some(rich, |this, rich| {
                 this.children(rich.views().iter().map(|&(shown, name, symbol)| {
                     tool(name, symbol, name)
@@ -881,6 +900,12 @@ impl FileTab {
                     .child(div().flex_1().child(
                         "Something else changed this file. On the left is the file, on the right yours.",
                     ))
+                    .child(
+                        Button::new("ask-about-both")
+                            .xsmall()
+                            .label("Ask an agent")
+                            .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+                    )
                     .child(
                         Button::new("theirs")
                             .xsmall()
@@ -1030,6 +1055,15 @@ impl Render for FileTab {
             .key_context("FileTab")
             .track_focus(&self.focus)
             .size_full()
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this
+                    .code_mut()
+                    .is_some_and(|code| code.history.open.take().is_some())
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .map(|this| self.bind_commands(this, cx))
             .child(header)
             .children(bar)

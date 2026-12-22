@@ -3,11 +3,13 @@ use super::edit::{self, Change};
 use super::format::{Indent, Shape, language};
 use super::history::History;
 use super::language::{self, Language, Offered};
+use super::lines;
 use super::preview::{Preview, Rich};
 use super::safety::Stamp;
 use super::{Body, Conflict, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::ink;
+use crate::ui::workspace::AskAgent;
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, Position, RangeDecoration, RangeDecorationCollection,
@@ -16,6 +18,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::*;
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 const STICKY_LINES: usize = 5;
@@ -48,6 +51,21 @@ pub struct Code {
 impl Code {
     pub fn in_git(&self) -> bool {
         self.history.base.is_some()
+    }
+
+    pub fn open_change(&self, text: &str) -> Option<((usize, usize), String)> {
+        let hunk = self.history.hunks.get(self.history.open?)?;
+        let marked = |mark: char, text: &str, lines: Range<usize>| {
+            lines::split(text)[lines]
+                .iter()
+                .map(|line| format!("{mark}{}\n", line.trim_end()))
+                .collect::<String>()
+        };
+        Some((
+            (hunk.new.start + 1, hunk.new.end.max(hunk.new.start + 1)),
+            marked('-', self.history.base.as_ref()?, hunk.old.clone())
+                + &marked('+', text, hunk.new.clone()),
+        ))
     }
 }
 
@@ -178,6 +196,8 @@ pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorStat
 fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> NativeMenu {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
+        .menu("Ask an agent", Box::new(AskAgent))
+        .separator()
         .menu("Cut", Box::new(Cut))
         .menu("Copy", Box::new(Copy))
         .menu("Paste", Box::new(Paste))
