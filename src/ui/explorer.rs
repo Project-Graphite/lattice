@@ -24,7 +24,7 @@ struct Line {
 
 pub struct Explorer {
     hub: Entity<Hub>,
-    folder: Option<PathBuf>,
+    folders: Vec<PathBuf>,
     hubs: Vec<PathBuf>,
     open: HashSet<PathBuf>,
     listed: HashMap<PathBuf, Result<Vec<Item>, String>>,
@@ -50,7 +50,7 @@ impl Explorer {
                 }
             }),
             hub,
-            folder: None,
+            folders: Vec::new(),
             hubs: Vec::new(),
             open: HashSet::new(),
             listed: HashMap::new(),
@@ -65,16 +65,25 @@ impl Explorer {
 
     fn show_folder(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let folder = hub.state.folder.clone().filter(|_| hub.on("files"));
-        if folder.is_some() && folder == self.folder {
+        let folders = if hub.on("files") {
+            hub.here()
+        } else {
+            Vec::new()
+        };
+        if !folders.is_empty() && folders == self.folders {
             return;
         }
-        self.folder = folder;
-        self.hubs = self.folder.as_deref().map(files::hubs).unwrap_or_default();
+        self.folders = folders;
+        self.hubs.clear();
+        for found in self.folders.iter().flat_map(|folder| files::hubs(folder)) {
+            if !self.hubs.contains(&found) {
+                self.hubs.push(found);
+            }
+        }
         self.open.clear();
-        self.open.extend(self.folder.clone());
+        self.open.extend(self.folders.iter().cloned());
         self.listed.clear();
-        self.read(self.folder.clone().into_iter().collect(), cx);
+        self.read(self.folders.clone(), cx);
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -108,7 +117,7 @@ impl Explorer {
             .hubs
             .iter()
             .map(|hub| (hub, hub.parent().map(files::name)))
-            .chain(self.folder.iter().map(|folder| (folder, None)))
+            .chain(self.folders.iter().map(|folder| (folder, None)))
         {
             lines.push(Line {
                 item: Item {
@@ -186,9 +195,9 @@ impl Explorer {
         let member = member(item);
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let menu = add_menu(menu, &hub, member.clone(), window, cx).separator();
-            let (terminal, project) = (place.clone(), place);
+            let (terminal, project, workspace) = (place.clone(), place.clone(), place);
             let (reveal, copied, opened) = (path.clone(), path.clone(), path);
-            let hubs = (hub.clone(), hub.clone());
+            let hubs = (hub.clone(), hub.clone(), hub.clone());
             menu.min_w(px(190.))
                 .item(
                     PopupMenuItem::new("Terminal here")
@@ -206,6 +215,15 @@ impl Explorer {
                             .on_click(move |_, _, cx| {
                                 hubs.1
                                     .update(cx, |hub, cx| hub.set_folder(project.clone(), cx));
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Open as a workspace")
+                            .icon(icon(IconName::AppWindow, 14.))
+                            .on_click(move |_, _, cx| {
+                                hubs.2.update(cx, |hub, cx| {
+                                    hub.open(Open::Workspace(workspace.clone()), cx);
+                                });
                             }),
                     )
                 })
@@ -333,10 +351,13 @@ fn member(item: &Item) -> Member {
 
 impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let failed = self
-            .folder
-            .as_ref()
-            .and_then(|folder| self.listed.get(folder)?.as_ref().err().cloned());
+        let failed = match &self.folders[..] {
+            [folder] => self
+                .listed
+                .get(folder)
+                .and_then(|listed| listed.as_ref().err().cloned()),
+            _ => None,
+        };
         v_flex()
             .size_full()
             .child(panel_header(
@@ -358,7 +379,7 @@ impl Render for Explorer {
                     ),
                 cx,
             ))
-            .map(|this| match (&self.folder, failed) {
+            .map(|this| match (self.folders.first(), failed) {
                 (None, _) => this.child(empty(
                     IconName::FolderOpen,
                     "No folder yet",

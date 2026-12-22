@@ -2,7 +2,7 @@ use super::customised::{ModPart, mod_icon};
 use super::{Hub, Open, heading, icon, segments, setting, tool};
 use crate::agents::{Agent, launch};
 use crate::ask::{self, Level};
-use crate::custom::{self, Custom, FIXED, GROUPS, SHORTCUTS};
+use crate::custom::{self, Custom, FIXED, GROUPS, SHORTCUTS, WORKSPACES};
 use crate::features::{self, Check, FEATURES, Feature};
 use crate::mods::{self, Mod, Run};
 use crate::strata::CREDENTIAL;
@@ -480,6 +480,9 @@ impl Customise {
             })
             .collect::<Vec<_>>();
         bound.extend(FIXED.map(|keys| ("Go to a tab by its place".to_owned(), keys.to_owned())));
+        bound.extend(
+            WORKSPACES.map(|keys| ("Go to a workspace by its place".to_owned(), keys.to_owned())),
+        );
         if self.hub.read(cx).settings.custom.on("groups") {
             bound.extend(
                 GROUPS.map(|keys| ("Open a group by its place".to_owned(), keys.to_owned())),

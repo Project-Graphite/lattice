@@ -191,6 +191,7 @@ pub struct State {
     pub mod_panel: Option<String>,
     pub source: Option<PathBuf>,
     pub update_put_off: Option<String>,
+    pub workspace: Option<u64>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

@@ -60,6 +60,19 @@ impl Strip {
         }
     }
 
+    fn of(count: usize, width: f32, mark: bool, buttons: bool, single: bool) -> Self {
+        if single && buttons {
+            Self::fit(count, width)
+        } else {
+            Self::within(
+                count,
+                width,
+                if mark { MARK } else { EDGE },
+                if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
+            )
+        }
+    }
+
     fn place(self, at: usize) -> (usize, f32) {
         let (row, column) = if self.rows == 1 || at < self.first {
             (0, at)
@@ -107,6 +120,13 @@ impl Workspace {
         let hub = self.hub.clone();
         let splits = hub.read(cx).on("panes");
         let member = self.tab_member(id, cx);
+        let others = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != self.shown)
+            .map(|(_, space)| (space.id, SharedString::from(space.name())))
+            .collect::<Vec<_>>();
         PopupMenu::build(window, cx, move |menu, window, cx| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
             let item = |label: &'static str, glyph, act: Act| {
@@ -144,6 +164,29 @@ impl Workspace {
             })
             .when_some(member, |menu, member| {
                 add_menu(menu.separator(), &hub, member, window, cx)
+            })
+            .when(!others.is_empty(), |menu| {
+                let (this, others) = (this.clone(), others.clone());
+                menu.separator().submenu_with_icon(
+                    Some(icon(IconName::AppWindow, 14.)),
+                    "Move to workspace",
+                    window,
+                    cx,
+                    move |mut menu, _, _| {
+                        for (space, name) in others.clone() {
+                            let this = this.clone();
+                            menu = menu.item(PopupMenuItem::new(name).on_click(
+                                move |_, window, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.move_to_space(id, space, window, cx);
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    },
+                )
             })
             .separator()
             .item(item("Close", IconName::Close, |this, id, window, cx| {
@@ -345,16 +388,7 @@ impl Workspace {
         let ink = ink(cx);
         let single = self.order().len() == 1;
         let count = self.pane(pane).tabs.len();
-        let strip = if single {
-            Strip::fit(count, width)
-        } else {
-            Strip::within(
-                count,
-                width,
-                if mark { MARK } else { EDGE },
-                if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
-            )
-        };
+        let strip = Strip::of(count, width, mark, buttons, single);
         let moves = self.pane(pane).drawn == width;
         self.pane_mut(pane).drawn = width;
         let height = strip.rows as f32 * ROW;
@@ -582,30 +616,21 @@ impl Workspace {
                 })
                 .collect()
         };
-        let mut height = ROW;
+        let above = if self.spaces.len() > 1 { ROW } else { 0. };
+        let mut height = above + ROW;
         let strips = spans
             .into_iter()
             .map(|(pane, x, wide)| {
                 let count = self.pane(pane).tabs.len();
                 let mark = pane == order[0];
-                let buttons = x + wide >= width - 1.;
+                let buttons = above == 0. && x + wide >= width - 1.;
                 let strip = self.strip(pane, wide, mark, buttons, window, cx);
-                let rows = if order.len() == 1 {
-                    Strip::fit(count, wide).rows
-                } else {
-                    Strip::within(
-                        count,
-                        wide,
-                        if mark { MARK } else { EDGE },
-                        if buttons { WINDOW_BUTTONS + GRIP } else { 0. },
-                    )
-                    .rows
-                };
-                height = height.max(rows as f32 * ROW);
+                let rows = Strip::of(count, wide, mark, buttons, order.len() == 1).rows;
+                height = height.max(above + rows as f32 * ROW);
                 div()
                     .absolute()
                     .left(px(x))
-                    .top_0()
+                    .top(px(above))
                     .w(px(wide))
                     .when(x > 0., |this| this.border_l_1().border_color(ink.outline))
                     .child(strip)
@@ -634,6 +659,27 @@ impl Workspace {
                 )
             })
             .children(strips)
+            .when(above > 0., |this| {
+                let room = width - WINDOW_BUTTONS - GRIP - PLUS;
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(ROW - 1.))
+                        .h(px(1.))
+                        .bg(ink.outline),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(room + PLUS))
+                        .h(px(ROW))
+                        .child(self.switcher(room, cx)),
+                )
+            })
     }
 }
 

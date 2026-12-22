@@ -12,6 +12,7 @@
 
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
+- **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
 - **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together, then open them all at once or side by side from the Groups panel, the overview or search. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
@@ -135,6 +136,9 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+\`, `Ctrl+Alt+\` | Split right |
 | `Ctrl+Shift+\` | Split down |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
+| `Ctrl+Alt+N` | Open a workspace. `Ctrl+Enter` on a folder in search does the same |
+| `Ctrl+Alt+PageDown`, `Ctrl+Alt+PageUp`, `Ctrl+Alt+1` to `Ctrl+Alt+9` | Move between workspaces |
+| `Ctrl+Alt+W` | Close the workspace |
 | `Ctrl+Shift+U` | Groups |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Open a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the side panel |
@@ -142,6 +146,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
 | `Ctrl+S` | Save the open file |
+| `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
 | `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
 | `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
 
