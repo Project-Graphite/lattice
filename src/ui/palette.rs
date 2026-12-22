@@ -24,6 +24,7 @@ const FILE_LIMIT: usize = 20_000;
 pub enum Mode {
     Everything,
     Folders,
+    Open,
 }
 
 pub enum Act {
@@ -69,11 +70,15 @@ pub enum Kind {
     Action,
     File,
     Folder,
+    Workspace,
+    Closed,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Tab,
+        Self::Workspace,
+        Self::Closed,
         Self::Group,
         Self::Session,
         Self::Action,
@@ -89,6 +94,8 @@ impl Kind {
             Self::Action => "Actions",
             Self::File => "Files in this folder",
             Self::Folder => "Folders",
+            Self::Workspace => "Workspaces",
+            Self::Closed => "Closed recently",
         }
     }
 
@@ -100,13 +107,15 @@ impl Kind {
             Self::Action => "does it",
             Self::File => "opens the file",
             Self::Folder => "makes it the current folder",
+            Self::Workspace => "goes to the workspace",
+            Self::Closed => "opens it with its tabs",
         }
     }
 
     fn before_typing(self) -> usize {
         match self {
             Self::Tab | Self::Session => 5,
-            Self::Group => 9,
+            Self::Group | Self::Workspace | Self::Closed => 9,
             Self::Action => ALONE,
             Self::File | Self::Folder => 0,
         }
@@ -158,6 +167,7 @@ impl Palette {
             InputState::new(window, cx).placeholder(match mode {
                 Mode::Everything => "Find a tab, session, file or action",
                 Mode::Folders => "Find a folder to work in",
+                Mode::Open => "Open a folder as a workspace",
             })
         });
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -167,6 +177,17 @@ impl Palette {
                     this.selected = 0;
                     this.scroll.set_offset(Point::default());
                     this.search(cx);
+                }
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } if this
+                    .picked()
+                    .is_some_and(|choice| matches!(choice.act, Act::Folder(_))) =>
+                {
+                    if let Some(Act::Folder(folder)) = this.picked().map(|choice| &choice.act) {
+                        let open = Act::Open(Open::Workspace(folder.clone()));
+                        cx.emit(PaletteEvent::Chosen(open));
+                    }
                 }
                 InputEvent::PressEnter { .. } => this.choose(this.selected, cx),
                 InputEvent::Blur => cx.emit(PaletteEvent::Closed),
@@ -225,6 +246,7 @@ impl Palette {
                 act: Act::Open(Open::Session(session.id.clone())),
             }));
         }
+        let opening = self.mode == Mode::Open;
         self.choices
             .extend(hub.folders().into_iter().map(|folder| Choice {
                 kind: Kind::Folder,
@@ -232,16 +254,24 @@ impl Palette {
                 text: files::name(&folder),
                 detail: hub.beside(&folder),
                 when: String::new(),
-                act: Act::Folder(folder),
+                act: if opening {
+                    Act::Open(Open::Workspace(folder))
+                } else {
+                    Act::Folder(folder)
+                },
             }));
-        if self.mode == Mode::Folders {
+        if self.mode != Mode::Everything {
             self.choices.push(Choice {
                 kind: Kind::Folder,
                 glyph: Glyph::Named(IconName::FolderPlus),
                 text: "Choose another folder…".to_owned(),
                 detail: String::new(),
                 when: String::new(),
-                act: Act::ChooseFolder,
+                act: if opening {
+                    Act::Dispatch(Box::new(super::workspace::ChooseWorkspaceFolder))
+                } else {
+                    Act::ChooseFolder
+                },
             });
         } else if let Some(folder) = hub.state.folder.clone().filter(|_| hub.on("files")) {
             self.read_files(folder, cx);
@@ -297,7 +327,7 @@ impl Palette {
         self.shown.clear();
         let mut y = EDGE;
         for (kind, found) in arrange(&self.choices, &query, self.mode) {
-            if self.mode == Mode::Everything {
+            if self.mode != Mode::Folders {
                 self.headings.push((kind, y));
                 y += HEADING;
             }
@@ -309,6 +339,11 @@ impl Palette {
         self.height = y + EDGE;
         self.selected = self.selected.min(self.shown.len().saturating_sub(1));
         cx.notify();
+    }
+
+    fn picked(&self) -> Option<&Choice> {
+        let (index, _) = self.shown.get(self.selected)?;
+        self.choices.get(*index)
     }
 
     fn choose(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -442,7 +477,7 @@ fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>
         .into_iter()
         .map(|(_, kind, mut found)| {
             found.truncate(match mode {
-                Mode::Folders => ALONE,
+                Mode::Folders | Mode::Open => ALONE,
                 Mode::Everything if !typed => kind.before_typing(),
                 Mode::Everything if alone => ALONE,
                 Mode::Everything => EACH,
@@ -591,7 +626,16 @@ impl Render for Palette {
                         .border_color(ink.outline)
                         .text_size(px(11.5))
                         .text_color(ink.muted)
-                        .child(format!("Enter {}", self.choices[index].kind.enter()))
+                        .child(match (&self.choices[index].act, self.choices[index].kind) {
+                            (Act::Folder(_), kind) => format!(
+                                "Enter {}    Ctrl+Enter opens it as a workspace",
+                                kind.enter()
+                            ),
+                            (Act::Open(Open::Workspace(_)), _) => {
+                                "Enter opens it as a workspace".to_owned()
+                            }
+                            (_, kind) => format!("Enter {}", kind.enter()),
+                        })
                         .child("Esc closes"),
                 )
             })

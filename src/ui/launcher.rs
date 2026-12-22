@@ -95,6 +95,9 @@ impl Launcher {
         Self {
             _subscription: cx.subscribe(&input, |this, _, event, cx| match event {
                 InputEvent::Change => this.filter(cx),
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.open_workspace(cx),
                 InputEvent::PressEnter { .. } => this.start(this.tile, cx),
                 InputEvent::Blur => cx.emit(PaletteEvent::Closed),
                 InputEvent::Focus => {}
@@ -153,6 +156,14 @@ impl Launcher {
             },
             _ => Open::Shell(Some(cwd)),
         })));
+    }
+
+    fn open_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(&at) = self.shown.get(self.folder) {
+            cx.emit(PaletteEvent::Chosen(Act::Open(Open::Workspace(
+                self.folders[at].clone(),
+            ))));
+        }
     }
 
     fn rows(window: &Window) -> f32 {
@@ -406,20 +417,47 @@ impl Render for Launcher {
                     .child(self.places(window, cx))
                     .child(
                         h_flex()
-                            .id("another-folder")
-                            .h(px(ROW))
-                            .px_3()
-                            .gap_2p5()
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(ink.muted)
-                            .hover(|style| style.bg(ink.raised).text_color(ink.text))
-                            .child(icon(IconName::FolderPlus, 14.))
-                            .child("Another folder…")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(PaletteEvent::Chosen(Act::ChooseFolder));
-                            })),
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .id("another-folder")
+                                    .h(px(ROW))
+                                    .px_3()
+                                    .gap_2p5()
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .text_size(px(13.))
+                                    .text_color(ink.muted)
+                                    .hover(|style| style.bg(ink.raised).text_color(ink.text))
+                                    .child(icon(IconName::FolderPlus, 14.))
+                                    .child("Another folder…")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(PaletteEvent::Chosen(Act::ChooseFolder));
+                                    })),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("as-workspace")
+                                    .h(px(ROW))
+                                    .px_3()
+                                    .gap_2p5()
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .text_size(px(13.))
+                                    .text_color(ink.muted)
+                                    .hover(|style| style.bg(ink.raised).text_color(ink.text))
+                                    .child(icon(IconName::AppWindow, 14.))
+                                    .child("Open as a workspace")
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ink.faint)
+                                            .child("Ctrl+Enter"),
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_workspace(cx)),
+                                    ),
+                            ),
                     ),
             )
             .child(

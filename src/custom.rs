@@ -120,10 +120,44 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::NewWebTab", "New web tab", &[]),
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
+    shortcut("lattice::NewWorkspace", "Open a workspace", &["ctrl-alt-n"]),
+    shortcut(
+        "lattice::NextWorkspace",
+        "Next workspace",
+        &["ctrl-alt-pagedown"],
+    ),
+    shortcut(
+        "lattice::PreviousWorkspace",
+        "Previous workspace",
+        &["ctrl-alt-pageup"],
+    ),
+    shortcut(
+        "lattice::CloseWorkspace",
+        "Close workspace",
+        &["ctrl-alt-w"],
+    ),
+    shortcut("lattice::RenameWorkspace", "Rename workspace", &[]),
+    shortcut(
+        "lattice::AddWorkspaceFolder",
+        "Add a folder to the workspace",
+        &[],
+    ),
 ];
 
 pub const FIXED: [&str; 9] = [
     "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+];
+
+pub const WORKSPACES: [&str; 9] = [
+    "ctrl-alt-1",
+    "ctrl-alt-2",
+    "ctrl-alt-3",
+    "ctrl-alt-4",
+    "ctrl-alt-5",
+    "ctrl-alt-6",
+    "ctrl-alt-7",
+    "ctrl-alt-8",
+    "ctrl-alt-9",
 ];
 
 pub const GROUPS: [&str; 9] = [

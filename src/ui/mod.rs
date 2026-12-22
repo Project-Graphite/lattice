@@ -132,6 +132,7 @@ pub enum Open {
         split: bool,
     },
     Suite,
+    Workspace(PathBuf),
 }
 
 pub enum HubEvent {
@@ -169,6 +170,7 @@ pub struct Hub {
     _mods_loading: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
+    pub roots: Vec<PathBuf>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -236,6 +238,7 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            roots: Vec::new(),
             grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {
@@ -469,6 +472,26 @@ impl Hub {
             self.save_state(cx);
             cx.emit(HubEvent::FolderChanged);
             cx.notify();
+        }
+    }
+
+    pub fn enter(&mut self, roots: Vec<PathBuf>, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.roots = roots;
+        self.state.folder = None;
+        match folder {
+            Some(folder) => self.set_folder(folder, cx),
+            None => {
+                cx.emit(HubEvent::FolderChanged);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn here(&self) -> Vec<PathBuf> {
+        if self.roots.len() > 1 {
+            self.roots.clone()
+        } else {
+            self.state.folder.clone().into_iter().collect()
         }
     }
 

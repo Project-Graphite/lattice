@@ -173,6 +173,7 @@ pub struct State {
     pub groups: Groups,
     pub mod_panel: Option<String>,
     pub source: Option<PathBuf>,
+    pub workspace: Option<u64>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

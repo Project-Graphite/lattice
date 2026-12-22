@@ -2,9 +2,18 @@ mod custom;
 mod grouped;
 mod layout;
 mod rules;
+mod saved;
+mod spaces;
+mod switcher;
 mod tabs;
 
 use custom::{RunMod, bind_shortcuts, saved_feature};
+use saved::{SavedSpace, Spaces};
+use spaces::Space;
+pub use spaces::{
+    AddWorkspaceFolder, ChooseWorkspaceFolder, CloseWorkspace, GoToWorkspace, NewWorkspace,
+    NextWorkspace, PreviousWorkspace, RenameWorkspace, ReopenWorkspace,
+};
 
 use super::changes::{ChangesTab, What};
 use super::customise::Customise;
@@ -39,7 +48,7 @@ use crate::frame::Frame;
 use crate::git;
 use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
-use crate::settings::{SavedPane, SavedTab, State, WindowPlace};
+use crate::settings::{SavedPane, SavedTab, WindowPlace};
 use crate::theme::{self, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
@@ -205,6 +214,32 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::Boxes, "Show groups", Box::new(ShowGroups)),
         (IconName::Plus, "New group", Box::new(NewGroup)),
+        (
+            IconName::AppWindow,
+            "Open a workspace",
+            Box::new(NewWorkspace),
+        ),
+        (
+            IconName::ArrowRight,
+            "Next workspace",
+            Box::new(NextWorkspace),
+        ),
+        (
+            IconName::ArrowLeft,
+            "Previous workspace",
+            Box::new(PreviousWorkspace),
+        ),
+        (IconName::Close, "Close workspace", Box::new(CloseWorkspace)),
+        (
+            IconName::SquarePen,
+            "Rename workspace",
+            Box::new(RenameWorkspace),
+        ),
+        (
+            IconName::FolderPlus,
+            "Add a folder to the workspace",
+            Box::new(AddWorkspaceFolder),
+        ),
         (
             IconName::ListPlus,
             "Group the open tabs",
@@ -543,6 +578,10 @@ pub struct Workspace {
     held: Option<u64>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    spaces: Vec<Space>,
+    shown: usize,
+    recent: Vec<SavedSpace>,
+    written: Spaces,
 }
 
 impl Workspace {
@@ -562,10 +601,6 @@ impl Workspace {
         let groups = cx.new(|cx| GroupsPanel::new(hub.clone(), cx));
         hub.update(cx, |hub, cx| hub.look_for_groups(cx));
         let state = hub.read(cx).state.clone();
-        let panel = state.panel.as_deref().and_then(Panel::from_key);
-        if let Some(key) = state.mod_panel.clone() {
-            mod_panel.update(cx, |mod_panel, cx| mod_panel.show(key.into(), cx));
-        }
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| this.may_leave(window, cx))
@@ -643,9 +678,9 @@ impl Workspace {
             aim: None,
             next_id: 1,
             closed: Vec::new(),
-            panel,
-            last_panel: panel.unwrap_or(Panel::Sessions),
-            notes_open: state.notes_open,
+            panel: None,
+            last_panel: Panel::Sessions,
+            notes_open: false,
             palette: None,
             menu: None,
             message: None,
@@ -658,9 +693,13 @@ impl Workspace {
             held: None,
             _message: None,
             _subscriptions: subscriptions,
+            spaces: Vec::new(),
+            shown: 0,
+            recent: Vec::new(),
+            written: Spaces::default(),
             hub,
         };
-        this.load(&state, window, cx);
+        this.restore_spaces(&state, window, cx);
         cx.defer_in(window, |this, window, cx| {
             this.customised(window, cx);
             this.settle(window, cx);
@@ -669,14 +708,13 @@ impl Workspace {
         this
     }
 
-    fn load(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = state.panes.clone().unwrap_or_else(|| {
-            Tree::Pane(SavedPane {
-                tabs: state.tabs.clone(),
-                active: state.active_tab,
-                preview: Vec::new(),
-            })
-        });
+    fn load(
+        &mut self,
+        saved: Tree<SavedPane>,
+        focused: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(panes) = saved.filter_map(&mut |_| {
             self.next_id += 1;
             Some(Pane::new(self.next_id))
@@ -685,7 +723,7 @@ impl Workspace {
         };
         self.panes = panes;
         let ids = self.order();
-        self.focused = ids.get(state.focused_pane).copied().unwrap_or(ids[0]);
+        self.focused = ids.get(focused).copied().unwrap_or(ids[0]);
         for (pane, saved) in ids.into_iter().zip(saved.leaves()) {
             for (at, tab) in saved.tabs.iter().enumerate() {
                 if saved_feature(tab).is_some_and(|feature| !self.hub.read(cx).on(feature)) {
@@ -794,7 +832,11 @@ impl Workspace {
                 self.session_view(view, window, cx)
             }
             Open::Kept(open) => self.make(*open, window, cx),
-            Open::Folder | Open::Page(_) | Open::Member(_) | Open::Group { .. } => unreachable!(),
+            Open::Folder
+            | Open::Page(_)
+            | Open::Member(_)
+            | Open::Group { .. }
+            | Open::Workspace(_) => unreachable!(),
         }
     }
 
@@ -901,15 +943,22 @@ impl Workspace {
             "focusright" => self.focus_side(Side::Right, window, cx),
             "focusup" => self.focus_side(Side::Top, window, cx),
             "focusdown" => self.focus_side(Side::Bottom, window, cx),
+            "newspace" => self.show_palette(Mode::Open, window, cx),
+            "nextspace" => self.step_space(1, window, cx),
+            "previousspace" => self.step_space(-1, window, cx),
+            "closespace" => window.dispatch_action(Box::new(CloseWorkspace), cx),
             _ => {
                 if let Some(at) = key.strip_prefix("tab").and_then(|at| at.parse().ok()) {
                     self.go_to(at, window, cx);
+                } else if let Some(at) = key.strip_prefix("space").and_then(|at| at.parse().ok()) {
+                    window.dispatch_action(Box::new(GoToWorkspace(at)), cx);
                 }
             }
         }
     }
 
     fn open(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        self.route(&open, window, cx);
         if let Some(id) = self.place(open, None, window, cx) {
             self.activate(Some(id), window, cx);
         }
@@ -936,6 +985,10 @@ impl Workspace {
                 self.open_group(id, split, window, cx);
                 None
             }
+            Open::Workspace(folder) => {
+                self.open_space(folder, window, cx);
+                None
+            }
             open => Some(self.fetch(open, target, window, cx)),
         }
     }
@@ -943,7 +996,7 @@ impl Workspace {
     fn fetch(
         &mut self,
         open: Open,
-        target: Option<u64>,
+        mut target: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
@@ -962,6 +1015,12 @@ impl Workspace {
                 | Open::Ask { .. }
                 | Open::Tab { private: true, .. }
         );
+        if let Open::Session(id) | Open::Resume(id) = &open
+            && let Some(at) = self.parked_session(id, cx)
+        {
+            self.show_space(at, window, cx);
+            target = None;
+        }
         self.latch(cx);
         let (subject, sort) = match &open {
             Open::Session(id) => (Subject::Session(id.clone()), Sort::Conversation),
@@ -1007,7 +1066,12 @@ impl Workspace {
                 Sort::Diff,
             ),
             Open::ServiceLog(_) => (Subject::Log, Sort::Log),
-            Open::Kept(_) | Open::Folder | Open::Page(_) | Open::Member(_) | Open::Group { .. } => {
+            Open::Kept(_)
+            | Open::Folder
+            | Open::Page(_)
+            | Open::Member(_)
+            | Open::Group { .. }
+            | Open::Workspace(_) => {
                 unreachable!()
             }
         };
@@ -1309,6 +1373,9 @@ impl Workspace {
     }
 
     fn activate(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = id.and_then(|id| self.space_of(id)) {
+            self.show_space(at, window, cx);
+        }
         let pane = match id {
             Some(id) => self.holder(id),
             None => self.order().first().copied(),
@@ -1442,9 +1509,13 @@ impl Workspace {
             return;
         }
         match self.at_risk(id, cx) {
-            Some(reason) => {
-                self.confirm("Close this tab?", reason.to_owned(), vec![id], window, cx)
-            }
+            Some(reason) => self.confirm(
+                "Close this tab?",
+                reason.to_owned(),
+                move |this, window, cx| this.drop_tab(id, window, cx),
+                window,
+                cx,
+            ),
             None => self.drop_tab(id, window, cx),
         }
     }
@@ -1468,7 +1539,17 @@ impl Workspace {
                 "{} of the other tabs still run or have unsaved changes. Closing stops and loses them.",
                 risky.len()
             );
-            self.confirm("Close them too?", reason, risky, window, cx);
+            self.confirm(
+                "Close them too?",
+                reason,
+                move |this, window, cx| {
+                    for &id in &risky {
+                        this.drop_tab(id, window, cx);
+                    }
+                },
+                window,
+                cx,
+            );
         }
     }
 
@@ -1476,25 +1557,21 @@ impl Workspace {
         &mut self,
         title: &'static str,
         reason: String,
-        ids: Vec<u64>,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
-            let ids = ids.clone();
+            let then = then.clone();
             dialog
                 .title(title)
                 .description(reason.clone())
                 .ok_text("Close it")
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        for &id in &ids {
-                            this.drop_tab(id, window, cx);
-                        }
-                    });
+                    this.update(cx, |this, cx| then(this, window, cx));
                     true
                 })
         });
@@ -1503,17 +1580,21 @@ impl Workspace {
 
     fn drop_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.holder(id) else {
+            if let Some(at) = self.space_of(id) {
+                self.within(at, |this| {
+                    if let Some(pane) = this.holder(id) {
+                        this.discard(id, pane, window, cx);
+                    }
+                });
+                self.remember(cx);
+                cx.notify();
+            }
             return;
         };
         let focused = self.focused == pane;
-        let Some(view) = self.retire(id, window, cx) else {
+        if !self.discard(id, pane, window, cx) {
             return;
-        };
-        self.closed.extend(view.saved(cx));
-        if self.closed.len() > CLOSED_KEPT {
-            self.closed.remove(0);
         }
-        self.tidy(pane);
         if focused {
             self.activate(self.active(), window, cx);
         } else {
@@ -1521,6 +1602,18 @@ impl Workspace {
             self.remember(cx);
             cx.notify();
         }
+    }
+
+    fn discard(&mut self, id: u64, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.retire(id, window, cx) else {
+            return false;
+        };
+        self.closed.extend(view.saved(cx));
+        if self.closed.len() > CLOSED_KEPT {
+            self.closed.remove(0);
+        }
+        self.tidy(pane);
+        true
     }
 
     fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1548,8 +1641,18 @@ impl Workspace {
         }
     }
 
-    fn remember(&mut self, cx: &mut Context<Self>) {
-        let panes = self.panes.filter_map(&mut |pane| {
+    fn saved_panes(
+        &self,
+        panes: &Tree<Pane>,
+        focused: u64,
+        cx: &App,
+    ) -> (Option<Tree<SavedPane>>, usize) {
+        let focused = panes
+            .leaves()
+            .into_iter()
+            .position(|pane| pane.id == focused)
+            .unwrap_or(0);
+        let panes = panes.filter_map(&mut |pane| {
             let mut saved = SavedPane::default();
             for &id in &pane.tabs {
                 let tab = self.entry(id);
@@ -1565,19 +1668,19 @@ impl Workspace {
             }
             Some(saved)
         });
-        let focused = self
-            .order()
-            .iter()
-            .position(|&pane| pane == self.focused)
-            .unwrap_or(0);
-        let panel = self.panel.map(|panel| panel.key().to_owned());
-        let mod_panel = self
-            .mod_panel
-            .read(cx)
-            .key
-            .as_ref()
-            .map(ToString::to_string);
-        let notes_open = self.notes_open;
+        (panes, focused)
+    }
+
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        let SavedSpace {
+            id,
+            panes,
+            focused_pane: focused,
+            panel,
+            notes_open,
+            mod_panel,
+            ..
+        } = self.remember_spaces(cx);
         let here = self
             .active()
             .and_then(|id| self.view(id))
@@ -1591,8 +1694,10 @@ impl Workspace {
                 &state.panel,
                 state.notes_open,
                 &state.mod_panel,
-            ) != (&panes, focused, &panel, notes_open, &mod_panel)
+                state.workspace,
+            ) != (&panes, focused, &panel, notes_open, &mod_panel, Some(id))
             {
+                state.workspace = Some(id);
                 state.mod_panel = mod_panel;
                 state.tabs = Vec::new();
                 state.active_tab = 0;
@@ -1787,6 +1892,7 @@ impl Workspace {
         let choices = match mode {
             Mode::Everything => self.choices(cx),
             Mode::Folders => Vec::new(),
+            Mode::Open => self.closed_choices(cx),
         };
         let open_files = self
             .tabs
@@ -1838,8 +1944,33 @@ impl Workspace {
                 glyph: tab.view.glyph(cx),
                 text: tab.view.title(cx),
                 detail: tab.view.place(hub, cx),
-                when: String::new(),
+                when: self
+                    .space_of(tab.id)
+                    .filter(|&at| at != self.shown)
+                    .map(|at| self.spaces[at].name())
+                    .unwrap_or_default(),
                 act: Act::Tab(tab.id),
+            });
+        let spaces = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != self.shown)
+            .map(|(at, space)| Choice {
+                kind: Kind::Workspace,
+                glyph: Glyph::Named(IconName::AppWindow),
+                text: space.name(),
+                detail: space
+                    .folders
+                    .iter()
+                    .map(|folder| hub.short(folder))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                when: self
+                    .space_activity(at, cx)
+                    .map(|(_, text)| text)
+                    .unwrap_or_default(),
+                act: Act::Dispatch(Box::new(GoToWorkspace(at + 1))),
             });
         let actions = commands()
             .into_iter()
@@ -1854,7 +1985,26 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
-        tabs.chain(actions).chain(mods).collect()
+        tabs.chain(spaces).chain(actions).chain(mods).collect()
+    }
+
+    fn closed_choices(&self, cx: &App) -> Vec<Choice> {
+        let hub = self.hub.read(cx);
+        self.recent
+            .iter()
+            .map(|space| Choice {
+                kind: Kind::Closed,
+                glyph: Glyph::Named(IconName::AppWindow),
+                text: saved::name(space.name.as_deref(), &space.folders),
+                detail: space
+                    .folders
+                    .first()
+                    .map(|folder| hub.short(folder))
+                    .unwrap_or_default(),
+                when: String::new(),
+                act: Act::Dispatch(Box::new(ReopenWorkspace(space.id))),
+            })
+            .collect()
     }
 
     fn raise<V: Render + EventEmitter<PaletteEvent>>(
@@ -1874,9 +2024,7 @@ impl Workspace {
                     Act::Dispatch(action) => window.dispatch_action(action, cx),
                     Act::Open(open) => this.open(open, window, cx),
                     Act::Tab(id) => this.activate(Some(id), window, cx),
-                    Act::Folder(folder) => {
-                        this.hub.update(cx, |hub, cx| hub.set_folder(folder, cx))
-                    }
+                    Act::Folder(folder) => this.work_in(folder, window, cx),
                     Act::ChooseFolder => this.choose_folder(launching, window, cx),
                 }
             }
@@ -1905,6 +2053,7 @@ impl Workspace {
             if let Ok(Ok(Some(folders))) = chosen.await
                 && let Some(folder) = folders.into_iter().next()
             {
+                let chosen = folder.clone();
                 hub.update(cx, |hub, cx| {
                     hub.change_settings(
                         |settings| {
@@ -1914,12 +2063,18 @@ impl Workspace {
                         },
                         cx,
                     );
-                    hub.set_folder(folder, cx);
+                    if launching {
+                        hub.set_folder(folder, cx);
+                    }
                 });
-                if launching {
-                    this.update_in(cx, |this, window, cx| this.show_launcher(window, cx))
-                        .ok();
-                }
+                this.update_in(cx, |this, window, cx| {
+                    if launching {
+                        this.show_launcher(window, cx);
+                    } else {
+                        this.work_in(chosen, window, cx);
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -2065,6 +2220,18 @@ impl Workspace {
             .text_size(px(11.5))
             .text_color(ink.muted)
             .child(
+                item("status-workspace")
+                    .child(icon(IconName::AppWindow, 12.))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Open a workspace")
+                            .action(&NewWorkspace, Some("Workspace"))
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_palette(Mode::Open, window, cx);
+                    })),
+            )
+            .child(
                 item("status-folder")
                     .child(icon(IconName::Folder, 12.))
                     .child(folder.unwrap_or_else(|| "Choose a folder".to_owned()))
@@ -2202,7 +2369,7 @@ impl Render for Workspace {
             Panel::Groups => self.groups.clone().into_any_element(),
             Panel::Mods => self.mod_panel.clone().into_any_element(),
         };
-        v_flex()
+        Self::space_actions(v_flex(), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
             .size_full()
@@ -2243,7 +2410,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
                 if let Some(saved) = this.closed.pop() {
-                    this.open(Open::Kept(Box::new(saved.into())), window, cx);
+                    let open = Open::Kept(Box::new(saved.into()));
+                    if let Some(id) = this.place(open, None, window, cx) {
+                        this.activate(Some(id), window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))
@@ -2447,7 +2617,7 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
+    use crate::settings::{Settings, State};
     use crate::ui::Paths;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;

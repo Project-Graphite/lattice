@@ -89,10 +89,11 @@ impl SessionsPanel {
         let hub = self.hub.read(cx);
         self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
-        let folder = hub.state.folder.as_deref().filter(|_| self.here);
+        let folders = if self.here { hub.here() } else { Vec::new() };
         let matches = |title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
             self.agent.is_none_or(|wanted| agent == Some(wanted))
-                && folder.is_none_or(|folder| cwd.is_some_and(|cwd| cwd.starts_with(folder)))
+                && (folders.is_empty()
+                    || cwd.is_some_and(|cwd| folders.iter().any(|folder| cwd.starts_with(folder))))
                 && (search.is_empty()
                     || title.to_lowercase().contains(&search)
                     || cwd
@@ -685,7 +686,11 @@ impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let folder = hub.state.folder.as_deref().map(files::name);
+        let folder = match &hub.here()[..] {
+            [] => None,
+            [folder] => Some(files::name(folder)),
+            folders => Some(format!("{} folders", folders.len())),
+        };
         let reading = hub.index.reading;
         let agents = Agent::ALL
             .into_iter()

@@ -1,5 +1,6 @@
 use super::{
-    GoToTab, OpenGroup, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View, Workspace,
+    GoToTab, GoToWorkspace, OpenGroup, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View,
+    Workspace,
 };
 use crate::council::convening;
 use crate::custom::{self, Custom, SHORTCUTS};
@@ -54,6 +55,9 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
     }
     for (keys, at) in custom::FIXED.into_iter().zip(1..) {
         wanted.push((keys.to_owned(), Box::new(GoToTab(at))));
+    }
+    for (keys, at) in custom::WORKSPACES.into_iter().zip(1..) {
+        wanted.push((keys.to_owned(), Box::new(GoToWorkspace(at))));
     }
     if custom.on("groups") {
         for (keys, at) in custom::GROUPS.into_iter().zip(1..) {
@@ -213,7 +217,9 @@ impl Workspace {
         }
         self.notes_open &= custom.on("strata");
         if !custom.on("panes") {
-            self.join_panes();
+            for at in 0..self.spaces.len() {
+                self.within(at, Self::join_panes);
+            }
         }
         self.services.update(cx, |services, cx| {
             services.refresh(cx);
@@ -248,9 +254,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let open = self.tabs.iter().find(
-            |tab| matches!(&tab.view, View::Web(view) if view.read(cx).url.starts_with(&url)),
-        );
+        let open = self.tabs.iter().find(|tab| {
+            self.holder(tab.id).is_some()
+                && matches!(&tab.view, View::Web(view) if view.read(cx).url.starts_with(&url))
+        });
         match open {
             Some(tab) => tab.id,
             None => self.fetch(Open::Kept(Box::new(Open::Web(url))), target, window, cx),
