@@ -1,3 +1,4 @@
+mod asking;
 mod custom;
 mod grouped;
 mod layout;
@@ -79,6 +80,7 @@ actions!(
     [
         Search,
         SwitchFolder,
+        AskAgent,
         ChooseFolder,
         NewSession,
         NewTerminal,
@@ -146,6 +148,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::SquareTerminal,
             "New terminal",
             Box::new(NewTerminal),
+        ),
+        (
+            IconName::BotMessageSquare,
+            "Ask an agent",
+            Box::new(AskAgent),
         ),
         (IconName::Globe, "New web tab", Box::new(NewWebTab)),
         (IconName::SquarePen, "New note", Box::new(NewNote)),
@@ -852,7 +859,8 @@ impl Workspace {
             | Open::Page(_)
             | Open::Member(_)
             | Open::Group { .. }
-            | Open::Workspace(_) => unreachable!(),
+            | Open::Workspace(_)
+            | Open::About(_) => unreachable!(),
         }
     }
 
@@ -947,6 +955,7 @@ impl Workspace {
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             "palette" => self.show_palette(Mode::Everything, window, cx),
+            "ask" => self.ask_about(self.about(cx), window, cx),
             "web" if self.hub.read(cx).on("web") => self.open_home_page(window, cx),
             "close" => self.close_active(window, cx),
             "next" => self.step(1, window, cx),
@@ -1003,6 +1012,10 @@ impl Workspace {
             }
             Open::Workspace(folder) => {
                 self.open_space(folder, window, cx);
+                None
+            }
+            Open::About(about) => {
+                self.ask_about(about, window, cx);
                 None
             }
             open => Some(self.fetch(open, target, window, cx)),
@@ -1087,7 +1100,8 @@ impl Workspace {
             | Open::Page(_)
             | Open::Member(_)
             | Open::Group { .. }
-            | Open::Workspace(_) => {
+            | Open::Workspace(_)
+            | Open::About(_) => {
                 unreachable!()
             }
         };
@@ -2062,6 +2076,7 @@ impl Workspace {
                     Act::Tab(id) => this.activate(Some(id), window, cx),
                     Act::Folder(folder) => this.work_in(folder, window, cx),
                     Act::ChooseFolder => this.choose_folder(launching, window, cx),
+                    Act::Type(id, text) => this.type_into(id, &text, window, cx),
                 }
             }
         });
@@ -2464,6 +2479,9 @@ impl Render for Workspace {
             .text_size(px(13.))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.show_palette(Mode::Everything, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AskAgent, window, cx| {
+                this.ask_about(this.about(cx), window, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchFolder, window, cx| {
                 this.show_palette(Mode::Folders, window, cx);

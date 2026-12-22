@@ -1,3 +1,4 @@
+use super::asker::About;
 use super::{Hub, empty, icon, tool};
 use crate::files;
 use crate::theme::{MONO_FONT, ink};
@@ -73,6 +74,19 @@ impl FileTab {
             .value()
             .get(editor.selected_range())
             .map(str::to_owned)
+    }
+
+    pub fn about(&self, cx: &App) -> About {
+        let Body::Text { editor, .. } = &self.body else {
+            return About::file(&self.path, None);
+        };
+        let editor = editor.read(cx);
+        About::selected(
+            &self.path,
+            &editor.value(),
+            editor.selected_range(),
+            self.unsaved,
+        )
     }
 }
 

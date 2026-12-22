@@ -11,6 +11,7 @@
 ## What it does
 
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
+- **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
 - **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
@@ -128,6 +129,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | Keys | Action |
 |---|---|
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
+| `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page, then the folder |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |

@@ -33,6 +33,7 @@ pub enum Act {
     Tab(u64),
     Folder(PathBuf),
     ChooseFolder,
+    Type(u64, String),
 }
 
 impl Clone for Act {
@@ -43,6 +44,7 @@ impl Clone for Act {
             Self::Tab(id) => Self::Tab(*id),
             Self::Folder(folder) => Self::Folder(folder.clone()),
             Self::ChooseFolder => Self::ChooseFolder,
+            Self::Type(id, text) => Self::Type(*id, text.clone()),
         }
     }
 }

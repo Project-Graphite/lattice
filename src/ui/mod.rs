@@ -1,4 +1,5 @@
 mod alert_settings;
+pub mod asker;
 mod beacon_settings;
 mod browser_links;
 mod browser_settings;
@@ -134,6 +135,7 @@ pub enum Open {
     },
     Suite,
     Workspace(PathBuf),
+    About(asker::About),
 }
 
 pub enum HubEvent {

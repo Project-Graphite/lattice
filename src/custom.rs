@@ -51,6 +51,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["ctrl-n", "ctrl-shift-n"],
     ),
     shortcut(
+        "lattice::AskAgent",
+        "Ask an agent",
+        &["ctrl-i", "ctrl-alt-i"],
+    ),
+    shortcut(
         "lattice::NewTerminal",
         "New terminal",
         &["ctrl-t", "ctrl-alt-t"],
