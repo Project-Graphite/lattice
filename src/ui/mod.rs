@@ -136,6 +136,11 @@ pub enum Open {
     Suite,
     Workspace(PathBuf),
     About(asker::About),
+    FileAt {
+        path: PathBuf,
+        line: u32,
+        column: u32,
+    },
 }
 
 pub enum HubEvent {

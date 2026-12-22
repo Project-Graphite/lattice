@@ -39,7 +39,7 @@ use super::suite::SuitePage;
 use super::table::TableTab;
 use super::updater;
 use super::usage::UsageTab;
-use super::viewer::{FileEvent, FileTab};
+use super::viewer::{self, FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
@@ -265,7 +265,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
 }
 
 fn pdf(path: &Path) -> Option<String> {
-    path.extension().filter(|end| *end == "pdf")?;
+    const PLAYED: [&str; 9] = [
+        "pdf", "mp4", "webm", "ogg", "mp3", "wav", "m4a", "flac", "mov",
+    ];
+    let extension = path.extension()?.to_string_lossy().to_lowercase();
+    PLAYED.contains(&extension.as_str()).then_some(())?;
     let path = path.display().to_string().replace('\\', "/");
     Some(format!(
         "file:///{}",
@@ -792,7 +796,7 @@ impl Workspace {
                 let view = cx.new(|cx| SessionTab::shell(hub, cwd, window, cx));
                 self.session_view(view, window, cx)
             }
-            Open::File(path) => match pdf(&path) {
+            Open::File(path) | Open::FileAt { path, .. } => match pdf(&path) {
                 Some(url) => self.web_view(url, false, false, window, cx),
                 None => self.file_view(path, window, cx),
             },
@@ -1058,7 +1062,7 @@ impl Workspace {
                 (Subject::Own, Sort::Terminal)
             }
             Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
-            Open::File(path) => match pdf(path) {
+            Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
                 Some(url) => (Subject::Page(url), Sort::Web),
                 None => (Subject::File(path.clone()), Sort::File),
             },
@@ -1173,6 +1177,9 @@ impl Workspace {
                 view.update(cx, |view, cx| view.switch(name, cx));
             }
             (View::Changes(view), _) if known => view.update(cx, |view, cx| view.refresh(cx)),
+            (View::File(view), Open::FileAt { line, column, .. }) => {
+                view.update(cx, |view, cx| view.go_to(line, column, window, cx));
+            }
             _ => {}
         }
         id
@@ -1487,6 +1494,10 @@ impl Workspace {
                 view.update(cx, |view, cx| view.focus(window, cx));
             }
             Some(Some(View::Web(_) | View::Strata(_))) => window.focus(&self.focus, cx),
+            Some(Some(View::File(view))) => {
+                self.release_pages(cx);
+                view.update(cx, |view, cx| view.focus(window, cx));
+            }
             Some(_) => {
                 self.release_pages(cx);
                 window.focus(&self.focus, cx);
@@ -1635,6 +1646,9 @@ impl Workspace {
     }
 
     fn discard(&mut self, id: u64, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let View::File(view) = &self.entry(id).view {
+            view.clone().update(cx, |view, cx| view.discard(cx));
+        }
         let Some(view) = self.retire(id, window, cx) else {
             return false;
         };
@@ -1778,12 +1792,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         RESTART.store(restart, Ordering::Relaxed);
-        let (mut busy, mut unsaved, mut downloading) = (0, 0, false);
+        let (mut busy, mut downloading) = (0, false);
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => busy += 1,
                 View::Suite(view) if view.read(cx).is_busy(cx) => busy += 1,
-                View::File(view) if view.read(cx).unsaved => unsaved += 1,
+                View::File(view) => view.update(cx, |view, cx| view.keep_draft_now(cx)),
                 View::Web(view) | View::Strata(view) => {
                     downloading |= view.read(cx).is_downloading();
                 }
@@ -1792,13 +1806,12 @@ impl Workspace {
         }
         let note = self.notes.read(cx).unsaved(cx);
         let updating = self.hub.read(cx).update.is_installing();
-        if self.leaving || (busy + unsaved == 0 && !downloading && !note && !updating) {
+        if self.leaving || (busy == 0 && !downloading && !note && !updating) {
             return true;
         }
         let this = cx.entity();
         let reason = [
             (busy > 0).then(|| format!("{busy} terminals or sessions are still running and stop.")),
-            (unsaved > 0).then(|| format!("{unsaved} files have unsaved changes and lose them.")),
             downloading.then(|| "A download is still running and stops.".to_owned()),
             note.then(|| "A note has text that is not in Strata yet.".to_owned()),
             updating.then(|| "An update is being put in place.".to_owned()),
@@ -2035,7 +2048,27 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
-        tabs.chain(spaces).chain(actions).chain(mods).collect()
+        let in_file = matches!(
+            self.active().and_then(|id| self.view(id)),
+            Some(View::File(_))
+        );
+        let editing = in_file
+            .then(viewer::palette_commands)
+            .into_iter()
+            .flatten()
+            .map(|(glyph, text, action)| Choice {
+                kind: Kind::Action,
+                glyph: Glyph::Named(glyph),
+                text: text.to_owned(),
+                detail: String::new(),
+                when: String::new(),
+                act: Act::Dispatch(action),
+            });
+        tabs.chain(spaces)
+            .chain(editing)
+            .chain(actions)
+            .chain(mods)
+            .collect()
     }
 
     fn closed_choices(&self, cx: &App) -> Vec<Choice> {

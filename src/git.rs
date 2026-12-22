@@ -1,6 +1,7 @@
+use std::io::Write as _;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const LOG_LIMIT: &str = "60";
@@ -88,6 +89,101 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
             message => message.to_owned(),
         })
     }
+}
+
+fn fed(folder: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("git could not start: {error}"))?;
+    let stdin = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || stdin.map(|mut stdin| stdin.write_all(input)));
+        child.wait_with_output()
+    })
+    .map_err(|error| format!("git could not run: {error}"))?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+fn beside(path: &Path) -> Option<(&Path, String)> {
+    Some((
+        path.parent()?,
+        path.file_name()?.to_string_lossy().into_owned(),
+    ))
+}
+
+pub fn committed(path: &Path) -> Option<Vec<u8>> {
+    let (folder, name) = beside(path)?;
+    root(folder)?;
+    fed(folder, &["show", &format!("HEAD:./{name}")], &[]).ok()
+}
+
+pub fn indexed(path: &Path) -> Option<Vec<u8>> {
+    let (folder, name) = beside(path)?;
+    fed(folder, &["show", &format!(":./{name}")], &[]).ok()
+}
+
+pub fn stage_content(path: &Path, content: &[u8]) -> Result<(), String> {
+    let (folder, name) = beside(path).ok_or("This file has no folder")?;
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).trim().to_owned();
+    let listed = text(fed(
+        folder,
+        &["ls-files", "-s", "--full-name", "--", &name],
+        &[],
+    )?);
+    let (head, full) = listed
+        .split_once('\t')
+        .ok_or("Git does not track this file")?;
+    let mode = head.split(' ').next().unwrap_or_default();
+    let written = text(fed(
+        folder,
+        &["hash-object", "-w", "--stdin", &format!("--path={name}")],
+        content,
+    )?);
+    fed(
+        folder,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("{mode},{written},{full}"),
+        ],
+        &[],
+    )
+    .map(drop)
+}
+
+pub fn blame(path: &Path, line: usize, content: &[u8]) -> Option<String> {
+    let (folder, name) = beside(path)?;
+    let range = format!("{line},{line}");
+    let output = fed(
+        folder,
+        &[
+            "blame",
+            "--porcelain",
+            "-L",
+            &range,
+            "--contents",
+            "-",
+            "--",
+            &name,
+        ],
+        content,
+    )
+    .ok()?;
+    Some(String::from_utf8_lossy(&output).into_owned())
 }
 
 pub fn status(root: &Path) -> Result<Status, String> {

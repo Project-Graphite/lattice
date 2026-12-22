@@ -1,0 +1,166 @@
+use super::{FileTab, commands};
+use crate::ui::{Hub, Paths};
+use gpui_kit::component::input::Position;
+use gpui_kit::{AppContext as _, Entity, KeyBinding, TestAppContext, VisualTestContext};
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+struct Opened<'a> {
+    folder: PathBuf,
+    file: Entity<FileTab>,
+    cx: &'a mut VisualTestContext,
+}
+
+fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> Opened<'a> {
+    cx.executor().allow_parking();
+    let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(name);
+    fs::write(&path, text).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(Default::default(), cx);
+        cx.bind_keys([KeyBinding::new(
+            "ctrl-d",
+            commands::SelectNextMatch,
+            Some("FileTab"),
+        )]);
+    });
+    let paths = Paths {
+        home: folder.clone(),
+        beacon: folder.join("beacon"),
+        data: folder.clone(),
+        settings: folder.join("settings.json"),
+        state: folder.join("state.json"),
+    };
+    let mut file = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let hub = cx.new(|cx| {
+            Hub::new(
+                paths,
+                Default::default(),
+                Default::default(),
+                false,
+                false,
+                cx,
+            )
+        });
+        let view = cx.new(|cx| FileTab::new(hub, path, window, cx));
+        file = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let file = file.unwrap();
+    cx.run_until_parked();
+    cx.update(|window, cx| file.update(cx, |file, cx| file.focus(window, cx)));
+    cx.run_until_parked();
+    Opened { folder, file, cx }
+}
+
+impl Opened<'_> {
+    fn text(&mut self) -> String {
+        self.file.read_with(self.cx, |file, cx| {
+            file.code().unwrap().editor.read(cx).value().to_string()
+        })
+    }
+
+    fn done(self) {
+        self.cx.update(|window, _| window.remove_window());
+        self.cx.run_until_parked();
+        fs::remove_dir_all(self.folder).ok();
+    }
+}
+
+#[gpui_kit::test]
+fn a_file_opens_at_a_line_and_column(cx: &mut TestAppContext) {
+    let opened = open(cx, "position.txt", &"one\ntwo\nthree\n".repeat(200));
+    let file = opened.file.clone();
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.go_to(302, 3, window, cx)));
+    opened.cx.run_until_parked();
+    opened.file.read_with(opened.cx, |file, cx| {
+        let editor = file.code().unwrap().editor.read(cx);
+        assert_eq!(editor.cursor_position(), Position::new(301, 2));
+    });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn keys_edit_the_text_and_unsaved_text_is_kept(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "keys.rs", "let a = a;\n");
+    let file = opened.file.clone();
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.go_to(1, 5, window, cx)));
+    opened.cx.run_until_parked();
+    opened.cx.simulate_keystrokes("ctrl-d ctrl-d");
+    opened.cx.simulate_input("(");
+    opened.cx.run_until_parked();
+    assert_eq!(opened.text(), "let (a) = (a);\n");
+    opened.cx.simulate_input("b");
+    opened.cx.run_until_parked();
+    assert_eq!(opened.text(), "let (b) = (b);\n");
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert!(opened.file.read_with(opened.cx, |file, _| file.unsaved));
+    let drafts = opened.folder.join("drafts");
+    assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(opened.folder.join("keys.rs")).unwrap(),
+        "let (b) = (b);\n"
+    );
+    assert!(!opened.file.read_with(opened.cx, |file, _| file.unsaved));
+    assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_change_on_disk_reloads_or_asks(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "agent.txt", "one\ntwo\n");
+    let path = opened.folder.join("agent.txt");
+    let file = opened.file.clone();
+    fs::write(&path, "one\ntwo\nthree\n").unwrap();
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert_eq!(opened.text(), "one\ntwo\nthree\n");
+    assert!(!file.read_with(opened.cx, |file, _| file.unsaved));
+    opened.cx.simulate_input("mine ");
+    opened.cx.run_until_parked();
+    fs::write(&path, "theirs\n").unwrap();
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert!(file.read_with(opened.cx, |file, _| file.conflict.is_some()));
+    assert_eq!(opened.text(), "mine one\ntwo\nthree\n");
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.take_theirs(window, cx)));
+    opened.cx.run_until_parked();
+    assert_eq!(opened.text(), "theirs\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_changed_line_ending_survives_further_typing(cx: &mut TestAppContext) {
+    let opened = open(cx, "endings.txt", "one\n");
+    let file = opened.file.clone();
+    file.update(opened.cx, |file, cx| {
+        let mut shape = file.code().unwrap().shape;
+        shape.windows_lines = true;
+        file.convert(shape, cx);
+    });
+    opened.cx.simulate_input("x");
+    opened.cx.run_until_parked();
+    opened.cx.simulate_keystrokes("backspace");
+    opened.cx.run_until_parked();
+    assert!(file.read_with(opened.cx, |file, _| file.unsaved));
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(
+        fs::read(opened.folder.join("endings.txt")).unwrap(),
+        b"one\r\n"
+    );
+    opened.done();
+}

@@ -75,7 +75,11 @@ icon_assets!(
         ChevronRight,
         EllipsisVertical,
         EyeOff,
-        Printer
+        Printer,
+        Braces,
+        CornerDownLeft,
+        GitCompare,
+        Hash
     ]
 );
 

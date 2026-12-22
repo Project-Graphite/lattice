@@ -3,7 +3,7 @@ use super::{
     Workspace,
 };
 use crate::council::convening;
-use crate::custom::{self, Custom, SHORTCUTS};
+use crate::custom::{self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS};
 use crate::devsuite::ServiceState;
 use crate::features;
 use crate::frame::Frame;
@@ -20,6 +20,8 @@ use std::rc::Rc;
 
 const NOT_TERMINAL: &str = "Workspace && !Terminal";
 const ANY: &str = "Workspace";
+const IN_FILE: &str = "FileTab";
+const IN_EDITOR: &str = "FileEditor > Input";
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -67,14 +69,39 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
     for (key, keys) in commands {
         wanted.push((keys.clone(), Box::new(RunMod(key.clone()))));
     }
+    let mut placed = wanted
+        .into_iter()
+        .map(|(keys, action)| {
+            let context = if custom::reaches_the_terminal(&keys) {
+                NOT_TERMINAL
+            } else {
+                ANY
+            };
+            (keys, action, context)
+        })
+        .collect::<Vec<_>>();
+    if custom.on("files") {
+        let file = FILE_SHORTCUTS
+            .iter()
+            .flat_map(|shortcut| [(shortcut, IN_FILE), (shortcut, IN_EDITOR)]);
+        let editor = EDITOR_SHORTCUTS
+            .iter()
+            .map(|shortcut| (shortcut, IN_EDITOR));
+        let panes = SHORTCUTS
+            .iter()
+            .filter(|shortcut| matches!(shortcut.action, "lattice::FocusUp" | "lattice::FocusDown"))
+            .map(|shortcut| (shortcut, IN_EDITOR));
+        for (shortcut, context) in file.chain(editor).chain(panes) {
+            for keys in custom::keys_of(shortcut, custom) {
+                if let Ok(action) = cx.build_action(shortcut.action, None) {
+                    placed.push((keys, action, context));
+                }
+            }
+        }
+    }
     let mut bound = Vec::new();
     let mut bindings = Vec::new();
-    for (keys, action) in wanted {
-        let context = if custom::reaches_the_terminal(&keys) {
-            NOT_TERMINAL
-        } else {
-            ANY
-        };
+    for (keys, action, context) in placed {
         if let Some(binding) = binding(&keys, action, context, cx) {
             bound.push((keys, context));
             bindings.push(binding);
@@ -135,7 +162,7 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
 impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
-            Open::File(_) => "files",
+            Open::File(_) | Open::FileAt { .. } => "files",
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Diff { .. } | Open::Commit { .. } => "git",
@@ -150,7 +177,7 @@ impl Workspace {
             return false;
         }
         match open {
-            Open::File(path) => cx.open_with_system(path),
+            Open::File(path) | Open::FileAt { path, .. } => cx.open_with_system(path),
             Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => cx.open_url(url),
             _ => {
                 let name = features::FEATURES

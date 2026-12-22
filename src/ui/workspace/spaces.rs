@@ -444,6 +444,9 @@ impl Workspace {
         let gone = self.tabs_of(at);
         for tab in &self.tabs {
             if gone.contains(&tab.id) {
+                if let View::File(view) = &tab.view {
+                    view.update(cx, |view, cx| view.discard(cx));
+                }
                 tab.view.show(false, window, cx);
             }
         }

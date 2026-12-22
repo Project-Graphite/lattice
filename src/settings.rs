@@ -46,6 +46,45 @@ pub enum PillOpens {
     WhileWorking,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autosave {
+    #[default]
+    Off,
+    AfterPause,
+    OnLeave,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub text_size: f32,
+    pub word_wrap: bool,
+    pub whitespace: bool,
+    pub indent_guides: bool,
+    pub sticky_headers: bool,
+    pub line_numbers: bool,
+    pub auto_close: bool,
+    pub autosave: Autosave,
+    pub blame: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            text_size: 13.,
+            word_wrap: false,
+            whitespace: false,
+            indent_guides: true,
+            sticky_headers: true,
+            line_numbers: true,
+            auto_close: true,
+            autosave: Autosave::Off,
+            blame: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -76,6 +115,7 @@ pub struct Settings {
     pub start_page: bool,
     pub check_updates: bool,
     pub zoom: u32,
+    pub editor: EditorSettings,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -121,6 +161,7 @@ impl Default for Settings {
             start_page: true,
             check_updates: true,
             zoom: 100,
+            editor: EditorSettings::default(),
         }
     }
 }
