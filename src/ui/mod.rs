@@ -1,10 +1,13 @@
+mod beacon_settings;
 mod changes;
 mod explorer;
 mod home;
 mod launcher;
 mod motion;
 mod notes;
+mod notifier;
 mod palette;
+mod pill;
 mod preferences;
 mod requests;
 mod service_log;
@@ -18,16 +21,19 @@ mod viewer;
 mod web;
 mod workspace;
 
-pub use workspace::{Workspace, bind_keys};
+pub use workspace::Workspace;
 
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Index, Indexer, SessionRecord};
+use crate::beacon::{self, Host};
 use crate::git::FileChange;
-use crate::live::{Activity, Live, LiveSession, Watcher};
+use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mailbox::Mailbox;
 use crate::remote::{Ask, Remote};
 use crate::settings::{self, Settings, State};
 use crate::theme::{DISPLAY_FONT, ink};
+use beacon_core::Request;
+use beacon_core::prompts::{self, PromptPath};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
@@ -35,11 +41,18 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn bind_keys(cx: &mut App) {
+    workspace::bind_keys(cx);
+    pill::bind_keys(cx);
+}
 
 #[derive(Clone)]
 pub struct Paths {
     pub home: PathBuf,
+    pub beacon: PathBuf,
     pub data: PathBuf,
     pub settings: PathBuf,
     pub state: PathBuf,
@@ -91,7 +104,9 @@ pub struct Hub {
     pub indexer: Indexer,
     pub watcher: Watcher,
     remote: Option<Remote>,
+    pub host: Arc<Host>,
     pub claimed: HashSet<String>,
+    _quit: Subscription,
     _tasks: [Task<()>; 3],
 }
 
@@ -101,7 +116,9 @@ impl Hub {
     pub fn new(paths: Paths, settings: Settings, mut state: State, cx: &mut Context<Self>) -> Self {
         state.folder = state.folder.filter(|folder| folder.is_dir());
         let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.data.join("index.db"));
-        let (watcher, watched) = Watcher::start(paths.home.clone());
+        let host = Host::new(paths.beacon.clone(), settings.beacon_inside);
+        let (watcher, watched) =
+            Watcher::start(paths.home.clone(), paths.beacon.clone(), host.clone());
         indexer.refresh();
         let (remote, asked, problem) = match Remote::start(&paths.data) {
             Ok((remote, asked)) => (Some(remote), asked, None),
@@ -116,6 +133,14 @@ impl Hub {
             indexer,
             watcher,
             remote,
+            _quit: cx.on_app_quit({
+                let host = host.clone();
+                move |_, _| {
+                    host.want(false);
+                    async {}
+                }
+            }),
+            host,
             claimed: HashSet::new(),
             _tasks: [
                 cx.spawn(async move |this, cx| {
@@ -224,6 +249,59 @@ impl Hub {
 
     pub fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         cx.emit(HubEvent::Said(text.into(), true));
+    }
+
+    pub fn tell_beacon(&mut self, request: Request, cx: &mut Context<Self>) {
+        let home = self.paths.beacon.clone();
+        self.in_background(move || beacon::ask(&home, &request).map(drop), cx);
+    }
+
+    pub fn show_window(&mut self, session: String, cx: &mut Context<Self>) {
+        let home = self.paths.beacon.clone();
+        self.in_background(move || beacon::show_window(&home, &session, None), cx);
+    }
+
+    pub fn message(
+        &self,
+        session: &InBeacon,
+        path: PromptPath,
+        text: String,
+        cx: &App,
+    ) -> Task<Result<Option<&'static str>, String>> {
+        let (home, key) = (self.paths.beacon.clone(), session.key.clone());
+        if path == PromptPath::CopyAndJump {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        }
+        cx.background_spawn(async move {
+            prompts::check_text(&text)?;
+            match path {
+                PromptPath::AtTurnEnd | PromptPath::Wake => beacon::ask(
+                    &home,
+                    &Request::QueuePrompt {
+                        session_id: key,
+                        text,
+                    },
+                )
+                .map(|_| None),
+                PromptPath::Prefill => beacon::show_window(&home, &key, Some(&text)).map(|()| None),
+                PromptPath::CopyAndJump => beacon::show_window(&home, &key, None)
+                    .map(|()| Some("Copied. Paste it in the session's window")),
+            }
+        })
+    }
+
+    pub fn in_background(
+        &mut self,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let working = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            if let Err(problem) = working.await {
+                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+            }
+        })
+        .detach();
     }
 
     pub fn save_state(&mut self, cx: &mut Context<Self>) {
@@ -417,6 +495,53 @@ pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
         ),
     }
     .into_any_element()
+}
+
+pub fn segments<T: Copy + PartialEq + 'static>(
+    options: &[(&'static str, T)],
+    now: T,
+    cx: &App,
+    pick: impl Fn(T, &mut App) + Clone + 'static,
+) -> Div {
+    let ink = ink(cx);
+    h_flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(ink.raised)
+        .children(options.iter().map(|&(label, option)| {
+            let (on, pick) = (option == now, pick.clone());
+            div()
+                .id(label)
+                .h(px(26.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(if on { ink.text } else { ink.muted })
+                .when(on, |this| this.bg(ink.outline_strong))
+                .child(label)
+                .on_click(move |_, _, cx| pick(option, cx))
+        }))
+}
+
+pub fn setting(name: &'static str) -> Div {
+    h_flex()
+        .min_h(px(32.))
+        .gap_4()
+        .text_size(px(13.))
+        .child(div().w(px(190.)).flex_shrink_0().child(name))
+}
+
+pub fn settings_section(title: &'static str, cx: &App) -> Div {
+    v_flex()
+        .gap_3()
+        .pt_6()
+        .border_t_1()
+        .border_color(ink(cx).outline)
+        .child(heading(title, cx))
 }
 
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {

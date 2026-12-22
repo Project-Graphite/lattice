@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agents;
+mod alerts;
 mod assets;
+mod away;
+mod beacon;
 mod credentials;
 mod devsuite;
 mod files;
+mod frame;
 mod git;
 mod live;
 mod mailbox;
@@ -13,8 +17,10 @@ mod settings;
 mod strata;
 mod terminal;
 mod theme;
+mod tray;
 mod ui;
 
+use frame::Frame;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use settings::{Settings, State};
@@ -22,13 +28,11 @@ use std::path::PathBuf;
 use ui::{Hub, Paths, Workspace};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SetForegroundWindow,
-    ShowWindow,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, MB_ICONERROR, MB_OK, MessageBoxW};
 use windows_sys::w;
 
 const TITLE: &str = "Lattice";
+const IDENTITY: &str = "ProjectGraphite.Lattice";
 
 fn paths() -> Result<Paths, String> {
     let folder = |name: &str| {
@@ -43,6 +47,7 @@ fn paths() -> Result<Paths, String> {
     std::fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     Ok(Paths {
         home: folder("USERPROFILE")?,
+        beacon: beacon_core::home_dir().ok_or("Windows did not say where LOCALAPPDATA is")?,
         settings: data.join("settings.json"),
         state: data.join("state.json"),
         data,
@@ -64,12 +69,8 @@ fn is_first() -> bool {
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
-        let window = FindWindowW(std::ptr::null(), w!("Lattice"));
-        if !window.is_null() {
-            if IsIconic(window) != 0 {
-                ShowWindow(window, SW_RESTORE);
-            }
-            SetForegroundWindow(window);
+        if let Some(frame) = Frame::from_raw(FindWindowW(std::ptr::null(), w!("Lattice"))) {
+            frame.bring_forward();
         }
         false
     }
@@ -128,7 +129,7 @@ fn window_options(state: &State, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(760.), px(480.))),
-        app_id: Some("ProjectGraphite.Lattice".to_owned()),
+        app_id: Some(IDENTITY.to_owned()),
         ..options
     }
 }
@@ -153,13 +154,15 @@ fn main() {
             gpui_kit::init(cx);
             theme::init(settings.appearance, cx);
             ui::bind_keys(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+            cx.set_app_identity(IDENTITY, TITLE);
             gpui_kit::open_window(window_options(&state, cx), cx, move |window, cx| {
+                let main = window.window_handle().window_id();
+                cx.on_window_closed(move |cx, closed| {
+                    if closed == main {
+                        cx.quit();
+                    }
+                })
+                .detach();
                 let hub = cx.new(|cx| Hub::new(paths, settings, state, cx));
                 cx.new(|cx| Workspace::new(hub, window, cx))
             })

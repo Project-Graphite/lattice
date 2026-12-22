@@ -13,7 +13,7 @@
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
-- **Answers through Beacon.** When [Beacon](https://github.com/Project-Graphite/beacon) is running, permission prompts, questions and plan approvals can be answered here too.
+- **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice, so you can answer permission prompts, questions and plan approvals, message a session, get notified and keep a small floating pill on screen without installing anything else. If the Beacon app is open, Lattice joins it instead.
 - **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
 - **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab, and quick notes and to-dos sit in a side panel.
 - **The web.** Pages open in tabs on the WebView2 runtime that Windows already has.
@@ -39,7 +39,7 @@ The projects and sessions in these pictures are made up.
 ```mermaid
 flowchart LR
     F[Agents' own files] -- read only --> I[Session index]
-    B[Beacon] -- live state and requests --> L[Lattice]
+    B[Beacon, inside Lattice or its own app] -- live state and requests --> L[Lattice]
     I --> L
     L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
     L -- HTTPS --> S[Strata]
@@ -48,14 +48,18 @@ flowchart LR
 ```
 
 Lattice reads the session files each agent already keeps and never writes to them. A small index in
-`%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed. Without
-Beacon, running Claude Code sessions still show up, but they can't be answered from here.
+`%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed.
+
+Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Beacon**.
+Only one engine runs at a time: when the Beacon app is open, Lattice uses that one and leaves the
+alerts to it, and when the app closes, Lattice takes over. Turn it off in Settings and running Claude
+Code sessions still show up, but they can't be answered from here.
 
 Slate connects over a named pipe that only your Windows account can open and that asks for a token
 from `%LOCALAPPDATA%\Lattice\endpoint`, new at every start.
 
 It is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Nothing
-animates or polls while the window is in the background.
+animates while the window is in the background.
 
 ## Install
 
@@ -65,8 +69,15 @@ Needs Windows 11, Rust 1.100 or later and Visual Studio Build Tools with the C++
 .\scripts\install.ps1
 ```
 
-This builds the app, copies it to `%LOCALAPPDATA%\Programs\Lattice` and adds a Start menu shortcut.
-To remove it, delete that folder, the shortcut and `%LOCALAPPDATA%\Lattice`.
+This builds the app and Beacon's helper, copies both to `%LOCALAPPDATA%\Programs\Lattice` and adds a
+Start menu shortcut. It can run while Lattice is open: the new version starts the next time you open it.
+
+Then open **Settings > Beacon** and choose **Connect** for each agent. It shows what changes in that
+agent's settings before it writes, and keeps a backup. If you already use the Beacon app, its
+connections work here as they are.
+
+To remove Lattice, choose **Disconnect** for each agent unless you keep the Beacon app, then delete
+that folder, the shortcut and `%LOCALAPPDATA%\Lattice`.
 
 ### Connect Strata's notes
 
@@ -101,7 +112,8 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Set `LATTICE_DATA` to a folder to keep a test run away from your own settings and tabs.
+Set `LATTICE_DATA` to a folder to keep a test run away from your own settings and tabs, and
+`BEACON_HOME` to another to give it its own Beacon engine.
 
 | Path | What it is |
 |---|---|
@@ -109,6 +121,8 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
+| `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
+| `src/alerts.rs`, `src/away.rs`, `src/tray.rs`, `src/frame.rs` | What to alert about, alerts to a phone, the tray icon and window placement |
 | `src/remote.rs` | The local pipe that Slate connects to |
 | `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
 | `assets/` | The icon and the Graphite theme |
@@ -117,6 +131,9 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 
 The idea of one control centre for coding agents comes from Mourad ElSheraey, whose own control
 centre for Claude Code inspired this app. Lattice shares no code with it.
+
+Beacon's engine and its rules for alerts and risky commands come from
+[Beacon](https://github.com/Project-Graphite/beacon), also part of Project Graphite.
 
 Built on [gpui-kit](https://crates.io/crates/gpui-kit), [alacritty_terminal](https://github.com/alacritty/alacritty)
 and [wry](https://github.com/tauri-apps/wry).

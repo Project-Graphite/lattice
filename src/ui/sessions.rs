@@ -1,10 +1,12 @@
 use super::{
-    Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool,
+    Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool, until,
 };
 use crate::agents::launch::can_resume;
 use crate::agents::{Agent, Origin, SessionRecord};
 use crate::files;
+use crate::live::Activity;
 use crate::theme::ink;
+use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -205,7 +207,12 @@ impl SessionsPanel {
                 let Some(session) = hub.live.sessions.get(at) else {
                     return div().into_any_element();
                 };
+                let snoozed = session
+                    .beacon
+                    .as_ref()
+                    .and_then(|beacon| beacon.snoozed_until_ms);
                 let detail = [
+                    snoozed.map(|until_ms| format!("Quiet for {}", until(until_ms))),
                     session.cwd.as_deref().map(files::name),
                     session.doing.clone(),
                 ]
@@ -315,6 +322,9 @@ impl SessionsPanel {
         let id = id.to_owned();
         let pinned = hub.read(cx).state.pinned.contains(&id);
         let archived = hub.read(cx).state.archived.contains(&id);
+        let live = hub.read(cx).live_session(&id);
+        let finished = live.is_some_and(|live| live.activity == Activity::Finished);
+        let beacon = live.and_then(|live| live.beacon.clone());
         PopupMenu::build(window, cx, move |menu, _, _| {
             let item = |label: &str, name, act: HubAct| {
                 let hub = hub.clone();
@@ -353,6 +363,53 @@ impl SessionsPanel {
                         IconName::SquareTerminal,
                         Box::new(move |hub, cx| hub.open(Open::Shell(Some(shell.clone())), cx)),
                     ));
+            }
+            if let Some(beacon) = beacon {
+                menu = menu.separator().item(item(
+                    "Show its window",
+                    IconName::AppWindow,
+                    Box::new({
+                        let key = beacon.key.clone();
+                        move |hub, cx| hub.show_window(key.clone(), cx)
+                    }),
+                ));
+                let session = beacon.key;
+                let choices = if beacon.snoozed_until_ms.is_some() {
+                    vec![(
+                        "Alert me again",
+                        IconName::Bell,
+                        Request::Unsnooze {
+                            session_id: Some(session.clone()),
+                        },
+                    )]
+                } else {
+                    [("Quiet for 15 minutes", 15), ("Quiet for an hour", 60)]
+                        .map(|(label, minutes)| {
+                            (
+                                label,
+                                IconName::BellOff,
+                                Request::Snooze {
+                                    session_id: Some(session.clone()),
+                                    minutes,
+                                },
+                            )
+                        })
+                        .to_vec()
+                };
+                let seen = finished.then_some((
+                    "Mark as seen",
+                    IconName::Check,
+                    Request::Acknowledge {
+                        session_id: session,
+                    },
+                ));
+                for (label, name, request) in seen.into_iter().chain(choices) {
+                    menu = menu.item(item(
+                        label,
+                        name,
+                        Box::new(move |hub, cx| hub.tell_beacon(request.clone(), cx)),
+                    ));
+                }
             }
             let (pin, archive, copied) = (id.clone(), id.clone(), id);
             menu.separator()

@@ -1,5 +1,6 @@
+use super::beacon_settings::BeaconSettings;
 use super::notes::NotesPanel;
-use super::{Hub, heading, icon, tool};
+use super::{Hub, icon, segments, setting, settings_section, tool};
 use crate::agents::{Agent, launch};
 use crate::settings::Appearance;
 use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
@@ -8,7 +9,6 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 const SHORTCUTS: [(&str, &str); 15] = [
@@ -32,6 +32,7 @@ const SHORTCUTS: [(&str, &str); 15] = [
 pub struct Preferences {
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
+    beacon: Entity<BeaconSettings>,
     shell: Entity<InputState>,
     home_page: Entity<InputState>,
     strata: Entity<InputState>,
@@ -81,6 +82,7 @@ impl Preferences {
             }));
         }
         Self {
+            beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
             hub,
             notes,
             shell,
@@ -175,21 +177,6 @@ impl Render for Preferences {
         let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
         let connected = self.notes.read(cx).connected();
-        let section = |title: &'static str, cx: &App| {
-            v_flex()
-                .gap_3()
-                .pt_6()
-                .border_t_1()
-                .border_color(ink.outline)
-                .child(heading(title, cx))
-        };
-        let line = |name: &'static str| {
-            h_flex()
-                .min_h(px(32.))
-                .gap_4()
-                .text_size(px(13.))
-                .child(div().w(px(190.)).flex_shrink_0().child(name))
-        };
         div().id("preferences").size_full().overflow_y_scroll().child(
             v_flex()
                 .max_w(px(760.))
@@ -204,49 +191,32 @@ impl Render for Preferences {
                         .child("Settings"),
                 )
                 .child(
-                    section("Look", cx)
+                    settings_section("Look", cx)
                         .child(
-                            line("Appearance").child(
-                                h_flex()
-                                    .p(px(2.))
-                                    .gap(px(2.))
-                                    .rounded(px(8.))
-                                    .bg(ink.raised)
-                                    .children(
-                                        [
-                                            ("Like Windows", Appearance::System),
-                                            ("Dark", Appearance::Dark),
-                                            ("Light", Appearance::Light),
-                                        ]
-                                        .map(|(label, appearance)| {
-                                            let on = settings.appearance == appearance;
-                                            div()
-                                                .id(label)
-                                                .h(px(26.))
-                                                .px_3()
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(6.))
-                                                .cursor_pointer()
-                                                .text_size(px(12.5))
-                                                .text_color(if on { ink.text } else { ink.muted })
-                                                .when(on, |this| this.bg(ink.outline_strong))
-                                                .child(label)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    theme::set(appearance, cx);
-                                                    this.hub.update(cx, |hub, cx| {
-                                                        hub.change_settings(
-                                                            |now| now.appearance = appearance,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }))
-                                        }),
-                                    ),
-                            ),
+                            setting("Appearance").child(segments(
+                                &[
+                                    ("Like Windows", Appearance::System),
+                                    ("Dark", Appearance::Dark),
+                                    ("Light", Appearance::Light),
+                                ],
+                                settings.appearance,
+                                cx,
+                                {
+                                    let hub = self.hub.clone();
+                                    move |appearance, cx| {
+                                        theme::set(appearance, cx);
+                                        hub.update(cx, |hub, cx| {
+                                            hub.change_settings(
+                                                |now| now.appearance = appearance,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                },
+                            )),
                         )
                         .child(
-                            line("Terminal text size").child(
+                            setting("Terminal text size").child(
                                 h_flex()
                                     .gap_2()
                                     .child(self.resize("smaller", IconName::Minus, -1., cx))
@@ -262,9 +232,9 @@ impl Render for Preferences {
                         ),
                 )
                 .child(
-                    section("Agents", cx).children(Agent::ALL.iter().enumerate().map(
+                    settings_section("Agents", cx).children(Agent::ALL.iter().enumerate().map(
                         |(at, agent)| {
-                            line(agent.name())
+                            setting(agent.name())
                                 .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
                                 .child(
                                     div()
@@ -282,21 +252,22 @@ impl Render for Preferences {
                         },
                     )),
                 )
+                .child(self.beacon.clone())
                 .child(
-                    section("Programs and addresses", cx)
+                    settings_section("Programs and addresses", cx)
                         .child(
-                            line("Terminal program")
+                            setting("Terminal program")
                                 .child(div().flex_1().child(Input::new(&self.shell).small())),
                         )
                         .child(
-                            line("New web tab opens")
+                            setting("New web tab opens")
                                 .child(div().flex_1().child(Input::new(&self.home_page).small())),
                         )
                         .child(
-                            line("Strata address")
+                            setting("Strata address")
                                 .child(div().flex_1().child(Input::new(&self.strata).small())),
                         )
-                        .child(line("Strata notes").child(if connected {
+                        .child(setting("Strata notes").child(if connected {
                             Button::new("disconnect")
                                 .small()
                                 .label("Disconnect")
@@ -312,7 +283,7 @@ impl Render for Preferences {
                         })),
                 )
                 .child(
-                    section("Folders", cx)
+                    settings_section("Folders", cx)
                         .children(settings.folders.iter().enumerate().map(|(at, folder)| {
                             h_flex()
                                 .h(px(28.))
@@ -355,7 +326,7 @@ impl Render for Preferences {
                         ),
                 )
                 .child(
-                    section("Shortcuts", cx).child(
+                    settings_section("Shortcuts", cx).child(
                         div().grid().grid_cols(2).gap_x_8().gap_y_2().children(
                             SHORTCUTS.iter().filter_map(|(keys, what)| {
                                 Some(

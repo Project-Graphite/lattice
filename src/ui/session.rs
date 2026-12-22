@@ -3,13 +3,16 @@ use super::{Hub, Open, agent_icon, empty, icon, state_mark, tokens, tool};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, launch};
 use crate::files;
-use crate::live::Activity;
+use crate::live::{Activity, InBeacon};
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{MONO_FONT, ink};
+use beacon_core::Request;
+use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -33,7 +36,10 @@ pub struct SessionTab {
     pub shown: bool,
     pub rang: bool,
     problem: Option<String>,
+    message: Entity<InputState>,
+    sending: bool,
     _reading: Option<Task<()>>,
+    _message: Subscription,
     _observation: Subscription,
     _terminal: Option<Subscription>,
 }
@@ -55,7 +61,15 @@ impl SessionTab {
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(FollowMode::Tail);
+        let message = cx.new(|cx| InputState::new(window, cx).placeholder("Write a message"));
         Self {
+            _message: cx.subscribe_in(&message, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.send(window, cx);
+                }
+            }),
+            message,
+            sending: false,
             _observation: cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.follow(window, cx);
             }),
@@ -525,16 +539,19 @@ impl SessionTab {
                     .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
                 )
             })
+            .children(self.in_beacon(cx).map(|beacon| {
+                let key = beacon.key.clone();
+                Button::new("show-window")
+                    .ghost()
+                    .xsmall()
+                    .label("Show its window")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let key = key.clone();
+                        this.hub.update(cx, |hub, cx| hub.show_window(key, cx));
+                    }))
+            }))
             .when(can_continue, |this| {
-                this.when(elsewhere, |this| {
-                    this.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(ink.muted)
-                            .child("Open somewhere else"),
-                    )
-                })
-                .child(
+                this.child(
                     Button::new("continue")
                         .xsmall()
                         .map(|button| if elsewhere { button } else { button.primary() })
@@ -542,6 +559,121 @@ impl SessionTab {
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
                 )
             })
+    }
+
+    fn in_beacon<'a>(&self, cx: &'a App) -> Option<&'a InBeacon> {
+        self.hub
+            .read(cx)
+            .live_session(self.id.as_ref()?)?
+            .beacon
+            .as_ref()
+            .filter(|_| self.terminal.is_none())
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.message.read(cx).value().trim().to_owned();
+        let Some((beacon, path)) = self
+            .in_beacon(cx)
+            .and_then(|beacon| Some((beacon.clone(), beacon.path?)))
+            .filter(|_| !text.is_empty() && !self.sending)
+        else {
+            return;
+        };
+        self.sending = true;
+        let sending = self.hub.read(cx).message(&beacon, path, text, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let sent = sending.await;
+            this.update_in(cx, |this, window, cx| {
+                this.sending = false;
+                if sent.is_ok() {
+                    this.message
+                        .update(cx, |message, cx| message.set_value("", window, cx));
+                }
+                this.hub.update(cx, |hub, cx| match sent {
+                    Ok(Some(next)) => hub.say(next, cx),
+                    Ok(None) => {}
+                    Err(problem) => hub.fail(problem, cx),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn talk(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let beacon = self.in_beacon(cx)?;
+        let path = beacon.path?;
+        let note = |text: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(ink.muted)
+                .child(text)
+        };
+        let queued = beacon
+            .queued
+            .iter()
+            .map(|(id, preview)| {
+                let id = *id;
+                h_flex()
+                    .gap_2()
+                    .child(icon(IconName::Clock, 12.).text_color(ink.muted))
+                    .child(note(preview.clone()))
+                    .child(
+                        tool(("unqueue", id), IconName::Close, "Do not send it").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.hub.update(cx, |hub, cx| {
+                                    hub.tell_beacon(Request::CancelPrompt { id }, cx);
+                                });
+                            }),
+                        ),
+                    )
+            })
+            .collect::<Vec<_>>();
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_t_1()
+                .border_color(ink.outline)
+                .bg(ink.surface)
+                .text_size(px(12.))
+                .children(queued)
+                .children(beacon.undelivered.clone().map(|reason| {
+                    h_flex()
+                        .gap_2()
+                        .child(icon(IconName::TriangleAlert, 12.).text_color(ink.danger))
+                        .child(note(format!("Your last message did not arrive. {reason}")))
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.message).small().disabled(self.sending)),
+                        )
+                        .child(
+                            Button::new("send")
+                                .small()
+                                .label(match path {
+                                    PromptPath::AtTurnEnd => "Send after this turn",
+                                    PromptPath::Wake => "Send",
+                                    PromptPath::Prefill => "Open in VS Code",
+                                    PromptPath::CopyAndJump => "Copy and show its window",
+                                })
+                                .loading(self.sending)
+                                .disabled(self.message.read(cx).value().trim().is_empty())
+                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        ),
+                ),
+        )
     }
 
     fn ending(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -613,6 +745,16 @@ impl Render for SessionTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let ending = self.ending(cx);
+        let talk = self.talk(cx);
+        let asks = self.id.as_ref().and_then(|id| {
+            self.hub
+                .read(cx)
+                .live_session(id)?
+                .beacon
+                .as_ref()?
+                .asks
+                .clone()
+        });
         v_flex()
             .size_full()
             .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
@@ -677,6 +819,20 @@ impl Render for SessionTab {
                         .children(self.cards.iter().cloned()),
                 )
             })
+            .children(asks.map(|asks| {
+                h_flex()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(ink.outline_strong)
+                    .bg(ink.surface)
+                    .text_size(px(12.5))
+                    .child(state_mark(Activity::NeedsYou, cx))
+                    .child(div().flex_1().min_w_0().child(asks))
+            }))
+            .children(talk)
             .children(ending)
             .font_normal()
     }

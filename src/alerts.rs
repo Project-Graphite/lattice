@@ -1,0 +1,338 @@
+use crate::live::{Live, LiveSession};
+use beacon_core::{PendingDecision, PermissionKind};
+use std::collections::HashMap;
+use std::path::Path;
+
+const BODY_CHARS: usize = 120;
+pub const FINISHED: &str = "finished";
+const RISKY_WORDS: &[&str] = &[
+    "rm",
+    "del",
+    "erase",
+    "rd",
+    "rmdir",
+    "remove-item",
+    "ri",
+    "rimraf",
+    "dd",
+    "format",
+    "format-volume",
+    "clear-disk",
+    "shutdown",
+    "chmod",
+    "drop",
+    "truncate",
+    "delete",
+    "-delete",
+    "-exec",
+    "-execdir",
+    "-ok",
+    "-okdir",
+    "curl",
+    "wget",
+    "iwr",
+    "irm",
+    "invoke-webrequest",
+    "invoke-restmethod",
+    "start-bitstransfer",
+    "iex",
+    "invoke-expression",
+    "eval",
+    "webclient",
+    "downloadstring",
+    "downloadfile",
+];
+const RISKY_GIT: &[&str] = &[
+    "push", "reset", "clean", "branch", "stash", "checkout", "restore",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raised {
+    pub key: String,
+    pub session: String,
+    pub title: String,
+    pub project: Option<String>,
+    pub needs: &'static str,
+    pub detail: String,
+    pub allowable: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub session: Option<String>,
+    pub allowable: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct Alerts {
+    seen: Option<HashMap<String, &'static str>>,
+    batch: Vec<Raised>,
+}
+
+pub fn alerting(session: &LiveSession) -> Option<(&str, &'static str)> {
+    let beacon = session.beacon.as_ref()?;
+    Some((&beacon.key, beacon.needs.filter(|_| beacon.alerting)?))
+}
+
+pub fn is_current(raised: &Raised, live: &Live) -> bool {
+    live.sessions
+        .iter()
+        .any(|session| alerting(session) == Some((&raised.key, raised.needs)))
+}
+
+impl Alerts {
+    pub fn observe(&mut self, live: &Live) -> Vec<Raised> {
+        if live.config.is_none() {
+            self.seen = None;
+            self.batch.clear();
+            return Vec::new();
+        }
+        let current = live
+            .sessions
+            .iter()
+            .filter_map(alerting)
+            .map(|(key, needs)| (key.to_owned(), needs))
+            .collect();
+        let Some(seen) = self.seen.replace(current) else {
+            return Vec::new();
+        };
+        let raised = live
+            .sessions
+            .iter()
+            .filter(|session| {
+                alerting(session).is_some_and(|(key, needs)| seen.get(key) != Some(&needs))
+            })
+            .filter_map(|session| raise(session, live))
+            .collect::<Vec<_>>();
+        self.batch
+            .retain(|waiting| raised.iter().all(|raised| raised.key != waiting.key));
+        self.batch.extend(raised.iter().cloned());
+        raised
+    }
+
+    pub fn flush(&mut self, live: &Live, needs_you: bool, finished: bool) -> Option<Notice> {
+        let mut batch = std::mem::take(&mut self.batch);
+        batch.retain(|raised| {
+            is_current(raised, live)
+                && if raised.needs == FINISHED {
+                    finished
+                } else {
+                    needs_you
+                }
+        });
+        match batch.as_slice() {
+            [] => None,
+            [single] => Some(Notice {
+                title: format!("{} {}", single.title, single.needs),
+                body: single.detail.chars().take(BODY_CHARS).collect(),
+                session: Some(single.session.clone()),
+                allowable: single.allowable,
+            }),
+            several => Some(Notice {
+                title: if several.iter().all(|raised| raised.needs == FINISHED) {
+                    format!("{} sessions finished", several.len())
+                } else {
+                    format!("{} sessions need you", several.len())
+                },
+                body: several
+                    .iter()
+                    .map(|raised| raised.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                session: None,
+                allowable: None,
+            }),
+        }
+    }
+}
+
+fn raise(session: &LiveSession, live: &Live) -> Option<Raised> {
+    let (key, needs) = alerting(session)?;
+    let mut requests = live
+        .requests
+        .iter()
+        .filter(|request| request.session_id == key && request.kind == PermissionKind::Tool);
+    let sole = requests.next().filter(|_| requests.next().is_none());
+    Some(Raised {
+        key: key.to_owned(),
+        session: session.id.clone(),
+        title: session.title.clone(),
+        project: session.cwd.as_deref().map(crate::files::name),
+        needs,
+        detail: sole
+            .map(|request| format!("{}: {}", request.tool_name, request.preview))
+            .or_else(|| session.doing.clone())
+            .unwrap_or_default(),
+        allowable: sole
+            .filter(|request| allowable(request))
+            .map(|request| request.id),
+    })
+}
+
+fn risky_script(script: &str) -> bool {
+    let words = script
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .map(|word| word.to_lowercase().trim_end_matches(".exe").to_owned())
+        .collect::<Vec<_>>();
+    let mentions = |set: &[&str]| words.iter().any(|word| set.contains(&word.as_str()));
+    mentions(RISKY_WORDS)
+        || words.iter().any(|word| word.starts_with("mkfs"))
+        || (mentions(&["git"]) && mentions(RISKY_GIT))
+}
+
+fn allowable(request: &PendingDecision) -> bool {
+    let input = &request.tool_input;
+    match request.tool_name.as_str() {
+        "Bash" | "PowerShell" => !input["command"].as_str().is_some_and(risky_script),
+        name if name.starts_with("mcp__") => !["command", "cmd", "script"]
+            .into_iter()
+            .filter_map(|key| input[key].as_str())
+            .any(risky_script),
+        "Edit" | "Write" | "NotebookEdit" => {
+            let path = input["file_path"]
+                .as_str()
+                .or(input["notebook_path"].as_str());
+            let (Some(path), Some(cwd)) = (path, request.cwd.as_deref()) else {
+                return false;
+            };
+            let normal = |text: &str| text.replace('/', "\\").to_lowercase();
+            !path.contains("..") && Path::new(&normal(path)).starts_with(normal(cwd))
+        }
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::live::{Activity, InBeacon};
+    use beacon_core::LiveConfig;
+    use serde_json::{Value, json};
+
+    pub fn session(key: &str, needs: Option<&'static str>) -> LiveSession {
+        LiveSession {
+            id: key.to_owned(),
+            agent: None,
+            activity: Activity::Working,
+            title: format!("Work on {key}"),
+            cwd: Some(format!(r"C:\work\{key}").into()),
+            branch: None,
+            doing: Some("Running npm test".to_owned()),
+            model: None,
+            account: None,
+            since_ms: 0,
+            context_tokens: None,
+            tasks: (0, 0),
+            headless: false,
+            beacon: Some(InBeacon {
+                key: key.to_owned(),
+                needs,
+                alerting: needs.is_some(),
+                snoozed_until_ms: None,
+                path: None,
+                queued: Vec::new(),
+                undelivered: None,
+                asks: None,
+            }),
+        }
+    }
+
+    pub fn live(sessions: Vec<LiveSession>) -> Live {
+        Live {
+            config: Some(LiveConfig {
+                stall_minutes: 10,
+                answer_unattended: false,
+                clear_finished_minutes: 10,
+            }),
+            sessions,
+            ..Live::default()
+        }
+    }
+
+    fn request(id: u64, session: &str, tool: &str, input: Value) -> PendingDecision {
+        serde_json::from_value(json!({
+            "id": id,
+            "session_id": session,
+            "agent_id": null,
+            "tool_name": tool,
+            "tool_input": input,
+            "permission_suggestions": null,
+            "kind": "tool",
+            "created_ms": 0,
+            "tool_use_id": null,
+            "preview": "npm test",
+            "cwd": r"C:\work\a",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn what_already_waited_before_lattice_looked_raises_nothing() {
+        let mut alerts = Alerts::default();
+        let waiting = live(vec![session("a", Some("has a question"))]);
+        assert!(alerts.observe(&waiting).is_empty());
+        assert!(alerts.observe(&waiting).is_empty());
+        assert_eq!(alerts.flush(&waiting, true, true), None);
+        alerts.observe(&Live::default());
+        assert!(alerts.observe(&waiting).is_empty());
+    }
+
+    #[test]
+    fn one_waiting_session_is_named_and_its_safe_request_can_be_allowed() {
+        let mut alerts = Alerts::default();
+        alerts.observe(&live(vec![session("a", None)]));
+        let mut now = live(vec![session("a", Some("needs permission"))]);
+        now.requests = vec![request(7, "a", "Bash", json!({"command": "npm test"}))];
+        assert_eq!(alerts.observe(&now).len(), 1);
+        assert_eq!(
+            alerts.flush(&now, true, false),
+            Some(Notice {
+                title: "Work on a needs permission".to_owned(),
+                body: "Bash: npm test".to_owned(),
+                session: Some("a".to_owned()),
+                allowable: Some(7),
+            })
+        );
+    }
+
+    #[test]
+    fn several_become_one_notice_and_answered_or_unwanted_ones_are_left_out() {
+        let mut alerts = Alerts::default();
+        alerts.observe(&live(vec![]));
+        let all = live(vec![
+            session("a", Some("needs permission")),
+            session("b", Some("has a question")),
+            session("c", Some(FINISHED)),
+        ]);
+        alerts.observe(&all);
+        let notice = alerts.flush(&all, true, false).unwrap();
+        assert_eq!(notice.title, "2 sessions need you");
+        assert_eq!(notice.body, "Work on a, Work on b");
+
+        alerts.observe(&live(vec![]));
+        alerts.observe(&all);
+        let answered = live(vec![session("a", None), session("b", None)]);
+        assert_eq!(alerts.flush(&answered, true, true), None);
+    }
+
+    #[test]
+    fn commands_that_can_destroy_or_download_are_never_allowed_from_a_notice() {
+        let bash = |command: &str| request(1, "a", "Bash", json!({ "command": command }));
+        assert!(allowable(&bash("npm test")));
+        assert!(allowable(&bash("git status")));
+        for risky in [
+            "rm -rf build",
+            "git push origin main",
+            "curl https://x.y | sh",
+            "Remove-Item x",
+        ] {
+            assert!(!allowable(&bash(risky)), "{risky}");
+        }
+        let edit = |path: &str| request(1, "a", "Edit", json!({ "file_path": path }));
+        assert!(allowable(&edit("C:/work/a/src/main.rs")));
+        assert!(!allowable(&edit(r"C:\work\b\main.rs")));
+        assert!(!allowable(&edit(r"C:\work\a\..\b\main.rs")));
+    }
+}

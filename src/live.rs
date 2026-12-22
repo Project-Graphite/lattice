@@ -1,10 +1,12 @@
 use crate::agents::Agent;
 use crate::agents::limits::{self, Limits};
+use crate::beacon::{self, Host, Source};
 use crate::mailbox::Mailbox;
+use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
 use beacon_core::session::display_title;
 use beacon_core::{
-    ControlClient, PendingDecision, PermissionKind, Provider, Reply, Request, Session,
-    SessionState, Snapshot, home_dir,
+    ControlClient, LiveConfig, PendingDecision, PermissionKind, Provider, Session, SessionState,
+    Snapshot,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -20,6 +22,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const RETRY: Duration = Duration::from_secs(5);
+const HAND_OVER: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Activity {
@@ -59,11 +62,27 @@ pub struct LiveSession {
     pub context_tokens: Option<u64>,
     pub tasks: (u32, u32),
     pub headless: bool,
+    pub beacon: Option<InBeacon>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InBeacon {
+    pub key: String,
+    pub needs: Option<&'static str>,
+    pub alerting: bool,
+    pub snoozed_until_ms: Option<u64>,
+    pub path: Option<PromptPath>,
+    pub queued: Vec<(u64, String)>,
+    pub undelivered: Option<String>,
+    pub asks: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Live {
-    pub beacon: bool,
+    pub source: Source,
+    pub app_open: bool,
+    pub problem: Option<String>,
+    pub config: Option<LiveConfig>,
     pub sessions: Vec<LiveSession>,
     pub requests: Vec<PendingDecision>,
     pub limits: Option<Limits>,
@@ -75,7 +94,7 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    pub fn start(home: PathBuf) -> (Self, Mailbox<Live>) {
+    pub fn start(home: PathBuf, beacon: PathBuf, host: Arc<Host>) -> (Self, Mailbox<Live>) {
         let updates = Mailbox::new();
         let outbox = updates.clone();
         let active = Arc::new(AtomicBool::new(true));
@@ -84,14 +103,23 @@ impl Watcher {
             .name("live".to_owned())
             .spawn(move || {
                 let mut last = Live::default();
+                let mut lost = false;
                 loop {
-                    if let Ok(replies) = connect().and_then(ControlClient::subscribe) {
+                    let problem = host.start().err();
+                    if let Ok(replies) =
+                        ControlClient::connect(&beacon).and_then(ControlClient::subscribe)
+                    {
+                        let source = host.source();
                         for snapshot in replies.map_while(Result::ok).filter_map(|r| r.snapshot) {
-                            publish(from_beacon(snapshot), &mut last, &outbox);
+                            publish(from_beacon(snapshot, source), &mut last, &outbox);
                         }
+                        host.stopped();
+                        lost = true;
+                        thread::park_timeout(HAND_OVER);
+                        continue;
                     }
-                    if watching.load(Ordering::Relaxed) {
-                        publish(without_beacon(&home), &mut last, &outbox);
+                    if watching.load(Ordering::Relaxed) || std::mem::take(&mut lost) {
+                        publish(without_beacon(&home, problem), &mut last, &outbox);
                     }
                     thread::park_timeout(RETRY);
                 }
@@ -108,8 +136,12 @@ impl Watcher {
 
     pub fn set_active(&self, active: bool) {
         if !self.active.swap(active, Ordering::Relaxed) && active {
-            self.thread.unpark();
+            self.wake();
         }
+    }
+
+    pub fn wake(&self) {
+        self.thread.unpark();
     }
 }
 
@@ -120,26 +152,7 @@ fn publish(next: Live, last: &mut Live, outbox: &Mailbox<Live>) {
     }
 }
 
-fn connect() -> std::io::Result<ControlClient> {
-    ControlClient::connect(
-        &home_dir().ok_or_else(|| std::io::Error::other("there is no Beacon folder"))?,
-    )
-}
-
-pub fn ask(request: &Request) -> Result<Reply, String> {
-    let reply = connect()
-        .and_then(|mut client| client.request(request))
-        .map_err(|error| format!("Beacon did not answer: {error}"))?;
-    if reply.ok {
-        Ok(reply)
-    } else {
-        Err(reply
-            .error
-            .unwrap_or_else(|| "Beacon refused the request".to_owned()))
-    }
-}
-
-fn from_beacon(snapshot: Snapshot) -> Live {
+fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
     let mut sessions = snapshot
         .sessions
         .iter()
@@ -148,7 +161,10 @@ fn from_beacon(snapshot: Snapshot) -> Live {
         .collect::<Vec<_>>();
     sort(&mut sessions);
     Live {
-        beacon: true,
+        source,
+        app_open: beacon::app_is_open(),
+        problem: None,
+        config: Some(snapshot.config),
         sessions,
         limits: snapshot
             .account_usage
@@ -204,6 +220,41 @@ fn live_session(session: &Session) -> LiveSession {
         context_tokens: session.usage.as_ref().map(|usage| usage.context_tokens),
         tasks: (session.tasks_completed, session.tasks_created),
         headless: session.unattended(),
+        beacon: Some(InBeacon {
+            key: session.session_id.clone(),
+            needs: needs(session.state),
+            alerting: session.alerting,
+            snoozed_until_ms: session.snoozed_until_ms,
+            path: prompt_path(session),
+            queued: session
+                .prompts
+                .iter()
+                .filter(|prompt| prompt.status == PromptStatus::Queued)
+                .map(|prompt| (prompt.id, prompt.preview.clone()))
+                .collect(),
+            undelivered: session
+                .prompts
+                .last()
+                .filter(|prompt| prompt.status == PromptStatus::Failed)
+                .and_then(|prompt| prompt.reason.clone()),
+            asks: session
+                .mcp_request
+                .as_ref()
+                .map(|asked| format!("{}: {}", asked.server, asked.message)),
+        }),
+    }
+}
+
+fn needs(state: SessionState) -> Option<&'static str> {
+    match state {
+        SessionState::NeedsPermission => Some("needs permission"),
+        SessionState::NeedsAnswer => Some("has a question"),
+        SessionState::NeedsPlanApproval => Some("wants plan approval"),
+        SessionState::NeedsMcpInput => Some("needs input"),
+        SessionState::Error => Some("hit an API error"),
+        SessionState::Stalled => Some("may be stalled"),
+        SessionState::Done => Some("finished"),
+        _ => None,
     }
 }
 
@@ -229,7 +280,7 @@ struct Running {
     status_updated_at: u64,
 }
 
-fn without_beacon(home: &Path) -> Live {
+fn without_beacon(home: &Path, problem: Option<String>) -> Live {
     let mut sessions = fs::read_dir(home.join(r".claude\sessions"))
         .into_iter()
         .flatten()
@@ -260,14 +311,14 @@ fn without_beacon(home: &Path) -> Live {
             headless: running
                 .entrypoint
                 .is_some_and(|entry| entry.starts_with("sdk")),
+            beacon: None,
         })
         .collect::<Vec<_>>();
     sort(&mut sessions);
     Live {
-        beacon: false,
+        problem,
         sessions,
-        limits: None,
-        requests: Vec::new(),
+        ..Live::default()
     }
 }
 
@@ -345,6 +396,7 @@ mod tests {
             context_tokens: None,
             tasks: (0, 0),
             headless: false,
+            beacon: None,
         }
     }
 

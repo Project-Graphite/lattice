@@ -14,6 +14,15 @@ pub enum Appearance {
     Light,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowPill {
+    #[default]
+    WhileWorking,
+    WhenNeeded,
+    Never,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -25,6 +34,12 @@ pub struct Settings {
     pub home_page: String,
     pub strata_url: String,
     pub agent_args: BTreeMap<String, Vec<String>>,
+    pub beacon_inside: bool,
+    pub notify_needs_you: bool,
+    pub notify_finished: bool,
+    pub sounds: bool,
+    pub pill: ShowPill,
+    pub keep_running: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +53,12 @@ impl Default for Settings {
             home_page: "https://www.google.com".to_owned(),
             strata_url: "https://strata.project-graphite.com".to_owned(),
             agent_args: BTreeMap::new(),
+            beacon_inside: true,
+            notify_needs_you: true,
+            notify_finished: false,
+            sounds: false,
+            pill: ShowPill::WhileWorking,
+            keep_running: false,
         }
     }
 }
@@ -74,6 +95,7 @@ pub struct State {
     pub folder: Option<PathBuf>,
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
+    pub pill: Option<(f32, f32)>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

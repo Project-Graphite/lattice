@@ -6,6 +6,7 @@ use super::home::Home;
 use super::launcher::Launcher;
 use super::motion::{fade, glide, rise, slide_in, working};
 use super::notes::NotesPanel;
+use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
 use super::service_log::ServiceLog;
@@ -18,8 +19,10 @@ use super::viewer::{FileEvent, FileTab};
 use super::web::{WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
+use crate::beacon::Source;
 use crate::devsuite::ServiceState;
 use crate::files;
+use crate::frame::Frame;
 use crate::git;
 use crate::live::Activity;
 use crate::settings::{SavedTab, WindowPlace};
@@ -110,6 +113,12 @@ pub fn bind_keys(cx: &mut App) {
         .zip(1..)
         .map(|(keys, at)| KeyBinding::new(keys, GoToTab(at), ANY)),
     );
+}
+
+fn bring_forward(window: &Window, cx: &App) {
+    if let Some(frame) = Frame::of(window) {
+        cx.spawn(async move |_| frame.bring_forward()).detach();
+    }
 }
 
 fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
@@ -320,6 +329,7 @@ pub struct Workspace {
     source: Entity<SourcePanel>,
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
+    notifier: Entity<Notifier>,
     tabs: Vec<Tab>,
     active: Option<u64>,
     next_id: u64,
@@ -350,6 +360,7 @@ impl Workspace {
         let source = cx.new(|cx| SourcePanel::new(hub.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(hub.clone(), window, cx));
         let home = cx.new(|cx| Home::new(hub.clone(), services.clone(), window, cx));
+        let notifier = cx.new(|cx| Notifier::new(hub.clone(), cx));
         let state = hub.read(cx).state.clone();
         let panel = state.panel.as_deref().and_then(Panel::from_key);
         let weak = cx.weak_entity();
@@ -360,7 +371,7 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
-                HubEvent::Raise => window.activate_window(),
+                HubEvent::Raise => bring_forward(window, cx),
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::SettingsChanged => this.restyle(cx),
                 HubEvent::FolderChanged => cx.notify(),
@@ -380,6 +391,20 @@ impl Workspace {
                 let SourceEvent::Menu(at, menu) = event;
                 this.show_menu(*at, menu.clone(), window, cx);
             }),
+            cx.subscribe_in(&notifier, window, |this, _, event, window, cx| {
+                bring_forward(window, cx);
+                match event {
+                    NotifierEvent::Open(Some(id)) => {
+                        this.open(Open::Session(id.clone()), window, cx);
+                    }
+                    NotifierEvent::Open(None) => {}
+                    NotifierEvent::Quit => {
+                        if this.nothing_is_lost(window, cx) {
+                            window.remove_window();
+                        }
+                    }
+                }
+            }),
             cx.observe_window_activation(window, |this, window, cx| this.woke(window, cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::system_changed(window.appearance(), cx);
@@ -394,6 +419,7 @@ impl Workspace {
             source,
             services,
             notes,
+            notifier,
             tabs: Vec::new(),
             active: None,
             next_id: 0,
@@ -871,6 +897,16 @@ impl Workspace {
             });
             hub.save_state(cx);
         });
+        if self.hub.read(cx).settings.keep_running {
+            if let Some(frame) = Frame::of(window) {
+                cx.spawn(async move |_, _| frame.hide()).detach();
+            }
+            return false;
+        }
+        self.nothing_is_lost(window, cx)
+    }
+
+    fn nothing_is_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (mut busy, mut unsaved) = (0, 0);
         for tab in &self.tabs {
             match &tab.view {
@@ -937,6 +973,8 @@ impl Workspace {
                 hub.indexer.refresh();
             }
         });
+        self.notifier
+            .update(cx, |notifier, cx| notifier.set_in_front(awake, cx));
         if awake {
             self.source.update(cx, |source, cx| source.refresh(cx));
             if self.panel == Some(Panel::Files) {
@@ -1443,7 +1481,7 @@ impl Workspace {
                 .max_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(used, label)| (agent, used, label))
         });
-        let beacon = hub.live.beacon;
+        let beacon = hub.live.source != Source::Files;
         h_flex()
             .h(px(26.))
             .flex_shrink_0()
@@ -1798,6 +1836,7 @@ mod tests {
                 .collect();
             let paths = Paths {
                 home: folder.clone(),
+                beacon: folder.join("beacon"),
                 data: folder.clone(),
                 settings: folder.join("settings.json"),
                 state: folder.join("state.json"),
