@@ -46,6 +46,45 @@ pub enum PillOpens {
     WhileWorking,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autosave {
+    #[default]
+    Off,
+    AfterPause,
+    OnLeave,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub text_size: f32,
+    pub word_wrap: bool,
+    pub whitespace: bool,
+    pub indent_guides: bool,
+    pub sticky_headers: bool,
+    pub line_numbers: bool,
+    pub auto_close: bool,
+    pub autosave: Autosave,
+    pub blame: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            text_size: 13.,
+            word_wrap: false,
+            whitespace: false,
+            indent_guides: true,
+            sticky_headers: true,
+            line_numbers: true,
+            auto_close: true,
+            autosave: Autosave::Off,
+            blame: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -74,6 +113,7 @@ pub struct Settings {
     pub links_in: LinksIn,
     pub suggest_from: BTreeSet<PathBuf>,
     pub start_page: bool,
+    pub editor: EditorSettings,
 }
 
 impl Default for Settings {
@@ -104,6 +144,7 @@ impl Default for Settings {
             links_in: LinksIn::Lattice,
             suggest_from: BTreeSet::new(),
             start_page: true,
+            editor: EditorSettings::default(),
         }
     }
 }

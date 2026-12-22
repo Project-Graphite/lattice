@@ -28,7 +28,7 @@ use super::source::{SourceEvent, SourcePanel};
 use super::suite::SuitePage;
 use super::table::TableTab;
 use super::usage::UsageTab;
-use super::viewer::{FileEvent, FileTab};
+use super::viewer::{self, FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
@@ -214,7 +214,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
 }
 
 fn pdf(path: &Path) -> Option<String> {
-    path.extension().filter(|end| *end == "pdf")?;
+    const PLAYED: [&str; 9] = [
+        "pdf", "mp4", "webm", "ogg", "mp3", "wav", "m4a", "flac", "mov",
+    ];
+    let extension = path.extension()?.to_string_lossy().to_lowercase();
+    PLAYED.contains(&extension.as_str()).then_some(())?;
     let path = path.display().to_string().replace('\\', "/");
     Some(format!(
         "file:///{}",
@@ -1513,6 +1517,9 @@ impl Workspace {
             return;
         };
         let focused = self.focused == pane;
+        if let View::File(view) = &self.entry(id).view {
+            view.clone().update(cx, |view, cx| view.discard(cx));
+        }
         let Some(view) = self.retire(id, window, cx) else {
             return;
         };
@@ -1636,12 +1643,12 @@ impl Workspace {
     }
 
     fn nothing_is_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (mut busy, mut unsaved, mut downloading) = (0, 0, false);
+        let (mut busy, mut downloading) = (0, false);
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => busy += 1,
                 View::Suite(view) if view.read(cx).is_busy(cx) => busy += 1,
-                View::File(view) if view.read(cx).unsaved => unsaved += 1,
+                View::File(view) => view.update(cx, |view, cx| view.keep_draft_now(cx)),
                 View::Web(view) | View::Strata(view) => {
                     downloading |= view.read(cx).is_downloading();
                 }
@@ -1649,13 +1656,12 @@ impl Workspace {
             }
         }
         let note = self.notes.read(cx).unsaved(cx);
-        if self.leaving || (busy + unsaved == 0 && !downloading && !note) {
+        if self.leaving || (busy == 0 && !downloading && !note) {
             return true;
         }
         let this = cx.entity();
         let reason = [
             (busy > 0).then(|| format!("{busy} terminals or sessions are still running and stop.")),
-            (unsaved > 0).then(|| format!("{unsaved} files have unsaved changes and lose them.")),
             downloading.then(|| "A download is still running and stops.".to_owned()),
             note.then(|| "A note has text that is not in Strata yet.".to_owned()),
         ]
@@ -1861,7 +1867,23 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
-        tabs.chain(actions).chain(mods).collect()
+        let in_file = matches!(
+            self.active().and_then(|id| self.view(id)),
+            Some(View::File(_))
+        );
+        let editing = in_file
+            .then(viewer::palette_commands)
+            .into_iter()
+            .flatten()
+            .map(|(glyph, text, action)| Choice {
+                kind: Kind::Action,
+                glyph: Glyph::Named(glyph),
+                text: text.to_owned(),
+                detail: String::new(),
+                when: String::new(),
+                act: Act::Dispatch(action),
+            });
+        tabs.chain(editing).chain(actions).chain(mods).collect()
     }
 
     fn raise<V: Render + EventEmitter<PaletteEvent>>(

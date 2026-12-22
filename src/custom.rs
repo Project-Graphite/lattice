@@ -122,6 +122,82 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowCustomise", "Customise", &[]),
 ];
 
+pub const FILE_SHORTCUTS: &[Shortcut] = &[
+    shortcut("editor::Find", "Find in the file", &["ctrl-f"]),
+    shortcut("editor::Replace", "Replace in the file", &["ctrl-h"]),
+    shortcut("editor::FindNext", "Next match", &["f3"]),
+    shortcut("editor::FindPrevious", "Previous match", &["shift-f3"]),
+    shortcut("editor::GoToLine", "Go to line", &["ctrl-g"]),
+    shortcut("editor::ToggleWordWrap", "Word wrap", &["alt-z"]),
+    shortcut(
+        "editor::TogglePreview",
+        "Preview or source",
+        &["ctrl-shift-v"],
+    ),
+    shortcut("editor::NextChange", "Next change", &["alt-f5"]),
+    shortcut(
+        "editor::PreviousChange",
+        "Previous change",
+        &["shift-alt-f5"],
+    ),
+    shortcut(
+        "editor::CompareWithCommit",
+        "Compare with the last commit",
+        &[],
+    ),
+    shortcut("editor::FormatJson", "Format JSON", &["shift-alt-f"]),
+];
+
+pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
+    shortcut(
+        "editor::SelectNextMatch",
+        "Select the next match",
+        &["ctrl-d"],
+    ),
+    shortcut(
+        "editor::SelectAllMatches",
+        "Select every match",
+        &["ctrl-shift-l"],
+    ),
+    shortcut(
+        "input::AddCursorAbove",
+        "Add a cursor above",
+        &["ctrl-alt-shift-up"],
+    ),
+    shortcut(
+        "input::AddCursorBelow",
+        "Add a cursor below",
+        &["ctrl-alt-shift-down"],
+    ),
+    shortcut("editor::MoveLineUp", "Move the line up", &["alt-up"]),
+    shortcut("editor::MoveLineDown", "Move the line down", &["alt-down"]),
+    shortcut("editor::CopyLineUp", "Copy the line up", &["shift-alt-up"]),
+    shortcut(
+        "editor::CopyLineDown",
+        "Copy the line down",
+        &["shift-alt-down"],
+    ),
+    shortcut("editor::DeleteLine", "Delete the line", &["ctrl-shift-k"]),
+    shortcut(
+        "editor::InsertLineBelow",
+        "Insert a line below",
+        &["ctrl-enter"],
+    ),
+    shortcut(
+        "editor::InsertLineAbove",
+        "Insert a line above",
+        &["ctrl-shift-enter"],
+    ),
+    shortcut("editor::ToggleComment", "Comment or uncomment", &["ctrl-/"]),
+    shortcut("editor::SelectLine", "Select the line", &["ctrl-l"]),
+    shortcut("editor::JumpToBracket", "Jump to the bracket", &["ctrl-m"]),
+    shortcut("editor::Fold", "Fold", &["ctrl-shift-[", "ctrl-{"]),
+    shortcut("editor::Unfold", "Unfold", &["ctrl-shift-]", "ctrl-}"]),
+    shortcut("editor::FoldAll", "Fold all", &["ctrl-alt-["]),
+    shortcut("editor::UnfoldAll", "Unfold all", &["ctrl-alt-]"]),
+    shortcut("input::Redo", "Redo", &["ctrl-shift-z"]),
+];
+
 pub const FIXED: [&str; 9] = [
     "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
 ];

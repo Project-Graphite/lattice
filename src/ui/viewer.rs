@@ -1,62 +1,94 @@
-use super::{Hub, empty, icon, tool};
+mod commands;
+mod edit;
+mod find;
+mod format;
+mod history;
+mod lines;
+mod media;
+mod paged;
+mod preview;
+mod safety;
+mod status;
+mod text;
+
+use super::{Hub, HubEvent, empty, icon, tool};
 use crate::files;
-use crate::theme::{MONO_FONT, ink};
+use crate::settings::{Autosave, EditorSettings};
+use crate::theme::ink;
+pub use commands::palette_commands;
+use find::Bar;
+use format::{Encoding, Rules, Shape};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
-use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
+use gpui_kit::component::input::{EditorState, Position, Rope, RopeExt};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use media::Picture;
+use paged::Paged;
+use preview::{Preview, Rich};
+use safety::{Draft, Drafts, Stamp};
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::Duration;
+use text::Code;
 
-const LARGEST: u64 = 4 * 1024 * 1024;
-const IMAGES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"];
-const BOM: char = '\u{feff}';
+const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
+const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Shape {
-    bom: bool,
-    windows_lines: bool,
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Source,
+    Preview,
+    Both,
 }
 
-struct Text {
+struct Loaded {
     text: String,
     shape: Shape,
-    modified: SystemTime,
+    stamp: Stamp,
+    rules: Rules,
+    draft: Option<Draft>,
 }
 
 enum Read {
-    Text(Text),
-    Binary,
-    Large(u64),
+    Text(Box<Loaded>),
+    Picture,
+    Paged { bytes: bool },
 }
 
 enum Body {
     Waiting,
-    Text {
-        editor: Entity<EditorState>,
-        shape: Shape,
-        modified: SystemTime,
-        _changes: Subscription,
-    },
-    Image,
+    Text(Box<Code>),
+    Picture(Entity<Picture>),
+    Paged(Entity<Paged>),
     Other(&'static str, String),
+}
+
+struct Conflict {
+    compare: Entity<DiffState>,
+    theirs: String,
+    stamp: Stamp,
 }
 
 pub struct FileTab {
     hub: Entity<Hub>,
     pub path: PathBuf,
+    focus: FocusHandle,
+    drafts: Drafts,
     body: Body,
     pub unsaved: bool,
-    preview: bool,
-    changed_outside: bool,
+    shown: Shown,
+    conflict: Option<Conflict>,
+    bar: Option<Bar>,
     going_to: Option<(u32, u32)>,
-    focus: FocusHandle,
     _working: Option<Task<()>>,
+    _watching: Option<Task<()>>,
+    _subscriptions: [Subscription; 3],
 }
 
 pub enum FileEvent {
@@ -65,263 +97,9 @@ pub enum FileEvent {
 
 impl EventEmitter<FileEvent> for FileTab {}
 
-impl FileTab {
-    pub fn selection(&self, cx: &App) -> Option<String> {
-        let Body::Text { editor, .. } = &self.body else {
-            return None;
-        };
-        let editor = editor.read(cx);
-        editor
-            .value()
-            .get(editor.selected_range())
-            .map(str::to_owned)
-    }
-}
-
-fn centre_cursor(editor: &mut EditorState, cx: &mut Context<EditorState>) {
-    let cursor = editor.cursor();
-    if let Some(at) = editor.range_to_bounds(&(cursor..cursor)) {
-        let mut offset = editor.scroll_offset();
-        offset.y = (offset.y + editor.input_bounds().center().y - at.center().y).min(px(0.));
-        editor.set_scroll_offset(offset, cx);
-    }
-}
-
-fn read(path: &Path) -> io::Result<Read> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > LARGEST {
-        return Ok(Read::Large(metadata.len()));
-    }
-    let bytes = fs::read(path)?;
-    let modified = metadata.modified()?;
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => {
-            let (text, shape) = open(&text);
-            Read::Text(Text {
-                text,
-                shape,
-                modified,
-            })
-        }
-        _ => Read::Binary,
-    })
-}
-
-fn open(text: &str) -> (String, Shape) {
-    let bom = text.starts_with(BOM);
-    let text = text.strip_prefix(BOM).unwrap_or(text);
-    let windows = text.matches("\r\n").count();
-    let windows_lines = windows > 0 && windows == text.matches('\n').count();
-    (
-        if windows_lines {
-            text.replace("\r\n", "\n")
-        } else {
-            text.to_owned()
-        },
-        Shape { bom, windows_lines },
-    )
-}
-
-fn close(text: &str, shape: Shape) -> String {
-    let text = if shape.windows_lines {
-        text.replace("\r\n", "\n").replace('\n', "\r\n")
-    } else {
-        text.to_owned()
-    };
-    if shape.bom {
-        format!("{BOM}{text}")
-    } else {
-        text
-    }
-}
-
-impl FileTab {
-    pub fn new(
-        hub: Entity<Hub>,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut this = Self {
-            hub,
-            body: Body::Waiting,
-            unsaved: false,
-            preview: matches!(extension(&path).as_str(), "md" | "markdown" | "mdx"),
-            changed_outside: false,
-            going_to: None,
-            focus: cx.focus_handle(),
-            path,
-            _working: None,
-        };
-        this.load(window, cx);
-        this
-    }
-
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if IMAGES.contains(&extension(&self.path).as_str()) {
-            self.body = Body::Image;
-            return;
-        }
-        let path = self.path.clone();
-        let reading = cx.background_spawn(async move { read(&path) });
-        self._working = Some(cx.spawn_in(window, async move |this, cx| {
-            let read = reading.await;
-            this.update_in(cx, |this, window, cx| {
-                this.unsaved = false;
-                this.changed_outside = false;
-                this.body = match read {
-                    Ok(Read::Text(text)) => this.edit(text, window, cx),
-                    Ok(Read::Binary) => Body::Other(
-                        "This is not a text file",
-                        "Open it with its usual app instead.".to_owned(),
-                    ),
-                    Ok(Read::Large(size)) => Body::Other(
-                        "This file is too large to edit here",
-                        format!("It is {} MB.", size / 1024 / 1024),
-                    ),
-                    Err(error) => Body::Other("This file could not be read", error.to_string()),
-                };
-                if this.focus.is_focused(window) {
-                    this.focus(window, cx);
-                }
-                cx.emit(FileEvent::Changed);
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.body {
-            Body::Text { editor, .. } if !self.preview => {
-                editor.update(cx, |editor, cx| editor.focus(window, cx));
-            }
-            _ => window.focus(&self.focus, cx),
-        }
-    }
-
-    pub fn go_to(&mut self, line: u32, column: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.going_to = Some((line, column));
-        self.preview = false;
-        self.focus(window, cx);
-        cx.notify();
-    }
-
-    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Body::Text { editor, .. } = &self.body else {
-            return;
-        };
-        let Some((line, column)) = self.going_to.take() else {
-            return;
-        };
-        let editor = editor.clone();
-        editor.update(cx, |editor, cx| {
-            let position = Position::new(line.saturating_sub(1), column.saturating_sub(1));
-            editor.unfold_at(position, cx);
-            let offset = editor.text().position_to_offset(&position);
-            editor.set_selected_range(offset..offset, cx);
-        });
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, cx| editor.update(cx, centre_cursor));
-        });
-    }
-
-    fn edit(&self, text: Text, window: &mut Window, cx: &mut Context<Self>) -> Body {
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(extension(&self.path))
-                .line_number(true)
-                .searchable(true)
-                .soft_wrap(false)
-                .default_value(text.text)
-        });
-        Body::Text {
-            _changes: cx.subscribe(&editor, |this, _, event, cx| {
-                if matches!(event, InputEvent::Change) && !this.unsaved {
-                    this.unsaved = true;
-                    cx.emit(FileEvent::Changed);
-                    cx.notify();
-                }
-            }),
-            editor,
-            shape: text.shape,
-            modified: text.modified,
-        }
-    }
-
-    pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Body::Text { modified, .. } = &self.body
-            && shown
-            && fs::metadata(&self.path)
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|now| now != *modified)
-        {
-            if self.unsaved {
-                self.changed_outside = true;
-                cx.notify();
-            } else {
-                self.load(window, cx);
-            }
-        }
-    }
-
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        if self.unsaved {
-            self.write(false, cx);
-        }
-    }
-
-    fn write(&mut self, replace: bool, cx: &mut Context<Self>) {
-        let Body::Text {
-            editor,
-            shape,
-            modified,
-            ..
-        } = &self.body
-        else {
-            return;
-        };
-        let text = close(&editor.read(cx).value(), *shape);
-        let (path, known) = (self.path.clone(), *modified);
-        self.unsaved = false;
-        let writing = cx.background_spawn(async move {
-            let current = fs::metadata(&path).and_then(|metadata| metadata.modified());
-            if !replace && current.is_ok_and(|current| current != known) {
-                return Ok(None);
-            }
-            fs::write(&path, text)?;
-            fs::metadata(&path)?.modified().map(Some)
-        });
-        self._working = Some(cx.spawn(async move |this, cx| {
-            let written = writing.await;
-            this.update(cx, |this, cx| {
-                match written {
-                    Ok(Some(now)) => {
-                        if let Body::Text { modified, .. } = &mut this.body {
-                            *modified = now;
-                        }
-                        this.changed_outside = false;
-                        let name = files::name(&this.path);
-                        this.hub
-                            .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
-                    }
-                    Ok(None) => {
-                        this.unsaved = true;
-                        this.changed_outside = true;
-                    }
-                    Err(error) => {
-                        this.unsaved = true;
-                        this.hub
-                            .update(cx, |hub, cx| hub.fail(format!("Not saved: {error}"), cx));
-                    }
-                }
-                cx.emit(FileEvent::Changed);
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.emit(FileEvent::Changed);
-        cx.notify();
+impl Focusable for FileTab {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -331,243 +109,851 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-impl Render for FileTab {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.going_to.is_some()
-            && let Body::Text { editor, .. } = &self.body
+fn read(path: &Path, drafts: &Drafts) -> io::Result<Read> {
+    let draft = drafts.read();
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let Some(draft) = draft else {
+                return Err(error);
+            };
+            return Ok(Read::Text(Box::new(Loaded {
+                text: String::new(),
+                shape: draft.shape(),
+                stamp: Stamp::default(),
+                rules: Rules::of(path),
+                draft: Some(draft),
+            })));
+        }
+    };
+    if PICTURES.contains(&extension(path).as_str()) {
+        return Ok(Read::Picture);
+    }
+    if metadata.len() > EDIT_LIMIT {
+        let mut head = [0; 8192];
+        let read = fs::File::open(path)?.read(&mut head)?;
+        return Ok(Read::Paged {
+            bytes: head[..read].contains(&0),
+        });
+    }
+    let stamp = Stamp::of(&metadata);
+    Ok(match Shape::read(&fs::read(path)?) {
+        Some((text, shape)) => Read::Text(Box::new(Loaded {
+            text,
+            shape,
+            stamp,
+            rules: Rules::of(path),
+            draft,
+        })),
+        None => Read::Paged { bytes: true },
+    })
+}
+
+impl FileTab {
+    pub fn new(
+        hub: Entity<Hub>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let drafts = Drafts::new(&hub.read(cx).paths.data, &path);
+        let subscriptions = [
+            cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
+                if matches!(event, HubEvent::SettingsChanged) {
+                    this.follow_settings(window, cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.watch(window, cx);
+                } else {
+                    this._watching = None;
+                    this.leave(cx);
+                }
+            }),
+            cx.on_app_quit(|this, cx| {
+                this.keep_draft_now(cx);
+                async {}
+            }),
+        ];
+        let mut this = Self {
+            hub,
+            focus: cx.focus_handle(),
+            drafts,
+            body: Body::Waiting,
+            unsaved: false,
+            shown: match Rich::of(&path) {
+                Some(_) => Shown::Preview,
+                None => Shown::Source,
+            },
+            conflict: None,
+            bar: None,
+            going_to: None,
+            path,
+            _working: None,
+            _watching: None,
+            _subscriptions: subscriptions,
+        };
+        this.load(window, cx);
+        this
+    }
+
+    fn settings<'a>(&self, cx: &'a App) -> &'a EditorSettings {
+        &self.hub.read(cx).settings.editor
+    }
+
+    fn code(&self) -> Option<&Code> {
+        match &self.body {
+            Body::Text(code) => Some(code),
+            _ => None,
+        }
+    }
+
+    fn code_mut(&mut self) -> Option<&mut Code> {
+        match &mut self.body {
+            Body::Text(code) => Some(code),
+            _ => None,
+        }
+    }
+
+    fn editor(&self) -> Option<Entity<EditorState>> {
+        self.code().map(|code| code.editor.clone())
+    }
+
+    pub fn selection(&self, cx: &App) -> Option<String> {
+        let editor = self.editor()?;
+        let editor = editor.read(cx);
+        Some(editor.selected_text().to_string())
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, drafts) = (self.path.clone(), self.drafts.clone());
+        let reading = cx.background_spawn(async move { read(&path, &drafts) });
+        self._working = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                this.conflict = None;
+                this.bar = None;
+                this.unsaved = false;
+                this.body = match read {
+                    Ok(Read::Text(loaded)) => this.open_text(*loaded, window, cx),
+                    Ok(Read::Picture) => {
+                        let path = this.path.clone();
+                        Body::Picture(cx.new(|cx| Picture::new(path, cx)))
+                    }
+                    Ok(Read::Paged { bytes }) => {
+                        let path = this.path.clone();
+                        Body::Paged(cx.new(|cx| Paged::new(path, bytes, cx)))
+                    }
+                    Err(error) => Body::Other("This file could not be read", error.to_string()),
+                };
+                if this.focus.is_focused(window) {
+                    this.focus(window, cx);
+                }
+                this.watch(window, cx);
+                cx.emit(FileEvent::Changed);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.body {
+            Body::Text(code) if self.shown != Shown::Preview => {
+                code.editor
+                    .update(cx, |editor, cx| editor.focus(window, cx));
+            }
+            _ => window.focus(&self.focus, cx),
+        }
+    }
+
+    pub fn go_to(&mut self, line: u32, column: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.going_to = Some((line, column));
+        if self.shown == Shown::Preview {
+            self.shown = Shown::Source;
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Body::Paged(paged) = &self.body {
+            if let Some((line, _)) = self.going_to.take() {
+                paged.update(cx, |paged, cx| paged.go_to(line, cx));
+            }
+            return;
+        }
+        let Some(editor) = self.editor() else {
+            return;
+        };
+        let Some((line, column)) = self.going_to.take() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let position = Position::new(line.saturating_sub(1), column.saturating_sub(1));
+            editor.unfold_at(position, cx);
+            let offset = editor.text().position_to_offset(&position);
+            editor.set_selected_range(offset..offset, cx);
+        });
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, cx| editor.update(cx, text::centre_cursor));
+        });
+    }
+
+    pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if shown {
+            if self._watching.is_none() {
+                self.watch(window, cx);
+            }
+        } else if self._watching.take().is_some() {
+            self.leave(cx);
+        }
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.settings(cx).autosave == Autosave::OnLeave {
+            self.save(cx);
+        }
+    }
+
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code().is_none() {
+            return;
+        }
+        let path = self.path.clone();
+        self._watching = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let looked = path.clone();
+                let found = cx
+                    .background_spawn(async move {
+                        fs::metadata(looked).map(|metadata| Stamp::of(&metadata))
+                    })
+                    .await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    if let Ok(found) = found {
+                        this.seen(found, window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(LOOK_EVERY).await;
+            }
+        }));
+    }
+
+    fn seen(&mut self, found: Stamp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(code) = self.code() else {
+            return;
+        };
+        let known = self
+            .conflict
+            .as_ref()
+            .map_or(code.stamp, |conflict| conflict.stamp);
+        if found == known || code.writing {
+            return;
+        }
+        let (path, encoding) = (self.path.clone(), code.shape.encoding);
+        let reading = cx.background_spawn(async move {
+            let bytes = fs::read(&path).ok()?;
+            Shape::read_as(&bytes, encoding).or_else(|| Shape::read(&bytes))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((theirs, shape)) = reading.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.changed_on_disk(theirs, shape, found, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn changed_on_disk(
+        &mut self,
+        theirs: String,
+        shape: Shape,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unsaved = self.unsaved;
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        let mine = code.editor.read(cx).value();
+        if !unsaved || mine.as_ref() == theirs {
+            code.stamp = stamp;
+            code.shape = shape;
+            code.saved = Rope::from(theirs.as_str());
+            let editor = code.editor.clone();
+            self.conflict = None;
+            text::replace_text(&editor, &theirs, window, cx);
+            self.settle(cx);
+            self.load_history(window, cx);
+        } else {
+            let name = files::name(&self.path);
+            let files = DiffFile::parse(&lines::patch(&name, &theirs, &mine)).unwrap_or_default();
+            let compare = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
+            self.conflict = Some(Conflict {
+                compare,
+                theirs,
+                stamp,
+            });
+        }
+        cx.notify();
+    }
+
+    fn take_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conflict) = self.conflict.take() else {
+            return;
+        };
+        if let Some(code) = self.code_mut() {
+            code.stamp = conflict.stamp;
+            code.saved = Rope::from(conflict.theirs.as_str());
+            let editor = code.editor.clone();
+            text::replace_text(&editor, &conflict.theirs, window, cx);
+            self.settle(cx);
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn keep_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conflict) = self.conflict.take() else {
+            return;
+        };
+        if let Some(code) = self.code_mut() {
+            code.stamp = conflict.stamp;
+        }
+        self.save(cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let Some(code) = self.code() else {
+            return;
+        };
+        let unsaved = *code.editor.read(cx).text() != code.saved;
+        if unsaved != self.unsaved {
+            self.unsaved = unsaved;
+            cx.emit(FileEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(cx);
+        self.find_again(cx);
+        self.mark_changes(window, cx);
+        self.update_preview(cx);
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        code.drafting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            this.update(cx, |this, cx| this.keep_draft(cx)).ok();
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.settings(cx).autosave == Autosave::AfterPause {
+                    this.save(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn draft(&self, cx: &App) -> Option<Draft> {
+        let code = self.code().filter(|_| self.unsaved)?;
+        let text = code.editor.read(cx).value().to_string();
+        Some(Draft::new(&self.path, text, code.shape, code.stamp))
+    }
+
+    fn keep_draft(&self, cx: &mut Context<Self>) {
+        if self.code().is_none() {
+            return;
+        }
+        let kept = self.drafts.put(self.draft(cx), cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = kept.await {
+                this.update(cx, |this, cx| this.unkept(&error, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn keep_draft_now(&self, cx: &mut Context<Self>) {
+        if self.code().is_some()
+            && let Err(error) = self.drafts.put_now(self.draft(cx).as_ref())
         {
-            if editor.read(cx).line_height().is_some() {
-                cx.defer_in(window, Self::arrive);
-            } else {
-                window.request_animation_frame();
+            self.unkept(&error, cx);
+        }
+    }
+
+    fn unkept(&self, error: &io::Error, cx: &mut Context<Self>) {
+        let message = format!("Could not keep a copy of your unsaved text: {error}");
+        self.hub.update(cx, |hub, cx| hub.fail(message, cx));
+    }
+
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        if !self.unsaved {
+            return;
+        }
+        self.unsaved = false;
+        if let Some(code) = self.code_mut() {
+            code.drafting = None;
+        }
+        if let Err(error) = self.drafts.put_now(None) {
+            self.unkept(&error, cx);
+        }
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.unsaved || self.conflict.is_some() {
+            return;
+        }
+        self.write(cx);
+    }
+
+    fn write(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        if code.writing {
+            return;
+        }
+        let before = code.editor.read(cx).value();
+        let tidied = code.rules.tidy(&before);
+        let mut shape = code.shape;
+        shape.encoding = code.rules.encoding.unwrap_or(shape.encoding);
+        shape.windows_lines = code.rules.windows_lines.unwrap_or(shape.windows_lines);
+        let bytes = match shape.write(&tidied) {
+            Ok(bytes) => bytes,
+            Err(problem) => {
+                self.hub
+                    .update(cx, |hub, cx| hub.fail(format!("Not saved: {problem}"), cx));
+                return;
+            }
+        };
+        code.writing = true;
+        let known = code.stamp;
+        let target = path.clone();
+        let writing = cx.background_spawn(async move {
+            if fs::metadata(&target).is_ok_and(|metadata| Stamp::of(&metadata) != known) {
+                return Ok(None);
+            }
+            safety::write(&target, &bytes)?;
+            fs::metadata(&target).map(|metadata| Some(Stamp::of(&metadata)))
+        });
+        self._working = Some(cx.spawn(async move |this, cx| {
+            let written = writing.await;
+            this.update(cx, |this, cx| {
+                let name = files::name(&this.path);
+                let Some(code) = this.code_mut() else {
+                    return;
+                };
+                code.writing = false;
+                match written {
+                    Ok(Some(stamp)) => {
+                        code.stamp = stamp;
+                        code.shape = shape;
+                        code.saved = Rope::from(tidied.as_str());
+                        if tidied != before.as_ref() && code.editor.read(cx).value() == before {
+                            code.tidied = Some(tidied);
+                        }
+                        this.settle(cx);
+                        this.keep_draft(cx);
+                        this.hub
+                            .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
+                        cx.emit(FileEvent::Changed);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.hub
+                            .update(cx, |hub, cx| hub.fail(format!("Not saved: {error}"), cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn reopen_as(&mut self, encoding: Encoding, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unsaved {
+            self.hub.update(cx, |hub, cx| {
+                hub.fail("Save or undo your changes before reading it again", cx);
+            });
+            return;
+        }
+        let path = self.path.clone();
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        match fs::read(path)
+            .ok()
+            .and_then(|bytes| Shape::read_as(&bytes, encoding))
+        {
+            Some((theirs, shape)) => {
+                code.shape = shape;
+                code.saved = Rope::from(theirs.as_str());
+                let editor = code.editor.clone();
+                text::replace_text(&editor, &theirs, window, cx);
+                self.settle(cx);
+            }
+            None => {
+                let name = encoding.name();
+                self.hub.update(cx, |hub, cx| {
+                    hub.fail(format!("This file cannot be read as {name}"), cx);
+                });
             }
         }
+        cx.notify();
+    }
+
+    fn convert(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        if let Some(code) = self.code_mut()
+            && code.shape != shape
+        {
+            code.shape = shape;
+            code.rules.encoding = None;
+            code.rules.windows_lines = None;
+            self.unsaved = true;
+            cx.emit(FileEvent::Changed);
+            self.keep_draft(cx);
+            cx.notify();
+        }
+    }
+
+    fn change_editor(
+        &mut self,
+        change: impl FnOnce(&mut EditorSettings) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| change(&mut settings.editor), cx);
+        });
+    }
+
+    fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings(cx).clone();
+        if let Some(editor) = self.editor() {
+            text::apply(&editor, &settings, window, cx);
+        }
+        self.mark_changes(window, cx);
+        cx.notify();
+    }
+
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        if self.shown == Shown::Source {
+            return;
+        }
+        if let Some(code) = self.code()
+            && let Some(preview) = &code.preview
+        {
+            let value = code.editor.read(cx).value();
+            preview.update(&value, cx);
+        }
+    }
+
+    fn show_as(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.update_preview(cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let settings = self.settings(cx).clone();
+        Button::new("editor-options")
+            .ghost()
+            .xsmall()
+            .icon(icon(IconName::Ellipsis, 14.))
+            .tooltip("Editor options")
+            .accessibility_label("Editor options")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                options_menu(menu, &this, &settings)
+            })
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let markdown = matches!(extension(&self.path).as_str(), "md" | "markdown" | "mdx");
         let (reveal, usual) = (self.path.clone(), self.path.clone());
-        v_flex()
-            .track_focus(&self.focus)
-            .size_full()
+        let rich = Rich::of(&self.path).filter(|_| self.code().is_some());
+        h_flex()
+            .h(px(38.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(ink.outline)
+            .text_size(px(12.))
             .child(
-                h_flex()
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .px_3()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(ink.outline)
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(ink.muted)
-                            .child(self.hub.read(cx).short(&self.path)),
-                    )
-                    .when(self.unsaved, |this| {
-                        this.child(
-                            Button::new("save-file")
-                                .xsmall()
-                                .primary()
-                                .label("Save")
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                        )
-                    })
-                    .when(markdown, |this| {
-                        this.child(
-                            tool(
-                                "preview",
-                                if self.preview {
-                                    IconName::Code
-                                } else {
-                                    IconName::Eye
-                                },
-                                if self.preview { "Edit" } else { "Preview" },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.preview = !this.preview;
-                                cx.notify();
-                            })),
-                        )
-                    })
-                    .child(
-                        tool("reveal", IconName::FolderOpen, "Show in Explorer")
-                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                    )
-                    .child(
-                        tool(
-                            "usual-app",
-                            IconName::ExternalLink,
-                            "Open with its usual app",
-                        )
-                        .on_click(move |_, _, cx| cx.open_with_system(&usual)),
-                    ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(ink.muted)
+                    .child(self.hub.read(cx).short(&self.path)),
             )
-            .when(self.changed_outside, |this| {
+            .when(self.unsaved, |this| {
+                this.child(div().text_color(ink.warning).child("Not saved"))
+                    .child(
+                        Button::new("save-file")
+                            .xsmall()
+                            .primary()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    )
+            })
+            .when_some(rich, |this, rich| {
+                this.children(rich.views().iter().map(|&(shown, name, symbol)| {
+                    tool(name, symbol, name)
+                        .selected(self.shown == shown)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_as(shown, window, cx);
+                        }))
+                }))
+            })
+            .when(self.code().is_some_and(Code::in_git), |this| {
                 this.child(
-                    h_flex()
-                        .px_4()
-                        .py_2()
-                        .gap_2()
-                        .bg(ink.raised)
-                        .text_size(px(12.5))
-                        .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child("Something else changed this file since you opened it"),
-                        )
-                        .child(
-                            Button::new("theirs")
-                                .xsmall()
-                                .label("Load the new version")
-                                .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
-                        )
-                        .child(
-                            Button::new("mine")
-                                .xsmall()
-                                .danger()
-                                .label("Save mine over it")
-                                .on_click(cx.listener(|this, _, _, cx| this.write(true, cx))),
-                        ),
+                    tool(
+                        "compare",
+                        IconName::GitCompare,
+                        "Compare with the last commit",
+                    )
+                    .selected(self.code().is_some_and(|code| code.comparing.is_some()))
+                    .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
                 )
             })
-            .map(|this| match &self.body {
-                Body::Waiting => this,
-                Body::Image => this.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .p_6()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            img(self.path.clone())
-                                .max_w_full()
-                                .max_h_full()
-                                .object_fit(ObjectFit::ScaleDown),
-                        ),
-                ),
-                Body::Other(title, detail) => {
-                    this.child(empty(IconName::File, *title, detail.clone(), None, cx))
-                }
-                Body::Text { editor, .. } if self.preview => {
-                    let hub = self.hub.clone();
-                    let folder = self.path.parent().map(Path::to_owned).unwrap_or_default();
-                    let text = editor.read(cx).value();
-                    let embeds_images = text.contains("data:image");
-                    let images = folder.clone();
-                    this.child(
-                        div().id("preview").flex_1().min_h_0().child(
-                            TextView::markdown("preview-text", text)
-                                .when(!embeds_images, |view| {
-                                    view.image_source(move |link| {
-                                        if link.contains("://") {
-                                            link.clone().into()
-                                        } else {
-                                            images.join(link.as_ref()).into()
-                                        }
-                                    })
-                                })
-                                .selectable(true)
-                                .scrollable(true)
-                                .on_link_click(move |link, _, _, cx| {
-                                    let beside =
-                                        folder.join(link.split('#').next().unwrap_or_default());
-                                    let open = if !link.contains("://") && beside.is_file() {
-                                        super::Open::File(beside)
-                                    } else {
-                                        super::Open::Web(link.to_string())
-                                    };
-                                    hub.update(cx, |hub, cx| hub.open(open, cx));
-                                })
-                                .px_8()
-                                .py_6()
-                                .text_size(px(14.))
-                                .line_height(relative(1.6)),
-                        ),
+            .child(
+                tool("reveal", IconName::FolderOpen, "Show in Explorer")
+                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+            )
+            .child(
+                tool(
+                    "usual-app",
+                    IconName::ExternalLink,
+                    "Open with its usual app",
+                )
+                .on_click(move |_, _, cx| cx.open_with_system(&usual)),
+            )
+            .when(self.code().is_some(), |this| this.child(self.options(cx)))
+    }
+
+    fn conflict_view(&self, conflict: &Conflict, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .bg(ink.raised)
+                    .text_size(px(12.5))
+                    .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
+                    .child(div().flex_1().child(
+                        "Something else changed this file. On the left is the file, on the right yours.",
+                    ))
+                    .child(
+                        Button::new("theirs")
+                            .xsmall()
+                            .label("Load the new version")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.take_theirs(window, cx);
+                            })),
                     )
-                }
-                Body::Text { editor, .. } => this.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .font_family(MONO_FONT)
-                        .text_size(px(13.))
-                        .child(Editor::new(editor).appearance(false).h(relative(1.))),
+                    .child(
+                        Button::new("mine")
+                            .xsmall()
+                            .danger()
+                            .label("Save mine over it")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.keep_mine(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    gpui_kit::component::diff::Diff::new(&conflict.compare).header_visible(false),
                 ),
+            )
+    }
+}
+
+fn options_menu(
+    menu: PopupMenu,
+    this: &WeakEntity<FileTab>,
+    settings: &EditorSettings,
+) -> PopupMenu {
+    type Flag = fn(&mut EditorSettings) -> &mut bool;
+    let flags: [(&str, Flag, bool); 7] = [
+        ("Word wrap", |s| &mut s.word_wrap, settings.word_wrap),
+        ("Whitespace", |s| &mut s.whitespace, settings.whitespace),
+        (
+            "Indent guides",
+            |s| &mut s.indent_guides,
+            settings.indent_guides,
+        ),
+        (
+            "Sticky headers",
+            |s| &mut s.sticky_headers,
+            settings.sticky_headers,
+        ),
+        (
+            "Line numbers",
+            |s| &mut s.line_numbers,
+            settings.line_numbers,
+        ),
+        (
+            "Close brackets and quotes",
+            |s| &mut s.auto_close,
+            settings.auto_close,
+        ),
+        ("Who changed the line", |s| &mut s.blame, settings.blame),
+    ];
+    let item = |label: &str, checked: bool, change: Box<dyn Fn(&mut EditorSettings)>| {
+        let this = this.clone();
+        let change = std::rc::Rc::new(change);
+        PopupMenuItem::new(label.to_owned())
+            .checked(checked)
+            .on_click(move |_, _, cx| {
+                let change = change.clone();
+                this.update(cx, |this, cx| {
+                    this.change_editor(move |settings| change(settings), cx);
+                })
+                .ok();
             })
+    };
+    let mut menu = menu.min_w(px(230.));
+    for (label, flag, on) in flags {
+        menu = menu.item(item(
+            label,
+            on,
+            Box::new(move |settings| *flag(settings) = !on),
+        ));
+    }
+    menu = menu.separator();
+    for (label, autosave) in [
+        ("Save by hand", Autosave::Off),
+        ("Save after a pause", Autosave::AfterPause),
+        ("Save when leaving the tab", Autosave::OnLeave),
+    ] {
+        menu = menu.item(item(
+            label,
+            settings.autosave == autosave,
+            Box::new(move |settings| settings.autosave = autosave),
+        ));
+    }
+    menu = menu.separator();
+    let size = settings.text_size;
+    for (label, next) in [
+        ("Bigger text", size + 1.),
+        ("Smaller text", size - 1.),
+        ("Standard text size", EditorSettings::default().text_size),
+    ] {
+        menu = menu.item(item(
+            label,
+            false,
+            Box::new(move |settings| settings.text_size = next.clamp(8., 32.)),
+        ));
+    }
+    menu
+}
+
+impl Render for FileTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.going_to.is_some() {
+            match &self.body {
+                Body::Text(code) if code.editor.read(cx).line_height().is_some() => {
+                    cx.defer_in(window, Self::arrive);
+                }
+                Body::Paged(_) => cx.defer_in(window, Self::arrive),
+                Body::Text(_) => window.request_animation_frame(),
+                _ => {}
+            }
+        }
+        if let Some(tidied) = self.code_mut().and_then(|code| code.tidied.take()) {
+            cx.defer_in(window, move |this, window, cx| {
+                if let Some(editor) = this.editor() {
+                    text::replace_text(&editor, &tidied, window, cx);
+                    this.settle(cx);
+                }
+            });
+        }
+        let header = self.header(cx);
+        let body = match &self.body {
+            Body::Waiting => div().flex_1(),
+            Body::Picture(picture) => div().flex_1().min_h_0().child(picture.clone()),
+            Body::Paged(paged) => div().flex_1().min_h_0().child(paged.clone()),
+            Body::Other(title, detail) => {
+                div()
+                    .flex_1()
+                    .child(empty(IconName::File, *title, detail.clone(), None, cx))
+            }
+            Body::Text(_) => match &self.conflict {
+                Some(conflict) => self.conflict_view(conflict, cx),
+                None => self.text_view(window, cx),
+            },
+        };
+        let bar = self.bar_view(cx);
+        let status = self.status(cx);
+        v_flex()
+            .key_context("FileTab")
+            .track_focus(&self.focus)
+            .size_full()
+            .map(|this| self.bind_commands(this, cx))
+            .child(header)
+            .children(bar)
+            .child(body)
+            .children(status)
+    }
+}
+
+impl FileTab {
+    fn text_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let whole = div().flex_1().min_h_0();
+        let Some(code) = self.code() else {
+            return whole;
+        };
+        if let Some(compare) = &code.comparing {
+            return whole
+                .child(gpui_kit::component::diff::Diff::new(compare).header_visible(false));
+        }
+        let preview = code.preview.as_ref().map(Preview::element);
+        match (self.shown, preview) {
+            (Shown::Preview, Some(preview)) => whole.child(preview),
+            (Shown::Both, Some(preview)) => {
+                let outline = ink(cx).outline;
+                whole.child(
+                    h_flex()
+                        .size_full()
+                        .items_stretch()
+                        .child(div().w_1_2().child(self.code_area(code, window, cx)))
+                        .child(
+                            div()
+                                .w_1_2()
+                                .border_l_1()
+                                .border_color(outline)
+                                .child(preview),
+                        ),
+                )
+            }
+            _ => whole.child(self.code_area(code, window, cx)),
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::TestAppContext;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn a_file_keeps_its_line_endings_and_its_mark() {
-        for text in [
-            "one\r\ntwo\r\n",
-            "one\ntwo\n",
-            "one\r\ntwo\nthree",
-            "\u{feff}one\r\ntwo",
-            "",
-        ] {
-            let (shown, shape) = open(text);
-            assert_eq!(close(&shown, shape), text);
-        }
-        assert_eq!(open("a\r\nb").0, "a\nb");
-    }
-
-    #[gpui_kit::test]
-    fn a_file_opens_at_a_line_and_column(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        let folder = std::env::temp_dir().join(format!("lattice-position-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("a.txt");
-        fs::write(&path, "one\ntwo\nthree\n".repeat(200)).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::init(Default::default(), cx);
-        });
-        let paths = super::super::Paths {
-            home: folder.clone(),
-            beacon: folder.join("beacon"),
-            data: folder.clone(),
-            settings: folder.join("settings.json"),
-            state: folder.join("state.json"),
-        };
-        let mut file = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let hub = cx.new(|cx| {
-                Hub::new(
-                    paths,
-                    Default::default(),
-                    Default::default(),
-                    false,
-                    false,
-                    cx,
-                )
-            });
-            let view = cx.new(|cx| FileTab::new(hub, path.clone(), window, cx));
-            file = Some(view.clone());
-            gpui_kit::component::Root::new(view, window, cx)
-        });
-        let file = file.unwrap();
-        cx.update(|window, cx| file.update(cx, |file, cx| file.go_to(302, 3, window, cx)));
-        cx.run_until_parked();
-        file.read_with(cx, |file, cx| {
-            let Body::Text { editor, .. } = &file.body else {
-                panic!("the file was not read");
-            };
-            assert_eq!(editor.read(cx).cursor_position(), Position::new(301, 2));
-        });
-        cx.update(|window, _| window.remove_window());
-        cx.run_until_parked();
-        fs::remove_dir_all(folder).ok();
-    }
-}
+mod tests;
