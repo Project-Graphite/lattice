@@ -1,9 +1,11 @@
 pub mod clipboard;
 pub mod ops;
+mod write;
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+pub use write::write;
 
 const HUBS: [&str; 2] = [".agents", ".archive"];
 pub const MARKS: [&str; 4] = [".hg", ".svn", "node_modules", "target"];
