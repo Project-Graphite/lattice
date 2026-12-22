@@ -464,15 +464,34 @@ fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
         .filter(|(name, _)| name != MANIFEST)
         .map(|(name, bytes)| (name, sha256(bytes)))
         .collect::<Vec<_>>();
+    let several = manifest.pages.len()
+        + manifest.commands.len()
+        + manifest.panels.len()
+        + manifest.places.len()
+        > 1;
     let runs = serde_json::json!({
-        "pages": manifest.pages.iter().map(|page| &page.url).collect::<Vec<_>>(),
+        "pages": manifest.pages.iter()
+            .map(|page| (several.then_some(&page.title), &page.url))
+            .collect::<Vec<_>>(),
         "commands": manifest.commands.iter()
-            .map(|command| serde_json::json!([run(&command.run), command.quietly, command.keys]))
+            .map(|command| serde_json::json!([
+                several.then_some(&command.title),
+                run(&command.run),
+                command.quietly,
+                command.keys
+            ]))
             .collect::<Vec<_>>(),
         "panels": manifest.panels.iter()
-            .map(|panel| serde_json::json!([run(&panel.run), panel.every, panel.allows]))
+            .map(|panel| serde_json::json!([
+                several.then_some(&panel.title),
+                run(&panel.run),
+                panel.every,
+                panel.allows
+            ]))
             .collect::<Vec<_>>(),
-        "places": manifest.places.iter().map(|place| &place.path).collect::<Vec<_>>(),
+        "places": manifest.places.iter()
+            .map(|place| (several.then_some(&place.title), &place.path))
+            .collect::<Vec<_>>(),
         "files": scripts,
     });
     sha256(runs.to_string().as_bytes())
@@ -891,6 +910,28 @@ mod tests {
             let problem = parse(text).unwrap_err();
             assert!(problem.starts_with(told), "{problem}");
         }
+    }
+
+    #[test]
+    fn titles_that_trade_places_ask_again() {
+        let folder =
+            std::env::temp_dir().join(format!("lattice-mod-titles-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let written = |first: &str, second: &str| {
+            fs::write(
+                folder.join(MANIFEST),
+                format!(
+                    r#"{{"name": "a", "commands": [{{"title": "{first}", "run": ["x"]}}, {{"title": "{second}", "run": ["y"]}}]}}"#
+                ),
+            )
+            .unwrap();
+            read(&folder)
+        };
+        let before = written("Fetch", "Clean");
+        let consents = [(before.id.clone(), before.fingerprint.clone())].into();
+        assert!(before.active(&consents).is_some());
+        assert!(written("Clean", "Fetch").changed(&consents));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

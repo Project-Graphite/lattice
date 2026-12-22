@@ -6,6 +6,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
@@ -293,6 +295,24 @@ fn history(database: &Path) -> rusqlite::Result<Vec<Saved>> {
         .collect()
 }
 
+pub fn clear_copies(scratch: &Path) -> Result<(), String> {
+    static CLEARED: Once = Once::new();
+    let mut cleared = Ok(());
+    CLEARED.call_once(|| {
+        for entry in fs::read_dir(scratch).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("history-")
+                && name.ends_with(".tmp")
+                && let Err(error) = fs::remove_file(entry.path())
+            {
+                cleared = Err(format!("A temporary copy stayed behind: {error}"));
+            }
+        }
+    });
+    cleared
+}
+
 pub fn read_profile(folder: &Path, scratch: &Path) -> Result<Vec<Saved>, String> {
     let mut found = Vec::new();
     let marks = folder.join("Bookmarks");
@@ -306,7 +326,12 @@ pub fn read_profile(folder: &Path, scratch: &Path) -> Result<Vec<Saved>, String>
     }
     let past = folder.join("History");
     if past.is_file() {
-        let copy = scratch.join(format!("history-{}.tmp", std::process::id()));
+        static COPIES: AtomicU64 = AtomicU64::new(0);
+        let copy = scratch.join(format!(
+            "history-{}-{}.tmp",
+            std::process::id(),
+            COPIES.fetch_add(1, Ordering::Relaxed)
+        ));
         let read = fs::copy(&past, &copy)
             .map_err(|error| error.to_string())
             .and_then(|_| history(&copy).map_err(|error| error.to_string()));
@@ -321,7 +346,7 @@ pub fn read_profile(folder: &Path, scratch: &Path) -> Result<Vec<Saved>, String>
 
 pub fn read_chosen(chosen: &BTreeSet<PathBuf>, scratch: &Path) -> (Vec<Saved>, Option<String>) {
     let mut found = Vec::new();
-    let mut problem = None;
+    let mut problem = clear_copies(scratch).err();
     for folder in chosen {
         match read_profile(folder, scratch) {
             Ok(mut saved) => found.append(&mut saved),

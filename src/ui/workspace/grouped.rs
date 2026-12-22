@@ -116,6 +116,7 @@ impl Workspace {
                         let shell = view.read(cx);
                         (shell.agent.is_none()
                             && shell.id.is_none()
+                            && !shell.runs_a_program()
                             && shell.cwd.as_ref() == Some(folder))
                         .then(|| (tab.id, view.downgrade()))
                     }
@@ -135,8 +136,14 @@ impl Workspace {
                     }
                 }
             }
-            Member::File { path } => self.fetch(kept(Open::File(path.clone())), target, window, cx),
-            Member::Web { url } => self.fetch(kept(Open::Web(url.clone())), target, window, cx),
+            Member::File { path } => {
+                let open = Open::File(path.clone());
+                (!self.turned_off(&open, cx)).then(|| self.fetch(kept(open), target, window, cx))?
+            }
+            Member::Web { url } => {
+                let open = Open::Web(url.clone());
+                (!self.turned_off(&open, cx)).then(|| self.fetch(kept(open), target, window, cx))?
+            }
             Member::Folder { path } => {
                 let path = path.clone();
                 self.hub.update(cx, |hub, cx| hub.set_folder(path, cx));
@@ -339,6 +346,15 @@ mod tests {
         hub.read_with(cx, |hub, _| {
             assert_eq!(hub.state.groups.all()[0].members, files);
         });
+        hub.update(cx, |hub, _| {
+            hub.settings.custom.off.insert("web".to_owned());
+        });
+        let opened = workspace.update_in(cx, |this, window, cx| {
+            let url = "https://example.test/".to_owned();
+            this.member_tab(Member::Web { url }, None, window, cx)
+        });
+        assert_eq!(opened, None);
+        workspace.read_with(cx, |this, _| assert_eq!(this.tabs.len(), 2));
         drop((workspace, hub));
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();

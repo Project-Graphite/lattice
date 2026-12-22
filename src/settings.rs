@@ -177,11 +177,52 @@ pub struct State {
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|error| io::Error::other(format!("{}: {error}", path.display()))),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {error}", path.display()),
+            )
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error),
     }
+}
+
+const KEPT: &str = "json.kept";
+const ORIGINAL: &str = "json.original";
+
+pub fn keep(path: &Path, original: bool) -> io::Result<()> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    fs::copy(path, path.with_extension(KEPT))?;
+    if original {
+        fs::copy(path, path.with_extension(ORIGINAL))?;
+    }
+    Ok(())
+}
+
+pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let aside = path.with_extension("json.bad");
+    fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+pub fn open<T: DeserializeOwned + Default>(path: &Path, returned: bool) -> io::Result<T> {
+    let error = match load(path) {
+        Err(error) if returned && error.kind() == io::ErrorKind::InvalidData => error,
+        loaded => return loaded,
+    };
+    for copy in [KEPT, ORIGINAL].map(|ending| path.with_extension(ending)) {
+        if copy.is_file()
+            && let Ok(found) = load(&copy)
+        {
+            set_aside(path)?;
+            fs::copy(copy, path)?;
+            return Ok(found);
+        }
+    }
+    Err(error)
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -193,6 +234,32 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_copies_come_back_only_after_a_return_to_a_version_that_cannot_read_the_file() {
+        let folder = std::env::temp_dir().join(format!("lattice-copies-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("state.json");
+        let read = |returned| open::<State>(&path, returned).map(|state| state.active_tab);
+        fs::write(&path, r#"{"active_tab": 1}"#).unwrap();
+        keep(&path, true).unwrap();
+        fs::write(&path, r#"{"active_tab": 2}"#).unwrap();
+        keep(&path, false).unwrap();
+        assert_eq!(read(true).unwrap(), 2);
+        fs::write(&path, "unreadable").unwrap();
+        assert_eq!(read(false).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read(true).unwrap(), 2);
+        assert_eq!(read(false).unwrap(), 2);
+        fs::write(path.with_extension(KEPT), "unreadable").unwrap();
+        fs::write(&path, "unreadable").unwrap();
+        assert_eq!(read(true).unwrap(), 1);
+        fs::remove_file(path.with_extension(KEPT)).unwrap();
+        fs::remove_file(path.with_extension(ORIGINAL)).unwrap();
+        fs::write(&path, "unreadable").unwrap();
+        assert!(read(true).is_err());
+        assert!(set_aside(&path).unwrap().is_file() && !path.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn settings_survive_a_save_and_a_missing_file_gives_defaults() {

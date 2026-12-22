@@ -8,6 +8,14 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::HashMap;
+
+type Built = (bool, Option<String>);
+
+fn outdated(built: &mut HashMap<String, Built>, field: &str, key: &EnvKey) -> bool {
+    let now = (key.set, key.value.clone());
+    built.insert(field.to_owned(), now.clone()) != Some(now)
+}
 
 impl SuitePage {
     pub(super) fn save_key(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -16,7 +24,14 @@ impl SuitePage {
         if value.is_empty() {
             return;
         }
-        if let Some((input, _)) = self.fields.remove(&field) {
+        let secret = self
+            .panel
+            .read(cx)
+            .suite
+            .env
+            .iter()
+            .any(|known| known.key == key && known.secret);
+        if secret && let Some((input, _)) = self.fields.get(&field) {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.change(move |folder| devsuite::set_env(folder, &key, &value), cx);
@@ -89,7 +104,11 @@ impl SuitePage {
         cx: &mut Context<Self>,
     ) -> Div {
         let (secret, value, set) = (key.secret, key.value.clone(), key.set);
-        let field = self.field(&format!("env:{}", key.key), window, cx, |window, cx| {
+        let name = format!("env:{}", key.key);
+        if outdated(&mut self.built, &name, key) {
+            self.fields.remove(&name);
+        }
+        let field = self.field(&name, window, cx, |window, cx| {
             InputState::new(window, cx)
                 .masked(secret)
                 .placeholder(match (secret, set) {
@@ -151,7 +170,6 @@ impl SuitePage {
                                 .label("Remove")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let key = remove.clone();
-                                    this.fields.remove(&format!("env:{key}"));
                                     this.change(
                                         move |folder| devsuite::set_env(folder, &key, ""),
                                         cx,
@@ -394,5 +412,25 @@ impl SuitePage {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_key_field_is_rebuilt_only_when_the_suite_says_something_new() {
+        let mut built = HashMap::new();
+        let mut key = EnvKey::default();
+        assert!(outdated(&mut built, "env:PRICE", &key));
+        assert!(!outdated(&mut built, "env:PRICE", &key));
+        key.set = true;
+        key.value = Some("one".to_owned());
+        assert!(outdated(&mut built, "env:PRICE", &key));
+        assert!(!outdated(&mut built, "env:PRICE", &key));
+        key.value = Some("two".to_owned());
+        assert!(outdated(&mut built, "env:PRICE", &key));
     }
 }

@@ -1,5 +1,5 @@
 use super::motion::rise;
-use super::requests::{RequestCard, press, sync};
+use super::requests::{RequestCard, press, settle, sync};
 use super::{Hub, icon, state_mark};
 use crate::alerts::{FINISHED, alerting};
 use crate::frame::Frame;
@@ -41,6 +41,7 @@ pub struct Pill {
     area: Bounds<Pixels>,
     size: Size<Pixels>,
     cards: Vec<Entity<RequestCard>>,
+    rows: usize,
     pub open: bool,
     by_itself: bool,
     sent_away: bool,
@@ -184,6 +185,7 @@ impl Pill {
             place,
             area,
             cards: Vec::new(),
+            rows: 0,
             open: false,
             by_itself: false,
             sent_away: false,
@@ -200,7 +202,8 @@ impl Pill {
 
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let busy = !shown(&hub.live).is_empty();
+        let rows = shown(&hub.live).len();
+        let busy = rows > 0;
         let size = measure(hub.settings.pill_size);
         if size != self.size {
             self.size = size;
@@ -225,6 +228,9 @@ impl Pill {
         }
         if self.open {
             sync(&mut self.cards, &self.hub.clone(), None, true, window, cx);
+        }
+        if std::mem::replace(&mut self.rows, rows) != rows {
+            settle(&self.cards, cx);
         }
         cx.notify();
     }

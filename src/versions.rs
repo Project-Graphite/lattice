@@ -64,6 +64,7 @@ impl Install {
             fs::rename(&aside, &self.exe)?;
             return Err(error);
         }
+        forget(&self.beside("returned"))?;
         fs::write(self.beside("custom"), stamp(&fs::metadata(&self.exe)?))?;
         fs::write(
             self.beside("trial"),
@@ -83,8 +84,13 @@ impl Install {
             fs::rename(&aside, &self.exe)?;
             return Err(error);
         }
+        fs::write(self.beside("returned"), "")?;
         forget(&self.beside("custom"))?;
         forget(&self.beside("trial"))
+    }
+
+    pub fn returned(&self) -> bool {
+        fs::remove_file(self.beside("returned")).is_ok()
     }
 
     pub fn start(&self) -> io::Result<Start> {
@@ -112,6 +118,7 @@ impl Install {
             fs::rename(&failed, &self.exe)?;
             return Err(error);
         }
+        fs::write(self.beside("returned"), "")?;
         forget(&self.beside("custom"))?;
         forget(&self.beside("trial"))?;
         Ok(Start::RolledBack)
@@ -214,6 +221,20 @@ mod tests {
         install.confirm().unwrap();
         assert_eq!(install.start().unwrap(), Start::Settled);
         assert_eq!(read(&install.exe), "custom one");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn going_back_or_being_rolled_back_is_told_once() {
+        let (folder, install, build) = installed("returned");
+        install.install(&build).unwrap();
+        assert!(!install.returned());
+        install.go_back().unwrap();
+        assert!(install.returned() && !install.returned());
+        install.install(&build).unwrap();
+        install.start().unwrap();
+        assert_eq!(install.start().unwrap(), Start::RolledBack);
+        assert!(install.returned());
         fs::remove_dir_all(folder).unwrap();
     }
 

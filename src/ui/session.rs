@@ -204,18 +204,29 @@ impl SessionTab {
             .or_else(|| self.rang.then_some(Activity::NeedsYou))
     }
 
+    pub fn is_running(&self, cx: &App) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.read(cx).exit_code().is_none())
+    }
+
     pub fn is_busy(&self, cx: &App) -> bool {
-        let Some(terminal) = &self.terminal else {
+        let Some(terminal) = self.terminal.as_ref().filter(|_| self.is_running(cx)) else {
             return false;
         };
-        if self.agent.is_some() {
-            terminal.read(cx).exit_code().is_none()
-                && matches!(
-                    self.activity(cx),
-                    Some(Activity::Working | Activity::NeedsYou)
-                )
+        let terminal = terminal.read(cx);
+        if self.program.is_some() {
+            true
+        } else if self.agent.is_none() {
+            terminal.is_busy()
         } else {
-            terminal.read(cx).is_busy()
+            match self.activity(cx) {
+                Some(activity) => matches!(
+                    activity,
+                    Activity::Working | Activity::NeedsYou | Activity::Stalled
+                ),
+                None => terminal.typed || self.prompt.is_some(),
+            }
         }
     }
 
@@ -226,6 +237,7 @@ impl SessionTab {
     pub fn untouched_shell(&self, cx: &App) -> bool {
         self.agent.is_none()
             && self.id.is_none()
+            && self.program.is_none()
             && self.terminal.as_ref().is_none_or(|terminal| {
                 let terminal = terminal.read(cx);
                 !terminal.typed && terminal.exit_code().is_none() && !terminal.is_busy()
@@ -353,7 +365,14 @@ impl SessionTab {
     }
 
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent.is_some() && self.id.is_none() {
+        if self.agent.is_some()
+            && self.id.is_none()
+            && (self.prompt.is_some()
+                || self
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.read(cx).typed))
+        {
             self.adopt(cx);
         }
         let Some(id) = self.id.clone() else {

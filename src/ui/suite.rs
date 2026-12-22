@@ -7,13 +7,14 @@ mod tools;
 use super::services::ServicesPanel;
 use super::{Hub, Open, empty, icon, segments, tool};
 use crate::devsuite::{self, Action};
+use crate::frame::Frame;
 use crate::log_text::{Level, LogText};
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{DISPLAY_FONT, Ink, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::{BTreeSet, HashMap};
@@ -42,14 +43,17 @@ struct Runner {
 pub struct SuitePage {
     hub: Entity<Hub>,
     panel: Entity<ServicesPanel>,
+    suite_folder: Option<PathBuf>,
     section: Section,
     open: Option<String>,
     chosen: Option<BTreeSet<String>>,
     worktrees: Option<(String, Vec<devsuite::Worktree>)>,
     metrics: HashMap<String, devsuite::Usage>,
     fields: HashMap<String, (Entity<InputState>, Subscription)>,
+    built: HashMap<String, (bool, Option<String>)>,
     logs: LogText,
     read_to: HashMap<String, u64>,
+    started: HashMap<String, Option<String>>,
     hidden: BTreeSet<String>,
     level: Level,
     log_scroll: UniformListScrollHandle,
@@ -84,7 +88,11 @@ pub fn action(id: impl Into<ElementId>, label: &'static str, glyph: IconName) ->
 impl SuitePage {
     pub fn new(hub: Entity<Hub>, panel: Entity<ServicesPanel>, cx: &mut Context<Self>) -> Self {
         Self {
-            _observation: cx.observe(&panel, |_, _, cx| cx.notify()),
+            _observation: cx.observe(&panel, |this: &mut Self, _, cx| {
+                this.follow_folder(cx);
+                cx.notify();
+            }),
+            suite_folder: panel.read(cx).folder.clone(),
             hub,
             panel,
             section: Section::Services,
@@ -93,8 +101,10 @@ impl SuitePage {
             worktrees: None,
             metrics: HashMap::new(),
             fields: HashMap::new(),
+            built: HashMap::new(),
             logs: LogText::default(),
             read_to: HashMap::new(),
+            started: HashMap::new(),
             hidden: BTreeSet::new(),
             level: Level::Plain,
             log_scroll: UniformListScrollHandle::new(),
@@ -112,7 +122,7 @@ impl SuitePage {
             .is_some_and(|runner| runner.terminal.read(cx).exit_code().is_none())
     }
 
-    pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
+    pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !shown {
             self._ticking = None;
             return;
@@ -121,9 +131,15 @@ impl SuitePage {
             return;
         }
         self.list_files(cx);
-        self._ticking = Some(cx.spawn(async move |this, cx| {
+        self._ticking = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok(tick) = this.update(cx, |this, cx| this.tick(cx)) else {
+                let Ok(tick) = this.update_in(cx, |this, window, cx| {
+                    if Frame::of(window).is_some_and(Frame::is_out_of_sight) {
+                        Task::ready(())
+                    } else {
+                        this.tick(window.is_window_active(), cx)
+                    }
+                }) else {
                     break;
                 };
                 tick.await;
@@ -132,9 +148,9 @@ impl SuitePage {
         }));
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    fn tick(&mut self, active: bool, cx: &mut Context<Self>) -> Task<()> {
         match self.section {
-            Section::Services => self.measure(cx),
+            Section::Services if active => self.measure(cx),
             Section::Logs => self.follow_logs(cx),
             Section::Activity => self.follow_output(cx),
             _ => Task::ready(()),
@@ -143,6 +159,28 @@ impl SuitePage {
 
     fn folder(&self, cx: &App) -> Option<PathBuf> {
         self.panel.read(cx).folder.clone()
+    }
+
+    fn follow_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder(cx);
+        if self.suite_folder == folder {
+            return;
+        }
+        self.suite_folder = folder;
+        self.open = None;
+        self.chosen = None;
+        self.worktrees = None;
+        self.metrics.clear();
+        self.fields.clear();
+        self.built.clear();
+        self.logs = LogText::default();
+        self.read_to.clear();
+        self.started.clear();
+        self.hidden.clear();
+        self.followed = None;
+        self.files.clear();
+        self.tests = false;
+        self._ticking = None;
     }
 
     fn list_files(&mut self, cx: &mut Context<Self>) {
@@ -170,7 +208,6 @@ impl SuitePage {
     fn go(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         self._ticking = None;
-        self.show(true, cx);
         cx.notify();
     }
 
@@ -197,6 +234,12 @@ impl SuitePage {
     }
 
     fn run(&mut self, script: &'static str, args: Vec<String>, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            self.hub.update(cx, |hub, cx| {
+                hub.fail("A command is still running here. Close it first", cx);
+            });
+            return;
+        }
         let Some(folder) = self.folder(cx) else {
             return;
         };
@@ -236,6 +279,30 @@ impl SuitePage {
                 hub.fail(format!("The command could not start: {error}"), cx);
             }),
         }
+        cx.notify();
+    }
+
+    fn close_runner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_busy(cx) {
+            self.runner = None;
+            cx.notify();
+            return;
+        }
+        let this = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            dialog
+                .title("Stop this command?")
+                .description("It is still running. Closing stops it.")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.runner = None;
+                        cx.notify();
+                    });
+                    true
+                })
+        });
         cx.notify();
     }
 
@@ -583,14 +650,9 @@ impl SuitePage {
                             Some(0) => "Finished".to_owned(),
                             Some(code) => format!("Ended with code {code}"),
                         }))
-                        .child(
-                            tool("close-runner", IconName::X, "Close").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.runner = None;
-                                    cx.notify();
-                                },
-                            )),
-                        ),
+                        .child(tool("close-runner", IconName::X, "Close").on_click(
+                            cx.listener(|this, _, window, cx| this.close_runner(window, cx)),
+                        )),
                 )
                 .child(div().flex_1().min_h_0().child(runner.terminal.clone())),
         )
@@ -599,6 +661,7 @@ impl SuitePage {
 
 impl Render for SuitePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show(true, window, cx);
         let ink = ink(cx);
         if self.folder(cx).is_none() {
             return empty(

@@ -10,8 +10,6 @@ use std::path::Path;
 
 const LINE: f32 = 20.;
 const TALLEST: f32 = 260.;
-const WRITTEN_LINES: usize = 400;
-const FIELD_CHARS: usize = 400;
 const LARGEST_COMPARE: usize = 1_000_000;
 const EXPIRY_SHOWN_MS: u64 = 15 * 60_000;
 
@@ -19,6 +17,8 @@ pub enum Body {
     Command {
         about: Option<String>,
         text: String,
+        also: Vec<(String, String)>,
+        outside: bool,
     },
     Change {
         path: String,
@@ -170,21 +170,12 @@ impl Body {
                 field("new_string").unwrap_or_default(),
                 (input["replace_all"] == true).then(|| "Replaces every match".to_owned()),
             )),
-            ("Write", Some(path)) => {
-                let content = field("content").unwrap_or_default();
-                let more = content.lines().count().saturating_sub(WRITTEN_LINES);
-                let start = content
-                    .lines()
-                    .take(WRITTEN_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Some((
-                    path,
-                    String::new(),
-                    start,
-                    (more > 0).then(|| format!("{more} more lines are not shown")),
-                ))
-            }
+            ("Write", Some(path)) => Some((
+                path,
+                String::new(),
+                field("content").unwrap_or_default(),
+                None,
+            )),
             _ => None,
         };
         if let Some((path, old, new, note)) = change {
@@ -198,6 +189,11 @@ impl Body {
                 };
             }
         }
+        let shown = if masked {
+            redact_json("", input)
+        } else {
+            input.clone()
+        };
         if let (true, Some(text)) = (
             matches!(request.tool_name.as_str(), "Bash" | "PowerShell"),
             field("command"),
@@ -205,27 +201,25 @@ impl Body {
             return Self::Command {
                 about: field("description"),
                 text,
+                also: fields(
+                    &shown,
+                    &[
+                        "command",
+                        "description",
+                        "timeout",
+                        "dangerouslyDisableSandbox",
+                    ],
+                ),
+                outside: input["dangerouslyDisableSandbox"] == true,
             };
         }
-        let shown = if masked {
-            redact_json("", input)
-        } else {
-            input.clone()
-        };
         Self::Fields {
             heading: request
                 .tool_name
                 .strip_prefix("mcp__")
                 .and_then(|name| name.split_once("__"))
                 .map(|(server, tool)| format!("{tool} on {server}")),
-            fields: match shown {
-                Value::Object(fields) => fields
-                    .into_iter()
-                    .map(|(name, value)| (name, short(value)))
-                    .collect(),
-                Value::Null => Vec::new(),
-                other => vec![("input".to_owned(), short(other))],
-            },
+            fields: fields(&shown, &[]),
         }
     }
 
@@ -242,11 +236,40 @@ impl Body {
                 .bg(ink.raised)
         };
         let quiet = |text: String| div().text_size(px(12.)).text_color(ink.muted).child(text);
+        let listed = |fields: &[(String, String)]| {
+            v_flex()
+                .gap_1p5()
+                .children(fields.iter().map(|(name, value)| {
+                    h_flex()
+                        .items_start()
+                        .gap_3()
+                        .child(quiet(name.clone()).w(px(124.)).flex_shrink_0().truncate())
+                        .child(mono().flex_1().min_w_0().child(value.clone()))
+                }))
+        };
         match self {
-            Self::Command { about, text } => v_flex()
+            Self::Command {
+                about,
+                text,
+                also,
+                outside,
+            } => v_flex()
                 .gap_1p5()
                 .children(about.clone().map(quiet))
-                .child(block("command").child(mono().child(text.clone()))),
+                .child(
+                    block("command").child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(mono().child(text.clone()))
+                            .child(listed(also)),
+                    ),
+                )
+                .children(outside.then(|| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(ink.danger)
+                        .child("Asks to run outside the sandbox")
+                })),
             Self::Change {
                 path,
                 note,
@@ -268,29 +291,25 @@ impl Body {
             Self::Fields { heading, fields } => v_flex()
                 .gap_1p5()
                 .children(heading.clone().map(|heading| mono().child(heading)))
-                .children((!fields.is_empty()).then(|| {
-                    block("fields").child(v_flex().gap_1p5().children(fields.iter().map(
-                        |(name, value)| {
-                            h_flex()
-                                .items_start()
-                                .gap_3()
-                                .child(quiet(name.clone()).w(px(96.)).flex_shrink_0().truncate())
-                                .child(mono().flex_1().min_w_0().child(value.clone()))
-                        },
-                    )))
-                })),
+                .children((!fields.is_empty()).then(|| block("fields").child(listed(fields)))),
         }
     }
 }
 
-fn short(value: Value) -> String {
-    let text = match value {
-        Value::String(text) => text,
-        other => other.to_string(),
+fn fields(input: &Value, said: &[&str]) -> Vec<(String, String)> {
+    let written = |value: &Value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
     };
-    match text.char_indices().nth(FIELD_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
+    match input {
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(name, _)| !said.contains(&name.as_str()))
+            .map(|(name, value)| (name.clone(), written(value)))
+            .collect(),
+        Value::Null => Vec::new(),
+        other => vec![("input".to_owned(), written(other))],
     }
 }
 

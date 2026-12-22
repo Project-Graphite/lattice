@@ -2,7 +2,7 @@ use super::{Hub, HubEvent, Open};
 use crate::agents::Agent;
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
-use crate::live::Live;
+use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
 use crate::terminal::Launch;
@@ -73,13 +73,15 @@ impl Hub {
     }
 
     pub(super) fn keep_what_is_on(&self, live: &mut Live) {
+        let off = |session: &LiveSession| session.agent.is_some_and(|agent| !self.on(agent.key()));
         let gone = live
             .sessions
             .iter()
-            .filter(|session| session.agent.is_some_and(|agent| !self.on(agent.key())))
-            .map(|session| session.id.clone())
+            .chain(&live.hidden)
+            .filter(|session| off(session))
+            .filter_map(|session| Some(session.beacon.as_ref()?.key.clone()))
             .collect::<HashSet<_>>();
-        live.sessions.retain(|session| !gone.contains(&session.id));
+        live.sessions.retain(|session| !off(session));
         if !self.on("beacon") {
             live.source = Source::Files;
             live.app_open = false;

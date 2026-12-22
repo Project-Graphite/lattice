@@ -92,6 +92,17 @@ pub struct Live {
     pub limits: Option<Limits>,
 }
 
+impl Live {
+    pub fn asking(&self, key: &str) -> Option<&LiveSession> {
+        self.sessions.iter().chain(&self.hidden).find(|session| {
+            session
+                .beacon
+                .as_ref()
+                .is_some_and(|beacon| beacon.key == key)
+        })
+    }
+}
+
 pub struct Watcher {
     thread: Thread,
     active: Arc<AtomicBool>,

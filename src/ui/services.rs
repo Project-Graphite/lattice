@@ -20,7 +20,7 @@ pub struct ServicesPanel {
     pub suite: Suite,
     read: bool,
     looked: bool,
-    acting: Option<(Action, Vec<String>)>,
+    acting: Vec<String>,
     watching: bool,
     awaited: u32,
     heard: Option<u64>,
@@ -35,6 +35,14 @@ pub fn state_dot(state: ServiceState, ink: &Ink) -> Div {
         ServiceState::Crashed => dot.bg(ink.danger),
         ServiceState::Stopped => dot.border_1().border_color(ink.muted),
     }
+}
+
+fn claim(acting: &mut Vec<String>, names: &[String]) -> bool {
+    let free = !names.iter().any(|name| acting.contains(name));
+    if free {
+        acting.extend_from_slice(names);
+    }
+    free
 }
 
 pub fn grouped(services: &[Service]) -> Vec<(String, Vec<&Service>)> {
@@ -57,7 +65,7 @@ impl ServicesPanel {
             hub,
             suite: Suite::default(),
             read: false,
-            acting: None,
+            acting: Vec::new(),
             watching: false,
             awaited: 0,
             heard: None,
@@ -91,6 +99,7 @@ impl ServicesPanel {
             hub.change_settings(|settings| settings.dev_suite = Some(folder), cx);
         });
         self.refresh(cx);
+        cx.notify();
     }
 
     pub fn choose(&mut self, cx: &mut Context<Self>) {
@@ -148,31 +157,17 @@ impl ServicesPanel {
                     .background_spawn(async move { devsuite::read(&folder, &cache) })
                     .await;
                 let shown = this.update(cx, |this, cx| {
-                    let settled = this.acting.as_ref().is_some_and(|(action, names)| {
-                        suite.console.is_none()
-                            && suite
-                                .services
-                                .iter()
-                                .filter(|service| names.contains(&service.name))
-                                .all(|service| match action {
-                                    Action::Stop => !service.state.is_up(),
-                                    _ => service.state == ServiceState::Running,
-                                })
-                    });
-                    if settled {
-                        this.acting = None;
-                    }
                     this.awaited = match suite.console {
                         Some(_) => 0,
                         None => this.awaited.saturating_sub(1),
                     };
                     this.hear(&suite, cx);
-                    if this.suite != suite || !this.read || settled {
+                    if this.suite != suite || !this.read {
                         this.suite = suite;
                         this.read = true;
                         cx.notify();
                     }
-                    repeat || this.acting.is_some() || this.awaited > 0
+                    repeat || this.awaited > 0
                 });
                 if !shown.unwrap_or(false) {
                     break;
@@ -202,6 +197,15 @@ impl ServicesPanel {
         work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.change_holding(Vec::new(), work, cx);
+    }
+
+    fn change_holding(
+        &mut self,
+        held: Vec<String>,
+        work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(folder) = self.folder.clone() else {
             return;
         };
@@ -209,12 +213,12 @@ impl ServicesPanel {
         cx.spawn(async move |this, cx| {
             let result = working.await;
             this.update(cx, |this, cx| {
-                if this.suite.console.is_some() || result.is_err() {
-                    this.acting = None;
+                if !held.is_empty() {
+                    this.acting.retain(|name| !held.contains(name));
+                    cx.notify();
                 }
                 if let Err(error) = result {
                     this.hub.update(cx, |hub, cx| hub.fail(error, cx));
-                    cx.notify();
                 }
                 this.refresh(cx);
             })
@@ -224,14 +228,19 @@ impl ServicesPanel {
     }
 
     pub fn act(&mut self, action: Action, names: Vec<String>, cx: &mut Context<Self>) {
-        if self.acting.is_some() {
-            return;
-        }
+        let mut held = Vec::new();
         if matches!(action, Action::Start | Action::Stop | Action::Restart) {
-            self.acting = Some((action, names.clone()));
+            if !claim(&mut self.acting, &names) {
+                return;
+            }
+            held.clone_from(&names);
             cx.notify();
         }
-        self.change(move |folder| devsuite::act(folder, action, &names), cx);
+        self.change_holding(
+            held,
+            move |folder| devsuite::act(folder, action, &names),
+            cx,
+        );
     }
 
     pub fn everything(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -252,11 +261,7 @@ impl ServicesPanel {
     }
 
     pub fn working(&self, name: &str) -> bool {
-        self.suite.working(name)
-            || self
-                .acting
-                .as_ref()
-                .is_some_and(|(_, names)| names.iter().any(|known| known == name))
+        self.suite.working(name) || self.acting.iter().any(|known| known == name)
     }
 
     fn show_suite(&self, cx: &mut Context<Self>) {
@@ -497,7 +502,11 @@ impl Render for ServicesPanel {
                         .children(grouped(&suite.services).into_iter().map(|(name, services)| {
                             let names = services
                                 .iter()
-                                .filter(|service| service.enabled && !service.state.is_up())
+                                .filter(|service| {
+                                    service.enabled
+                                        && !service.state.is_up()
+                                        && !self.acting.contains(&service.name)
+                                })
                                 .map(|service| service.name.clone())
                                 .collect::<Vec<_>>();
                             v_flex()
@@ -511,7 +520,7 @@ impl Render for ServicesPanel {
                                             if name.is_empty() { "Services".to_owned() } else { name.clone() },
                                             cx,
                                         ))
-                                        .when(!names.is_empty() && self.acting.is_none(), |this| {
+                                        .when(!names.is_empty(), |this| {
                                             this.child(
                                                 tool(
                                                     SharedString::from(format!("group-{name}")),
@@ -566,5 +575,26 @@ impl Render for ServicesPanel {
                         .child(problem),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_service_is_only_held_back_by_work_on_that_service() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut acting = Vec::new();
+        assert!(claim(&mut acting, &names(&["api"])));
+        assert!(claim(&mut acting, &names(&["web"])));
+        assert!(!claim(&mut acting, &names(&["worker", "api"])));
+        assert_eq!(acting, names(&["api", "web"]));
     }
 }

@@ -8,7 +8,7 @@ use crate::mods::{self, Mod, Run};
 use crate::strata::CREDENTIAL;
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use crate::versions::Install;
-use crate::{beacon, credentials};
+use crate::{beacon, credentials, settings};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -164,6 +164,8 @@ impl Customise {
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
                         this.look_around(cx);
+                    } else {
+                        this.show(false, cx);
                     }
                 }),
             ],
@@ -184,6 +186,12 @@ impl Customise {
         };
         this.look_around(cx);
         this
+    }
+
+    pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown && self.capturing.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn look_around(&mut self, cx: &mut Context<Self>) {
@@ -1078,7 +1086,9 @@ impl Customise {
     }
 
     fn switch_version(&mut self, back: bool, cx: &mut Context<Self>) {
-        let source = source_of(self.hub.read(cx));
+        let hub = self.hub.read(cx);
+        let source = source_of(hub);
+        let saved = [hub.paths.settings.clone(), hub.paths.state.clone()];
         self.installing = true;
         cx.notify();
         let switching = cx.background_spawn(async move {
@@ -1095,6 +1105,11 @@ impl Customise {
             mods::run_quietly(&check, &source).map_err(|problem| {
                 format!("The new build does not start, so nothing changed. {problem}")
             })?;
+            let original = !install.is_custom();
+            for file in &saved {
+                settings::keep(file, original)
+                    .map_err(|error| format!("{}: {error}", file.display()))?;
+            }
             install.install(&build).map_err(|error| error.to_string())
         });
         cx.spawn(async move |this, cx| {

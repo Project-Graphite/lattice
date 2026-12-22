@@ -40,6 +40,7 @@ use frame::Frame;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use settings::{Settings, State};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -99,7 +100,7 @@ fn is_first(background: bool) -> bool {
     }
 }
 
-fn refuse(problem: &str) {
+fn tell(problem: &str) {
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -251,14 +252,9 @@ fn main() {
     }
     let plain = first == Some("--plain") || unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) } < 0;
     forget_the_parent_session();
-    let loaded = paths().and_then(|paths| {
-        let settings = settings::load::<Settings>(&paths.settings).map_err(|e| e.to_string())?;
-        let state = settings::load::<State>(&paths.state).map_err(|e| e.to_string())?;
-        Ok((paths, settings, state))
-    });
-    let (paths, settings, state) = match loaded {
-        Ok(loaded) => loaded,
-        Err(problem) => return refuse(&problem),
+    let paths = match paths() {
+        Ok(paths) => paths,
+        Err(problem) => return tell(&problem),
     };
     let background = std::env::args().any(|arg| arg == beacon_core::BACKGROUND_ARG);
     if !is_first(background) {
@@ -270,15 +266,34 @@ fn main() {
             if let Ok(install) = &install
                 && let Err(error) = Command::new(&install.exe).spawn()
             {
-                refuse(&format!(
+                tell(&format!(
                     "The last version did not start and was undone: {error}"
                 ));
             }
             return;
         }
         Ok(Ok(start)) => start == Start::Trying,
-        Ok(Err(error)) => return refuse(&format!("Lattice could not undo a version: {error}")),
+        Ok(Err(error)) => return tell(&format!("Lattice could not undo a version: {error}")),
         Err(_) => false,
+    };
+    let returned = install.as_ref().is_ok_and(Install::returned);
+    let settings = match settings::open::<Settings>(&paths.settings, returned) {
+        Ok(settings) => settings,
+        Err(error) => return tell(&error.to_string()),
+    };
+    let state = match settings::open::<State>(&paths.state, returned) {
+        Err(error) if !trying && error.kind() == ErrorKind::InvalidData => {
+            match settings::set_aside(&paths.state) {
+                Ok(aside) => tell(&format!(
+                    "Lattice could not read its saved tabs and window, so it starts fresh. The old file is at {}",
+                    aside.display()
+                )),
+                Err(error) => return tell(&error.to_string()),
+            }
+            State::default()
+        }
+        Ok(state) => state,
+        Err(error) => return tell(&error.to_string()),
     };
     gpui_kit::application()
         .with_assets(assets::AppAssets)

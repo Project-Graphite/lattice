@@ -28,12 +28,19 @@
 ## Screens
 
 <p align="center">
-  <img src=".images/session.png" width="440" alt="A Claude Code conversation opened from the session list, with its tool calls folded">
-  <img src=".images/git.png" width="440" alt="The Git panel beside a diff with the changed words highlighted">
+  <img src=".images/panes.png" width="900" alt="Three panes: a Claude Code conversation waiting for permission to push a branch, the diff of the file it changed, and a Markdown preview">
 </p>
 <p align="center">
+  <img src=".images/table.png" width="440" alt="The round table: four agents as characters sitting together on one job, with idle ones at the bar below">
+  <img src=".images/groups.png" width="440" alt="Two groups in the side panel, each holding sessions, a terminal, files and folders">
+</p>
+<p align="center">
+  <img src=".images/suite.png" width="440" alt="The dev suite page with its services, what needs fixing and buttons to start and stop them">
   <img src=".images/usage.png" width="440" alt="Token usage for 30 days split by agent, with plan limits and a table of models">
-  <img src=".images/light.png" width="440" alt="The same conversation in the light theme">
+</p>
+<p align="center">
+  <img src=".images/customise.png" width="440" alt="The Customise page, where each feature can be switched off">
+  <img src=".images/light.png" width="440" alt="A conversation in the light theme">
 </p>
 
 The projects and sessions in these pictures are made up.
@@ -90,6 +97,9 @@ The Strata tab uses its own sign-in. The notes panel needs an access token:
 1. Open the notes panel with `Ctrl+J` and choose **Create a token**.
 2. Give it `items:read`, `items:write`, `spaces:read` and `account:read`.
 3. Paste it into the panel. Windows Credential Manager keeps it.
+
+Strata gives and takes only plain text here. Pages and notes written elsewhere therefore open read only;
+choose **Edit as text** to change one, which drops its formatting, images and tables.
 
 ## Shortcuts
 

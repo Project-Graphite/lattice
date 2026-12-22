@@ -183,10 +183,8 @@ impl Workspace {
             .filter(|tab| tab_feature(&tab.view, cx).is_some_and(|feature| !custom.on(feature)))
             .filter_map(|tab| {
                 let busy = match &tab.view {
-                    View::Session(view) => view.read(cx).is_busy(cx),
-                    View::Suite(view) => view.read(cx).is_busy(cx),
-                    View::File(view) => view.read(cx).unsaved,
-                    _ => false,
+                    View::Session(view) => view.read(cx).is_running(cx),
+                    _ => self.at_risk(tab.id, cx).is_some(),
                 };
                 kept += usize::from(busy);
                 (!busy).then_some(tab.id)
@@ -221,7 +219,7 @@ impl Workspace {
             services.refresh(cx);
             services.find(cx);
         });
-        self.watch(window, cx);
+        self.settle(window, cx);
         self.remember(cx);
         cx.notify();
     }

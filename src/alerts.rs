@@ -285,7 +285,10 @@ fn risky_script(script: &str) -> bool {
 fn allowable(request: &PendingDecision) -> bool {
     let input = &request.tool_input;
     match request.tool_name.as_str() {
-        "Bash" | "PowerShell" => !input["command"].as_str().is_some_and(risky_script),
+        "Bash" | "PowerShell" => {
+            input["dangerouslyDisableSandbox"] != true
+                && !input["command"].as_str().is_some_and(risky_script)
+        }
         name if name.starts_with("mcp__") => !["command", "cmd", "script"]
             .into_iter()
             .filter_map(|key| input[key].as_str())
@@ -431,6 +434,8 @@ pub mod tests {
         ] {
             assert!(!allowable(&bash(risky)), "{risky}");
         }
+        let outside = json!({ "command": "npm test", "dangerouslyDisableSandbox": true });
+        assert!(!allowable(&request(1, "a", "Bash", outside)));
         let edit = |path: &str| request(1, "a", "Edit", json!({ "file_path": path }));
         assert!(allowable(&edit("C:/work/a/src/main.rs")));
         assert!(!allowable(&edit(r"C:\work\b\main.rs")));

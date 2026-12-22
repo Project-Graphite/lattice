@@ -1,6 +1,6 @@
 use super::{Here, NotesPanel, SEARCH_AFTER};
 use crate::settings;
-use crate::strata::{Branch, Leaf, Page, Pins, toggle_pin, tree};
+use crate::strata::{Branch, Leaf, Note, Page, Pins, Written, toggle_pin, tree};
 use crate::theme::ink;
 use crate::ui::{Open, empty, heading, icon, row};
 use gpui_kit::assets::IconName;
@@ -18,13 +18,22 @@ fn titled(title: &str) -> String {
 
 impl NotesPanel {
     pub(super) fn load_pins(&mut self, cx: &mut Context<Self>) {
-        let file = self.hub.read(cx).paths.data.join("strata_pins.json");
-        let loading = cx.background_spawn(async move { settings::load::<Pins>(&file) });
+        let data = self.hub.read(cx).paths.data.clone();
+        let loading = cx.background_spawn(async move {
+            (
+                settings::load::<Pins>(&data.join("strata_pins.json")),
+                settings::load::<Written>(&data.join("strata_written.json")),
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let pins = loading.await;
+            let (pins, written) = loading.await;
             this.update(cx, |this, cx| {
                 match pins {
                     Ok(pins) => this.pins = pins,
+                    Err(error) => this.problem = Some(error.to_string()),
+                }
+                match written {
+                    Ok(written) => this.written.extend(written),
                     Err(error) => this.problem = Some(error.to_string()),
                 }
                 cx.notify();
@@ -59,23 +68,37 @@ impl NotesPanel {
             return;
         };
         toggle_pin(&mut self.pins, &here.key, page);
-        let pins = self.pins.clone();
-        let file = self.hub.read(cx).paths.data.join("strata_pins.json");
+        self.store("strata_pins.json", self.pins.clone(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn remember_written(&mut self, note: &Note, cx: &mut Context<Self>) {
+        self.written
+            .insert(note.id.clone(), note.updated_at.clone());
+        self.store("strata_written.json", self.written.clone(), cx);
+    }
+
+    fn store(
+        &mut self,
+        name: &str,
+        value: impl serde::Serialize + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let file = self.hub.read(cx).paths.data.join(name);
         self.hub.update(cx, |hub, cx| {
             hub.in_background(
                 move || {
-                    settings::save(&file, &pins)
+                    settings::save(&file, &value)
                         .map_err(|error| format!("Could not keep that: {error}"))
                 },
                 cx,
             )
         });
-        cx.notify();
     }
 
     fn open_page(&mut self, page: &Page, window: &mut Window, cx: &mut Context<Self>) {
         if page.kind == "note" {
-            self.edit(page.id.clone(), !page.quick, window, cx);
+            self.edit(page.id.clone(), window, cx);
         } else {
             let address = page.address();
             self.hub

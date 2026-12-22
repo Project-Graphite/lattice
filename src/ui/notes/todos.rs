@@ -29,12 +29,30 @@ fn as_page(todo: &Todo) -> Page {
 }
 
 impl NotesPanel {
-    fn add(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(
+        &mut self,
+        typed: &str,
+        then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.client.is_none() {
+            return;
+        }
+        self.adding = true;
         let (title, due) = split_due(typed, date_in);
         let due = due.or_else(|| (self.view == View::Today).then(|| date_in(0)));
         self.ask(
-            move |client| client.create_task(&title, due.as_deref()),
-            |this, _, _, cx| this.refresh(cx),
+            move |client| Ok(client.create_task(&title, due.as_deref())),
+            move |this, added, window, cx| {
+                this.adding = false;
+                let made = added.is_ok();
+                then(this, made, window, cx);
+                match added {
+                    Ok(_) => this.refresh(cx),
+                    Err(problem) => this.failed(problem, cx),
+                }
+            },
             window,
             cx,
         );
@@ -42,22 +60,57 @@ impl NotesPanel {
 
     pub(super) fn add_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.todo.read(cx).value().trim().to_owned();
-        if !typed.is_empty() {
-            self.todo
-                .update(cx, |state, cx| state.set_value("", window, cx));
-            self.add(&typed, window, cx);
+        if !typed.is_empty() && !self.adding {
+            self.add(
+                &typed.clone(),
+                move |this, made, window, cx| {
+                    if made && this.todo.read(cx).value().trim() == typed {
+                        this.todo
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                },
+                window,
+                cx,
+            );
         }
     }
 
     pub(super) fn draft_as_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text.read(cx).value().to_string();
-        let Some(first) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let (Some(first), false) = (lines.next(), self.adding) else {
             return;
         };
         let title = first.chars().take(200).collect::<String>();
-        self.editing = None;
-        self.view = View::Todos;
-        self.add(&title, window, cx);
+        let longer = lines.next().is_some();
+        let turn = self.turn;
+        if longer {
+            self.save(cx);
+        } else {
+            self.held = Some(turn);
+        }
+        self.add(
+            &title,
+            move |this, made, _, cx| {
+                if longer {
+                    if made {
+                        this.hub.update(cx, |hub, cx| {
+                            hub.say("Made a to-do and kept the whole draft as a note", cx)
+                        });
+                    }
+                } else if this.turn == turn {
+                    this.held = None;
+                    if made && this.text.read(cx).value().as_ref() == text {
+                        this.editing = None;
+                        this.view = View::Todos;
+                    } else {
+                        this.save_soon(cx);
+                    }
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn finish_todo(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {

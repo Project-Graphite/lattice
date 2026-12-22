@@ -331,9 +331,14 @@ impl Notifier {
             hub.settings.notify_needs_you,
             hub.settings.notify_finished,
         );
-        let Some(notice) = notice.filter(|_| !self.in_front && !hub.live.app_open) else {
+        let Some(mut notice) = notice.filter(|_| !self.in_front && !hub.live.app_open) else {
             return;
         };
+        if self.notice.as_ref().is_some_and(|older| {
+            older.allowable != notice.allowable && (older.session.is_some() || needs_you(&hub.live))
+        }) {
+            notice.allowable = None;
+        }
         let action = |id: &'static str, label: &'static str| SystemNotificationAction {
             id: id.into(),
             label: label.into(),

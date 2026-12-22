@@ -27,7 +27,7 @@ pub struct Browsing {
     _settings: Subscription,
 }
 
-struct Shared(Entity<Browsing>);
+pub struct Shared(Entity<Browsing>);
 
 impl Global for Shared {}
 
@@ -86,8 +86,10 @@ fn download_icon(address: &str) -> Option<Vec<u8>> {
 
 impl Browsing {
     fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        let visits = hub.read(cx).paths.data.join("visits.json");
+        let data = hub.read(cx).paths.data.clone();
+        let visits = data.join("visits.json");
         let loading = cx.background_spawn(async move {
+            let cleared = browsers::clear_copies(&data);
             let browsers = browsers::installed()
                 .into_iter()
                 .map(|installed| Browser {
@@ -95,12 +97,15 @@ impl Browsing {
                     installed,
                 })
                 .collect::<Vec<_>>();
-            (browsers, settings::load::<Vec<Saved>>(&visits))
+            (browsers, settings::load::<Vec<Saved>>(&visits), cleared)
         });
         cx.spawn(async move |this, cx| {
-            let (browsers, visits) = loading.await;
+            let (browsers, visits, cleared) = loading.await;
             this.update(cx, |this, cx| {
                 this.browsers = browsers;
+                if let Err(problem) = cleared {
+                    this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                }
                 match visits {
                     Ok(visits) => this.visits = visits,
                     Err(error) => this.hub.update(cx, |hub, cx| {
@@ -138,10 +143,14 @@ impl Browsing {
         let scratch = hub.paths.data.clone();
         self.from = from.clone();
         self.chosen.clear();
-        let reading = cx.background_spawn(async move { browsers::read_chosen(&from, &scratch) });
+        let wanted = from.clone();
+        let reading = cx.background_spawn(async move { browsers::read_chosen(&wanted, &scratch) });
         cx.spawn(async move |this, cx| {
             let (chosen, problem) = reading.await;
             this.update(cx, |this, cx| {
+                if this.from != from {
+                    return;
+                }
                 this.chosen = chosen;
                 if let Some(problem) = problem {
                     this.hub.update(cx, |hub, cx| hub.fail(problem, cx));

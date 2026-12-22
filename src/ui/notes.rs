@@ -6,6 +6,7 @@ use super::{Hub, HubEvent, Open, tool};
 use crate::credentials;
 use crate::strata::{
     Branch, CREDENTIAL, Client, Note, Page, Pins, Problem, Space, TOKEN_PREFIX, Task as Todo,
+    Written,
 };
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
@@ -43,6 +44,14 @@ struct Editing {
     locked: bool,
 }
 
+struct Sending {
+    turn: u64,
+    page: bool,
+    note: Option<Note>,
+    saved: String,
+    text: String,
+}
+
 enum Found {
     Notes(Vec<Note>),
     Todos(Vec<Todo>),
@@ -60,6 +69,7 @@ pub struct NotesPanel {
     pages: BTreeMap<Branch, Vec<Page>>,
     results: Option<Vec<Page>>,
     pins: Pins,
+    written: Written,
     tab: Option<Here>,
     folder: Option<Here>,
     loaded: bool,
@@ -70,7 +80,11 @@ pub struct NotesPanel {
     text: Entity<TextareaState>,
     editing: Option<Editing>,
     turn: u64,
-    saving: bool,
+    sending: Option<Sending>,
+    held: Option<u64>,
+    copied: Vec<(u64, String)>,
+    connecting: bool,
+    adding: bool,
     _loading: Option<Task<()>>,
     _searching: Option<Task<()>>,
     _saving: Option<Task<()>>,
@@ -110,7 +124,11 @@ impl NotesPanel {
                 }),
                 cx.subscribe(&text, |this, _, event, cx| match event {
                     InputEvent::Change => this.save_soon(cx),
-                    InputEvent::Blur => this.save(cx),
+                    InputEvent::Blur
+                        if this.editing.as_ref().is_some_and(|editing| !editing.page) =>
+                    {
+                        this.save(cx)
+                    }
                     _ => {}
                 }),
                 cx.subscribe(&hub, |this, _, event, cx| match event {
@@ -134,6 +152,7 @@ impl NotesPanel {
             pages: BTreeMap::new(),
             results: None,
             pins: Pins::new(),
+            written: Written::new(),
             tab: None,
             folder: None,
             loaded: false,
@@ -144,7 +163,11 @@ impl NotesPanel {
             text,
             editing: None,
             turn: 0,
-            saving: false,
+            sending: None,
+            held: None,
+            copied: Vec::new(),
+            connecting: false,
+            adding: false,
             _loading: None,
             _searching: None,
             _saving: None,
@@ -179,13 +202,13 @@ impl NotesPanel {
         let client = Client::new(&self.hub.read(cx).settings.strata_url, &token);
         let trial = client.clone();
         self.problem = None;
-        self.saving = true;
+        self.connecting = true;
         cx.notify();
         let trying = cx.background_spawn(async move { trial.notes() });
         self._loading = Some(cx.spawn_in(window, async move |this, cx| {
             let result = trying.await;
             this.update_in(cx, |this, window, cx| {
-                this.saving = false;
+                this.connecting = false;
                 match result {
                     Ok(notes) => {
                         if let Err(error) = credentials::write(CREDENTIAL, &token) {
@@ -224,6 +247,15 @@ impl NotesPanel {
 
     pub fn connected(&self) -> bool {
         self.client.is_some()
+    }
+
+    pub fn unsaved(&self, cx: &App) -> bool {
+        self.sending.is_some()
+            || self.adding
+            || self
+                .editing
+                .as_ref()
+                .is_some_and(|editing| editing.unsaved(&self.text.read(cx).value()))
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -330,7 +362,7 @@ impl NotesPanel {
                             .primary()
                             .small()
                             .label("Connect")
-                            .loading(self.saving)
+                            .loading(self.connecting)
                             .disabled(self.token.read(cx).value().is_empty())
                             .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
                     )
@@ -356,7 +388,7 @@ impl Render for NotesPanel {
             let on = self.view == view;
             div()
                 .id(label)
-                .px_2()
+                .px_1p5()
                 .h(px(24.))
                 .flex()
                 .items_center()
@@ -378,7 +410,6 @@ impl Render for NotesPanel {
                     .h(px(40.))
                     .flex_shrink_0()
                     .px_2()
-                    .gap_0p5()
                     .child(switch("Today", View::Today, cx))
                     .child(switch("To-dos", View::Todos, cx))
                     .child(switch("Notes", View::Notes, cx))

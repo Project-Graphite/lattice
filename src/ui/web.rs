@@ -23,6 +23,7 @@ use wry::{
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
 const KEYS: &str = include_str!("web_keys.js");
+const MOVES: &str = "window.navigation?.addEventListener('currententrychange', () => window.ipc.postMessage('lattice:moved'))";
 const ICON: &str = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || new URL('/favicon.ico', location.href).href";
 pub const START: &str = "about:blank";
 
@@ -39,6 +40,7 @@ enum Said {
     Downloaded(Option<PathBuf>, bool),
     Icon(String),
     Key(String),
+    Moved,
 }
 
 pub enum WebEvent {
@@ -76,6 +78,7 @@ pub struct WebTab {
     suggestions: Option<(Vec<Saved>, Option<usize>)>,
     local: Vec<Saved>,
     download: Option<Download>,
+    downloads: usize,
     last_window: Option<Instant>,
     said: Mailbox<Said>,
     _looking: Option<Task<()>>,
@@ -158,6 +161,7 @@ impl WebTab {
             suggestions: None,
             local: Vec::new(),
             download: None,
+            downloads: 0,
             last_window: None,
             said,
             _looking: None,
@@ -176,6 +180,10 @@ impl WebTab {
 
     pub fn icon(&self, cx: &App) -> Option<Arc<Image>> {
         self.browsing.read(cx).icon(&self.url)
+    }
+
+    pub fn is_downloading(&self) -> bool {
+        self.downloads > 0
     }
 
     fn hear(&mut self, message: Said, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,9 +217,17 @@ impl WebTab {
                         .update(cx, |hub, cx| hub.open(Open::Tab { url, private }, cx));
                 }
             }
-            Said::Downloading(path) => self.download = Some(Download::Running(path)),
-            Said::Downloaded(path, true) => self.download = path.map(Download::Done),
+            Said::Downloading(path) => {
+                self.browsed = true;
+                self.downloads += 1;
+                self.download = Some(Download::Running(path));
+            }
+            Said::Downloaded(path, true) => {
+                self.downloads = self.downloads.saturating_sub(1);
+                self.download = path.map(Download::Done);
+            }
             Said::Downloaded(_, false) => {
+                self.downloads = self.downloads.saturating_sub(1);
                 self.download = None;
                 self.hub
                     .update(cx, |hub, cx| hub.fail("The download did not finish", cx));
@@ -223,8 +239,24 @@ impl WebTab {
                         .update(cx, |browsing, cx| browsing.want_icon(&page, address, cx));
                 }
             }
-            Said::Key(key) if key == "address" => self.ask(window, cx),
-            Said::Key(key) => cx.emit(WebEvent::Key(key)),
+            Said::Key(_) if !self.shown => return,
+            Said::Key(key) => {
+                if key == "address" {
+                    self.release(cx);
+                    self.ask(window, cx);
+                }
+                cx.emit(WebEvent::Key(key));
+            }
+            Said::Moved => {
+                let here = self
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.read(cx).raw().url().ok());
+                if let Some(url) = here.filter(|url| *url != self.url) {
+                    self.browsed |= self.loaded;
+                    self.arrive(url, window, cx);
+                }
+            }
         }
         cx.emit(WebEvent::Changed);
         cx.notify();
@@ -376,6 +408,7 @@ impl WebTab {
                     .with_focused(false)
                     .with_browser_accelerator_keys(true)
                     .with_initialization_script(keys_here)
+                    .with_initialization_script(MOVES)
                     .with_document_title_changed_handler(move |title| {
                         titles.send(Said::Title(title));
                     })
@@ -401,7 +434,10 @@ impl WebTab {
                     })
                     .with_ipc_handler(move |request| {
                         if let Some(key) = request.body().strip_prefix("lattice:") {
-                            keys.send(Said::Key(key.to_owned()));
+                            keys.send(match key {
+                                "moved" => Said::Moved,
+                                key => Said::Key(key.to_owned()),
+                            });
                         }
                     }),
                 window,
@@ -600,7 +636,80 @@ impl Render for WebTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{Settings, State};
+    use crate::theme;
+    use crate::ui::Paths;
+    use crate::ui::web_state::Shared;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Root;
     use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_download_keeps_its_tab_and_a_hidden_page_presses_no_keys(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-web-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(Default::default(), cx);
+        });
+        let paths = Paths {
+            home: folder.clone(),
+            beacon: folder.join("beacon"),
+            data: folder.clone(),
+            settings: folder.join("settings.json"),
+            state: folder.join("state.json"),
+        };
+        let mut tab = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let hub = cx.new(|cx| {
+                Hub::new(
+                    paths,
+                    Settings {
+                        strata_url: "none".to_owned(),
+                        ..Settings::default()
+                    },
+                    State::default(),
+                    false,
+                    false,
+                    cx,
+                )
+            });
+            let view = cx.new(|cx| WebTab::new(hub, START.to_owned(), false, window, cx));
+            tab = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let tab = tab.unwrap();
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = pressed.clone();
+        let _keys = cx.update(|_, cx| {
+            cx.subscribe(&tab, move |_, event: &WebEvent, _| {
+                if matches!(event, WebEvent::Key(_)) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        tab.update_in(cx, |tab, window, cx| {
+            tab.hear(Said::Key("close".to_owned()), window, cx);
+            tab.hear(Said::Downloading(folder.join("a.zip")), window, cx);
+            assert!(tab.browsed && tab.is_downloading());
+            tab.hear(Said::Downloaded(None, true), window, cx);
+            assert!(!tab.is_downloading());
+        });
+        cx.run_until_parked();
+        assert_eq!(pressed.get(), 0);
+        drop(tab);
+        cx.update(|window, cx| {
+            window.remove_window();
+            cx.remove_global::<Shared>();
+        });
+        cx.run_until_parked();
+        let started = Instant::now();
+        while std::fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 
     #[test]
     fn the_address_bar_tells_addresses_from_searches() {

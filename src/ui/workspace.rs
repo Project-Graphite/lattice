@@ -418,10 +418,11 @@ impl View {
                 view.update(cx, |view, cx| view.show(shown, window, cx));
             }
             Self::File(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
-            Self::Log(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Log(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
-            Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, cx)),
-            Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) | Self::Customise(_) => {}
+            Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
+            Self::Customise(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
 
@@ -834,6 +835,7 @@ impl Workspace {
         let view = cx.new(|cx| FileTab::new(hub, path, window, cx));
         let subscription = cx.subscribe(&view, |this, _, FileEvent::Changed, cx| {
             this.latch(cx);
+            this.remember(cx);
             this.source.update(cx, |source, cx| source.refresh(cx));
             cx.notify();
         });
@@ -854,6 +856,7 @@ impl Workspace {
             cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
                 WebEvent::Changed => {
                     this.latch(cx);
+                    this.remember(cx);
                     cx.notify();
                 }
                 WebEvent::Key(key) => {
@@ -1228,11 +1231,6 @@ impl Workspace {
         self.detach(id);
         let tab = self.tabs.remove(at);
         tab.view.show(false, window, cx);
-        if let View::Session(view) = &tab.view
-            && let Some(id) = view.read(cx).id.clone()
-        {
-            self.hub.update(cx, |hub, _| hub.claimed.remove(&id));
-        }
         Some(tab.view)
     }
 
@@ -1428,6 +1426,9 @@ impl Workspace {
             }
             View::Suite(view) if view.read(cx).is_busy(cx) => {
                 Some("A dev suite command is still running here. Closing stops it.")
+            }
+            View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
+                Some("A download is still running here. Closing stops it.")
             }
             View::File(view) if view.read(cx).unsaved => {
                 Some("This file has changes you have not saved. Closing loses them.")
@@ -1628,22 +1629,28 @@ impl Workspace {
     }
 
     fn nothing_is_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (mut busy, mut unsaved) = (0, 0);
+        let (mut busy, mut unsaved, mut downloading) = (0, 0, false);
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => busy += 1,
                 View::Suite(view) if view.read(cx).is_busy(cx) => busy += 1,
                 View::File(view) if view.read(cx).unsaved => unsaved += 1,
+                View::Web(view) | View::Strata(view) => {
+                    downloading |= view.read(cx).is_downloading();
+                }
                 _ => {}
             }
         }
-        if self.leaving || busy + unsaved == 0 {
+        let note = self.notes.read(cx).unsaved(cx);
+        if self.leaving || (busy + unsaved == 0 && !downloading && !note) {
             return true;
         }
         let this = cx.entity();
         let reason = [
             (busy > 0).then(|| format!("{busy} terminals or sessions are still running and stop.")),
             (unsaved > 0).then(|| format!("{unsaved} files have unsaved changes and lose them.")),
+            downloading.then(|| "A download is still running and stops.".to_owned()),
+            note.then(|| "A note has text that is not in Strata yet.".to_owned()),
         ]
         .into_iter()
         .flatten()
@@ -2540,6 +2547,84 @@ mod tests {
         drop(workspace);
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
+        let started = std::time::Instant::now();
+        while std::fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_running_program_asks_before_closing_and_is_never_a_blank_terminal(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-program-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(Default::default(), cx);
+            bind_keys(cx);
+        });
+        let paths = Paths {
+            home: folder.clone(),
+            beacon: folder.join("beacon"),
+            data: folder.clone(),
+            settings: folder.join("settings.json"),
+            state: folder.join("state.json"),
+        };
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let hub = cx.new(|cx| {
+                Hub::new(
+                    paths,
+                    Settings {
+                        strata_url: "none".to_owned(),
+                        ..Settings::default()
+                    },
+                    State::default(),
+                    false,
+                    false,
+                    cx,
+                )
+            });
+            let view = cx.new(|cx| Workspace::new(hub, window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        workspace.update_in(cx, |this, window, cx| {
+            let launch = crate::terminal::Launch {
+                program: "cmd.exe".to_owned(),
+                args: ["/k", "cd.>started"].map(str::to_owned).to_vec(),
+                cwd: Some(folder.clone()),
+                env: Default::default(),
+                image_paste: b"",
+            };
+            this.open(
+                Open::Run {
+                    title: "Program".to_owned(),
+                    launch,
+                },
+                window,
+                cx,
+            );
+        });
+        let started = std::time::Instant::now();
+        while !folder.join("started").is_file() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        workspace.update_in(cx, |this, window, cx| {
+            let id = this.active().unwrap();
+            assert!(this.at_risk(id, cx).is_some());
+            assert!(matches!(this.entry(id).view.subject(cx), Subject::Own));
+            this.drop_tab(id, window, cx);
+        });
+        drop(workspace);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         let started = std::time::Instant::now();
         while std::fs::remove_dir_all(&folder).is_err() {
             assert!(started.elapsed() < Duration::from_secs(10));

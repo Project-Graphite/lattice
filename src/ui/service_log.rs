@@ -1,6 +1,7 @@
 use super::services::{ServicesPanel, state_dot};
 use super::{Hub, Open, log_lines, tool};
 use crate::devsuite::{self, Action};
+use crate::frame::Frame;
 use crate::log_text::{Level, LogText};
 use crate::terminal::{Terminal, TerminalEvent};
 use crate::theme::ink;
@@ -19,9 +20,18 @@ const SIZE: (usize, usize) = (120, 30);
 struct Kept {
     screen: Option<Entity<Terminal>>,
     read_to: u64,
+    started_at: Option<String>,
     problem: Option<String>,
     text: LogText,
     _links: Option<Subscription>,
+}
+
+impl Kept {
+    fn start_over(&mut self) {
+        self.screen = None;
+        self.text = LogText::default();
+        self.read_to = 0;
+    }
 }
 
 pub struct ServiceLog {
@@ -29,7 +39,6 @@ pub struct ServiceLog {
     services: Entity<ServicesPanel>,
     pub name: String,
     kept: HashMap<String, Kept>,
-    shown: bool,
     search: Option<(Entity<InputState>, Subscription)>,
     level: Level,
     scroll: UniformListScrollHandle,
@@ -50,7 +59,6 @@ impl ServiceLog {
             services,
             name,
             kept: HashMap::new(),
-            shown: false,
             search: None,
             level: Level::Plain,
             scroll: UniformListScrollHandle::new(),
@@ -62,13 +70,11 @@ impl ServiceLog {
         if self.name != name {
             self.name = name;
             self._reading = None;
-            self.show(self.shown, cx);
             cx.notify();
         }
     }
 
-    pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.shown = shown;
+    pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.services.read(cx).folder.clone().filter(|_| shown) else {
             self._reading = None;
             return;
@@ -78,45 +84,86 @@ impl ServiceLog {
         }
         let path = devsuite::log_path(&folder, &self.name);
         let name = self.name.clone();
-        self._reading = Some(cx.spawn(async move |this, cx| {
+        self._reading = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok(from) = this.update(cx, |this, _| this.kept(&name).read_to) else {
+                let Ok(from) = this.update_in(cx, |this, window, cx| {
+                    (!Frame::of(window).is_some_and(Frame::is_out_of_sight))
+                        .then(|| this.read_from(&name, cx))
+                }) else {
                     break;
                 };
-                let (path, folder, wanted) = (path.clone(), folder.clone(), name.clone());
-                let (read, size) = cx
-                    .background_spawn(async move {
-                        (
-                            devsuite::read_log(&path, from),
-                            devsuite::log_size(&folder, &wanted),
-                        )
-                    })
-                    .await;
-                let shown = this.update(cx, |this, cx| {
-                    let kept = this.kept(&name);
-                    match read {
-                        Ok((end, bytes)) => {
-                            if end < from {
-                                kept.screen = None;
-                                kept.text = LogText::default();
-                            }
-                            kept.read_to = end;
-                            kept.problem = None;
-                            if !bytes.is_empty() {
-                                kept.text.add(&name, &bytes);
-                                this.write(&name, &bytes, size.unwrap_or(SIZE), cx);
-                            }
-                        }
-                        Err(error) => kept.problem = Some(error.to_string()),
+                if let Some(from) = from {
+                    let (path, folder, wanted) = (path.clone(), folder.clone(), name.clone());
+                    let (read, size) = cx
+                        .background_spawn(async move {
+                            (
+                                devsuite::read_log(&path, from),
+                                devsuite::log_size(&folder, &wanted),
+                            )
+                        })
+                        .await;
+                    let taken = this.update(cx, |this, cx| {
+                        this.take(&name, from, read, size.unwrap_or(SIZE), cx);
+                    });
+                    if taken.is_err() {
+                        break;
                     }
-                    cx.notify();
-                });
-                if shown.is_err() {
-                    break;
                 }
                 cx.background_executor().timer(EVERY).await;
             }
         }));
+    }
+
+    fn read_from(&mut self, name: &str, cx: &mut Context<Self>) -> u64 {
+        let started_at = self
+            .services
+            .read(cx)
+            .suite
+            .services
+            .iter()
+            .find(|service| service.name == name)
+            .and_then(|service| service.started_at.clone());
+        let kept = self.kept(name);
+        if devsuite::restarted(&mut kept.started_at, started_at.as_deref()) && kept.read_to > 0 {
+            kept.start_over();
+            cx.notify();
+        }
+        kept.read_to
+    }
+
+    fn take(
+        &mut self,
+        name: &str,
+        from: u64,
+        read: std::io::Result<(u64, Vec<u8>)>,
+        size: (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self.kept(name);
+        match read {
+            Ok((end, bytes)) => {
+                let cut = end < from;
+                if cut {
+                    kept.start_over();
+                }
+                kept.read_to = end;
+                if kept.problem.take().is_some() || cut {
+                    cx.notify();
+                }
+                if !bytes.is_empty() {
+                    kept.text.add(name, &bytes);
+                    self.write(name, &bytes, size, cx);
+                    cx.notify();
+                }
+            }
+            Err(error) => {
+                let problem = Some(error.to_string());
+                if kept.problem != problem {
+                    kept.problem = problem;
+                    cx.notify();
+                }
+            }
+        }
     }
 
     fn kept(&mut self, name: &str) -> &mut Kept {
@@ -187,6 +234,7 @@ impl ServiceLog {
 
 impl Render for ServiceLog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show(true, window, cx);
         let ink = ink(cx);
         let search = self.search(window, cx);
         let query = search.read(cx).value().to_string();

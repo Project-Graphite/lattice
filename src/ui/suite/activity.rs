@@ -25,6 +25,20 @@ impl SuitePage {
         let Some(folder) = panel.folder.clone() else {
             return Task::ready(());
         };
+        for service in panel
+            .suite
+            .services
+            .iter()
+            .filter(|service| service.state.is_up())
+        {
+            let seen = self.started.entry(service.name.clone()).or_default();
+            if devsuite::restarted(seen, service.started_at.as_deref())
+                && let Some(from) = self.read_to.get_mut(&service.name)
+            {
+                *from = 0;
+                self.logs.forget(&service.name);
+            }
+        }
         let wanted = panel
             .suite
             .services
@@ -216,8 +230,7 @@ impl SuitePage {
             .enumerate()
             .map(|(at, activity)| {
                 let id = activity.id.clone();
-                let again = Action::from_key(&activity.command)
-                    .filter(|_| !activity.pending() && suite.can(&activity.command));
+                let again = activity.again().filter(|_| suite.can(&activity.command));
                 let (name, line) = (activity.name.clone(), activity.command_line.clone());
                 let cancel = activity.id.clone();
                 row(("activity", at), shown.as_ref() == Some(&activity.id), cx)

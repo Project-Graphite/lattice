@@ -73,18 +73,18 @@ fn end_of(text: &str, keep: impl Fn(char) -> bool) -> usize {
     text.find(|c| !keep(c)).unwrap_or(text.len())
 }
 
-fn quoted_end(text: &str, quote: char) -> usize {
+fn quoted_end(text: &str, quote: char, escape: char) -> Option<usize> {
     let mut escaped = false;
     for (at, c) in text.char_indices().skip(1) {
         if escaped {
             escaped = false;
-        } else if quote == '"' && matches!(c, '\\' | '`') {
+        } else if quote == '"' && c == escape {
             escaped = true;
         } else if c == quote {
-            return at + c.len_utf8();
+            return Some(at + c.len_utf8());
         }
     }
-    text.len()
+    None
 }
 
 fn variable_end(text: &str) -> usize {
@@ -104,7 +104,7 @@ fn variable_end(text: &str) -> usize {
     }
 }
 
-fn next_piece(text: &str, word_start: bool) -> (Kind, usize) {
+fn next_piece(text: &str, word_start: bool, escaped: bool, escape: char) -> (Kind, usize) {
     let first = text.chars().next().unwrap_or_default();
     let operator = ["&&", "||", ">>", ">&", "<&", "|", ";", "<", ">", "&"]
         .iter()
@@ -112,7 +112,9 @@ fn next_piece(text: &str, word_start: bool) -> (Kind, usize) {
     match first {
         c if c.is_whitespace() => (Kind::Space, end_of(text, char::is_whitespace)),
         '#' if word_start => (Kind::Comment, end_of(text, |c| c != '\n')),
-        '\'' | '"' => (Kind::Quoted, quoted_end(text, first)),
+        '\'' | '"' => quoted_end(text, first, escape)
+            .filter(|_| !escaped)
+            .map_or((Kind::Plain, 1), |end| (Kind::Quoted, end)),
         '$' => (Kind::Plain, variable_end(text)),
         _ => match operator {
             Some(operator) => (Kind::Operator, operator.len()),
@@ -127,27 +129,21 @@ fn next_piece(text: &str, word_start: bool) -> (Kind, usize) {
     }
 }
 
-fn pieces(source: &str) -> Vec<(Kind, &str)> {
+fn pieces(source: &str, escape: char) -> Vec<(Kind, &str)> {
     let mut found: Vec<(Kind, &str)> = Vec::new();
     let mut rest = source;
     while !rest.is_empty() {
         let word_start = found
             .last()
             .is_none_or(|(kind, _)| matches!(kind, Kind::Space | Kind::Operator));
-        let (kind, end) = next_piece(rest, word_start);
+        let escaped = found.last().is_some_and(|(kind, text)| {
+            *kind == Kind::Plain && text.chars().rev().take_while(|c| *c == escape).count() % 2 == 1
+        });
+        let (kind, end) = next_piece(rest, word_start, escaped, escape);
         found.push((kind, &rest[..end]));
         rest = &rest[end..];
     }
     found
-}
-
-fn unquoted(text: &str) -> &str {
-    let inner = &text[1..];
-    if inner.is_empty() {
-        inner
-    } else {
-        inner.strip_suffix(&text[..1]).unwrap_or(inner)
-    }
 }
 
 fn finish_word(word: &mut Option<String>, command: &mut Words) {
@@ -171,7 +167,7 @@ fn finish_word(word: &mut Option<String>, command: &mut Words) {
     }
 }
 
-fn pipelines(source: &str) -> Vec<Vec<Words>> {
+fn pipelines(source: &str, escape: char) -> Vec<Vec<Words>> {
     let mut found = vec![vec![Words::new()]];
     let mut word: Option<String> = None;
     fn current(found: &mut [Vec<Words>]) -> &mut Words {
@@ -180,7 +176,7 @@ fn pipelines(source: &str) -> Vec<Vec<Words>> {
             .and_then(|pipeline| pipeline.last_mut())
             .expect("a pipeline always holds a command")
     }
-    for (kind, text) in pieces(source) {
+    for (kind, text) in pieces(source, escape) {
         if matches!(kind, Kind::Space | Kind::Comment | Kind::Operator) {
             finish_word(&mut word, current(&mut found));
         }
@@ -204,7 +200,9 @@ fn pipelines(source: &str) -> Vec<Vec<Words>> {
             Kind::Operator if !matches!(text, ">" | ">>" | "<" | ">&" | "<&") => {
                 found.push(vec![Words::new()]);
             }
-            Kind::Quoted => word.get_or_insert_default().push_str(unquoted(text)),
+            Kind::Quoted => word
+                .get_or_insert_default()
+                .push_str(&text[1..text.len() - 1]),
             Kind::Plain => word.get_or_insert_default().push_str(text),
             _ => {}
         }
@@ -405,24 +403,29 @@ fn takes_script(name: &str, arg: &str) -> bool {
     }
 }
 
-fn command(words: &[String]) -> Option<String> {
+fn command(words: &[String], escape: char) -> Option<String> {
     let (first, args) = words.split_first()?;
     let name = command_name(first);
     if MENTIONS.contains(&name.as_str()) {
         return None;
     }
     if let Some(at) = args.iter().position(|arg| takes_script(&name, arg)) {
-        return script(&args[at + 1..].join(" "));
+        let inner = if matches!(name.as_str(), "bash" | "sh" | "zsh" | "dash") {
+            '\\'
+        } else {
+            '`'
+        };
+        return script(&args[at + 1..].join(" "), inner);
     }
     let any = |test: fn(&str) -> bool| args.iter().any(|arg| test(arg));
     let reason = match name.as_str() {
-        "eval" | "iex" | "invoke-expression" => return script(&args.join(" ")),
+        "eval" | "iex" | "invoke-expression" => return script(&args.join(" "), escape),
         "find" if has(args, "-delete") => Some("find -delete"),
         "find" => {
             let run = args
                 .iter()
                 .position(|arg| ["-exec", "-execdir", "-ok", "-okdir"].contains(&arg.as_str()))?;
-            return command(without_prefixes(&args[run + 1..]));
+            return command(without_prefixes(&args[run + 1..]), escape);
         }
         "rm" => rm(args),
         "remove-item" | "ri" => any(|arg| is_recurse(arg, 2)).then_some("recursive Remove-Item"),
@@ -513,7 +516,7 @@ fn runs_input(words: &[String]) -> bool {
         || (INTERPRETERS.contains(&name.as_str()) && words.get(1).is_none_or(|word| word == "-"))
 }
 
-fn pipeline(pipeline: &[Words]) -> Option<String> {
+fn pipeline(pipeline: &[Words], escape: char) -> Option<String> {
     let download = pipeline.iter().position(|words| {
         let line = words.join(" ").to_lowercase();
         DOWNLOADERS.contains(&command_name(&words[0]).as_str())
@@ -528,15 +531,59 @@ fn pipeline(pipeline: &[Words]) -> Option<String> {
             command_name(&runner[0])
         ));
     }
-    pipeline.iter().find_map(|words| command(words))
+    pipeline.iter().find_map(|words| command(words, escape))
 }
 
-fn script(text: &str) -> Option<String> {
+fn script(text: &str, escape: char) -> Option<String> {
     runs_download(text).or_else(|| {
         std::iter::once(text.to_owned())
             .chain(groups(text))
-            .find_map(|part| pipelines(&part).iter().find_map(|found| pipeline(found)))
+            .find_map(|part| {
+                pipelines(&part, escape)
+                    .iter()
+                    .find_map(|found| pipeline(found, escape))
+            })
     })
+}
+
+fn block_end(line: &str) -> Option<String> {
+    let line = line.trim_end();
+    if let Some(quote) = ['\'', '"']
+        .into_iter()
+        .find(|quote| line.ends_with(&format!("@{quote}")))
+    {
+        return Some(format!("{quote}@"));
+    }
+    let word = line
+        .split_once("<<")?
+        .1
+        .trim_start_matches('-')
+        .split_whitespace()
+        .next()?
+        .trim_matches(['\'', '"', '\\', ';', ')']);
+    (!word.is_empty()).then(|| word.to_owned())
+}
+
+fn without_block_quotes(script: &str) -> String {
+    let mut end: Option<String> = None;
+    let mut found = String::new();
+    for line in script.split_inclusive('\n') {
+        let inside = end.is_some();
+        end = match end {
+            Some(end) => (!line.trim_start().starts_with(&end)).then_some(end),
+            None => block_end(line),
+        };
+        if inside || end.is_some() {
+            found.extend(line.chars().filter(|c| !matches!(c, '\'' | '"')));
+        } else {
+            found.push_str(line);
+        }
+    }
+    found
+}
+
+fn scan(text: &str, escape: char) -> Option<String> {
+    script(text, escape).or_else(|| script(&without_block_quotes(text), escape))
 }
 
 fn segments(path: &str) -> Vec<String> {
@@ -567,13 +614,13 @@ pub fn reason(tool: &str, input: &Value, folder: Option<&str>) -> Option<String>
     if matches!(tool, "Bash" | "PowerShell")
         && let Some(command) = input["command"].as_str()
     {
-        return script(command);
+        return scan(command, if tool == "Bash" { '\\' } else { '`' });
     }
     if tool.starts_with("mcp__") {
         return ["command", "cmd", "script"]
             .iter()
             .filter_map(|name| input[*name].as_str())
-            .find_map(script);
+            .find_map(|text| scan(text, '\\').or_else(|| scan(text, '`')));
     }
     let path = input["file_path"]
         .as_str()
@@ -768,6 +815,38 @@ mod tests {
             "bash -l script.sh",
             "(ls) && echo $(pwd)",
         ]);
+    }
+
+    #[test]
+    fn quoting_follows_the_shell_and_never_hides_what_comes_after() {
+        let powershell = |command: &str| {
+            reason(
+                "PowerShell",
+                &json!({ "command": command }),
+                Some(r"C:\work"),
+            )
+        };
+        for command in [
+            r#"Set-Location "C:\work\"; Remove-Item -Recurse -Force build"#,
+            "$m = @'\nit's\n'@\nRemove-Item -Recurse x\nWrite-Host 'done'",
+            "echo it`'s; Remove-Item -Recurse x; echo `'",
+        ] {
+            assert_eq!(
+                powershell(command).as_deref(),
+                Some("recursive Remove-Item"),
+                "{command}"
+            );
+        }
+        flags(
+            "rm with recursive and force flags",
+            &[
+                "cat > a.md <<'EOF'\nIt's done\nEOF\nrm -rf build",
+                "cat > a.md <<'EOF'\nIt's done\nEOF\nrm -rf build\necho 'ok'",
+                "echo it\\'s; rm -rf x; echo \\'",
+                "rm -rf x'",
+                "echo 'unfinished; rm -rf x",
+            ],
+        );
     }
 
     #[test]

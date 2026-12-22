@@ -57,10 +57,13 @@ impl SuitePage {
         if line.is_empty() {
             return;
         }
-        if let Some((field, _)) = self.fields.get(&key) {
+        let console = self.panel.read(cx).suite.console.is_some();
+        if (console || !self.is_busy(cx))
+            && let Some((field, _)) = self.fields.get(&key)
+        {
             field.update(cx, |field, cx| field.set_value("", window, cx));
         }
-        if self.panel.read(cx).suite.console.is_some() {
+        if console {
             self.change(
                 move |folder| devsuite::act_with(folder, Action::Exec, &name, &line),
                 cx,
@@ -80,11 +83,14 @@ impl SuitePage {
         let Some(folder) = self.folder(cx) else {
             return;
         };
-        let wanted = name.clone();
+        let (wanted, asked) = (name.clone(), folder.clone());
         let listing = cx.background_spawn(async move { devsuite::worktrees(&folder, &wanted) });
         cx.spawn(async move |this, cx| {
             let listed = listing.await;
             this.update(cx, |this, cx| {
+                if this.suite_folder.as_ref() != Some(&asked) {
+                    return;
+                }
                 match listed {
                     Ok(worktrees) => this.worktrees = Some((name, worktrees)),
                     Err(error) => this.hub.update(cx, |hub, cx| hub.fail(error, cx)),

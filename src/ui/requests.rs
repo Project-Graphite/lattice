@@ -144,7 +144,20 @@ impl RequestCard {
         self.request.id
     }
 
+    fn settled(&self) -> bool {
+        self.came.elapsed() >= SETTLE
+    }
+
+    fn take_plan(&mut self, plan: Option<String>, cx: &mut Context<Self>) {
+        self.request.plan = plan;
+        self.secrets = has_secrets(&self.request);
+        cx.notify();
+    }
+
     fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
+        if !self.settled() {
+            return;
+        }
         self.sending = true;
         cx.notify();
         let request = Request::Decide {
@@ -168,6 +181,9 @@ impl RequestCard {
     }
 
     fn allow(&mut self, cx: &mut Context<Self>) {
+        if !self.settled() || unread(&self.request) {
+            return;
+        }
         match self.armed {
             None if self.danger.is_some() => {
                 self.armed = Some(Instant::now());
@@ -204,7 +220,7 @@ impl RequestCard {
     }
 
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.choosing || self.came.elapsed() < SETTLE {
+        if self.sending || self.choosing || !self.settled() {
             return;
         }
         match key {
@@ -321,14 +337,38 @@ impl RequestCard {
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
         match self.request.kind {
-            PermissionKind::Plan => div()
-                .id("plan")
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .child(TextView::markdown(
-                    "plan-text",
-                    self.readable(self.request.plan.as_deref().unwrap_or_default()),
-                ))
+            PermissionKind::Plan => v_flex()
+                .gap_2()
+                .child(if unread(&self.request) {
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(ink.muted)
+                        .child("The plan is still loading. Read it in the session")
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("plan")
+                        .max_h(px(320.))
+                        .overflow_y_scroll()
+                        .child(TextView::markdown(
+                            "plan-text",
+                            self.readable(self.request.plan.as_deref().unwrap_or_default()),
+                        ))
+                        .into_any_element()
+                })
+                .children(
+                    self.request.tool_input["allowedPrompts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|allowed| {
+                            div().text_size(px(12.)).child(self.readable(&format!(
+                                "Also asks to allow {}: {}",
+                                allowed["tool"].as_str().unwrap_or_default(),
+                                allowed["prompt"].as_str().unwrap_or_default()
+                            )))
+                        }),
+                )
                 .into_any_element(),
             PermissionKind::Question => v_flex()
                 .gap_3()
@@ -404,7 +444,8 @@ impl Render for RequestCard {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let about = hub
-            .live_session(&self.request.session_id)
+            .live
+            .asking(&self.request.session_id)
             .map(|session| session.title.clone())
             .into_iter()
             .chain(facts(&self.request, &hub.paths.home, now_ms()))
@@ -535,6 +576,7 @@ impl RequestCard {
                             })
                             .children(hint("A"))
                             .loading(self.sending)
+                            .disabled(unread(&self.request))
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
                     )
                     .when(
@@ -587,22 +629,42 @@ pub fn sync<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    let wanted = hub
-        .read(cx)
-        .live
+    let live = &hub.read(cx).live;
+    let wanted = live
         .requests
         .iter()
-        .filter(|request| session.is_none_or(|session| request.session_id == session))
+        .filter(|request| {
+            session.is_none_or(|session| {
+                request.session_id == session
+                    || live
+                        .asking(&request.session_id)
+                        .is_some_and(|asking| asking.id == session)
+            })
+        })
         .cloned()
         .collect::<Vec<_>>();
+    let count = cards.len();
     cards.retain(|card| {
         let id = card.read(cx).id();
         wanted.iter().any(|request| request.id == id)
     });
+    let mut moved = cards.len() != count;
     for request in wanted {
-        if !cards.iter().any(|card| card.read(cx).id() == request.id) {
-            cards.push(cx.new(|cx| RequestCard::new(hub.clone(), request, window, cx)));
+        match cards
+            .iter()
+            .find(|card| card.read(cx).id() == request.id)
+            .cloned()
+        {
+            None => cards.push(cx.new(|cx| RequestCard::new(hub.clone(), request, window, cx))),
+            Some(card) if card.read(cx).request.plan != request.plan => {
+                card.update(cx, |card, cx| card.take_plan(request.plan, cx));
+            }
+            Some(_) => continue,
         }
+        moved = true;
+    }
+    if moved {
+        settle(cards, cx);
     }
     for (at, card) in cards.iter().enumerate() {
         let keys = keys && at == 0;
@@ -613,6 +675,20 @@ pub fn sync<V: 'static>(
             });
         }
     }
+}
+
+pub fn settle(cards: &[Entity<RequestCard>], cx: &mut App) {
+    for card in cards {
+        card.update(cx, |card, _| card.came = Instant::now());
+    }
+}
+
+fn unread(request: &PendingDecision) -> bool {
+    request.kind == PermissionKind::Plan
+        && request
+            .plan
+            .as_deref()
+            .is_none_or(|plan| plan.trim().is_empty())
 }
 
 pub fn press(
@@ -652,6 +728,18 @@ pub mod tests {
             "tool_use_id": null,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_plan_can_only_be_approved_once_it_is_there() {
+        let mut asked = request("ExitPlanMode", json!({}));
+        assert!(!unread(&asked));
+        asked.kind = PermissionKind::Plan;
+        assert!(unread(&asked));
+        asked.plan = Some(" ".to_owned());
+        assert!(unread(&asked));
+        asked.plan = Some("# Steps".to_owned());
+        assert!(!unread(&asked));
     }
 
     #[test]

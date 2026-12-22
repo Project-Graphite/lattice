@@ -171,7 +171,9 @@ pub struct Link {
 pub struct Activity {
     pub id: String,
     pub command: String,
+    #[serde(deserialize_with = "text_or_nothing")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "text_or_nothing")]
     pub command_line: Option<String>,
     pub title: String,
     pub source: String,
@@ -185,6 +187,12 @@ pub struct Activity {
 impl Activity {
     pub fn pending(&self) -> bool {
         matches!(self.state.as_str(), "running" | "queued")
+    }
+
+    pub fn again(&self) -> Option<Action> {
+        Action::from_key(&self.command).filter(|action| {
+            !self.pending() && !matches!(action, Action::InfraReset | Action::DbReset)
+        })
     }
 
     pub fn names(&self, service: &str) -> bool {
@@ -692,8 +700,9 @@ fn run_script(suite: &Path, order: &Order) -> io::Result<()> {
             .unwrap_or_default()
             .as_millis()
     );
-    let output = File::create(logs.join(format!("{id}.log")))?;
-    powershell(suite, "dev.ps1")
+    let log = logs.join(format!("{id}.log"));
+    let output = File::create(&log)?;
+    let status = powershell(suite, "dev.ps1")
         .args(arguments(order))
         .env("DEV_ENV_ACTIVITY_ID", &id)
         .env("DEV_ENV_ACTIVITY_SOURCE", "lattice")
@@ -701,8 +710,16 @@ fn run_script(suite: &Path, order: &Order) -> io::Result<()> {
         .stderr(output.try_clone()?)
         .stdout(output)
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map(drop)
+        .status()?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        r".\dev.ps1 {} failed with exit code {}. Its output is in {}",
+        arguments(order).join(" "),
+        status.code().unwrap_or_default(),
+        log.display()
+    )))
 }
 
 pub fn start_console(suite: &Path) -> Result<(), String> {
@@ -812,6 +829,14 @@ pub fn command_line(suite: &Path, script: &str, args: &[&str]) -> (String, Vec<S
     all.push(suite.join(script).to_string_lossy().into_owned());
     all.extend(args.iter().map(|arg| (*arg).to_owned()));
     ("powershell.exe".to_owned(), all)
+}
+
+pub fn restarted(seen: &mut Option<String>, started_at: Option<&str>) -> bool {
+    let news = started_at.is_some() && seen.as_deref() != started_at;
+    if news {
+        *seen = started_at.map(str::to_owned);
+    }
+    news
 }
 
 pub fn log_path(suite: &Path, service: &str) -> PathBuf {
@@ -928,6 +953,57 @@ mod tests {
         );
         assert_eq!(fix("setup"), Some((Action::Setup, None, None)));
         assert_eq!(fix("format c:"), None);
+    }
+
+    #[test]
+    fn empty_names_and_command_lines_are_read_as_nothing() {
+        let activity: Activity = serde_json::from_value(json!({
+            "command": "stop", "name": "api,web", "commandLine": "", "state": "succeeded"
+        }))
+        .unwrap();
+        assert_eq!(activity.name.as_deref(), Some("api,web"));
+        assert_eq!(activity.command_line, None);
+        let unnamed: Activity =
+            serde_json::from_value(json!({"command": "setup", "name": ""})).unwrap();
+        assert_eq!(unnamed.name, None);
+    }
+
+    #[test]
+    fn only_finished_runs_that_delete_nothing_are_run_again() {
+        let run = |command: &str, state: &str| {
+            Activity {
+                command: command.to_owned(),
+                state: state.to_owned(),
+                ..Activity::default()
+            }
+            .again()
+        };
+        assert_eq!(run("select", "succeeded"), Some(Action::Select));
+        assert_eq!(run("start", "failed"), Some(Action::Start));
+        assert_eq!(run("start", "running"), None);
+        assert_eq!(run("infra-reset", "succeeded"), None);
+        assert_eq!(run("db-reset", "succeeded"), None);
+    }
+
+    #[test]
+    fn a_new_start_time_means_the_service_restarted() {
+        let mut seen = None;
+        assert!(!restarted(&mut seen, None));
+        assert!(restarted(&mut seen, Some("1")));
+        assert!(!restarted(&mut seen, Some("1")));
+        assert!(!restarted(&mut seen, None));
+        assert!(restarted(&mut seen, Some("2")));
+    }
+
+    #[test]
+    fn a_script_that_fails_is_reported_with_its_output() {
+        let suite = std::env::temp_dir().join(format!("lattice-failing-{}", std::process::id()));
+        fs::create_dir_all(&suite).unwrap();
+        fs::write(suite.join("dev.ps1"), "exit 3").unwrap();
+        let problem = act(&suite, Action::Start, &["api".to_owned()]).unwrap_err();
+        assert!(problem.contains(r".\dev.ps1 start api failed with exit code 3"));
+        assert!(problem.contains(r"logs\activity"));
+        fs::remove_dir_all(suite).ok();
     }
 
     #[test]

@@ -20,6 +20,8 @@ pub struct Note {
     pub slug: String,
     pub title: String,
     #[serde(default)]
+    pub quick: bool,
+    #[serde(default)]
     pub pinned_at: Option<String>,
     pub updated_at: String,
 }
@@ -124,6 +126,7 @@ pub fn tree<'a>(
 }
 
 pub type Pins = BTreeMap<String, Vec<Page>>;
+pub type Written = BTreeMap<String, String>;
 
 pub fn toggle_pin(pins: &mut Pins, key: &str, page: &Page) {
     let kept = pins.entry(key.to_owned()).or_default();
@@ -314,10 +317,10 @@ impl Client {
         self.note(&note.id)
     }
 
-    pub fn save_note(&self, note: &Note, text: &str) -> Answer<Note> {
+    pub fn save_note(&self, note: &Note, before: &str, text: &str) -> Answer<Note> {
         let current = self.write_content(note, text)?;
         let title = title_of(text);
-        if title != current.title {
+        if title != current.title && current.title == title_of(before) {
             self.call(
                 "PATCH",
                 &format!("/notes/{}", note.id),
@@ -378,8 +381,17 @@ impl Client {
     }
 
     pub fn tasks(&self) -> Answer<Vec<Task>> {
-        let mut answer = self.call("GET", "/me/tasks", None)?;
-        let mut tasks: Vec<Task> = Self::parse(answer["results"].take())?;
+        let mut tasks: Vec<Task> = Vec::new();
+        for page in 1.. {
+            let mut answer = self.call("GET", &format!("/me/tasks?page={page}"), None)?;
+            tasks.append(&mut Self::parse(answer["results"].take())?);
+            if answer["totalPages"]
+                .as_u64()
+                .is_none_or(|last| page >= last)
+            {
+                break;
+            }
+        }
         tasks.retain(|task| task.completed_at.is_none());
         tasks.sort_by(|a, b| {
             (a.due_date.is_none(), &a.due_date).cmp(&(b.due_date.is_none(), &b.due_date))
@@ -493,7 +505,9 @@ mod tests {
             ("GET /api/v1/notes/n1 ", 200, note("2", "New")),
         ]);
         let known = serde_json::from_value(note("1", "Old")).unwrap();
-        let saved = client.save_note(&known, "# New\nbody").unwrap();
+        let saved = client
+            .save_note(&known, "Old\nbody", "# New\nbody")
+            .unwrap();
         assert_eq!(saved.updated_at, "2");
         let bodies = server.join().unwrap();
         assert_eq!(bodies[1], r##"{"text":"# New\nbody"}"##);
@@ -504,8 +518,31 @@ mod tests {
     fn a_note_changed_elsewhere_is_not_overwritten() {
         let (client, server) = serve(vec![("GET /api/v1/notes/n1 ", 200, note("9", "Old"))]);
         let known = serde_json::from_value(note("1", "Old")).unwrap();
-        assert!(client.save_note(&known, "mine").is_err());
+        assert!(client.save_note(&known, "Old", "mine").is_err());
         assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_title_of_its_own_is_kept() {
+        let (client, server) = serve(vec![
+            ("GET /api/v1/notes/n1 ", 200, note("1", "Chosen")),
+            ("PUT /api/v1/notes/n1/content ", 200, json!({"text": ""})),
+            ("GET /api/v1/notes/n1 ", 200, note("2", "Chosen")),
+        ]);
+        let known = serde_json::from_value(note("1", "Chosen")).unwrap();
+        client.save_note(&known, "Old\nbody", "New\nbody").unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn every_page_of_to_dos_is_read() {
+        let page = |id: &str| json!({"totalPages": 2, "results": [{"id": id, "title": id}]});
+        let (client, server) = serve(vec![
+            ("GET /api/v1/me/tasks?page=1 ", 200, page("a")),
+            ("GET /api/v1/me/tasks?page=2 ", 200, page("b")),
+        ]);
+        assert_eq!(client.tasks().unwrap().len(), 2);
+        server.join().unwrap();
     }
 
     #[test]

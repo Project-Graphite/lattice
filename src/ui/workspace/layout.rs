@@ -204,6 +204,7 @@ impl Workspace {
     }
 
     fn activate_pane(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_pages(cx);
         match self.pane(pane).active {
             Some(id) => self.activate(Some(id), window, cx),
             None => self.activate(None, window, cx),
