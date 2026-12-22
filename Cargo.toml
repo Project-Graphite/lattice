@@ -1,6 +1,6 @@
 [package]
 name = "lattice"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 description = "A native Windows workspace for coding agents, terminals, folders, the web and Strata"
