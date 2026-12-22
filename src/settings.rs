@@ -1,3 +1,4 @@
+use crate::browsers::LinksIn;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +41,9 @@ pub struct Settings {
     pub sounds: bool,
     pub pill: ShowPill,
     pub keep_running: bool,
+    pub links_in: LinksIn,
+    pub suggest_from: BTreeSet<PathBuf>,
+    pub start_page: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +63,9 @@ impl Default for Settings {
             sounds: false,
             pill: ShowPill::WhileWorking,
             keep_running: false,
+            links_in: LinksIn::Lattice,
+            suggest_from: BTreeSet::new(),
+            start_page: true,
         }
     }
 }

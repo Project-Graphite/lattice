@@ -1,4 +1,5 @@
 use super::beacon_settings::BeaconSettings;
+use super::browser_settings::BrowserSettings;
 use super::notes::NotesPanel;
 use super::{Hub, icon, segments, setting, settings_section, tool};
 use crate::agents::{Agent, launch};
@@ -33,6 +34,7 @@ pub struct Preferences {
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
     beacon: Entity<BeaconSettings>,
+    browser: Entity<BrowserSettings>,
     shell: Entity<InputState>,
     home_page: Entity<InputState>,
     strata: Entity<InputState>,
@@ -83,6 +85,7 @@ impl Preferences {
         }
         Self {
             beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
+            browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
             hub,
             notes,
             shell,
@@ -253,6 +256,7 @@ impl Render for Preferences {
                     )),
                 )
                 .child(self.beacon.clone())
+                .child(self.browser.clone())
                 .child(
                     settings_section("Programs and addresses", cx)
                         .child(
@@ -260,7 +264,7 @@ impl Render for Preferences {
                                 .child(div().flex_1().child(Input::new(&self.shell).small())),
                         )
                         .child(
-                            setting("New web tab opens")
+                            setting("Home page")
                                 .child(div().flex_1().child(Input::new(&self.home_page).small())),
                         )
                         .child(

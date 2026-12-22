@@ -1,8 +1,10 @@
+use super::browser_links::open_in_menu;
 use super::{Hub, Open, empty, heading, icon, panel_header, row, tool};
 use crate::devsuite::{self, Action, Service, ServiceState, Suite};
 use crate::theme::{Ink, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -354,19 +356,29 @@ impl ServicesPanel {
                     .invisible()
                     .group_hover("service", |style| style.visible())
                     .when_some(url.filter(|_| up), |this, url| {
+                        let (hub, address) = (self.hub.clone(), url.clone());
                         this.child(
                             tool(
                                 SharedString::from(format!("web-{}", service.name)),
                                 IconName::Globe,
                                 "Open in a tab",
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    let url = url.clone();
-                                    this.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
-                                },
-                            )),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let url = url.clone();
+                                this.hub.update(cx, |hub, cx| {
+                                    hub.open(
+                                        Open::Tab {
+                                            url,
+                                            private: false,
+                                        },
+                                        cx,
+                                    )
+                                });
+                            }))
+                            .context_menu(move |menu, _, cx| {
+                                open_in_menu(menu, &hub, &address, cx)
+                            }),
                         )
                     })
                     .map(|this| {

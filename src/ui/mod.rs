@@ -1,4 +1,6 @@
 mod beacon_settings;
+mod browser_links;
+mod browser_settings;
 mod changes;
 mod explorer;
 mod home;
@@ -21,6 +23,7 @@ mod suite;
 mod usage;
 mod viewer;
 mod web;
+mod web_state;
 mod workspace;
 
 pub use workspace::Workspace;
@@ -72,6 +75,10 @@ pub enum Open {
     Shell(Option<PathBuf>),
     File(PathBuf),
     Web(String),
+    Tab {
+        url: String,
+        private: bool,
+    },
     Strata(&'static str),
     StrataPage(String),
     Usage,
@@ -243,7 +250,13 @@ impl Hub {
     }
 
     pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
-        cx.emit(HubEvent::Open(open));
+        match open {
+            Open::Web(url) if crate::browsers::is_web(&url) => {
+                let links = self.settings.links_in.clone();
+                self.open_in(&links, &url, cx);
+            }
+            open => cx.emit(HubEvent::Open(open)),
+        }
     }
 
     pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

@@ -17,7 +17,7 @@ use super::source::{SourceEvent, SourcePanel};
 use super::suite::SuitePage;
 use super::usage::UsageTab;
 use super::viewer::{FileEvent, FileTab};
-use super::web::{WebEvent, WebTab};
+use super::web::{self, WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
 use crate::beacon::Source;
@@ -32,7 +32,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::BTreeSet;
@@ -246,8 +246,13 @@ impl View {
         })
     }
 
-    fn icon(&self, cx: &App) -> Icon {
-        self.glyph(cx).icon(13.)
+    fn icon(&self, cx: &App) -> AnyElement {
+        if let Self::Web(view) = self
+            && let Some(picture) = view.read(cx).icon(cx)
+        {
+            return img(picture).size(px(13.)).into_any_element();
+        }
+        self.glyph(cx).icon(13.).into_any_element()
     }
 
     fn place(&self, hub: &Hub, cx: &App) -> String {
@@ -293,9 +298,12 @@ impl View {
             Self::File(view) => Some(SavedTab::File {
                 path: view.read(cx).path.clone(),
             }),
-            Self::Web(view) => Some(SavedTab::Web {
-                url: view.read(cx).url.clone(),
-            }),
+            Self::Web(view) => {
+                let view = view.read(cx);
+                (!view.private).then(|| SavedTab::Web {
+                    url: view.url.clone(),
+                })
+            }
             Self::Strata(_) => Some(SavedTab::Strata),
             Self::Usage(_) => Some(SavedTab::Usage),
             Self::Suite(_) => Some(SavedTab::Suite),
@@ -476,10 +484,10 @@ impl Workspace {
                 self.add_session(view, window, cx)
             }
             SavedTab::File { path } => self.add_file(path, window, cx),
-            SavedTab::Web { url } => self.add_web(url, false, window, cx),
+            SavedTab::Web { url } => self.add_web(url, false, false, window, cx),
             SavedTab::Strata => {
                 let url = self.hub.read(cx).settings.strata_url.clone();
-                self.add_web(url, true, window, cx)
+                self.add_web(url, true, false, window, cx)
             }
             SavedTab::Usage => {
                 let view = cx.new(|cx| UsageTab::new(hub, cx));
@@ -549,11 +557,12 @@ impl Workspace {
         &mut self,
         url: String,
         strata: bool,
+        private: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
         let hub = self.hub.clone();
-        let view = cx.new(|cx| WebTab::new(hub, url, window, cx));
+        let view = cx.new(|cx| WebTab::new(hub, url, private, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 WebEvent::Changed => cx.notify(),
@@ -613,12 +622,13 @@ impl Workspace {
             Open::File(path) if path.extension().is_some_and(|end| end == "pdf") => {
                 let path = path.display().to_string().replace('\\', "/");
                 let url = format!("file:///{}", path.replace('%', "%25").replace('#', "%23"));
-                self.add_web(url, false, window, cx)
+                self.add_web(url, false, false, window, cx)
             }
             Open::File(path) => self
                 .find(|view| matches!(view, View::File(tab) if tab.read(cx).path == path))
                 .unwrap_or_else(|| self.add_file(path, window, cx)),
-            Open::Web(url) => self.add_web(url, false, window, cx),
+            Open::Web(url) => self.add_web(url, false, false, window, cx),
+            Open::Tab { url, private } => self.add_web(url, false, private, window, cx),
             Open::Strata(page) => self.strata_tab(page, window, cx),
             Open::StrataPage(page) => self.strata_tab(&page, window, cx),
             Open::Usage => self
@@ -686,7 +696,7 @@ impl Workspace {
                 }
                 id
             }
-            None => self.add_web(url, true, window, cx),
+            None => self.add_web(url, true, false, window, cx),
         }
     }
 
@@ -1235,8 +1245,20 @@ impl Workspace {
     }
 
     fn open_home_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.hub.read(cx).settings.home_page.clone();
-        self.open(Open::Web(url), window, cx);
+        let settings = &self.hub.read(cx).settings;
+        let url = if settings.start_page {
+            web::START.to_owned()
+        } else {
+            settings.home_page.clone()
+        };
+        self.open(
+            Open::Tab {
+                url,
+                private: false,
+            },
+            window,
+            cx,
+        );
         if let Some(View::Web(view)) = self.active.and_then(|id| self.view(id)) {
             view.update(cx, |view, cx| view.ask(window, cx));
         }

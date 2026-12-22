@@ -1,12 +1,14 @@
 use super::{SuitePage, action, chip};
 use crate::devsuite::{self, Action, Service, ServiceState};
 use crate::theme::{Ink, MONO_FONT, ink};
+use crate::ui::browser_links::open_in_menu;
 use crate::ui::services::{grouped, state_dot};
 use crate::ui::{Open, ago, heading, icon, row, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -185,6 +187,10 @@ impl SuitePage {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open(Open::Web(url.clone()), cx);
                         }))
+                        .context_menu({
+                            let (hub, address) = (self.hub.clone(), link.url.clone());
+                            move |menu, _, cx| open_in_menu(menu, &hub, &address, cx)
+                        })
                 }))
         });
         if suite.services.is_empty() {
@@ -441,9 +447,14 @@ impl SuitePage {
         });
         let mut actions = h_flex().gap_2().flex_wrap();
         if let Some(url) = service.url.clone().filter(|_| up) {
-            actions = actions.child(action("open-service", "Open", IconName::Globe).on_click(
-                cx.listener(move |this, _, _, cx| this.open(Open::Web(url.clone()), cx)),
-            ));
+            let (hub, address) = (self.hub.clone(), url.clone());
+            actions = actions.child(
+                action("open-service", "Open", IconName::Globe)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open(Open::Web(url.clone()), cx)),
+                    )
+                    .context_menu(move |menu, _, cx| open_in_menu(menu, &hub, &address, cx)),
+            );
         }
         actions = actions
             .child(

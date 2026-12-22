@@ -45,7 +45,14 @@ icon_assets!(
         Table,
         Terminal,
         Wrench,
-        X
+        X,
+        Camera,
+        ChevronDown,
+        ChevronUp,
+        EllipsisVertical,
+        EyeOff,
+        Printer,
+        Star
     ]
 );
 
