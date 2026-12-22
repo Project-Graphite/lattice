@@ -246,10 +246,7 @@ mod tests {
             preview(file(3, 20, "b")),
         ];
         let spots = [spot(10, 1), spot(20, 3)];
-        assert_eq!(
-            plan(&a_file("c"), &tabs, &spots, true),
-            added(10, 1, true)
-        );
+        assert_eq!(plan(&a_file("c"), &tabs, &spots, true), added(10, 1, true));
         let link = wanted(Subject::Page("y".into()), Sort::Web);
         assert_eq!(plan(&link, &tabs, &spots, true), added(10, 2, true));
         let diff = wanted(

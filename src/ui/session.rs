@@ -63,12 +63,10 @@ impl SessionTab {
         list.set_follow_mode(FollowMode::Tail);
         let message = cx.new(|cx| InputState::new(window, cx).placeholder("Write a message"));
         Self {
-            _message: cx.subscribe_in(&message, window, |this, _, event, window, cx| {
-                match event {
-                    InputEvent::PressEnter { .. } => this.send(window, cx),
-                    InputEvent::Change => cx.emit(SessionEvent::Changed),
-                    _ => {}
-                }
+            _message: cx.subscribe_in(&message, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.send(window, cx),
+                InputEvent::Change => cx.emit(SessionEvent::Changed),
+                _ => {}
             }),
             message,
             sending: false,

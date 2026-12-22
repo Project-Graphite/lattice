@@ -57,14 +57,18 @@ impl Workspace {
 
     fn room(&self, pane: u64, side: Side) -> bool {
         self.area.w == 0.
-            || self.panes.rects(self.area).into_iter().any(|(known, rect)| {
-                known.id == pane
-                    && if side.across() {
-                        rect.w >= 2. * NARROWEST
-                    } else {
-                        rect.h >= 2. * SHORTEST
-                    }
-            })
+            || self
+                .panes
+                .rects(self.area)
+                .into_iter()
+                .any(|(known, rect)| {
+                    known.id == pane
+                        && if side.across() {
+                            rect.w >= 2. * NARROWEST
+                        } else {
+                            rect.h >= 2. * SHORTEST
+                        }
+                })
     }
 
     fn add_pane(&mut self, beside: u64, side: Side) -> u64 {
@@ -123,7 +127,11 @@ impl Workspace {
     pub(super) fn split(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.focused;
         if !self.room(pane, side) {
-            self.say("There is no room to split this pane further".into(), false, cx);
+            self.say(
+                "There is no room to split this pane further".into(),
+                false,
+                cx,
+            );
             return;
         }
         let known = self.pane(pane);
@@ -154,10 +162,7 @@ impl Workspace {
             self.split(Side::Right, window, cx);
             return;
         }
-        let Some(at) = order
-            .iter()
-            .position(|&pane| Some(pane) == self.holder(id))
-        else {
+        let Some(at) = order.iter().position(|&pane| Some(pane) == self.holder(id)) else {
             return;
         };
         self.move_tab_to(id, order[(at + 1) % order.len()], None);
@@ -229,12 +234,7 @@ impl Workspace {
         }
     }
 
-    fn land_files(
-        &mut self,
-        paths: &ExternalPaths,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn land_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut aim) = self.aim.take() else {
             return;
         };
@@ -297,7 +297,12 @@ impl Workspace {
         );
     }
 
-    fn preview(&self, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn preview(
+        &self,
+        pane: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let ink = ink(cx);
         let Some(Aim::Body { pane: aimed, side }) = self.aim else {
             return None;
@@ -365,11 +370,11 @@ impl Workspace {
                     this.aim_body(pane, event.event.position, event.bounds, dragged, false, cx);
                 }),
             )
-            .on_drag_move(cx.listener(
-                move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     this.aim_body(pane, event.event.position, event.bounds, None, true, cx);
-                },
-            ))
+                }),
+            )
             .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
                 if let Some(aim) = this.aim.take() {
                     this.land(dragged.load.clone(), aim, window, cx);
@@ -511,22 +516,24 @@ impl Workspace {
             .size_full()
             .flex()
             .when(!across, |this| this.flex_col())
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
-                let grip = event.drag(cx);
-                if grip.path != path {
-                    return;
-                }
-                let at = grip.at;
-                let spot = event.event.position - event.bounds.origin;
-                let (spot, length, smallest) = if across {
-                    (spot.x, event.bounds.size.width, NARROWEST)
-                } else {
-                    (spot.y, event.bounds.size.height, SHORTEST)
-                };
-                this.panes
-                    .resize(&path, at, spot / length, smallest / f32::from(length));
-                cx.notify();
-            }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
+                    let grip = event.drag(cx);
+                    if grip.path != path {
+                        return;
+                    }
+                    let at = grip.at;
+                    let spot = event.event.position - event.bounds.origin;
+                    let (spot, length, smallest) = if across {
+                        (spot.x, event.bounds.size.width, NARROWEST)
+                    } else {
+                        (spot.y, event.bounds.size.height, SHORTEST)
+                    };
+                    this.panes
+                        .resize(&path, at, spot / length, smallest / f32::from(length));
+                    cx.notify();
+                }),
+            )
             .children(children)
             .into_any_element()
     }

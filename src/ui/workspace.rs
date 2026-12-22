@@ -118,10 +118,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-g", ShowGit, ANY),
         KeyBinding::new("ctrl-shift-d", ShowServices, ANY),
         KeyBinding::new("ctrl-s", Save, NOT_TERMINAL),
-        KeyBinding::new("ctrl-\\", SplitRight, NOT_TERMINAL),
         KeyBinding::new("ctrl-alt-\\", SplitRight, ANY),
-        KeyBinding::new("ctrl-shift-\\", SplitDown, ANY),
+        KeyBinding::new("ctrl-\\", SplitRight, NOT_TERMINAL),
         KeyBinding::new("ctrl-|", SplitDown, ANY),
+        KeyBinding::new("ctrl-shift-\\", SplitDown, ANY),
         KeyBinding::new("ctrl-alt-left", FocusLeft, ANY),
         KeyBinding::new("ctrl-alt-right", FocusRight, ANY),
         KeyBinding::new("ctrl-alt-up", FocusUp, ANY),
@@ -987,7 +987,11 @@ impl Workspace {
     }
 
     fn order(&self) -> Vec<u64> {
-        self.panes.leaves().into_iter().map(|pane| pane.id).collect()
+        self.panes
+            .leaves()
+            .into_iter()
+            .map(|pane| pane.id)
+            .collect()
     }
 
     fn pane(&self, id: u64) -> &Pane {
@@ -2390,7 +2394,7 @@ mod tests {
             folder: Some(folder.clone()),
             ..State::default()
         };
-        let mut open = |state: State, cx: &mut TestAppContext| {
+        let open = |state: State, cx: &mut TestAppContext| {
             let mut workspace = None;
             let paths = paths.clone();
             let (_, window) = cx.add_window_view(|window, cx| {

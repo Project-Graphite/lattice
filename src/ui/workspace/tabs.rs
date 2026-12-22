@@ -92,7 +92,12 @@ impl Workspace {
         }
     }
 
-    fn tab_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
+    fn tab_menu(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PopupMenu> {
         let this = cx.weak_entity();
         let preview = self.entry(id).preview;
         let alone = self
@@ -253,7 +258,7 @@ impl Workspace {
             });
         fade(
             ("tab-in", cell),
-            div()
+            Self::lands(div(), cx)
                 .id(("tab", id))
                 .group("tab")
                 .absolute()
@@ -349,11 +354,7 @@ impl Workspace {
         {
             Some(at) => {
                 let (row, x) = strip.place(at);
-                Some((
-                    x + 2.,
-                    row as f32 * ROW + (ROW - PILL) / 2.,
-                    strip.tab - 4.,
-                ))
+                Some((x + 2., row as f32 * ROW + (ROW - PILL) / 2., strip.tab - 4.))
             }
             None => mark.then_some((5., (height - PILL) / 2., 34.)),
         };
@@ -391,13 +392,13 @@ impl Workspace {
                                 .border_1()
                                 .border_color(ink.outline_strong)
                         } else {
-                            this.bg(ink.raised)
+                            this.bg(ink.overlay.opacity(0.7))
                         }
                     })
             }))
             .when(mark, |this| {
                 this.child(
-                    div()
+                    Self::lands(div(), cx)
                         .id("overview")
                         .absolute()
                         .occlude()
@@ -423,7 +424,7 @@ impl Workspace {
             })
             .children(tabs)
             .child(
-                div()
+                Self::lands(div(), cx)
                     .absolute()
                     .occlude()
                     .left(glide(
@@ -460,9 +461,9 @@ impl Workspace {
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(px(-1.))
+                        .bottom(px(1.))
                         .h(px(2.))
-                        .bg(ink.text.opacity(0.4)),
+                        .bg(ink.text.opacity(0.55)),
                 )
             })
             .on_drag_move(
@@ -491,15 +492,20 @@ impl Workspace {
                     }
                 }),
             )
-            .on_drag_move(cx.listener(
-                move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     if event.bounds.contains(&event.event.position) {
                         this.aim_at(pane, Some(Aim::Strip { pane, at: count }), cx);
                     } else if matches!(this.aim, Some(Aim::Strip { .. })) {
                         this.aim_at(pane, None, cx);
                     }
-                },
-            ))
+                }),
+            )
+            .map(|this| Self::lands(this, cx))
+    }
+
+    fn lands<E: InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
+        element
             .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
                 this.drop_on_strip(Some(dragged.load.clone()), None, window, cx);
             }))
@@ -539,7 +545,11 @@ impl Workspace {
             let (top, left, right) = rects.iter().fold(
                 (f32::MAX, f32::MAX, 0_f32),
                 |(top, left, right), (_, rect)| {
-                    (top.min(rect.y), left.min(rect.x), right.max(rect.x + rect.w))
+                    (
+                        top.min(rect.y),
+                        left.min(rect.x),
+                        right.max(rect.x + rect.w),
+                    )
                 },
             );
             rects
@@ -627,7 +637,10 @@ mod tests {
                 let strip = Strip::within(count, width, EDGE, 0.);
                 let (row, plus) = strip.place(count);
                 assert!(row < 2);
-                assert!(plus <= width - PLUS + 0.1, "{count} tabs in {width}: {strip:?}");
+                assert!(
+                    plus <= width - PLUS + 0.1,
+                    "{count} tabs in {width}: {strip:?}"
+                );
             }
         }
     }

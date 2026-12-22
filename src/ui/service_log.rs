@@ -156,18 +156,15 @@ impl ServiceLog {
                     .text_color(if on { ink.text } else { ink.muted })
                     .when(on, |this| this.bg(ink.overlay))
                     .hover(|style| style.text_color(ink.text))
-                    .child(
-                        div()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(if service.state == ServiceState::Crashed {
-                                ink.danger
-                            } else if service.state.is_up() {
-                                ink.positive
-                            } else {
-                                ink.outline_strong
-                            }),
-                    )
+                    .child(div().size(px(6.)).rounded_full().bg(
+                        if service.state == ServiceState::Crashed {
+                            ink.danger
+                        } else if service.state.is_up() {
+                            ink.positive
+                        } else {
+                            ink.outline_strong
+                        },
+                    ))
                     .child(service.name)
                     .on_click(cx.listener(move |this, _, _, cx| this.switch(name.clone(), cx)))
             }))

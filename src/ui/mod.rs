@@ -364,9 +364,13 @@ impl Hub {
 
     pub fn folders(&self) -> Vec<PathBuf> {
         let mut folders: Vec<PathBuf> = Vec::new();
-        for folder in (self.state.folders_used.iter().filter(|folder| folder.is_dir()))
-            .chain(&self.state.folder)
-            .chain(&self.settings.folders)
+        for folder in (self
+            .state
+            .folders_used
+            .iter()
+            .filter(|folder| folder.is_dir()))
+        .chain(&self.state.folder)
+        .chain(&self.settings.folders)
         {
             if !folders.contains(folder) {
                 folders.push(folder.clone());
