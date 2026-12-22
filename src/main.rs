@@ -8,6 +8,7 @@ mod files;
 mod git;
 mod live;
 mod mailbox;
+mod remote;
 mod settings;
 mod strata;
 mod terminal;

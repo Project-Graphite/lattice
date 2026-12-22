@@ -19,6 +19,7 @@
 - **The web.** Pages open in tabs on the WebView2 runtime that Windows already has.
 - **Dev suite.** Start, stop and follow the services of a local dev suite, found on your PC by its layout.
 - **Usage.** Tokens per day, agent and model, and how much of each plan limit is left.
+- **On a tablet.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 
 ## Screens
 
@@ -43,11 +44,15 @@ flowchart LR
     L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
     L -- HTTPS --> S[Strata]
     L -- localhost --> D[Dev suite]
+    L <-- local pipe --> T[Slate]
 ```
 
 Lattice reads the session files each agent already keeps and never writes to them. A small index in
 `%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed. Without
 Beacon, running Claude Code sessions still show up, but they can't be answered from here.
+
+Slate connects over a named pipe that only your Windows account can open and that asks for a token
+from `%LOCALAPPDATA%\Lattice\endpoint`, new at every start.
 
 It is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Nothing
 animates or polls while the window is in the background.
@@ -104,6 +109,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
+| `src/remote.rs` | The local pipe that Slate connects to |
 | `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
 | `assets/` | The icon and the Graphite theme |
 

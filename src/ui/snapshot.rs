@@ -1,0 +1,108 @@
+use super::usage::summarise;
+use super::{Hub, now_ms};
+use crate::agents::launch::{binary, can_resume};
+use crate::agents::{Agent, Origin};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+const SESSIONS: usize = 60;
+const FOLDERS: usize = 16;
+const MODELS: usize = 8;
+const DAYS: i64 = 30;
+
+impl Hub {
+    pub fn snapshot(&self) -> Value {
+        let running = self.live.sessions.iter().filter(|live| !live.headless);
+        let known = self
+            .live
+            .sessions
+            .iter()
+            .map(|live| live.id.as_str())
+            .collect::<HashSet<_>>();
+        let mut past = self
+            .index
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.origin != Origin::Headless
+                    && !session.archived
+                    && !self.state.archived.contains(&session.id)
+                    && !known.contains(session.id.as_str())
+            })
+            .collect::<Vec<_>>();
+        past.sort_by_key(|session| !self.state.pinned.contains(&session.id));
+        let sessions = running
+            .map(|live| {
+                json!({
+                    "id": live.id,
+                    "agent": live.agent.map(Agent::key),
+                    "title": live.title,
+                    "folder": live.cwd,
+                    "branch": live.branch,
+                    "model": live.model,
+                    "state": live.activity.label(),
+                    "doing": live.doing.as_ref().map(|doing| doing.chars().take(240).collect::<String>()),
+                    "at": live.since_ms,
+                })
+            })
+            .chain(past.into_iter().map(|session| {
+                json!({
+                    "id": session.id,
+                    "agent": session.agent.key(),
+                    "title": session.title,
+                    "folder": session.cwd,
+                    "branch": session.branch,
+                    "model": session.model,
+                    "at": session.updated_ms,
+                    "pinned": self.state.pinned.contains(&session.id),
+                    "resumable": can_resume(session),
+                })
+            }))
+            .take(SESSIONS)
+            .collect::<Vec<_>>();
+        let mut folders = Vec::<&PathBuf>::new();
+        for folder in self.settings.folders.iter().chain(
+            self.index
+                .sessions
+                .iter()
+                .filter(|session| session.origin != Origin::Headless)
+                .filter_map(|session| session.cwd.as_ref()),
+        ) {
+            if folders.len() == FOLDERS {
+                break;
+            }
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        let used = summarise(&self.index.usage, self.index.today, DAYS, None);
+        let now = now_ms();
+        json!({
+            "sessions": sessions,
+            "folders": folders,
+            "agents": Agent::ALL
+                .into_iter()
+                .filter(|agent| binary(*agent, &self.paths.home).is_some())
+                .map(Agent::key)
+                .collect::<Vec<_>>(),
+            "days": used.bars.iter().map(|(_, tokens)| tokens).collect::<Vec<_>>(),
+            "models": used.models.iter().take(MODELS).map(|(agent, model, usage)| json!({
+                "agent": agent.key(),
+                "name": model,
+                "tokens": usage.total(),
+            })).collect::<Vec<_>>(),
+            "limits": self.limits().iter().map(|limits| json!({
+                "name": match &limits.account {
+                    Some(account) => format!("{}, {account}", limits.agent.name()),
+                    None => limits.agent.name().to_owned(),
+                },
+                "windows": limits.windows.iter().map(|window| json!({
+                    "name": window.label(),
+                    "used": window.used_at(now),
+                    "resets": window.resets_ms,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+}

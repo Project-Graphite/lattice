@@ -11,6 +11,7 @@ mod service_log;
 mod services;
 mod session;
 mod sessions;
+mod snapshot;
 mod source;
 mod usage;
 mod viewer;
@@ -23,6 +24,8 @@ use crate::agents::limits::Limits;
 use crate::agents::{Agent, Index, Indexer, SessionRecord};
 use crate::git::FileChange;
 use crate::live::{Activity, Live, LiveSession, Watcher};
+use crate::mailbox::Mailbox;
+use crate::remote::{Ask, Remote};
 use crate::settings::{self, Settings, State};
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
@@ -73,6 +76,7 @@ pub enum Open {
 
 pub enum HubEvent {
     Open(Open),
+    Raise,
     Said(SharedString, bool),
     FolderChanged,
     SettingsChanged,
@@ -86,8 +90,9 @@ pub struct Hub {
     pub live: Live,
     pub indexer: Indexer,
     pub watcher: Watcher,
+    remote: Option<Remote>,
     pub claimed: HashSet<String>,
-    _tasks: [Task<()>; 2],
+    _tasks: [Task<()>; 3],
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -98,6 +103,10 @@ impl Hub {
         let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.data.join("index.db"));
         let (watcher, watched) = Watcher::start(paths.home.clone());
         indexer.refresh();
+        let (remote, asked, problem) = match Remote::start(&paths.data) {
+            Ok((remote, asked)) => (Some(remote), asked, None),
+            Err(error) => (None, Mailbox::new(), Some(error)),
+        };
         Self {
             paths,
             settings,
@@ -106,6 +115,7 @@ impl Hub {
             live: Live::default(),
             indexer,
             watcher,
+            remote,
             claimed: HashSet::new(),
             _tasks: [
                 cx.spawn(async move |this, cx| {
@@ -120,6 +130,7 @@ impl Hub {
                                 this.state.folder = this.folders().into_iter().next();
                                 cx.emit(HubEvent::FolderChanged);
                             }
+                            this.publish();
                             cx.notify();
                         });
                         if applied.is_err() {
@@ -142,6 +153,7 @@ impl Hub {
                                 this.indexer.refresh();
                             }
                             this.live = next;
+                            this.publish();
                             cx.notify();
                         });
                         if applied.is_err() {
@@ -149,8 +161,57 @@ impl Hub {
                         }
                     }
                 }),
+                cx.spawn(async move |this, cx| {
+                    if let Some(problem) = problem {
+                        let _ = this.update(cx, |this, cx| {
+                            this.fail(format!("Slate cannot reach Lattice: {problem}"), cx);
+                        });
+                    }
+                    loop {
+                        for (ask, reply) in asked.receive().await {
+                            let Ok(answer) = this.update(cx, |this, cx| this.answer(ask, cx))
+                            else {
+                                return;
+                            };
+                            let _ = reply.send(answer);
+                        }
+                    }
+                }),
             ],
         }
+    }
+
+    fn publish(&self) {
+        if let Some(remote) = self.remote.as_ref().filter(|remote| remote.watched()) {
+            remote.publish(&self.snapshot());
+        }
+    }
+
+    fn answer(&mut self, ask: Ask, cx: &mut Context<Self>) -> Result<(), String> {
+        let open = match ask {
+            Ask::Look => {
+                self.publish();
+                return Ok(());
+            }
+            Ask::Open { id, resume } => {
+                if self.session(&id).is_none() && self.live_session(&id).is_none() {
+                    return Err("Lattice does not have that session".to_owned());
+                }
+                if resume {
+                    Open::Resume(id)
+                } else {
+                    Open::Session(id)
+                }
+            }
+            Ask::Start { agent, folder } => Open::NewSession {
+                agent,
+                cwd: folder,
+                account: None,
+            },
+        };
+        cx.emit(HubEvent::Raise);
+        self.open(open, cx);
+        Ok(())
     }
 
     pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {

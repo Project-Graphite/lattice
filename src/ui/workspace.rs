@@ -360,6 +360,7 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
+                HubEvent::Raise => window.activate_window(),
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::SettingsChanged => this.restyle(cx),
                 HubEvent::FolderChanged => cx.notify(),

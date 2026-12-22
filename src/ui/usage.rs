@@ -26,10 +26,10 @@ pub struct UsageTab {
     _observation: Subscription,
 }
 
-struct Shown {
-    bars: Vec<(i64, [u64; 3])>,
+pub(super) struct Shown {
+    pub(super) bars: Vec<(i64, [u64; 3])>,
     agents: [Usage; 3],
-    models: Vec<(Agent, String, Usage)>,
+    pub(super) models: Vec<(Agent, String, Usage)>,
 }
 
 fn date(day: i64) -> String {
@@ -55,7 +55,7 @@ fn place(agent: Agent) -> usize {
         .unwrap_or_default()
 }
 
-fn summarise(rows: &[UsageRow], today: i64, days: i64, only: Option<Agent>) -> Shown {
+pub(super) fn summarise(rows: &[UsageRow], today: i64, days: i64, only: Option<Agent>) -> Shown {
     let first = today - days + 1;
     let mut bars = (first..=today).map(|day| (day, [0; 3])).collect::<Vec<_>>();
     let mut agents = [Usage::default(); 3];
