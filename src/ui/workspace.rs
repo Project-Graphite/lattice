@@ -5,7 +5,7 @@ use super::explorer::{Explorer, ExplorerEvent};
 use super::home::Home;
 use super::launcher::Launcher;
 use super::motion::{fade, glide, rise, slide_in, working};
-use super::notes::NotesPanel;
+use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
@@ -71,6 +71,7 @@ actions!(
         ShowStrata,
         TogglePanel,
         ToggleNotes,
+        SendToStrata,
         Save,
     ]
 );
@@ -99,6 +100,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-b", TogglePanel, ANY),
         KeyBinding::new("ctrl-j", ToggleNotes, NOT_TERMINAL),
         KeyBinding::new("ctrl-shift-j", ToggleNotes, ANY),
+        KeyBinding::new("ctrl-shift-y", SendToStrata, ANY),
         KeyBinding::new("ctrl-shift-s", ShowSessions, ANY),
         KeyBinding::new("ctrl-shift-e", ShowFiles, ANY),
         KeyBinding::new("ctrl-shift-g", ShowGit, ANY),
@@ -134,6 +136,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::SquarePen, "New note", Box::new(NewNote)),
         (IconName::House, "Overview", Box::new(ShowOverview)),
         (IconName::Layers, "Open Strata", Box::new(ShowStrata)),
+        (
+            IconName::NotebookPen,
+            "Send selection to Strata",
+            Box::new(SendToStrata),
+        ),
         (IconName::ChartColumn, "Usage", Box::new(ShowUsage)),
         (IconName::Settings, "Settings", Box::new(ShowPreferences)),
         (
@@ -253,6 +260,37 @@ impl View {
             return img(picture).size(px(13.)).into_any_element();
         }
         self.glyph(cx).icon(13.).into_any_element()
+    }
+
+    fn here(&self, cx: &App) -> Option<Here> {
+        match self {
+            Self::Session(view) => {
+                let session = view.read(cx);
+                Some(Here {
+                    key: format!("session:{}", session.id.as_ref()?),
+                    what: "session",
+                    name: session.title(cx),
+                })
+            }
+            Self::File(view) => {
+                let path = &view.read(cx).path;
+                Some(Here {
+                    key: format!("file:{}", path.display()),
+                    what: "file",
+                    name: files::name(path),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn selection(&self, cx: &App) -> Option<String> {
+        match self {
+            Self::Session(view) => view.read(cx).terminal.as_ref()?.read(cx).selection(),
+            Self::File(view) => view.read(cx).selection(cx),
+            _ => None,
+        }
+        .filter(|text| !text.trim().is_empty())
     }
 
     fn place(&self, hub: &Hub, cx: &App) -> String {
@@ -902,6 +940,11 @@ impl Workspace {
         }
         let panel = self.panel.map(|panel| panel.key().to_owned());
         let notes_open = self.notes_open;
+        let here = self
+            .active
+            .and_then(|id| self.view(id))
+            .and_then(|view| view.here(cx));
+        self.notes.update(cx, |notes, cx| notes.set_tab(here, cx));
         self.hub.update(cx, |hub, cx| {
             let state = &mut hub.state;
             if (
@@ -1242,6 +1285,26 @@ impl Workspace {
         }
         self.remember(cx);
         cx.notify();
+    }
+
+    fn send_to_strata(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active.and_then(|id| self.view(id)) else {
+            return;
+        };
+        let Some(text) = view.selection(cx) else {
+            self.hub
+                .update(cx, |hub, cx| hub.say("Select some text first", cx));
+            return;
+        };
+        let from = view
+            .here(cx)
+            .map_or_else(|| view.title(cx), |here| here.name);
+        if !self.notes_shown(window) {
+            self.toggle_notes(window, cx);
+        }
+        self.notes.update(cx, |notes, cx| {
+            notes.write(&format!("{}\n\nFrom {from}", text.trim_end()), window, cx)
+        });
     }
 
     fn open_home_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1702,6 +1765,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NewWebTab, window, cx| {
                 this.open_home_page(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SendToStrata, window, cx| {
+                this.send_to_strata(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 if !this.notes_shown(window) {

@@ -49,6 +49,7 @@ icon_assets!(
         Camera,
         ChevronDown,
         ChevronUp,
+        ChevronRight,
         EllipsisVertical,
         EyeOff,
         Printer,

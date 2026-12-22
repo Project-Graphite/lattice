@@ -63,6 +63,19 @@ pub enum FileEvent {
 
 impl EventEmitter<FileEvent> for FileTab {}
 
+impl FileTab {
+    pub fn selection(&self, cx: &App) -> Option<String> {
+        let Body::Text { editor, .. } = &self.body else {
+            return None;
+        };
+        let editor = editor.read(cx);
+        editor
+            .value()
+            .get(editor.selected_range())
+            .map(str::to_owned)
+    }
+}
+
 fn read(path: &Path) -> io::Result<Read> {
     let metadata = fs::metadata(path)?;
     if metadata.len() > LARGEST {

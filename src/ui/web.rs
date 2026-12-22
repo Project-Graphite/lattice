@@ -3,7 +3,7 @@ mod pages;
 
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Open, empty, icon, tool};
-use crate::browsers::{Saved, host, is_local};
+use crate::browsers::{Saved, encoded, host, is_local};
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
@@ -331,6 +331,11 @@ impl WebTab {
         );
         let url = self.url.clone();
         let private = self.private;
+        let strata = &self.hub.read(cx).settings.strata_url;
+        let keys_here = KEYS.replace(
+            "PAGE_KEEPS",
+            &serde_json::Value::String(strata.trim_end_matches('/').to_lowercase()).to_string(),
+        );
         let built = cx.update_global::<Engine, _>(|engine, cx| {
             WebView::build(
                 WebViewBuilder::new_with_web_context(&mut engine.0)
@@ -350,7 +355,7 @@ impl WebTab {
                     .with_devtools(true)
                     .with_focused(false)
                     .with_browser_accelerator_keys(true)
-                    .with_initialization_script(KEYS)
+                    .with_initialization_script(keys_here)
                     .with_document_title_changed_handler(move |title| {
                         titles.send(Said::Title(title));
                     })
@@ -435,17 +440,7 @@ fn destination(text: &str) -> String {
     {
         format!("https://{text}")
     } else {
-        let query = text
-            .bytes()
-            .map(|byte| match byte {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (byte as char).to_string()
-                }
-                b' ' => "+".to_owned(),
-                _ => format!("%{byte:02X}"),
-            })
-            .collect::<String>();
-        format!("https://www.google.com/search?q={query}")
+        format!("https://www.google.com/search?q={}", encoded(text))
     }
 }
 

@@ -1,7 +1,14 @@
-use serde::Deserialize;
+use crate::browsers::encoded;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
+
+const DAY: u64 = 24 * 60 * 60 * 10_000_000;
 
 pub const CREDENTIAL: &str = "Lattice/Strata";
 pub const TOKEN_PREFIX: &str = "strata_pat_";
@@ -26,9 +33,161 @@ pub struct Task {
     pub completed_at: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub id: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub quick: bool,
+    #[serde(default)]
+    pub has_children: bool,
+    #[serde(default)]
+    pub space_name: Option<String>,
+}
+
+impl Page {
+    pub fn address(&self) -> String {
+        let slug = self.slug.as_deref().unwrap_or(&self.id);
+        match self.kind.as_str() {
+            "task" => format!("/tasks?task={}", self.id),
+            "board" => format!("/boards/{slug}"),
+            _ => format!("/pages/{slug}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Branch {
+    pub space: Option<String>,
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Leaf<'a> {
+    Space(&'a str),
+    Page(&'a Page),
+}
+
+pub fn tree<'a>(
+    spaces: &'a [Space],
+    open: &BTreeSet<Branch>,
+    loaded: &'a BTreeMap<Branch, Vec<Page>>,
+) -> Vec<(usize, Branch, Leaf<'a>)> {
+    fn under<'a>(
+        branch: &Branch,
+        depth: usize,
+        open: &BTreeSet<Branch>,
+        loaded: &'a BTreeMap<Branch, Vec<Page>>,
+        rows: &mut Vec<(usize, Branch, Leaf<'a>)>,
+    ) {
+        for page in loaded.get(branch).into_iter().flatten() {
+            let inside = Branch {
+                space: branch.space.clone(),
+                parent: Some(page.id.clone()),
+            };
+            rows.push((depth, inside.clone(), Leaf::Page(page)));
+            if open.contains(&inside) {
+                under(&inside, depth + 1, open, loaded, rows);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    let roots = [(None, "My pages")].into_iter().chain(
+        spaces
+            .iter()
+            .map(|space| (Some(space.id.clone()), space.name.as_str())),
+    );
+    for (space, name) in roots {
+        let root = Branch {
+            space,
+            parent: None,
+        };
+        rows.push((0, root.clone(), Leaf::Space(name)));
+        if open.contains(&root) {
+            under(&root, 1, open, loaded, &mut rows);
+        }
+    }
+    rows
+}
+
+pub type Pins = BTreeMap<String, Vec<Page>>;
+
+pub fn toggle_pin(pins: &mut Pins, key: &str, page: &Page) {
+    let kept = pins.entry(key.to_owned()).or_default();
+    let before = kept.len();
+    kept.retain(|known| known.id != page.id);
+    if kept.len() == before {
+        kept.push(page.clone());
+    }
+    pins.retain(|_, kept| !kept.is_empty());
+}
+
+pub fn date_in(days: u64) -> String {
+    let mut now = SYSTEMTIME::default();
+    let mut file = FILETIME::default();
+    unsafe {
+        GetLocalTime(&mut now);
+        SystemTimeToFileTime(&now, &mut file);
+    }
+    let later = (u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime)) + days * DAY;
+    let file = FILETIME {
+        dwLowDateTime: later as u32,
+        dwHighDateTime: (later >> 32) as u32,
+    };
+    unsafe { FileTimeToSystemTime(&file, &mut now) };
+    format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)
+}
+
+pub fn split_due(text: &str, date_in: impl Fn(u64) -> String) -> (String, Option<String>) {
+    let text = text.trim();
+    let Some((title, last)) = text.rsplit_once(char::is_whitespace) else {
+        return (text.to_owned(), None);
+    };
+    let is_date = last.len() == 10
+        && last.bytes().enumerate().all(|(at, byte)| {
+            if at == 4 || at == 7 {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+    let due = match last.to_ascii_lowercase().as_str() {
+        "today" => Some(date_in(0)),
+        "tomorrow" => Some(date_in(1)),
+        _ => is_date.then(|| last.to_owned()),
+    };
+    match due {
+        Some(due) => (title.trim_end().to_owned(), Some(due)),
+        None => (text.to_owned(), None),
+    }
+}
+
+pub fn path_in<'a>(url: &'a str, base: &str) -> Option<&'a str> {
+    let rest = url.strip_prefix(base.trim_end_matches('/'))?;
+    match rest.chars().next() {
+        None => Some("/"),
+        Some('/') => Some(rest),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
     SignedOut,
+    Changed,
     Failed(String),
 }
 
@@ -36,6 +195,7 @@ impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignedOut => write!(f, "Strata did not accept the access token"),
+            Self::Changed => write!(f, "This changed in Strata while you were editing it"),
             Self::Failed(text) => write!(f, "{text}"),
         }
     }
@@ -108,8 +268,7 @@ impl Client {
         path: &str,
         body: Option<Value>,
     ) -> Answer<T> {
-        serde_json::from_value(self.call(method, path, body)?)
-            .map_err(|error| Problem::Failed(format!("Strata sent something unexpected: {error}")))
+        Self::parse(self.call(method, path, body)?)
     }
 
     pub fn notes(&self) -> Answer<Vec<Note>> {
@@ -137,19 +296,26 @@ impl Client {
         )
     }
 
-    pub fn save_note(&self, note: &Note, text: &str) -> Answer<Note> {
+    fn write_content(&self, note: &Note, text: &str) -> Answer<Note> {
         let current = self.note(&note.id)?;
         if current.updated_at != note.updated_at {
-            return Err(Problem::Failed(
-                "This note changed in Strata while you were editing it. Reload it before saving."
-                    .to_owned(),
-            ));
+            return Err(Problem::Changed);
         }
         self.call(
             "PUT",
             &format!("/notes/{}/content", note.id),
             Some(json!({ "text": text })),
         )?;
+        Ok(current)
+    }
+
+    pub fn save_page(&self, note: &Note, text: &str) -> Answer<Note> {
+        self.write_content(note, text)?;
+        self.note(&note.id)
+    }
+
+    pub fn save_note(&self, note: &Note, text: &str) -> Answer<Note> {
+        let current = self.write_content(note, text)?;
         let title = title_of(text);
         if title != current.title {
             self.call(
@@ -166,12 +332,54 @@ impl Client {
             .map(drop)
     }
 
+    pub fn spaces(&self) -> Answer<Vec<Space>> {
+        let mut spaces: Vec<Space> = self.read("GET", "/spaces", None)?;
+        spaces.retain(|space| !space.archived);
+        Ok(spaces)
+    }
+
+    pub fn pages(&self, branch: &Branch) -> Answer<Vec<Page>> {
+        let home = match &branch.space {
+            Some(space) => format!("/spaces/{space}"),
+            None => "/me".to_owned(),
+        };
+        let parent = branch
+            .parent
+            .as_ref()
+            .map(|parent| format!("parentId={parent}"));
+        let mut found: Vec<Page> = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let query = parent
+                .clone()
+                .into_iter()
+                .chain(cursor.map(|cursor| format!("cursor={cursor}")))
+                .collect::<Vec<_>>()
+                .join("&");
+            let mut answer = self.call("GET", &format!("{home}/page-children?{query}"), None)?;
+            found.append(&mut Self::parse(answer["pages"].take())?);
+            cursor = answer["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                return Ok(found);
+            }
+        }
+    }
+
+    pub fn search(&self, text: &str) -> Answer<Vec<Page>> {
+        let mut answer = self.call("GET", &format!("/search?q={}", encoded(text)), None)?;
+        let mut found: Vec<Page> = Self::parse(answer["items"].take())?;
+        found.retain(|page| matches!(page.kind.as_str(), "note" | "board" | "task"));
+        Ok(found)
+    }
+
+    fn parse<T: DeserializeOwned>(value: Value) -> Answer<T> {
+        serde_json::from_value(value)
+            .map_err(|error| Problem::Failed(format!("Strata sent something unexpected: {error}")))
+    }
+
     pub fn tasks(&self) -> Answer<Vec<Task>> {
         let mut answer = self.call("GET", "/me/tasks", None)?;
-        let mut tasks: Vec<Task> =
-            serde_json::from_value(answer["results"].take()).map_err(|error| {
-                Problem::Failed(format!("Strata sent something unexpected: {error}"))
-            })?;
+        let mut tasks: Vec<Task> = Self::parse(answer["results"].take())?;
         tasks.retain(|task| task.completed_at.is_none());
         tasks.sort_by(|a, b| {
             (a.due_date.is_none(), &a.due_date).cmp(&(b.due_date.is_none(), &b.due_date))
@@ -179,8 +387,28 @@ impl Client {
         Ok(tasks)
     }
 
-    pub fn create_task(&self, title: &str) -> Answer<Task> {
-        self.read("POST", "/me/tasks", Some(json!({ "title": title })))
+    pub fn today(&self) -> Answer<Vec<Task>> {
+        self.read("GET", "/tasks/today", None)
+    }
+
+    pub fn create_task(&self, title: &str, due: Option<&str>) -> Answer<Task> {
+        self.read(
+            "POST",
+            "/me/tasks",
+            Some(match due {
+                Some(due) => json!({"title": title, "dueDate": due}),
+                None => json!({ "title": title }),
+            }),
+        )
+    }
+
+    pub fn set_due(&self, id: &str, due: Option<&str>) -> Answer<()> {
+        self.call(
+            "PATCH",
+            &format!("/tasks/{id}"),
+            Some(json!({ "dueDate": due })),
+        )
+        .map(drop)
     }
 
     pub fn complete_task(&self, id: &str) -> Answer<()> {
@@ -296,5 +524,102 @@ mod tests {
             Err(Problem::Failed("bad, worse".to_owned()))
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn pages_are_read_to_the_end_searched_and_dates_are_set() {
+        let page = |id: &str| json!({"id": id, "slug": id, "title": id, "kind": "note"});
+        let (client, server) = serve(vec![
+            (
+                "GET /api/v1/spaces/s1/page-children?parentId=p ",
+                200,
+                json!({"pages": [page("a")], "nextCursor": "a"}),
+            ),
+            (
+                "GET /api/v1/spaces/s1/page-children?parentId=p&cursor=a ",
+                200,
+                json!({"pages": [page("b")], "nextCursor": null}),
+            ),
+            (
+                "GET /api/v1/search?q=a+%26+b ",
+                200,
+                json!({"items": [page("a"), {"id": "f", "title": "f", "kind": "file"}]}),
+            ),
+            ("PATCH /api/v1/tasks/t ", 200, json!({})),
+        ]);
+        let branch = Branch {
+            space: Some("s1".to_owned()),
+            parent: Some("p".to_owned()),
+        };
+        assert_eq!(client.pages(&branch).unwrap().len(), 2);
+        assert_eq!(client.search("a & b").unwrap().len(), 1);
+        client.set_due("t", None).unwrap();
+        assert_eq!(server.join().unwrap()[3], r#"{"dueDate":null}"#);
+    }
+
+    #[test]
+    fn a_page_is_saved_without_renaming_it() {
+        let (client, server) = serve(vec![
+            ("GET /api/v1/notes/n1 ", 200, note("1", "Title")),
+            ("PUT /api/v1/notes/n1/content ", 200, json!({"text": ""})),
+            ("GET /api/v1/notes/n1 ", 200, note("2", "Title")),
+        ]);
+        let known = serde_json::from_value(note("1", "Title")).unwrap();
+        assert_eq!(client.save_page(&known, "body").unwrap().updated_at, "2");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_due_date_can_end_a_new_to_do() {
+        let day = |days: u64| format!("day{days}");
+        for (typed, title, due) in [
+            ("Send it tomorrow", "Send it", Some("day1")),
+            ("Send it TODAY", "Send it", Some("day0")),
+            ("Send it 2027-01-05", "Send it", Some("2027-01-05")),
+            ("today", "today", None),
+            ("Send it soon", "Send it soon", None),
+        ] {
+            assert_eq!(
+                split_due(typed, day),
+                (title.to_owned(), due.map(str::to_owned))
+            );
+        }
+        assert_eq!(date_in(0).len(), 10);
+        assert!(date_in(1) > date_in(0));
+    }
+
+    #[test]
+    fn links_into_strata_are_told_from_other_sites() {
+        let base = "https://notes.example/";
+        assert_eq!(
+            path_in("https://notes.example/pages/x", base),
+            Some("/pages/x")
+        );
+        assert_eq!(path_in("https://notes.example", base), Some("/"));
+        assert_eq!(path_in("https://notes.example.other/x", base), None);
+    }
+
+    #[test]
+    fn the_page_tree_shows_what_is_open_and_pins_come_and_go() {
+        let spaces = [Space {
+            id: "s".to_owned(),
+            name: "Team".to_owned(),
+            archived: false,
+        }];
+        let page: Page = serde_json::from_value(json!({"id": "p", "title": "P"})).unwrap();
+        let root = Branch {
+            space: Some("s".to_owned()),
+            parent: None,
+        };
+        let loaded = BTreeMap::from([(root.clone(), vec![page.clone()])]);
+        assert_eq!(tree(&spaces, &BTreeSet::new(), &loaded).len(), 2);
+        let rows = tree(&spaces, &BTreeSet::from([root]), &loaded);
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[2].0, &rows[2].2), (1, &Leaf::Page(&page)));
+        let mut pins = Pins::new();
+        toggle_pin(&mut pins, "folder:x", &page);
+        assert_eq!(pins["folder:x"], [page.clone()]);
+        toggle_pin(&mut pins, "folder:x", &page);
+        assert!(pins.is_empty());
     }
 }

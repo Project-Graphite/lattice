@@ -252,8 +252,13 @@ impl Hub {
     pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
         match open {
             Open::Web(url) if crate::browsers::is_web(&url) => {
-                let links = self.settings.links_in.clone();
-                self.open_in(&links, &url, cx);
+                match crate::strata::path_in(&url, &self.settings.strata_url) {
+                    Some(page) => cx.emit(HubEvent::Open(Open::StrataPage(page.to_owned()))),
+                    None => {
+                        let links = self.settings.links_in.clone();
+                        self.open_in(&links, &url, cx);
+                    }
+                }
             }
             open => cx.emit(HubEvent::Open(open)),
         }

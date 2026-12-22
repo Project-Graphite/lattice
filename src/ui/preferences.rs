@@ -12,7 +12,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::*;
 
-const SHORTCUTS: [(&str, &str); 15] = [
+const SHORTCUTS: [(&str, &str); 16] = [
     ("ctrl-k", "Search everything"),
     ("ctrl-n", "New tab"),
     ("ctrl-t", "New terminal"),
@@ -22,6 +22,7 @@ const SHORTCUTS: [(&str, &str); 15] = [
     ("ctrl-1", "Go to a tab by its place"),
     ("ctrl-b", "Show or hide the side panel"),
     ("ctrl-j", "Show or hide notes"),
+    ("ctrl-shift-y", "Send the selection to Strata"),
     ("ctrl-shift-s", "Sessions"),
     ("ctrl-shift-e", "Files"),
     ("ctrl-shift-g", "Git"),

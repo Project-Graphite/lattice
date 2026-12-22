@@ -6,6 +6,7 @@
     (event) => {
       if (!event.ctrlKey || event.altKey || event.metaKey) return;
       const key = event.key.toLowerCase();
+      if (location.origin === PAGE_KEEPS && !event.shiftKey && "kbjl".includes(key)) return;
       let name;
       if (key === "tab") name = event.shiftKey ? "previous" : "next";
       else if (event.shiftKey) name = key === "p" ? "palette" : undefined;
