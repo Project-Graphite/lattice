@@ -35,7 +35,11 @@
 ## Screens
 
 <p align="center">
-  <img src=".images/panes.png" width="900" alt="Three panes: a Claude Code conversation waiting for permission to push a branch, the diff of the file it changed, and a Markdown preview">
+  <img src=".images/panes.png" width="900" alt="A Claude Code conversation waiting for permission to push a branch, next to the diff of the file it changed, with a Markdown preview in the bottom area">
+</p>
+<p align="center">
+  <img src=".images/editor.png" width="440" alt="The editor beside search results, with a change since the last commit opened to show the old line and buttons to ask an agent, undo or stage it">
+  <img src=".images/ask.png" width="440" alt="Asking an agent about one line of a file: a question, quick choices and a list of new and running sessions to send it to">
 </p>
 <p align="center">
   <img src=".images/table.png" width="440" alt="The round table: four agents as characters sitting together on one job, with idle ones at the bar below">
