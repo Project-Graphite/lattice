@@ -1,4 +1,5 @@
 use super::{Hub, Open, empty, tool};
+use crate::files;
 use crate::git::{self, FileChange};
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::assets::IconName;
@@ -10,8 +11,18 @@ use std::path::PathBuf;
 
 #[derive(Clone, PartialEq)]
 pub enum What {
-    File { file: FileChange, staged: bool },
-    Commit { hash: String, subject: String },
+    File {
+        file: FileChange,
+        staged: bool,
+    },
+    Commit {
+        hash: String,
+        subject: String,
+    },
+    Compare {
+        left: Option<PathBuf>,
+        right: PathBuf,
+    },
 }
 
 pub struct ChangesTab {
@@ -50,6 +61,7 @@ impl ChangesTab {
                 .unwrap_or(&file.path)
                 .to_owned(),
             What::Commit { subject, .. } => subject.clone(),
+            What::Compare { right, .. } => files::name(right),
         }
     }
 
@@ -59,6 +71,11 @@ impl ChangesTab {
             let patch = match &what {
                 What::File { file, staged } => git::diff(&root, file, *staged),
                 What::Commit { hash, .. } => git::commit_diff(&root, hash),
+                What::Compare { left: None, right } => git::since_commit(right),
+                What::Compare {
+                    left: Some(left),
+                    right,
+                } => git::compare(left, right),
             }?;
             DiffFile::parse(&patch).map_err(|error| error.to_string())
         });
@@ -115,10 +132,18 @@ impl Render for ChangesTab {
                 if *staged { "Staged" } else { "Not staged" }.to_owned(),
             ),
             What::Commit { hash, subject } => (subject.clone(), hash.clone()),
+            What::Compare { left, right } => (
+                self.hub.read(cx).short(right),
+                match left {
+                    Some(left) => format!("Compared with {}", self.hub.read(cx).short(left)),
+                    None => "Compared with the last commit".to_owned(),
+                },
+            ),
         };
         let file = match &self.what {
             What::File { file, .. } => Some(self.root.join(&file.path)),
             What::Commit { .. } => None,
+            What::Compare { right, .. } => Some(right.clone()),
         };
         v_flex()
             .size_full()

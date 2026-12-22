@@ -79,7 +79,25 @@ icon_assets!(
         Braces,
         CornerDownLeft,
         GitCompare,
-        Hash
+        Hash,
+        FileArchive,
+        FileBraces,
+        FileCode,
+        FileCog,
+        FileImage,
+        FileKey,
+        FileLock,
+        FileMusic,
+        FilePlus,
+        FileSearch,
+        FileSpreadsheet,
+        FileTerminal,
+        FileVideoCamera,
+        ListChevronsDownUp,
+        Locate,
+        LocateOff,
+        Regex,
+        ReplaceAll
     ]
 );
 

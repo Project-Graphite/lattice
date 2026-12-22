@@ -55,6 +55,26 @@ impl About {
         }
     }
 
+    pub fn files(paths: &[PathBuf]) -> Self {
+        if let [path] = paths {
+            return Self::file(path, None);
+        }
+        Self::list(
+            format!("{} files and folders", paths.len()),
+            "This is about these files and folders:",
+            paths.iter().map(|path| path.display().to_string()),
+        )
+    }
+
+    pub fn list(label: String, about: &str, items: impl Iterator<Item = String>) -> Self {
+        let items = items.map(|item| format!("- {item}")).collect::<Vec<_>>();
+        Self {
+            label,
+            text: format!("{about}\n\n{}", items.join("\n")),
+            folder: None,
+        }
+    }
+
     pub fn selected(path: &Path, text: &str, range: Range<usize>, unsaved: bool) -> Self {
         let Some(chosen) = text
             .get(range.clone())
@@ -361,6 +381,10 @@ mod tests {
         );
         assert_eq!(About::file(path, Some((4, 4))).label, "forecast.rs, line 4");
         assert_eq!(About::file(path, None).label, "forecast.rs");
+        assert_eq!(
+            About::files(&[PathBuf::from("a.rs"), PathBuf::from("b")]).text,
+            "This is about these files and folders:\n\n- a.rs\n- b"
+        );
     }
 
     #[test]

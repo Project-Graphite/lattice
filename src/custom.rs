@@ -96,6 +96,18 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Send the selection to Strata",
         &["ctrl-shift-y"],
     ),
+    shortcut(
+        "lattice::QuickOpen",
+        "Open a file by name",
+        &["ctrl-p", "ctrl-alt-p"],
+    ),
+    shortcut("lattice::SearchFiles", "Search in files", &["ctrl-shift-f"]),
+    shortcut("lattice::NextResult", "Next search result", &["f4"]),
+    shortcut(
+        "lattice::PreviousResult",
+        "Previous search result",
+        &["shift-f4"],
+    ),
     shortcut("lattice::ShowSessions", "Sessions", &["ctrl-shift-s"]),
     shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
     shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
@@ -312,9 +324,10 @@ pub fn valid_keys(keys: &str) -> bool {
 }
 
 pub fn reaches_the_terminal(keys: &str) -> bool {
-    keys.strip_prefix("ctrl-").is_some_and(|key| {
-        key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic() || c == '\\')
-    })
+    matches!(keys, "f4" | "shift-f4")
+        || keys.strip_prefix("ctrl-").is_some_and(|key| {
+            key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic() || c == '\\')
+        })
 }
 
 pub fn clashes(bound: &[(String, String)]) -> BTreeMap<String, Vec<String>> {

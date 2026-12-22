@@ -32,6 +32,18 @@ impl View {
                             file.path
                         ),
                         What::Commit { hash, .. } => format!("This is about commit {hash}."),
+                        What::Compare { left: None, right } => format!(
+                            "This is about what changed in {} since the last commit.",
+                            right.display()
+                        ),
+                        What::Compare {
+                            left: Some(left),
+                            right,
+                        } => format!(
+                            "This is about the differences between {} and {}.",
+                            left.display(),
+                            right.display()
+                        ),
                     },
                     folder: Some(view.root.clone()),
                 }

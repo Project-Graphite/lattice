@@ -1,7 +1,9 @@
+use super::kinds::file_icon;
 use super::motion::glide;
 use super::{Hub, Open, agent_icon, ago, icon};
 use crate::agents::{Agent, Origin};
 use crate::files;
+use crate::finder::{self, Cache, Matcher};
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -10,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const ROW: f32 = 36.;
 const HEADING: f32 = 30.;
@@ -18,13 +21,14 @@ const AROUND: f32 = 190.;
 const EDGE: f32 = 6.;
 const EACH: usize = 6;
 const ALONE: usize = 40;
-const FILE_LIMIT: usize = 20_000;
+const FILES_SHOWN: usize = 100;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Everything,
     Folders,
     Open,
+    Files,
 }
 
 pub enum Act {
@@ -145,7 +149,8 @@ pub struct Palette {
     height: f32,
     selected: usize,
     scroll: ScrollHandle,
-    _reading: Option<Task<()>>,
+    ranking: Option<Task<()>>,
+    entered: bool,
     _subscription: Subscription,
 }
 
@@ -170,6 +175,7 @@ impl Palette {
                 Mode::Everything => "Find a tab, session, file or action",
                 Mode::Folders => "Find a folder to work in",
                 Mode::Open => "Open a folder as a workspace",
+                Mode::Files => "Open a file by name, or > for commands",
             })
         });
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -179,6 +185,7 @@ impl Palette {
                     this.selected = 0;
                     this.scroll.set_offset(Point::default());
                     this.search(cx);
+                    this.rank(cx);
                 }
                 InputEvent::PressEnter {
                     secondary: true, ..
@@ -191,7 +198,13 @@ impl Palette {
                         cx.emit(PaletteEvent::Chosen(open));
                     }
                 }
-                InputEvent::PressEnter { .. } => this.choose(this.selected, cx),
+                InputEvent::PressEnter { .. } => {
+                    if this.ranking.is_some() {
+                        this.entered = true;
+                    } else {
+                        this.choose(this.selected, cx);
+                    }
+                }
                 InputEvent::Blur => cx.emit(PaletteEvent::Closed),
                 InputEvent::Focus => {}
             }),
@@ -205,7 +218,8 @@ impl Palette {
             height: 0.,
             selected: 0,
             scroll: ScrollHandle::new(),
-            _reading: None,
+            ranking: None,
+            entered: false,
         };
         this.collect(cx);
         this.search(cx);
@@ -262,7 +276,7 @@ impl Palette {
                     Act::Folder(folder)
                 },
             }));
-        if self.mode != Mode::Everything {
+        if matches!(self.mode, Mode::Folders | Mode::Open) {
             self.choices.push(Choice {
                 kind: Kind::Folder,
                 glyph: Glyph::Named(IconName::FolderPlus),
@@ -275,61 +289,131 @@ impl Palette {
                     Act::ChooseFolder
                 },
             });
-        } else if let Some(folder) = hub.state.folder.clone().filter(|_| hub.on("files")) {
-            self.read_files(folder, cx);
+        } else {
+            self.read_files(cx);
         }
     }
 
-    fn read_files(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        let open_files = std::mem::take(&mut self.open_files);
-        let reading = cx.background_spawn(async move {
-            let mut found = Vec::new();
-            let mut waiting = std::collections::VecDeque::from([folder.clone()]);
-            while let Some(next) = waiting.pop_front() {
-                for item in files::list(&next).unwrap_or_default() {
-                    if item.folder {
-                        if !item.quiet {
-                            waiting.push_back(item.path);
-                        }
-                    } else if let Ok(inside) = item.path.strip_prefix(&folder)
-                        && !open_files.contains(&item.path)
-                    {
-                        found.push(Choice {
-                            kind: Kind::File,
-                            glyph: Glyph::Named(IconName::File),
-                            detail: inside
-                                .parent()
-                                .map(|parent| parent.display().to_string())
-                                .unwrap_or_default(),
-                            text: item.name,
-                            when: String::new(),
-                            act: Act::Open(Open::File(item.path)),
-                        });
+    fn read_files(&mut self, cx: &mut Context<Self>) {
+        let roots = self.hub.read(cx).roots();
+        for root in roots {
+            let listing = root.clone();
+            let reading = cx.background_spawn(async move { finder::files(&listing) });
+            cx.spawn(async move |this, cx| {
+                let found = Arc::new(reading.await);
+                cx.update(|cx| cx.default_global::<Cache>().0.insert(root, found));
+                this.update(cx, |this, cx| this.rank(cx)).ok();
+            })
+            .detach();
+        }
+        self.rank(cx);
+    }
+
+    fn rank(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.mode, Mode::Folders | Mode::Open) {
+            return;
+        }
+        let query = self.input.read(cx).value().to_string();
+        let (name, position) = finder::split_position(&query);
+        let commands = query.starts_with(['>', '@']);
+        let name = name.to_owned();
+        let hub = self.hub.read(cx);
+        let cache = cx.try_global::<Cache>();
+        let roots = hub
+            .roots()
+            .into_iter()
+            .filter_map(|root| {
+                let files = cache?.0.get(&root)?.clone();
+                Some((root, files))
+            })
+            .collect::<Vec<_>>();
+        let recent = hub
+            .state
+            .recent_files
+            .iter()
+            .filter_map(|path| {
+                roots.iter().enumerate().find_map(|(at, (root, _))| {
+                    let inside = path.strip_prefix(root).ok()?;
+                    Some((at, inside.to_str()?.replace('\\', "/")))
+                })
+            })
+            .collect::<Vec<_>>();
+        if commands || self.mode == Mode::Everything && name.is_empty() {
+            self.ranking = None;
+            self.list(Vec::new(), cx);
+            return;
+        }
+        let limit = match self.mode {
+            Mode::Files => FILES_SHOWN,
+            _ => ALONE,
+        };
+        let skipped = match self.mode {
+            Mode::Files => Vec::new(),
+            _ => self.open_files.clone(),
+        };
+        let ranking = cx.background_spawn(async move {
+            let lists = roots
+                .iter()
+                .map(|(_, files)| files.as_slice())
+                .collect::<Vec<_>>();
+            finder::rank(&lists, &name, &recent, limit)
+                .into_iter()
+                .filter_map(|found| {
+                    let root = &roots[found.root].0;
+                    let path = root.join(found.path.replace('/', "\\"));
+                    if skipped.contains(&path) || !path.is_file() {
+                        return None;
                     }
-                }
-                if found.len() >= FILE_LIMIT {
-                    break;
-                }
-            }
-            found
+                    let (folder, name) = found.path.rsplit_once('/').unwrap_or(("", found.path));
+                    let mut detail = folder.replace('/', "\\");
+                    if roots.len() > 1 {
+                        detail = format!("{}  {detail}", files::name(root));
+                    }
+                    let open = match position {
+                        Some((line, column)) => Open::FileAt { path, line, column },
+                        None => Open::File(path),
+                    };
+                    Some(Choice {
+                        kind: Kind::File,
+                        glyph: Glyph::Named(file_icon(name)),
+                        text: name.to_owned(),
+                        detail,
+                        when: if found.recent { "recent" } else { "" }.to_owned(),
+                        act: Act::Open(open),
+                    })
+                })
+                .collect::<Vec<_>>()
         });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let found = reading.await;
+        self.ranking = Some(cx.spawn(async move |this, cx| {
+            let found = ranking.await;
             this.update(cx, |this, cx| {
-                this.choices.extend(found);
-                this.search(cx);
+                this.ranking = None;
+                this.list(found, cx);
+                if std::mem::take(&mut this.entered) {
+                    this.choose(this.selected, cx);
+                }
             })
             .ok();
         }));
     }
 
+    fn list(&mut self, files: Vec<Choice>, cx: &mut Context<Self>) {
+        self.choices.retain(|choice| choice.kind != Kind::File);
+        self.choices.extend(files);
+        self.search(cx);
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).value().to_lowercase();
+        let typed = self.input.read(cx).value().to_lowercase();
+        let query = match self.mode {
+            Mode::Folders => typed.as_str(),
+            _ => finder::split_position(&typed).0,
+        };
         self.headings.clear();
         self.shown.clear();
         let mut y = EDGE;
-        for (kind, found) in arrange(&self.choices, &query, self.mode) {
-            if self.mode != Mode::Folders {
+        for (kind, found) in arrange(&self.choices, query, self.mode) {
+            if matches!(self.mode, Mode::Everything | Mode::Open) {
                 self.headings.push((kind, y));
                 y += HEADING;
             }
@@ -385,6 +469,10 @@ impl Palette {
             }
             _ => None,
         };
+        let found = match choice.kind {
+            Kind::File => fuzzy(query, &choice.text),
+            _ => matched(query.trim_start_matches('>'), &choice.text),
+        };
         let strong = HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
             ..HighlightStyle::default()
@@ -403,11 +491,8 @@ impl Palette {
             .child(choice.glyph.icon(14.).text_color(ink.muted))
             .child(
                 div().max_w(relative(0.72)).truncate().child(
-                    StyledText::new(choice.text.clone()).with_highlights(
-                        matched(query, &choice.text)
-                            .into_iter()
-                            .map(|range| (range, strong)),
-                    ),
+                    StyledText::new(choice.text.clone())
+                        .with_highlights(found.into_iter().map(|range| (range, strong))),
                 ),
             )
             .child(
@@ -444,6 +529,25 @@ impl Palette {
 }
 
 fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>)> {
+    if mode == Mode::Files {
+        let (kind, query) = match query.strip_prefix('>') {
+            Some(rest) => (Kind::Action, rest.trim()),
+            None if query.starts_with('@') => return Vec::new(),
+            None => (Kind::File, ""),
+        };
+        let mut found = choices
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| choice.kind == kind)
+            .filter_map(|(index, choice)| Some((score(query, &choice.text, "")?, index)))
+            .collect::<Vec<_>>();
+        found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let found = found
+            .into_iter()
+            .map(|(_, index)| index)
+            .collect::<Vec<_>>();
+        return vec![(kind, found)];
+    }
     let typed = !query.trim().is_empty();
     let exact = |choice: &Choice| {
         let (text, detail) = (choice.text.to_lowercase(), choice.detail.to_lowercase());
@@ -460,10 +564,16 @@ fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>
                 .enumerate()
                 .filter(|(_, choice)| choice.kind == kind && (!only_exact || exact(choice)))
                 .filter_map(|(index, choice)| {
-                    Some((score(query, &choice.text, &choice.detail)?, index))
+                    let score = score(query, &choice.text, &choice.detail);
+                    match kind {
+                        Kind::File => Some((score.unwrap_or_default(), index)),
+                        _ => Some((score?, index)),
+                    }
                 })
                 .collect::<Vec<_>>();
-            found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            if kind != Kind::File {
+                found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            }
             let quality = match found.first()?.0 / query.split_whitespace().count().max(1) as i32 {
                 101.. => 2,
                 51.. => 1,
@@ -480,6 +590,7 @@ fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>
         .map(|(_, kind, mut found)| {
             found.truncate(match mode {
                 Mode::Folders | Mode::Open => ALONE,
+                Mode::Files => usize::MAX,
                 Mode::Everything if !typed => kind.before_typing(),
                 Mode::Everything if alone => ALONE,
                 Mode::Everything => EACH,
@@ -508,6 +619,21 @@ fn matched(query: &str, text: &str) -> Vec<Range<usize>> {
         joined
     });
     ranges
+}
+
+fn fuzzy(query: &str, text: &str) -> Vec<Range<usize>> {
+    let mut matcher = Matcher::default();
+    let mut found = finder::words(query)
+        .iter()
+        .flat_map(|word| matcher.positions(word, text))
+        .filter_map(|at| {
+            let (start, letter) = text.char_indices().nth(at)?;
+            Some(start..start + letter.len_utf8())
+        })
+        .collect::<Vec<_>>();
+    found.sort_by_key(|range| range.start);
+    found.dedup();
+    found
 }
 
 fn score(query: &str, text: &str, detail: &str) -> Option<i32> {
@@ -543,10 +669,11 @@ fn word_score(word: &str, text: &str) -> Option<i32> {
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let query = self.input.read(cx).value().to_lowercase();
+        let typed = self.input.read(cx).value().to_lowercase();
+        let query = finder::split_position(&typed).0;
         let picked = self.shown.get(self.selected).copied();
         let rows = (0..self.shown.len())
-            .map(|at| self.row(at, &query, window, cx))
+            .map(|at| self.row(at, query, window, cx))
             .collect::<Vec<_>>();
         v_flex()
             .w(px(640.))
@@ -582,13 +709,13 @@ impl Render for Palette {
             )
             .map(|this| {
                 let Some((index, y)) = picked else {
-                    return this.child(
-                        div()
-                            .p_4()
-                            .text_size(px(13.))
-                            .text_color(ink.muted)
-                            .child("Nothing matches"),
-                    );
+                    return this.child(div().p_4().text_size(px(13.)).text_color(ink.muted).child(
+                        if self.ranking.is_some() {
+                            "Reading files…"
+                        } else {
+                            "Nothing matches"
+                        },
+                    ));
                 };
                 this.child(
                     div()

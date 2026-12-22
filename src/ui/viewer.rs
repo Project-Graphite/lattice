@@ -230,6 +230,29 @@ impl FileTab {
         Some(editor.selected_text().to_string())
     }
 
+    #[cfg(test)]
+    pub fn cursor(&self, cx: &App) -> Option<(u32, u32)> {
+        let at = self.editor()?.read(cx).cursor_position();
+        Some((at.line + 1, at.character + 1))
+    }
+
+    pub fn moved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.drafts.put_now(None) {
+            self.unkept(&error, cx);
+        }
+        let reads_the_same = self.unsaved || extension(&path) == extension(&self.path);
+        self.drafts = Drafts::new(&self.hub.read(cx).paths.data, &path);
+        self.path = path;
+        if reads_the_same {
+            self.keep_draft(cx);
+            self.load_history(window, cx);
+            self.watch(window, cx);
+            cx.notify();
+        } else {
+            self.load(window, cx);
+        }
+    }
+
     pub fn about(&self, cx: &App) -> About {
         let Some(editor) = self.editor() else {
             return About::file(&self.path, None);

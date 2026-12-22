@@ -197,6 +197,7 @@ impl Workspace {
         Some(match Panel::of(key)? {
             Panel::Sessions => self.sessions.clone().into_any_element(),
             Panel::Files => self.explorer.clone().into_any_element(),
+            Panel::Search => self.search.clone().into_any_element(),
             Panel::Git => self.source.clone().into_any_element(),
             Panel::Services => self.services.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
@@ -219,6 +220,17 @@ impl Workspace {
     pub(super) fn rearranged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focused == BOTTOM && !self.tabs_shown_below(cx) {
             self.focused = self.editor_pane();
+            self.focus_active(window, cx);
+        }
+        let left_behind = [
+            (Panel::Files, self.explorer.focus_handle(cx)),
+            (Panel::Search, self.search.focus_handle(cx)),
+        ]
+        .into_iter()
+        .any(|(panel, focus)| {
+            focus.contains_focused(window, cx) && !self.shows(panel.key(), window, cx)
+        });
+        if left_behind {
             self.focus_active(window, cx);
         }
         self.settle(window, cx);
@@ -1076,7 +1088,7 @@ mod tests {
                     .map(|item| item.key.to_string())
                     .collect::<Vec<_>>()
             };
-            assert_eq!(keys(Area::Left), ["sessions", "services"]);
+            assert_eq!(keys(Area::Left), ["sessions", "search", "services"]);
             assert_eq!(keys(Area::Right), ["notes", "git"]);
             assert_eq!(keys(Area::Hidden), ["files"]);
             (hub.settings.clone(), hub.state.clone())
@@ -1116,7 +1128,7 @@ mod tests {
         let area = |key: &'static str, window: &mut VisualTestContext| {
             workspace.read_with(window, |this, cx| this.area_of(key, cx))
         };
-        let git = (22., 36. + 8. + 2. * 38. + 17.);
+        let git = (22., 36. + 8. + 3. * 38. + 17.);
         let right = (1_340., 400.);
         drag(&mut window, git, right);
         window.simulate_keystrokes("escape");
@@ -1127,7 +1139,7 @@ mod tests {
         release(&mut window, right);
         assert_eq!(area("git", &mut window), Area::Right);
         let sessions = (22., 36. + 8. + 17.);
-        let services = (22., 36. + 8. + 2. * 38. + 17.);
+        let services = (22., 36. + 8. + 3. * 38. + 17.);
         drag(&mut window, sessions, services);
         release(&mut window, services);
         workspace.read_with(&window, |this, cx| {
@@ -1136,7 +1148,7 @@ mod tests {
                 .iter()
                 .map(|item| item.key.as_ref())
                 .collect::<Vec<_>>();
-            assert_eq!(keys, ["files", "services", "sessions", "groups"]);
+            assert_eq!(keys, ["files", "search", "services", "sessions", "groups"]);
         });
         let edge = (344., 400.);
         let wider = (444., 400.);

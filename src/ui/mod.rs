@@ -11,6 +11,7 @@ mod drag;
 mod explorer;
 mod groups;
 mod home;
+mod kinds;
 mod launcher;
 mod log_lines;
 mod mod_panel;
@@ -22,6 +23,7 @@ mod pill;
 mod preferences;
 mod request_body;
 mod requests;
+mod search_panel;
 mod service_log;
 mod services;
 mod session;
@@ -68,6 +70,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FOLDERS_KEPT: usize = 40;
+const FILES_KEPT: usize = 50;
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
@@ -141,6 +144,10 @@ pub enum Open {
         line: u32,
         column: u32,
     },
+    Compare {
+        left: Option<PathBuf>,
+        right: PathBuf,
+    },
 }
 
 pub enum HubEvent {
@@ -180,7 +187,7 @@ pub struct Hub {
     _mods_loading: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
-    pub roots: Vec<PathBuf>,
+    pub workspace: Vec<PathBuf>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -249,7 +256,7 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
-            roots: Vec::new(),
+            workspace: Vec::new(),
             grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {
@@ -471,6 +478,16 @@ impl Hub {
         cx.notify();
     }
 
+    pub fn used_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let used = &mut self.state.recent_files;
+        if used.first().is_none_or(|first| first != path) {
+            used.retain(|known| known != path);
+            used.insert(0, path.to_owned());
+            used.truncate(FILES_KEPT);
+            self.save_state(cx);
+        }
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let used = &mut self.state.folders_used;
         if used.first() != Some(&folder) {
@@ -487,8 +504,13 @@ impl Hub {
         }
     }
 
-    pub fn enter(&mut self, roots: Vec<PathBuf>, folder: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.roots = roots;
+    pub fn enter(
+        &mut self,
+        folders: Vec<PathBuf>,
+        folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace = folders;
         self.state.folder = None;
         match folder {
             Some(folder) => self.set_folder(folder, cx),
@@ -500,10 +522,18 @@ impl Hub {
     }
 
     pub fn here(&self) -> Vec<PathBuf> {
-        if self.roots.len() > 1 {
-            self.roots.clone()
+        if self.workspace.len() > 1 {
+            self.workspace.clone()
         } else {
             self.state.folder.clone().into_iter().collect()
+        }
+    }
+
+    pub fn roots(&self) -> Vec<PathBuf> {
+        if self.on("files") {
+            self.here()
+        } else {
+            Vec::new()
         }
     }
 

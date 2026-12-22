@@ -239,6 +239,8 @@ pub struct State {
     pub pinned_order: Vec<String>,
     pub session_order: Vec<String>,
     pub own_order: bool,
+    pub recent_files: Vec<PathBuf>,
+    pub reveal_off: bool,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
