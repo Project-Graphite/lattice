@@ -90,7 +90,7 @@ Download `Lattice-Setup-<version>.exe` from the
 Windows 11 and no administrator rights. The setup file isn't code signed yet, so Windows may say it
 doesn't know the publisher; choose **More info**, then **Run anyway**. Each release also carries
 [proof of where it was built](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations):
-`gh attestation verify <file> --repo Project-Graphite/lattice`.
+`gh attestation verify <file> --repo Project-Graphite/lattice --signer-repo Project-Graphite/actions`.
 
 Then open **Settings > Beacon** and choose **Connect** for each agent. It shows what changes in that
 agent's settings before it writes, and keeps a backup. If you already use the Beacon app, its
