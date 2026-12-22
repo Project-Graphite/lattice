@@ -95,7 +95,7 @@ impl About {
 #[derive(Clone)]
 pub enum To {
     New(Agent),
-    Listening(InBeacon, PromptPath),
+    Listening(Box<InBeacon>, PromptPath),
     Tab(u64),
 }
 

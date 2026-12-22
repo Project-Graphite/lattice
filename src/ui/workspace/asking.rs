@@ -69,7 +69,7 @@ impl Workspace {
             let path = beacon
                 .path
                 .filter(|path| matches!(path, PromptPath::AtTurnEnd | PromptPath::Wake))?;
-            Some((session, To::Listening(beacon, path)))
+            Some((session, To::Listening(Box::new(beacon), path)))
         });
         for (session, to) in listening {
             if let Some(agent) = session.agent {
