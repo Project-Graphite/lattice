@@ -169,7 +169,7 @@ impl RequestCard {
                 .overflow_y_scroll()
                 .p_2()
                 .rounded(px(6.))
-                .bg(ink.background)
+                .bg(ink.raised)
                 .font_family(MONO_FONT)
                 .text_size(px(12.))
                 .child(self.request.preview.clone())
@@ -206,7 +206,11 @@ impl Render for RequestCard {
                 h_flex()
                     .items_start()
                     .gap_2()
-                    .child(super::state_mark(crate::live::Activity::NeedsYou, cx))
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .child(super::state_mark(crate::live::Activity::NeedsYou, cx)),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
