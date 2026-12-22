@@ -1,0 +1,1002 @@
+use crate::custom;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, TerminateProcess};
+
+pub const MANIFEST: &str = "mod.json";
+pub const ICONS: [&str; 16] = [
+    "bell",
+    "book",
+    "bookmark",
+    "file",
+    "folder",
+    "gauge",
+    "globe",
+    "list",
+    "package",
+    "pull-request",
+    "puzzle",
+    "sparkles",
+    "star",
+    "table",
+    "terminal",
+    "zap",
+];
+pub const COLOURS: [&str; 11] = [
+    "background",
+    "surface",
+    "raised",
+    "overlay",
+    "outline",
+    "outline_strong",
+    "text",
+    "muted",
+    "positive",
+    "warning",
+    "danger",
+];
+pub const PARTS: [&str; 5] = [
+    "status-bar",
+    "overview-start",
+    "overview-recent",
+    "overview-limits",
+    "overview-suite",
+];
+const SHORTEST_INTERVAL: u64 = 10;
+const LONGEST_RUN: Duration = Duration::from_secs(60);
+const MOST_FILES: usize = 200;
+const MOST_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    pub title: String,
+    pub url: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Run {
+    pub program: String,
+    pub args: Vec<String>,
+    pub folder: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModCommand {
+    pub title: String,
+    pub run: Run,
+    pub quietly: bool,
+    pub keys: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Panel {
+    pub title: String,
+    pub run: Run,
+    pub every: Option<u64>,
+    pub allows: Vec<String>,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
+    pub title: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub dark: BTreeMap<String, u32>,
+    pub light: BTreeMap<String, u32>,
+    pub size: Option<u32>,
+    pub compact: Option<bool>,
+    pub radius: Option<u32>,
+    pub hide: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Manifest {
+    pub name: String,
+    pub about: String,
+    pub icon: Option<String>,
+    pub pages: Vec<Page>,
+    pub commands: Vec<ModCommand>,
+    pub panels: Vec<Panel>,
+    pub places: Vec<Place>,
+    pub look: Look,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mod {
+    pub id: String,
+    pub folder: PathBuf,
+    pub manifest: Result<Manifest, String>,
+    pub files: Vec<String>,
+    pub fingerprint: String,
+}
+
+impl Mod {
+    pub fn name(&self) -> &str {
+        match &self.manifest {
+            Ok(manifest) => &manifest.name,
+            Err(_) => &self.id,
+        }
+    }
+
+    pub fn active(&self, consents: &BTreeMap<String, String>) -> Option<&Manifest> {
+        self.manifest
+            .as_ref()
+            .ok()
+            .filter(|_| consents.get(&self.id) == Some(&self.fingerprint))
+    }
+
+    pub fn changed(&self, consents: &BTreeMap<String, String>) -> bool {
+        self.manifest.is_ok()
+            && consents
+                .get(&self.id)
+                .is_some_and(|agreed| *agreed != self.fingerprint)
+    }
+}
+
+struct Reader<'a> {
+    at: String,
+    object: &'a Map<String, Value>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(value: &'a Value, at: String, known: &[&str]) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| format!("{at}: needs to be an object, in {{ }}"))?;
+        let reader = Self { at, object };
+        match object.keys().find(|key| !known.contains(&key.as_str())) {
+            Some(key) => Err(reader.wrong(
+                key,
+                format!("is not a field Lattice knows. Use {}", known.join(", ")),
+            )),
+            None => Ok(reader),
+        }
+    }
+
+    fn path(&self, field: &str) -> String {
+        if self.at.is_empty() {
+            field.to_owned()
+        } else {
+            format!("{}.{field}", self.at)
+        }
+    }
+
+    fn wrong(&self, field: &str, problem: impl std::fmt::Display) -> String {
+        format!("{}: {problem}", self.path(field))
+    }
+
+    fn optional(&self, field: &str) -> Result<Option<String>, String> {
+        match self.object.get(field) {
+            None => Ok(None),
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
+            Some(_) => Err(self.wrong(field, "needs to be some text")),
+        }
+    }
+
+    fn text(&self, field: &str) -> Result<String, String> {
+        self.optional(field)?
+            .ok_or_else(|| self.wrong(field, "is missing"))
+    }
+
+    fn number(&self, field: &str, from: u64, to: u64) -> Result<Option<u64>, String> {
+        match self.object.get(field) {
+            None => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .filter(|number| (from..=to).contains(number))
+                .map(Some)
+                .ok_or_else(|| {
+                    self.wrong(
+                        field,
+                        format!("needs to be a whole number from {from} to {to}"),
+                    )
+                }),
+        }
+    }
+
+    fn texts(&self, field: &str) -> Result<Vec<String>, String> {
+        match self.object.get(field) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| self.wrong(field, "needs to be a list of texts")),
+            Some(_) => Err(self.wrong(field, "needs to be a list of texts")),
+        }
+    }
+
+    fn list<T>(
+        &self,
+        field: &str,
+        known: &[&str],
+        read: impl Fn(Reader) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        match self.object.get(field) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .enumerate()
+                .map(|(at, item)| {
+                    read(Reader::new(
+                        item,
+                        format!("{}[{at}]", self.path(field)),
+                        known,
+                    )?)
+                })
+                .collect(),
+            Some(_) => Err(self.wrong(field, "needs to be a list, in [ ]")),
+        }
+    }
+
+    fn icon(&self) -> Result<Option<String>, String> {
+        let icon = self.optional("icon")?;
+        match &icon {
+            Some(name) if !ICONS.contains(&name.as_str()) => Err(self.wrong(
+                "icon",
+                format!("\"{name}\" is not an icon. Use {}", ICONS.join(", ")),
+            )),
+            _ => Ok(icon),
+        }
+    }
+
+    fn run(&self) -> Result<Run, String> {
+        let mut parts = self.texts("run")?.into_iter();
+        let program = parts
+            .next()
+            .filter(|program| !program.trim().is_empty())
+            .ok_or_else(|| self.wrong("run", "needs a list with the program first"))?;
+        Ok(Run {
+            program,
+            args: parts.collect(),
+            folder: self.optional("folder")?,
+        })
+    }
+
+    fn colours(&self, field: &str) -> Result<BTreeMap<String, u32>, String> {
+        let Some(value) = self.object.get(field) else {
+            return Ok(BTreeMap::new());
+        };
+        let colours = Reader::new(value, self.path(field), &COLOURS)?;
+        colours
+            .object
+            .keys()
+            .map(|name| {
+                let hex = colours.text(name)?;
+                let number = hex
+                    .strip_prefix('#')
+                    .filter(|digits| digits.len() == 6)
+                    .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                    .ok_or_else(|| colours.wrong(name, "needs to look like \"#101418\""))?;
+                Ok((name.clone(), number))
+            })
+            .collect()
+    }
+}
+
+pub fn parse(text: &str) -> Result<Manifest, String> {
+    let value = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+        .map_err(|error| format!("is not valid JSON: {error}"))?;
+    let top = Reader::new(
+        &value,
+        String::new(),
+        &[
+            "name", "about", "icon", "pages", "commands", "panels", "places", "look",
+        ],
+    )
+    .map_err(|problem| problem.trim_start_matches(": ").to_owned())?;
+    let look = match top.object.get("look") {
+        None => Look::default(),
+        Some(value) => {
+            let look = Reader::new(
+                value,
+                "look".to_owned(),
+                &["dark", "light", "size", "density", "radius", "hide"],
+            )?;
+            let hide = look.texts("hide")?;
+            if let Some(part) = hide.iter().find(|part| !PARTS.contains(&part.as_str())) {
+                return Err(look.wrong(
+                    "hide",
+                    format!("\"{part}\" cannot be hidden. Use {}", PARTS.join(", ")),
+                ));
+            }
+            Look {
+                dark: look.colours("dark")?,
+                light: look.colours("light")?,
+                size: look.number("size", 80, 160)?.map(|size| size as u32),
+                compact: match look.optional("density")?.as_deref() {
+                    None => None,
+                    Some("compact") => Some(true),
+                    Some("comfortable") => Some(false),
+                    Some(_) => {
+                        return Err(look.wrong("density", "is \"compact\" or \"comfortable\""));
+                    }
+                },
+                radius: look.number("radius", 0, 16)?.map(|radius| radius as u32),
+                hide,
+            }
+        }
+    };
+    let manifest = Manifest {
+        name: top.text("name")?,
+        about: top.optional("about")?.unwrap_or_default(),
+        icon: top.icon()?,
+        pages: top.list("pages", &["title", "url", "icon"], |page| {
+            let url = page.text("url")?;
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(page.wrong("url", "needs to start with https:// or http://"));
+            }
+            Ok(Page {
+                title: page.text("title")?,
+                url,
+                icon: page.icon()?,
+            })
+        })?,
+        commands: top.list(
+            "commands",
+            &["title", "run", "folder", "in", "keys"],
+            |command| {
+                let keys = command.optional("keys")?;
+                if let Some(keys) = keys.as_deref().filter(|keys| !custom::valid_keys(keys)) {
+                    return Err(command.wrong(
+                        "keys",
+                        format!("\"{keys}\" is not a shortcut. Write it like ctrl-shift-u"),
+                    ));
+                }
+                Ok(ModCommand {
+                    title: command.text("title")?,
+                    run: command.run()?,
+                    quietly: match command.optional("in")?.as_deref() {
+                        None | Some("terminal") => false,
+                        Some("quietly") => true,
+                        Some(_) => {
+                            return Err(command.wrong("in", "is \"terminal\" or \"quietly\""));
+                        }
+                    },
+                    keys,
+                })
+            },
+        )?,
+        panels: top.list(
+            "panels",
+            &["title", "run", "folder", "every", "allows", "icon"],
+            |panel| {
+                Ok(Panel {
+                    title: panel.text("title")?,
+                    run: panel.run()?,
+                    every: panel.number("every", SHORTEST_INTERVAL, 86_400)?,
+                    allows: panel.texts("allows")?,
+                    icon: panel.icon()?,
+                })
+            },
+        )?,
+        places: top.list("places", &["title", "path"], |place| {
+            Ok(Place {
+                title: place.text("title")?,
+                path: place.text("path")?,
+            })
+        })?,
+        look,
+    };
+    Ok(manifest)
+}
+
+fn gather(root: &Path, folder: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let mut entries = fs::read_dir(folder)
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_symlink() {
+            return Err(format!("{name}: links are not allowed in a mod"));
+        }
+        if kind.is_dir() {
+            gather(root, &path, files)?;
+            continue;
+        }
+        let size = entry.metadata().map_err(|error| error.to_string())?.len();
+        let held = files
+            .iter()
+            .map(|(_, bytes)| bytes.len() as u64)
+            .sum::<u64>();
+        if files.len() >= MOST_FILES || held + size > MOST_BYTES {
+            return Err("is too big: a mod holds at most 200 files and 8 MB".to_owned());
+        }
+        files.push((
+            name,
+            fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+        ));
+    }
+    Ok(())
+}
+
+pub fn files(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut files = Vec::new();
+    gather(folder, folder, &mut files)?;
+    Ok(files)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    let mut hash = [0u8; 32];
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            hash.as_mut_ptr(),
+            hash.len() as u32,
+        )
+    };
+    assert_eq!(status, 0, "Windows can hash");
+    hash.map(|byte| format!("{byte:02x}")).concat()
+}
+
+fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
+    let run = |run: &Run| serde_json::json!([run.program, run.args, run.folder]);
+    let scripts = files
+        .iter()
+        .filter(|(name, _)| name != MANIFEST)
+        .map(|(name, bytes)| (name, sha256(bytes)))
+        .collect::<Vec<_>>();
+    let runs = serde_json::json!({
+        "pages": manifest.pages.iter().map(|page| &page.url).collect::<Vec<_>>(),
+        "commands": manifest.commands.iter()
+            .map(|command| serde_json::json!([run(&command.run), command.quietly, command.keys]))
+            .collect::<Vec<_>>(),
+        "panels": manifest.panels.iter()
+            .map(|panel| serde_json::json!([run(&panel.run), panel.every, panel.allows]))
+            .collect::<Vec<_>>(),
+        "places": manifest.places.iter().map(|place| &place.path).collect::<Vec<_>>(),
+        "files": scripts,
+    });
+    sha256(runs.to_string().as_bytes())
+}
+
+pub fn read(folder: &Path) -> Mod {
+    let id = folder
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let found = files(folder).and_then(|files| {
+        let (_, bytes) = files
+            .iter()
+            .find(|(name, _)| name == MANIFEST)
+            .ok_or("is missing. A mod is a folder with this file in it")?;
+        let text = std::str::from_utf8(bytes).map_err(|_| "is not UTF-8 text")?;
+        Ok((parse(text)?, files))
+    });
+    let (manifest, files, fingerprint) = match found {
+        Ok((manifest, files)) => {
+            let fingerprint = fingerprint(&manifest, &files);
+            let files = files.into_iter().map(|(name, _)| name).collect();
+            (Ok(manifest), files, fingerprint)
+        }
+        Err(problem) => (
+            Err(format!("{id}/{MANIFEST}: {problem}")),
+            Vec::new(),
+            String::new(),
+        ),
+    };
+    Mod {
+        id,
+        folder: folder.to_owned(),
+        manifest,
+        files,
+        fingerprint,
+    }
+}
+
+pub fn load(mods: &Path) -> Vec<Mod> {
+    let mut found = fs::read_dir(mods)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .map(|path| read(&path))
+        .collect::<Vec<_>>();
+    found.sort_by_key(|found| found.name().to_lowercase());
+    found
+}
+
+fn words(run: &Run) -> String {
+    std::iter::once(&run.program)
+        .chain(&run.args)
+        .map(|word| {
+            if word.is_empty() || word.contains([' ', '"']) {
+                format!("\"{}\"", word.replace('"', "\\\""))
+            } else {
+                word.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
+    let where_ = |run: &Run| match run.folder.as_deref() {
+        Some("current") => " in the folder you work in".to_owned(),
+        Some(folder) => format!(" in {folder}"),
+        None => String::new(),
+    };
+    let mut lines = Vec::new();
+    for command in &manifest.commands {
+        let how = if command.quietly {
+            "quietly"
+        } else {
+            "in a terminal tab"
+        };
+        let keys = command
+            .keys
+            .as_ref()
+            .map(|keys| format!(" or press {keys}"))
+            .unwrap_or_default();
+        lines.push((
+            format!(
+                "When you choose \"{}\"{keys}, runs {how}{}",
+                command.title,
+                where_(&command.run)
+            ),
+            words(&command.run),
+        ));
+    }
+    for panel in &manifest.panels {
+        let again = panel
+            .every
+            .map(|every| format!(" and every {every} seconds while you see it"))
+            .unwrap_or_default();
+        lines.push((
+            format!(
+                "Runs when you open the panel \"{}\"{again}{}",
+                panel.title,
+                where_(&panel.run)
+            ),
+            words(&panel.run),
+        ));
+        if !panel.allows.is_empty() {
+            lines.push((
+                format!(
+                    "Buttons in \"{}\" may run these programs, with any arguments",
+                    panel.title
+                ),
+                panel.allows.join(", "),
+            ));
+        }
+    }
+    for page in &manifest.pages {
+        lines.push((
+            format!("Opens the page \"{}\"", page.title),
+            page.url.clone(),
+        ));
+    }
+    for place in &manifest.places {
+        lines.push((format!("Opens \"{}\"", place.title), place.path.clone()));
+    }
+    let others = files
+        .iter()
+        .filter(|name| *name != MANIFEST)
+        .cloned()
+        .collect::<Vec<_>>();
+    if !others.is_empty() {
+        lines.push((
+            "Comes with these files. A change in any of them asks you again".to_owned(),
+            others.join(", "),
+        ));
+    }
+    lines
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RowState {
+    #[default]
+    None,
+    Good,
+    Busy,
+    Warning,
+    Bad,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowAct {
+    Run(Run),
+    Url(String),
+    Path(String),
+    Session(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub title: String,
+    pub detail: String,
+    pub state: RowState,
+    pub icon: Option<String>,
+    pub actions: Vec<(String, RowAct)>,
+}
+
+pub fn rows(output: &str, panel: &Panel) -> Result<Vec<Row>, String> {
+    let value = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}').trim())
+        .map_err(|error| format!("The command did not print JSON: {error}"))?;
+    let wrapped = match value {
+        Value::Array(rows) => Value::Object(
+            [("rows".to_owned(), Value::Array(rows))]
+                .into_iter()
+                .collect(),
+        ),
+        other => other,
+    };
+    Reader::new(&wrapped, String::new(), &["rows"])?.list(
+        "rows",
+        &["title", "detail", "state", "icon", "actions"],
+        |row| {
+            Ok(Row {
+                title: row.text("title")?,
+                detail: row.optional("detail")?.unwrap_or_default(),
+                state: match row.optional("state")?.as_deref() {
+                    None => RowState::None,
+                    Some("good") => RowState::Good,
+                    Some("busy") => RowState::Busy,
+                    Some("warning") => RowState::Warning,
+                    Some("bad") => RowState::Bad,
+                    Some(_) => {
+                        return Err(row.wrong("state", "is good, busy, warning or bad"));
+                    }
+                },
+                icon: row.icon()?,
+                actions: row.list(
+                    "actions",
+                    &["label", "run", "folder", "url", "path", "session"],
+                    |action| {
+                        let act = if action.object.contains_key("run") {
+                            let run = action.run()?;
+                            if !panel.allows.contains(&run.program) {
+                                return Err(action.wrong(
+                                    "run",
+                                    format!(
+                                        "\"{}\" is not in the panel's \"allows\" list",
+                                        run.program
+                                    ),
+                                ));
+                            }
+                            RowAct::Run(run)
+                        } else if let Some(url) = action.optional("url")? {
+                            if !url.starts_with("https://") && !url.starts_with("http://") {
+                                return Err(action.wrong("url", "needs to be a web address"));
+                            }
+                            RowAct::Url(url)
+                        } else if let Some(path) = action.optional("path")? {
+                            RowAct::Path(path)
+                        } else if let Some(session) = action.optional("session")? {
+                            RowAct::Session(session)
+                        } else {
+                            return Err(action.wrong("label", "has no run, url, path or session"));
+                        };
+                        Ok((action.text("label")?, act))
+                    },
+                )?,
+            })
+        },
+    )
+}
+
+pub fn resolve(path: &str, base: &Path, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some(rest) => home.join(rest.trim_start_matches(['/', '\\'])),
+        None => base.join(path),
+    }
+}
+
+pub fn working_folder(run: &Run, own: &Path, current: Option<&Path>, home: &Path) -> PathBuf {
+    match run.folder.as_deref() {
+        None => own.to_owned(),
+        Some("current") => current.unwrap_or(home).to_owned(),
+        Some(folder) => resolve(folder, own, home),
+    }
+}
+
+pub fn program(name: &str, folder: &Path, path: Option<&std::ffi::OsStr>) -> PathBuf {
+    let given = Path::new(name);
+    if given.components().count() > 1 {
+        return folder.join(given);
+    }
+    if given.extension().is_none() {
+        let found = path
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .flat_map(|folder| {
+                ["exe", "cmd", "bat"].map(|end| folder.join(name).with_extension(end))
+            })
+            .find(|candidate| candidate.is_file());
+        if let Some(found) = found {
+            return found;
+        }
+    }
+    given.to_owned()
+}
+
+pub fn run_quietly(run: &Run, folder: &Path) -> Result<String, String> {
+    let child = Command::new(program(
+        &run.program,
+        folder,
+        std::env::var_os("PATH").as_deref(),
+    ))
+    .args(&run.args)
+    .current_dir(folder)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .creation_flags(CREATE_NO_WINDOW)
+    .spawn()
+    .map_err(|error| format!("{} did not start: {error}", run.program))?;
+    let handle = child.as_raw_handle();
+    let (done, finished) = mpsc::channel();
+    let handle = handle as usize;
+    thread::spawn(move || {
+        let _ = done.send(child.wait_with_output());
+    });
+    let output = finished
+        .recv_timeout(LONGEST_RUN)
+        .map_err(|_| {
+            unsafe { TerminateProcess(handle as _, 1) };
+            format!("{} took more than a minute and was stopped", run.program)
+        })?
+        .map_err(|error| error.to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() {
+        Ok(text)
+    } else {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        Err(errors
+            .lines()
+            .chain(text.lines())
+            .find(|line| !line.trim().is_empty())
+            .map_or_else(
+                || format!("{} failed with {}", run.program, output.status),
+                |line| format!("{}: {}", run.program, line.trim()),
+            ))
+    }
+}
+
+pub fn split(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = None::<String>;
+    let mut quoted = false;
+    for letter in line.chars() {
+        match letter {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            letter if letter.is_whitespace() && !quoted => words.extend(word.take()),
+            letter => word.get_or_insert_default().push(letter),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+pub fn folder_name(title: &str, taken: impl Fn(&str) -> bool) -> String {
+    let plain = title
+        .to_lowercase()
+        .split(|letter: char| !letter.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let base = if plain.is_empty() {
+        "mod".to_owned()
+    } else {
+        plain
+    };
+    (1..)
+        .map(|at| match at {
+            1 => base.clone(),
+            at => format!("{base}-{at}"),
+        })
+        .find(|name| !taken(name))
+        .unwrap_or(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r##"{
+        "name": "All of it",
+        "pages": [{"title": "Docs", "url": "https://example.com", "icon": "book"}],
+        "commands": [{"title": "Fetch", "run": ["git", "fetch"], "folder": "current", "in": "quietly", "keys": "ctrl-shift-u"}],
+        "panels": [{"title": "Things", "run": ["pwsh", "-File", "list.ps1"], "every": 60, "allows": ["gh"]}],
+        "places": [{"title": "Notes", "path": "~/notes"}],
+        "look": {"dark": {"background": "#000000"}, "size": 110, "density": "compact", "radius": 0, "hide": ["status-bar"]}
+    }"##;
+
+    #[test]
+    fn a_mod_is_read_whole_and_says_what_it_may_run() {
+        let manifest = parse(FULL).unwrap();
+        assert_eq!(manifest.commands[0].run.args, ["fetch"]);
+        assert!(manifest.commands[0].quietly);
+        assert_eq!(manifest.look.dark["background"], 0);
+        let lines = may_run(&manifest, &["mod.json".to_owned(), "list.ps1".to_owned()]);
+        let ran = lines
+            .iter()
+            .map(|(_, what)| what.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ran,
+            [
+                "git fetch",
+                "pwsh -File list.ps1",
+                "gh",
+                "https://example.com",
+                "~/notes",
+                "list.ps1"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_problem_names_the_field() {
+        for (text, told) in [
+            ("{", "is not valid JSON"),
+            ("{}", "name: is missing"),
+            (r#"{"nam": "x"}"#, "nam: is not a field"),
+            (r#"{"name": "x", "pages": {}}"#, "pages: needs to be a list"),
+            (
+                r#"{"name": "x", "commands": [{"title": "a", "run": []}]}"#,
+                "commands[0].run: needs a list",
+            ),
+            (
+                r#"{"name": "x", "commands": [{"title": "a", "run": ["a"], "keys": "u"}]}"#,
+                "commands[0].keys",
+            ),
+            (
+                r#"{"name": "x", "panels": [{"title": "a", "run": ["a"], "every": 1}]}"#,
+                "panels[0].every",
+            ),
+            (
+                r#"{"name": "x", "pages": [{"title": "a", "url": "file:///c"}]}"#,
+                "pages[0].url",
+            ),
+            (
+                r#"{"name": "x", "look": {"light": {"text": "red"}}}"#,
+                "look.light.text",
+            ),
+            (r#"{"name": "x", "icon": "cat"}"#, "icon: \"cat\""),
+        ] {
+            let problem = parse(text).unwrap_err();
+            assert!(problem.starts_with(told), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_change_to_what_runs_asks_again_and_a_change_to_words_or_colours_does_not() {
+        let folder = std::env::temp_dir().join(format!("lattice-mod-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let write = |text: &str| fs::write(folder.join(MANIFEST), text).unwrap();
+        write(r#"{"name": "a", "commands": [{"title": "t", "run": ["x", "y.ps1"]}]}"#);
+        fs::write(folder.join("y.ps1"), "one").unwrap();
+        let first = read(&folder);
+        let mut consents = BTreeMap::new();
+        assert!(first.active(&consents).is_none() && !first.changed(&consents));
+        consents.insert(first.id.clone(), first.fingerprint.clone());
+        assert!(first.active(&consents).is_some());
+        write(
+            r#"{"name": "b", "about": "new", "commands": [{"title": "u", "run": ["x", "y.ps1"]}]}"#,
+        );
+        assert!(read(&folder).active(&consents).is_some());
+        fs::write(folder.join("y.ps1"), "two").unwrap();
+        assert!(read(&folder).changed(&consents));
+        fs::write(folder.join("y.ps1"), "one").unwrap();
+        write(r#"{"name": "a", "commands": [{"title": "t", "run": ["x", "z.ps1"]}]}"#);
+        assert!(read(&folder).changed(&consents));
+        write("{ broken");
+        let broken = read(&folder);
+        assert!(
+            broken
+                .manifest
+                .unwrap_err()
+                .contains("/mod.json: is not valid JSON")
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn rows_are_read_and_a_button_cannot_run_a_program_the_panel_did_not_name() {
+        let panel = Panel {
+            title: "p".to_owned(),
+            run: Run::default(),
+            every: None,
+            allows: vec!["gh".to_owned()],
+            icon: None,
+        };
+        let found = rows(
+            r#"[{"title": "One", "state": "good", "actions": [
+                {"label": "Open", "url": "https://example.com"},
+                {"label": "View", "run": ["gh", "pr", "view"]},
+                {"label": "Session", "session": "abc"}]}]"#,
+            &panel,
+        )
+        .unwrap();
+        assert_eq!(found[0].actions.len(), 3);
+        assert_eq!(found[0].state, RowState::Good);
+        assert_eq!(rows(r#"{"rows": []}"#, &panel).unwrap(), []);
+        let refused = rows(
+            r#"[{"title": "One", "actions": [{"label": "x", "run": ["cmd", "/c"]}]}]"#,
+            &panel,
+        );
+        assert!(refused.unwrap_err().contains("\"cmd\" is not in"));
+        assert!(
+            rows("done", &panel)
+                .unwrap_err()
+                .contains("did not print JSON")
+        );
+    }
+
+    #[test]
+    fn a_typed_command_line_and_title_become_a_mod() {
+        assert_eq!(
+            split(r#" gh pr list --search "is open"  "" "#),
+            ["gh", "pr", "list", "--search", "is open", ""]
+        );
+        assert_eq!(folder_name("My Docs!", |_| false), "my-docs");
+        assert_eq!(
+            folder_name("My Docs", |name| name == "my-docs"),
+            "my-docs-2"
+        );
+        assert_eq!(folder_name("??", |_| false), "mod");
+        assert_eq!(
+            resolve("~/notes", Path::new(r"C:\mods\a"), Path::new(r"C:\me")),
+            Path::new(r"C:\me\notes")
+        );
+    }
+
+    #[test]
+    fn the_shipped_examples_are_valid() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"examples\mods");
+        let found = load(&examples);
+        assert!(found.len() >= 2);
+        for example in found {
+            assert!(example.manifest.is_ok(), "{:?}", example.manifest);
+        }
+    }
+
+    #[test]
+    fn a_quiet_command_gives_its_output_or_its_first_problem() {
+        let run = |args: &[&str]| Run {
+            program: "cmd".to_owned(),
+            args: args.iter().map(|&arg| arg.to_owned()).collect(),
+            folder: None,
+        };
+        let here = std::env::temp_dir();
+        assert_eq!(
+            run_quietly(&run(&["/c", "echo", "hi"]), &here)
+                .unwrap()
+                .trim(),
+            "hi"
+        );
+        assert!(run_quietly(&run(&["/c", "exit", "3"]), &here).is_err());
+    }
+}

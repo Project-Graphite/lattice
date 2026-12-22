@@ -1,0 +1,376 @@
+use crate::mods;
+use crate::settings::{Appearance, Settings};
+use gpui_kit::{Keystroke, OperatingSystem};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Custom {
+    pub off: BTreeSet<String>,
+    pub rail: Vec<String>,
+    pub shortcuts: BTreeMap<String, String>,
+    pub mods: BTreeMap<String, String>,
+}
+
+impl Custom {
+    pub fn on(&self, feature: &str) -> bool {
+        !self.off.contains(feature)
+    }
+}
+
+pub struct Shortcut {
+    pub action: &'static str,
+    pub label: &'static str,
+    pub keys: &'static [&'static str],
+}
+
+const fn shortcut(
+    action: &'static str,
+    label: &'static str,
+    keys: &'static [&'static str],
+) -> Shortcut {
+    Shortcut {
+        action,
+        label,
+        keys,
+    }
+}
+
+pub const SHORTCUTS: &[Shortcut] = &[
+    shortcut(
+        "lattice::Search",
+        "Search everything",
+        &["ctrl-k", "ctrl-shift-k", "ctrl-shift-p"],
+    ),
+    shortcut(
+        "lattice::NewSession",
+        "New tab",
+        &["ctrl-n", "ctrl-shift-n"],
+    ),
+    shortcut(
+        "lattice::NewTerminal",
+        "New terminal",
+        &["ctrl-t", "ctrl-alt-t"],
+    ),
+    shortcut(
+        "lattice::ReopenTab",
+        "Reopen the last closed tab",
+        &["ctrl-shift-t"],
+    ),
+    shortcut(
+        "lattice::CloseTab",
+        "Close the tab",
+        &["ctrl-w", "ctrl-shift-w"],
+    ),
+    shortcut("lattice::NextTab", "Next tab", &["ctrl-tab"]),
+    shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-shift-tab"]),
+    shortcut(
+        "lattice::TogglePanel",
+        "Show or hide the side panel",
+        &["ctrl-b", "ctrl-shift-b"],
+    ),
+    shortcut(
+        "lattice::ToggleNotes",
+        "Show or hide notes",
+        &["ctrl-j", "ctrl-shift-j"],
+    ),
+    shortcut("lattice::ShowSessions", "Sessions", &["ctrl-shift-s"]),
+    shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
+    shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
+    shortcut("lattice::ShowServices", "Dev suite", &["ctrl-shift-d"]),
+    shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
+    shortcut("lattice::ShowOverview", "Overview", &[]),
+    shortcut("lattice::ShowUsage", "Usage", &[]),
+    shortcut("lattice::ShowStrata", "Open Strata", &[]),
+    shortcut("lattice::NewNote", "New note", &[]),
+    shortcut("lattice::NewWebTab", "New web tab", &[]),
+    shortcut("lattice::ShowPreferences", "Settings", &[]),
+    shortcut("lattice::ShowCustomise", "Customise", &[]),
+];
+
+pub const FIXED: [&str; 9] = [
+    "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+];
+
+pub fn keys_of(shortcut: &Shortcut, custom: &Custom) -> Vec<String> {
+    match custom.shortcuts.get(shortcut.action) {
+        Some(keys) => Some(keys.clone())
+            .filter(|keys| !keys.is_empty())
+            .into_iter()
+            .collect(),
+        None => shortcut.keys.iter().map(|&keys| keys.to_owned()).collect(),
+    }
+}
+
+pub fn keystroke(keys: &str) -> Option<Keystroke> {
+    Keystroke::parse_with_os(keys, OperatingSystem::Windows).ok()
+}
+
+pub fn can_be_bound(pressed: &Keystroke) -> bool {
+    let function = pressed
+        .key
+        .strip_prefix('f')
+        .is_some_and(|number| number.parse::<u8>().is_ok());
+    pressed.modifiers.control || pressed.modifiers.alt || function
+}
+
+pub fn valid_keys(keys: &str) -> bool {
+    keys.split_whitespace().count() == 1 && keystroke(keys).is_some_and(|keys| can_be_bound(&keys))
+}
+
+pub fn reaches_the_terminal(keys: &str) -> bool {
+    keys.strip_prefix("ctrl-")
+        .is_some_and(|key| key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+pub fn clashes(bound: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
+    let mut by_keys = BTreeMap::<String, Vec<String>>::new();
+    for (name, keys) in bound {
+        by_keys.entry(keys.clone()).or_default().push(name.clone());
+    }
+    by_keys.retain(|_, names| names.len() > 1);
+    by_keys
+}
+
+pub fn in_order<'a>(standard: &[&'a str], saved: &[String]) -> Vec<&'a str> {
+    let mut order = saved
+        .iter()
+        .filter_map(|key| standard.iter().copied().find(|known| known == key))
+        .collect::<Vec<_>>();
+    for (at, key) in standard.iter().enumerate() {
+        if !order.contains(key) {
+            let after = standard[..at]
+                .iter()
+                .rev()
+                .find_map(|before| order.iter().position(|known| known == before));
+            order.insert(after.map_or(0, |at| at + 1), key);
+        }
+    }
+    order
+}
+
+pub fn moved(order: &[&str], key: &str, onto: &str) -> Vec<String> {
+    let mut next = order.iter().map(|&key| key.to_owned()).collect::<Vec<_>>();
+    let place = |wanted: &str| order.iter().position(|&key| key == wanted);
+    if let (Some(from), Some(to)) = (place(key), place(onto)) {
+        let taken = next.remove(from);
+        next.insert(to, taken);
+    }
+    next
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct Bundle {
+    pub lattice_customisation: u32,
+    pub custom: Custom,
+    pub appearance: Appearance,
+    pub terminal_font_size: f32,
+    pub mods: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+pub fn bundle(settings: &Settings, folder: &Path) -> Result<Bundle, String> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let files = mods::files(&entry.path())
+            .map_err(|problem| format!("{name}: {problem}"))?
+            .into_iter()
+            .map(|(file, bytes)| {
+                String::from_utf8(bytes)
+                    .map(|text| (file.clone(), text))
+                    .map_err(|_| {
+                        format!("{name}/{file} is not a text file, so it cannot be exported")
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        found.insert(name, files);
+    }
+    Ok(Bundle {
+        lattice_customisation: 1,
+        custom: settings.custom.clone(),
+        appearance: settings.appearance,
+        terminal_font_size: settings.terminal_font_size,
+        mods: found,
+    })
+}
+
+pub fn restore(bundle: &Bundle, settings: &mut Settings, folder: &Path) -> Result<(), String> {
+    for (name, files) in &bundle.mods {
+        let target = folder.join(name);
+        let written = (|| {
+            if target.exists() {
+                fs::remove_dir_all(&target)?;
+            }
+            for (file, text) in files {
+                let path = target.join(file);
+                fs::create_dir_all(path.parent().unwrap_or(&target))?;
+                fs::write(path, text)?;
+            }
+            Ok::<_, std::io::Error>(())
+        })();
+        written.map_err(|error| format!("{name}: {error}"))?;
+    }
+    let mut agreed = std::mem::take(&mut settings.custom.mods);
+    agreed.retain(|name, _| !bundle.mods.contains_key(name));
+    settings.custom = Custom {
+        mods: agreed,
+        ..bundle.custom.clone()
+    };
+    settings.appearance = bundle.appearance;
+    settings.terminal_font_size = bundle.terminal_font_size.clamp(8., 28.);
+    Ok(())
+}
+
+pub fn is_plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(Component::Normal(_)))
+        && parts.next().is_none()
+        && !name.ends_with(['.', ' '])
+        && !name.contains(':')
+}
+
+pub fn read_bundle(text: &str) -> Result<Bundle, String> {
+    let bundle = serde_json::from_str::<Bundle>(text)
+        .map_err(|error| format!("This is not a Lattice customisation file: {error}"))?;
+    if bundle.lattice_customisation != 1 {
+        return Err("This file comes from a newer Lattice".to_owned());
+    }
+    for (name, files) in &bundle.mods {
+        let inside = |file: &str| file.split('/').all(is_plain_name);
+        if !is_plain_name(name) || !files.keys().all(|file| inside(file)) {
+            return Err(format!(
+                "The mod \"{name}\" has a file path that leaves its folder"
+            ));
+        }
+    }
+    Ok(bundle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_shortcuts_do_not_clash_and_a_changed_one_replaces_every_key() {
+        let mut custom = Custom::default();
+        let bound = |custom: &Custom| {
+            SHORTCUTS
+                .iter()
+                .flat_map(|s| {
+                    keys_of(s, custom)
+                        .into_iter()
+                        .map(|keys| (s.label.to_owned(), keys))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(clashes(&bound(&custom)).is_empty());
+        custom
+            .shortcuts
+            .insert("lattice::ShowGit".to_owned(), "ctrl-k".to_owned());
+        assert_eq!(
+            clashes(&bound(&custom))["ctrl-k"],
+            ["Search everything", "Git"]
+        );
+        custom
+            .shortcuts
+            .insert("lattice::Search".to_owned(), String::new());
+        assert!(clashes(&bound(&custom)).is_empty());
+        assert!(reaches_the_terminal("ctrl-k"));
+        assert!(valid_keys("ctrl-shift-u") && valid_keys("alt-f4") && valid_keys("f5"));
+        assert!(!valid_keys("u") && !valid_keys("shift-u") && !valid_keys("ctrl-a ctrl-b"));
+        for keys in ["ctrl-shift-k", "ctrl-tab", "ctrl-1", "alt-k", "f5"] {
+            assert!(!reaches_the_terminal(keys), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_saved_order_is_kept_and_new_entries_find_their_place() {
+        let standard = ["sessions", "files", "git", "services"];
+        let saved = ["git", "gone", "sessions", "services"].map(str::to_owned);
+        assert_eq!(
+            in_order(&standard, &saved),
+            ["git", "sessions", "files", "services"]
+        );
+        assert_eq!(in_order(&standard, &[]), standard);
+        assert_eq!(
+            moved(&standard, "services", "files"),
+            ["sessions", "services", "files", "git"]
+        );
+        assert_eq!(
+            moved(&standard, "sessions", "git"),
+            ["files", "git", "sessions", "services"]
+        );
+    }
+
+    #[test]
+    fn an_exported_file_brings_everything_back_with_its_mods_turned_off() {
+        let folder = std::env::temp_dir().join(format!("lattice-bundle-{}", std::process::id()));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        fs::create_dir_all(from.join("docs")).unwrap();
+        fs::write(from.join(r"docs\mod.json"), r#"{"name": "Docs"}"#).unwrap();
+        let mut settings = Settings {
+            appearance: Appearance::Light,
+            ..Settings::default()
+        };
+        settings.custom.off.insert("git".to_owned());
+        settings
+            .custom
+            .mods
+            .insert("docs".to_owned(), "agreed".to_owned());
+        let text = serde_json::to_string(&bundle(&settings, &from).unwrap()).unwrap();
+        let mut other = Settings::default();
+        other
+            .custom
+            .mods
+            .insert("mine".to_owned(), "kept".to_owned());
+        other
+            .custom
+            .mods
+            .insert("docs".to_owned(), "old".to_owned());
+        restore(&read_bundle(&text).unwrap(), &mut other, &to).unwrap();
+        assert_eq!(other.appearance, Appearance::Light);
+        assert!(!other.custom.on("git"));
+        assert_eq!(
+            other.custom.mods,
+            [("mine".to_owned(), "kept".to_owned())].into()
+        );
+        assert_eq!(
+            fs::read_to_string(to.join(r"docs\mod.json")).unwrap(),
+            r#"{"name": "Docs"}"#
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_imported_file_cannot_write_outside_its_mod() {
+        let bundle = |name: &str, file: &str| {
+            serde_json::to_string(&Bundle {
+                lattice_customisation: 1,
+                custom: Custom::default(),
+                appearance: Default::default(),
+                terminal_font_size: 13.,
+                mods: [(name.to_owned(), [(file.to_owned(), String::new())].into())].into(),
+            })
+            .unwrap()
+        };
+        assert!(read_bundle(&bundle("docs", "mod.json")).is_ok());
+        assert!(read_bundle(&bundle("docs", "scripts/list.ps1")).is_ok());
+        for (name, file) in [
+            ("..", "mod.json"),
+            (r"a\b", "mod.json"),
+            ("docs", "../x"),
+            ("docs", r"C:\x"),
+            ("docs", "/x"),
+            ("docs", "a/..."),
+        ] {
+            assert!(read_bundle(&bundle(name, file)).is_err(), "{name} {file}");
+        }
+        assert!(read_bundle("{}").is_err());
+    }
+}

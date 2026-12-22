@@ -1,0 +1,229 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct Install {
+    pub exe: PathBuf,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    Settled,
+    Trying,
+    RolledBack,
+}
+
+impl Install {
+    fn beside(&self, ending: &str) -> PathBuf {
+        self.exe.with_extension(ending)
+    }
+
+    fn original(&self) -> PathBuf {
+        self.beside("original.exe")
+    }
+
+    fn set_aside(&self) -> io::Result<PathBuf> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let aside = self.beside(&format!("previous-{now}.exe"));
+        fs::rename(&self.exe, &aside)?;
+        Ok(aside)
+    }
+
+    fn put(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let next = self.beside("next");
+        fs::copy(from, &next)?;
+        fs::rename(next, to)
+    }
+
+    pub fn is_custom(&self) -> bool {
+        fs::read_to_string(self.beside("custom"))
+            .ok()
+            .zip(fs::metadata(&self.exe).ok())
+            .is_some_and(|(mark, exe)| mark == stamp(&exe))
+    }
+
+    pub fn has_original(&self) -> bool {
+        self.original().is_file()
+    }
+
+    pub fn install(&self, build: &Path) -> io::Result<()> {
+        if fs::canonicalize(build)? == fs::canonicalize(&self.exe)? {
+            return Err(io::Error::other(
+                "That build is the program that is running",
+            ));
+        }
+        if !self.is_custom() {
+            self.put(&self.exe, &self.original())?;
+        }
+        let aside = self.set_aside()?;
+        if let Err(error) = self.put(build, &self.exe) {
+            fs::rename(&aside, &self.exe)?;
+            return Err(error);
+        }
+        fs::write(self.beside("custom"), stamp(&fs::metadata(&self.exe)?))?;
+        fs::write(
+            self.beside("trial"),
+            format!(
+                "0\n{}",
+                aside.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        )
+    }
+
+    pub fn go_back(&self) -> io::Result<()> {
+        if !self.has_original() {
+            return Err(io::Error::other("The original was not kept"));
+        }
+        let aside = self.set_aside()?;
+        if let Err(error) = self.put(&self.original(), &self.exe) {
+            fs::rename(&aside, &self.exe)?;
+            return Err(error);
+        }
+        forget(&self.beside("custom"))?;
+        forget(&self.beside("trial"))
+    }
+
+    pub fn start(&self) -> io::Result<Start> {
+        let trial = match fs::read_to_string(self.beside("trial")) {
+            Ok(trial) => trial,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.clear_old();
+                return Ok(Start::Settled);
+            }
+            Err(error) => return Err(error),
+        };
+        let (tries, previous) = trial.split_once('\n').unwrap_or_default();
+        if tries == "0" {
+            fs::write(self.beside("trial"), format!("1\n{previous}"))?;
+            return Ok(Start::Trying);
+        }
+        let previous = self.exe.with_file_name(previous);
+        let back = if previous.is_file() {
+            previous
+        } else {
+            self.original()
+        };
+        let failed = self.set_aside()?;
+        if let Err(error) = self.put(&back, &self.exe) {
+            fs::rename(&failed, &self.exe)?;
+            return Err(error);
+        }
+        forget(&self.beside("custom"))?;
+        forget(&self.beside("trial"))?;
+        Ok(Start::RolledBack)
+    }
+
+    pub fn confirm(&self) -> io::Result<()> {
+        forget(&self.beside("trial"))
+    }
+
+    fn clear_old(&self) {
+        let Some((folder, stem)) = self.exe.parent().zip(self.exe.file_stem()) else {
+            return;
+        };
+        let old = format!("{}.previous-", stem.to_string_lossy());
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&old) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn stamp(exe: &fs::Metadata) -> String {
+    let modified = exe
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    format!("{} {}", exe.len(), modified.as_nanos())
+}
+
+fn forget(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(name: &str) -> (PathBuf, Install, PathBuf) {
+        let folder =
+            std::env::temp_dir().join(format!("lattice-versions-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let install = Install {
+            exe: folder.join("app.exe"),
+        };
+        fs::write(&install.exe, "official").unwrap();
+        let build = folder.join("build.exe");
+        fs::write(&build, "custom one").unwrap();
+        (folder, install, build)
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn a_new_version_keeps_the_original_through_later_versions_and_goes_back() {
+        let (folder, install, build) = installed("keep");
+        assert!(!install.has_original() && !install.is_custom());
+        install.install(&build).unwrap();
+        assert_eq!(read(&install.exe), "custom one");
+        assert_eq!(read(&install.original()), "official");
+        assert!(install.is_custom());
+        fs::write(&build, "custom number two").unwrap();
+        install.install(&build).unwrap();
+        assert_eq!(read(&install.exe), "custom number two");
+        assert_eq!(read(&install.original()), "official");
+        install.go_back().unwrap();
+        assert_eq!(read(&install.exe), "official");
+        assert_eq!(read(&install.original()), "official");
+        assert_eq!(install.start().unwrap(), Start::Settled);
+        assert_eq!(
+            fs::read_dir(&folder)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains("previous"))
+                .count(),
+            0
+        );
+        fs::write(&install.exe, "a newer official").unwrap();
+        install.install(&build).unwrap();
+        assert_eq!(read(&install.original()), "a newer official");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_build_that_never_finished_starting_is_rolled_back() {
+        let (folder, install, build) = installed("roll");
+        install.install(&build).unwrap();
+        assert_eq!(install.start().unwrap(), Start::Trying);
+        assert_eq!(install.start().unwrap(), Start::RolledBack);
+        assert_eq!(read(&install.exe), "official");
+        assert_eq!(install.start().unwrap(), Start::Settled);
+        install.install(&build).unwrap();
+        assert_eq!(install.start().unwrap(), Start::Trying);
+        install.confirm().unwrap();
+        assert_eq!(install.start().unwrap(), Start::Settled);
+        assert_eq!(read(&install.exe), "custom one");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_missing_build_or_the_running_program_changes_nothing() {
+        let (folder, install, _) = installed("missing");
+        assert!(install.install(&folder.join("none.exe")).is_err());
+        assert!(install.install(&install.exe.clone()).is_err());
+        assert!(install.go_back().is_err());
+        assert_eq!(read(&install.exe), "official");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "DevDocs",
+  "about": "API documentation for many languages in one page, from devdocs.io.",
+  "icon": "book",
+  "pages": [
+    { "title": "DevDocs", "url": "https://devdocs.io", "icon": "book" }
+  ]
+}
