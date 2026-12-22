@@ -97,7 +97,11 @@ icon_assets!(
         Locate,
         LocateOff,
         Regex,
-        ReplaceAll
+        ReplaceAll,
+        BotMessageSquare,
+        ListOrdered,
+        ZoomIn,
+        ZoomOut
     ]
 );
 
@@ -118,5 +122,51 @@ impl AssetSource for AppAssets {
         let mut icons = Extra.list(path)?;
         icons.extend(Assets.list(path)?);
         Ok(icons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use regex::Regex;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn sources(folder: &Path) -> Vec<PathBuf> {
+        fs::read_dir(folder)
+            .unwrap()
+            .flat_map(|entry| match entry.unwrap().path() {
+                path if path.is_dir() => sources(&path),
+                path => vec![path],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_icon_the_app_names_is_inside_it() {
+        let named = Regex::new(r"IconName::([A-Z]\w+)").unwrap();
+        let word = Regex::new(r"[A-Z][a-z]*|\d+").unwrap();
+        let missing = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+            .into_iter()
+            .filter_map(|path| fs::read_to_string(path).ok())
+            .flat_map(|source| {
+                named
+                    .captures_iter(&source)
+                    .map(|name| {
+                        word.find_iter(&name[1])
+                            .map(|part| part.as_str().to_lowercase())
+                            .collect::<Vec<_>>()
+                            .join("-")
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|name| {
+                !AppAssets
+                    .load(&format!("icons/{name}.svg"))
+                    .is_ok_and(|icon| icon.is_some())
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }
