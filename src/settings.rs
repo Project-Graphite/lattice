@@ -1,5 +1,6 @@
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
+use crate::docks::Docks;
 use crate::groups::Groups;
 use crate::panes::Tree;
 use serde::de::DeserializeOwned;
@@ -233,6 +234,11 @@ pub struct State {
     pub source: Option<PathBuf>,
     pub update_put_off: Option<String>,
     pub workspace: Option<u64>,
+    pub docks: Option<Docks>,
+    pub bottom: SavedPane,
+    pub pinned_order: Vec<String>,
+    pub session_order: Vec<String>,
+    pub own_order: bool,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

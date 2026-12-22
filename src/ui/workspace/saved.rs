@@ -1,3 +1,4 @@
+use crate::docks::Docks;
 use crate::files;
 use crate::panes::Tree;
 use crate::settings::SavedPane;
@@ -13,9 +14,8 @@ pub struct SavedSpace {
     pub folder: Option<PathBuf>,
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,
-    pub panel: Option<String>,
-    pub notes_open: bool,
-    pub mod_panel: Option<String>,
+    pub docks: Option<Docks>,
+    pub bottom: SavedPane,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

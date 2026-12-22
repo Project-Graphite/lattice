@@ -1,4 +1,4 @@
-use super::{Dragged, Load, Open, Pane, View, Workspace};
+use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace};
 use crate::panes::{self, GAP, Rect, Side, Tree};
 use crate::theme::ink;
 use crate::ui::motion::{fade, glide, slide_in};
@@ -72,7 +72,8 @@ impl Workspace {
     }
 
     fn room(&self, pane: u64, side: Side, cx: &App) -> bool {
-        self.hub.read(cx).on("panes")
+        pane != BOTTOM
+            && self.hub.read(cx).on("panes")
             && (self.area.w == 0.
                 || self
                     .panes
@@ -142,7 +143,7 @@ impl Workspace {
     }
 
     pub(super) fn split(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.focused;
+        let pane = self.editor_pane();
         if !self.room(pane, side, cx) {
             self.say(
                 "There is no room to split this pane further".into(),
@@ -172,8 +173,22 @@ impl Workspace {
         self.activate(Some(id), window, cx);
     }
 
+    pub(super) fn move_to_pane(
+        &mut self,
+        id: u64,
+        pane: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_tab_to(id, pane, None);
+        self.activate(Some(id), window, cx);
+    }
+
     pub(super) fn move_across(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.order();
+        if self.holder(id) == Some(BOTTOM) {
+            return;
+        }
         if order.len() == 1 {
             self.activate(Some(id), window, cx);
             self.split(Side::Right, window, cx);
@@ -198,7 +213,11 @@ impl Workspace {
     }
 
     pub(super) fn focus_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = panes::beside(&self.rects(window), self.focused, side) {
+        let mut rects = self.rects(window);
+        if let Some(below) = self.tabs_below(window, cx) {
+            rects.push((BOTTOM, below));
+        }
+        if let Some(pane) = panes::beside(&rects, self.focused, side) {
             self.activate_pane(pane, window, cx);
         }
     }
@@ -354,7 +373,7 @@ impl Workspace {
         )
     }
 
-    fn body(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn body(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let known = self.pane(pane);
         let view = match known.active.and_then(|id| self.view(id)) {
             Some(view @ (View::Web(_) | View::Strata(_))) => view.element(),
@@ -364,6 +383,7 @@ impl Workspace {
                 div().size_full().child(view.element()),
             )
             .into_any_element(),
+            None if pane == BOTTOM => self.no_terminal(cx).into_any_element(),
             None => self.home.clone().into_any_element(),
         };
         let preview = self.preview(pane, window, cx);
@@ -556,7 +576,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if single {
-            return self.body(pane, window, cx).into_any_element();
+            return self
+                .body(pane, window, cx)
+                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    if this.order().contains(&pane) {
+                        this.focus_pane(pane, cx);
+                    }
+                }))
+                .into_any_element();
         }
         let rect = self
             .rects(window)

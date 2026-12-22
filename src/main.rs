@@ -12,6 +12,7 @@ mod council;
 mod credentials;
 mod custom;
 mod devsuite;
+mod docks;
 mod features;
 mod files;
 mod frame;

@@ -1,7 +1,7 @@
 (() => {
   if (window !== window.top) return;
   const say = (key) => window.ipc.postMessage("lattice:" + key);
-  const plain = { k: "palette", t: "web", w: "close", b: "panel", j: "notes", l: "address", i: "ask", "\\": "splitright" };
+  const plain = { k: "palette", t: "web", w: "close", b: "panel", j: "notes", l: "address", i: "ask", "\\": "splitright", "`": "bottom" };
   const arrows = { arrowleft: "focusleft", arrowright: "focusright", arrowup: "focusup", arrowdown: "focusdown" };
   const spaces = { n: "newspace", w: "closespace", pagedown: "nextspace", pageup: "previousspace" };
   addEventListener("pointerdown", () => say("focus"), true);
@@ -12,9 +12,9 @@
       const key = event.key.toLowerCase();
       if (location.origin === PAGE_KEEPS && !event.shiftKey && "kbjl".includes(key)) return;
       let name;
-      if (event.altKey) name = arrows[key] || spaces[key] || (/^[1-9]$/.test(key) ? "space" + key : undefined);
+      if (event.altKey) name = key === "b" ? "rightside" : arrows[key] || spaces[key] || (/^[1-9]$/.test(key) ? "space" + key : undefined);
       else if (key === "tab") name = event.shiftKey ? "previous" : "next";
-      else if (event.shiftKey) name = key === "p" ? "palette" : key === "|" ? "splitdown" : undefined;
+      else if (event.shiftKey) name = { p: "palette", "|": "splitdown", "~": "newbottom" }[key];
       else if (/^[1-9]$/.test(key)) name = "tab" + key;
       else name = plain[key];
       if (!name) return;

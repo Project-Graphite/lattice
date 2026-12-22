@@ -1,5 +1,6 @@
 mod asking;
 mod custom;
+mod docking;
 mod grouped;
 mod layout;
 mod rules;
@@ -25,7 +26,7 @@ use super::groups::{GroupsEvent, GroupsPanel};
 use super::home::Home;
 use super::launcher::Launcher;
 use super::mod_panel::ModPanel;
-use super::motion::{fade, rise, slide_in, working};
+use super::motion::{fade, rise, working};
 use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
@@ -44,6 +45,7 @@ use super::web::{self, WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
 use crate::beacon::Source;
+use crate::docks::{Area, Docks};
 use crate::features;
 use crate::files;
 use crate::frame::Frame;
@@ -55,13 +57,12 @@ use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rules::{Plan, Seen, Sort, Spot, Subject, Wanted};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -69,11 +70,11 @@ use std::time::Duration;
 const MESSAGE_FOR: Duration = Duration::from_secs(7);
 const CLOSED_KEPT: usize = 20;
 const USED_KEPT: usize = 50;
-const BOTH_PANELS_FIT: Pixels = px(1_024.);
 const SHIFT: f32 = 18.;
 const RAIL_BUTTON: f32 = 34.;
 const RAIL_STEP: f32 = 38.;
 const RAIL_EDGE: f32 = 8.;
+const BOTTOM: u64 = 0;
 
 actions!(
     lattice,
@@ -120,6 +121,10 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        ToggleRight,
+        ToggleBottom,
+        NewBottomTerminal,
+        ResetLayout,
     ]
 );
 
@@ -192,7 +197,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (
             IconName::PanelLeft,
-            "Show or hide the side panel",
+            "Show or hide the left side",
             Box::new(TogglePanel),
         ),
         (
@@ -261,6 +266,22 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::ZoomIn, "Zoom in", Box::new(ZoomIn)),
         (IconName::ZoomOut, "Zoom out", Box::new(ZoomOut)),
         (IconName::Search, "Normal size", Box::new(ZoomReset)),
+        (
+            IconName::PanelRight,
+            "Show or hide the right side",
+            Box::new(ToggleRight),
+        ),
+        (
+            IconName::PanelBottom,
+            "Show or hide the bottom area",
+            Box::new(ToggleBottom),
+        ),
+        (
+            IconName::SquareTerminal,
+            "New terminal at the bottom",
+            Box::new(NewBottomTerminal),
+        ),
+        (IconName::Undo2, "Reset the layout", Box::new(ResetLayout)),
     ]
 }
 
@@ -285,16 +306,18 @@ enum Panel {
     Services,
     Groups,
     Mods,
+    Notes,
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 6] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
         (Self::Services, "services"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
+        (Self::Notes, "notes"),
     ];
 
     fn key(self) -> &'static str {
@@ -302,6 +325,14 @@ impl Panel {
             .iter()
             .find(|(panel, _)| *panel == self)
             .map_or("sessions", |(_, key)| key)
+    }
+
+    fn of(key: &str) -> Option<Self> {
+        Self::from_key(key).or_else(|| {
+            ModPart::read(key)
+                .is_some_and(|(_, part, _)| part == ModPart::Panel)
+                .then_some(Self::Mods)
+        })
     }
 
     fn from_key(key: &str) -> Option<Self> {
@@ -571,7 +602,7 @@ pub struct Workspace {
     source: Entity<SourcePanel>,
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
-    mod_panel: Entity<ModPanel>,
+    mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
     zoomed: u32,
     notifier: Entity<Notifier>,
     groups: Entity<GroupsPanel>,
@@ -583,9 +614,9 @@ pub struct Workspace {
     aim: Option<layout::Aim>,
     next_id: u64,
     closed: Vec<SavedTab>,
-    panel: Option<Panel>,
-    last_panel: Panel,
-    notes_open: bool,
+    bottom: Pane,
+    docks: Docks,
+    carrying: Option<docking::Carrying>,
     palette: Option<(AnyView, Subscription)>,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
@@ -611,7 +642,6 @@ impl Workspace {
         let explorer = cx.new(|cx| Explorer::new(hub.clone(), cx));
         let source = cx.new(|cx| SourcePanel::new(hub.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(hub.clone(), window, cx));
-        let mod_panel = cx.new(|cx| ModPanel::new(hub.clone(), cx));
         let home = cx.new(|cx| Home::new(hub.clone(), services.clone(), window, cx));
         let notifier = cx.new(|cx| {
             let mut notifier = Notifier::new(hub.clone(), cx);
@@ -627,6 +657,7 @@ impl Workspace {
                 .unwrap_or(true)
         });
         let subscriptions = vec![
+            Self::escape_cancels_drags(cx),
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
                 HubEvent::Raise => bring_forward(window, cx),
@@ -693,7 +724,7 @@ impl Workspace {
             source,
             services,
             notes,
-            mod_panel,
+            mod_panels: BTreeMap::new(),
             zoomed: 100,
             notifier,
             groups,
@@ -705,9 +736,9 @@ impl Workspace {
             aim: None,
             next_id: 1,
             closed: Vec::new(),
-            panel: None,
-            last_panel: Panel::Sessions,
-            notes_open: false,
+            bottom: Pane::new(BOTTOM),
+            docks: Docks::default(),
+            carrying: None,
             palette: None,
             menu: None,
             message: None,
@@ -752,17 +783,7 @@ impl Workspace {
         let ids = self.order();
         self.focused = ids.get(focused).copied().unwrap_or(ids[0]);
         for (pane, saved) in ids.into_iter().zip(saved.leaves()) {
-            for (at, tab) in saved.tabs.iter().enumerate() {
-                if saved_feature(tab).is_some_and(|feature| !self.hub.read(cx).on(feature)) {
-                    continue;
-                }
-                let (view, subscription) = self.make(tab.clone().into(), window, cx);
-                let id = self.insert(pane, view, subscription, Some(at));
-                self.entry_mut(id).preview = saved.preview.contains(&at);
-                if saved.active == at + 1 {
-                    self.pane_mut(pane).active = Some(id);
-                }
-            }
+            self.restore(pane, saved, window, cx);
         }
         for pane in self.order() {
             if self.pane(pane).tabs.is_empty() {
@@ -770,6 +791,26 @@ impl Workspace {
             }
         }
         self.normalize();
+    }
+
+    fn restore(
+        &mut self,
+        pane: u64,
+        saved: &SavedPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (at, tab) in saved.tabs.iter().enumerate() {
+            if saved_feature(tab).is_some_and(|feature| !self.hub.read(cx).on(feature)) {
+                continue;
+            }
+            let (view, subscription) = self.make(tab.clone().into(), window, cx);
+            let id = self.insert(pane, view, subscription, Some(at));
+            self.entry_mut(id).preview = saved.preview.contains(&at);
+            if saved.active == at + 1 {
+                self.pane_mut(pane).active = Some(id);
+            }
+        }
     }
 
     fn make(
@@ -964,7 +1005,10 @@ impl Workspace {
             "close" => self.close_active(window, cx),
             "next" => self.step(1, window, cx),
             "previous" => self.step(-1, window, cx),
-            "panel" => self.toggle_panel(window, cx),
+            "panel" => self.toggle_area(Area::Left, window, cx),
+            "rightside" => self.toggle_area(Area::Right, window, cx),
+            "bottom" => self.toggle_area(Area::Bottom, window, cx),
+            "newbottom" => self.new_bottom_terminal(window, cx),
             "notes" => self.toggle_notes(window, cx),
             "splitright" => self.split(Side::Right, window, cx),
             "splitdown" => self.split(Side::Bottom, window, cx),
@@ -1111,9 +1155,7 @@ impl Workspace {
         };
         let this = &*self;
         let seen = this
-            .panes
-            .leaves()
-            .into_iter()
+            .all_panes()
             .flat_map(|pane| pane.tabs.iter().map(move |&id| (pane.id, this.entry(id))))
             .map(|(pane, tab)| Seen {
                 id: tab.id,
@@ -1123,7 +1165,11 @@ impl Workspace {
                 preview: tab.preview,
             })
             .collect::<Vec<_>>();
-        let spots = std::iter::once(self.focused)
+        let first = match sort {
+            Sort::Terminal if matches!(open, Open::Shell(_)) => self.focused,
+            _ => self.editor_pane(),
+        };
+        let spots = std::iter::once(first)
             .chain(self.visited.iter().rev().copied())
             .chain(self.order())
             .map(|pane| Spot {
@@ -1234,6 +1280,24 @@ impl Workspace {
         }
     }
 
+    fn all_panes(&self) -> impl Iterator<Item = &Pane> {
+        self.panes
+            .leaves()
+            .into_iter()
+            .chain(std::iter::once(&self.bottom))
+    }
+
+    fn editor_pane(&self) -> u64 {
+        if self.focused == BOTTOM {
+            self.visited
+                .last()
+                .copied()
+                .unwrap_or_else(|| self.order()[0])
+        } else {
+            self.focused
+        }
+    }
+
     fn entry(&self, id: u64) -> &Tab {
         self.tabs
             .iter()
@@ -1264,9 +1328,7 @@ impl Workspace {
     }
 
     fn pane(&self, id: u64) -> &Pane {
-        self.panes
-            .leaves()
-            .into_iter()
+        self.all_panes()
             .find(|pane| pane.id == id)
             .expect("only panes in the tree are named")
     }
@@ -1275,14 +1337,13 @@ impl Workspace {
         self.panes
             .leaves_mut()
             .into_iter()
+            .chain(std::iter::once(&mut self.bottom))
             .find(|pane| pane.id == id)
             .expect("only panes in the tree are named")
     }
 
     fn holder(&self, tab: u64) -> Option<u64> {
-        self.panes
-            .leaves()
-            .into_iter()
+        self.all_panes()
             .find(|pane| pane.tabs.contains(&tab))
             .map(|pane| pane.id)
     }
@@ -1356,7 +1417,13 @@ impl Workspace {
     }
 
     fn normalize(&mut self) {
-        for pane in self.panes.leaves_mut().into_iter().skip(1) {
+        for pane in self
+            .panes
+            .leaves_mut()
+            .into_iter()
+            .skip(1)
+            .chain(std::iter::once(&mut self.bottom))
+        {
             if pane.active.is_none() {
                 pane.active = pane.tabs.last().copied();
             }
@@ -1365,15 +1432,22 @@ impl Workspace {
 
     fn tidy(&mut self, pane: u64) {
         if self.pane(pane).tabs.is_empty() {
-            self.prune(pane);
+            if pane == BOTTOM {
+                self.focused = self.editor_pane();
+                self.docks.bottom.open &= self.docks.bottom.shows.is_some();
+            } else {
+                self.prune(pane);
+            }
         }
         self.normalize();
     }
 
     fn visit(&mut self, pane: u64) {
         self.focused = pane;
-        self.visited.retain(|&known| known != pane);
-        self.visited.push(pane);
+        if pane != BOTTOM {
+            self.visited.retain(|&known| known != pane);
+            self.visited.push(pane);
+        }
     }
 
     fn focus_pane(&mut self, pane: u64, cx: &mut Context<Self>) {
@@ -1434,6 +1508,10 @@ impl Workspace {
             known.used.remove(0);
         }
         self.visit(pane);
+        if pane == BOTTOM {
+            self.docks.bottom.open = true;
+            self.docks.bottom.shows = None;
+        }
         self.settle(window, cx);
         self.follow_focus(cx);
         self.focus_active(window, cx);
@@ -1443,12 +1521,7 @@ impl Workspace {
 
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.covered = self.covers(window, cx);
-        let shown = self
-            .panes
-            .leaves()
-            .into_iter()
-            .filter_map(|pane| pane.active)
-            .collect::<Vec<_>>();
+        let shown = self.shown_tabs(cx);
         for tab in &self.tabs {
             let web = matches!(tab.view, View::Web(_) | View::Strata(_));
             let shown = shown.contains(&tab.id) && !(web && self.covered);
@@ -1468,23 +1541,22 @@ impl Workspace {
         let awake = window.is_window_active();
         let overview = self.panes.leaves()[0].active.is_none();
         let follows_services = self
-            .panes
-            .leaves()
+            .shown_tabs(cx)
             .into_iter()
-            .filter_map(|pane| self.view(pane.active?))
+            .filter_map(|id| self.view(id))
             .any(|view| matches!(view, View::Suite(_) | View::Log(_)));
+        let panels = self.shown_panels(window, cx);
+        let shows = |panel: Panel| panels.iter().any(|key| key == panel.key());
         self.services.update(cx, |services, cx| {
             services.set_watching(
-                awake && (self.panel == Some(Panel::Services) || overview || follows_services),
+                awake && (shows(Panel::Services) || overview || follows_services),
                 cx,
             );
         });
         self.source.update(cx, |source, cx| {
-            source.set_watching(awake && self.panel == Some(Panel::Git), cx);
+            source.set_watching(awake && shows(Panel::Git), cx);
         });
-        self.mod_panel.update(cx, |panel, cx| {
-            panel.set_watching(awake && self.panel == Some(Panel::Mods), cx);
-        });
+        self.watch_mod_panels(&panels, awake, cx);
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1685,46 +1757,16 @@ impl Workspace {
         }
     }
 
-    fn saved_panes(
-        &self,
-        panes: &Tree<Pane>,
-        focused: u64,
-        cx: &App,
-    ) -> (Option<Tree<SavedPane>>, usize) {
-        let focused = panes
-            .leaves()
-            .into_iter()
-            .position(|pane| pane.id == focused)
-            .unwrap_or(0);
-        let panes = panes.filter_map(&mut |pane| {
-            let mut saved = SavedPane::default();
-            for &id in &pane.tabs {
-                let tab = self.entry(id);
-                if let Some(known) = tab.view.saved(cx) {
-                    saved.tabs.push(known);
-                    if pane.active == Some(id) {
-                        saved.active = saved.tabs.len();
-                    }
-                    if tab.preview {
-                        saved.preview.push(saved.tabs.len() - 1);
-                    }
-                }
-            }
-            Some(saved)
-        });
-        (panes, focused)
-    }
-
     fn remember(&mut self, cx: &mut Context<Self>) {
         let SavedSpace {
             id,
             panes,
             focused_pane: focused,
-            panel,
-            notes_open,
-            mod_panel,
+            docks,
+            bottom,
             ..
         } = self.remember_spaces(cx);
+        let (panel, mod_panel, notes_open) = self.as_before(cx);
         let here = self
             .active()
             .and_then(|id| self.view(id))
@@ -1738,10 +1780,22 @@ impl Workspace {
                 &state.panel,
                 state.notes_open,
                 &state.mod_panel,
+                &state.docks,
+                &state.bottom,
                 state.workspace,
-            ) != (&panes, focused, &panel, notes_open, &mod_panel, Some(id))
-            {
+            ) != (
+                &panes,
+                focused,
+                &panel,
+                notes_open,
+                &mod_panel,
+                &docks,
+                &bottom,
+                Some(id),
+            ) {
                 state.workspace = Some(id);
+                state.docks = docks;
+                state.bottom = bottom;
                 state.mod_panel = mod_panel;
                 state.tabs = Vec::new();
                 state.active_tab = 0;
@@ -1752,6 +1806,23 @@ impl Workspace {
                 hub.save_state(cx);
             }
         });
+    }
+
+    fn saved_pane(&self, pane: &Pane, cx: &App) -> SavedPane {
+        let mut saved = SavedPane::default();
+        for &id in &pane.tabs {
+            let tab = self.entry(id);
+            if let Some(known) = tab.view.saved(cx) {
+                saved.tabs.push(known);
+                if pane.active == Some(id) {
+                    saved.active = saved.tabs.len();
+                }
+                if tab.preview {
+                    saved.preview.push(saved.tabs.len() - 1);
+                }
+            }
+        }
+        saved
     }
 
     fn keep_place(&self, window: &Window, cx: &mut Context<Self>) {
@@ -1876,15 +1947,16 @@ impl Workspace {
             .update(cx, |notifier, cx| notifier.set_in_front(awake, cx));
         if awake {
             self.source.update(cx, |source, cx| source.refresh(cx));
-            if self.panel == Some(Panel::Files) {
+            let panels = self.shown_panels(window, cx);
+            if panels.iter().any(|key| key == Panel::Files.key()) {
                 self.explorer
                     .update(cx, |explorer, cx| explorer.refresh(cx));
             }
-            if self.notes_open {
+            if panels.iter().any(|key| key == Panel::Notes.key()) {
                 self.notes.update(cx, |notes, cx| notes.refresh(cx));
             }
-            for pane in self.panes.leaves() {
-                if let Some(view @ View::File(_)) = pane.active.and_then(|id| self.view(id)) {
+            for id in self.shown_tabs(cx) {
+                if let Some(view @ View::File(_)) = self.view(id) {
                     view.show(true, window, cx);
                 }
             }
@@ -2164,59 +2236,6 @@ impl Workspace {
         .detach();
     }
 
-    fn show_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
-        let off = match panel {
-            Some(Panel::Files) => !self.hub.read(cx).on("files"),
-            Some(Panel::Git) => !self.hub.read(cx).on("git"),
-            Some(Panel::Services) => !self.hub.read(cx).on("devsuite"),
-            _ => false,
-        };
-        if off {
-            return;
-        }
-        self.panel = panel;
-        if let Some(panel) = panel {
-            self.last_panel = panel;
-            self.notes_open &= window.viewport_size().width >= BOTH_PANELS_FIT;
-        }
-        if panel == Some(Panel::Files) {
-            self.explorer
-                .update(cx, |explorer, cx| explorer.refresh(cx));
-        }
-        if panel == Some(Panel::Groups) {
-            self.hub.update(cx, |hub, cx| hub.look_for_groups(cx));
-        }
-        self.watch(window, cx);
-        self.remember(cx);
-        cx.notify();
-    }
-
-    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.panel.is_none().then_some(self.last_panel);
-        self.show_panel(panel, window, cx);
-    }
-
-    fn notes_shown(&self, window: &Window) -> bool {
-        self.notes_open && (self.panel.is_none() || window.viewport_size().width >= BOTH_PANELS_FIT)
-    }
-
-    fn toggle_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).on("strata") {
-            return;
-        }
-        self.notes_open = !self.notes_shown(window);
-        if self.notes_open {
-            if window.viewport_size().width < BOTH_PANELS_FIT {
-                self.show_panel(None, window, cx);
-            }
-            self.notes.update(cx, |notes, cx| notes.refresh(cx));
-        } else {
-            self.focus_active(window, cx);
-        }
-        self.remember(cx);
-        cx.notify();
-    }
-
     fn send_to_strata(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.active().and_then(|id| self.view(id)) else {
             return;
@@ -2229,7 +2248,7 @@ impl Workspace {
         let from = view
             .here(cx)
             .map_or_else(|| view.title(cx), |here| here.name);
-        if !self.notes_shown(window) {
+        if !self.notes_shown(window, cx) {
             self.toggle_notes(window, cx);
         }
         self.notes.update(cx, |notes, cx| {
@@ -2245,7 +2264,7 @@ impl Workspace {
             settings.home_page.clone()
         };
         let (view, subscription) = self.web_view(url, false, false, window, cx);
-        let id = self.insert(self.focused, view, subscription, None);
+        let id = self.insert(self.editor_pane(), view, subscription, None);
         self.activate(Some(id), window, cx);
         if let Some(View::Web(view)) = self.view(id) {
             view.update(cx, |view, cx| view.ask(window, cx));
@@ -2486,22 +2505,13 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         if self.covers(window, cx) != self.covered {
-            cx.defer_in(window, |this, window, cx| {
-                this.settle(window, cx);
-                this.remember(cx);
-            });
+            cx.defer_in(window, Self::rearranged);
+        }
+        if !cx.has_active_drag() && self.carrying.take() == Some(docking::Carrying::Edge) {
+            cx.defer_in(window, Self::rearranged);
         }
         let title_bar = self.title_bar(window, cx);
-        let content = self.content(window, cx);
-        let shown_panel = self.panel.unwrap_or(self.last_panel);
-        let panel = match shown_panel {
-            Panel::Sessions => self.sessions.clone().into_any_element(),
-            Panel::Files => self.explorer.clone().into_any_element(),
-            Panel::Git => self.source.clone().into_any_element(),
-            Panel::Services => self.services.clone().into_any_element(),
-            Panel::Groups => self.groups.clone().into_any_element(),
-            Panel::Mods => self.mod_panel.clone().into_any_element(),
-        };
+        let body = self.docked(window, cx);
         Self::space_actions(v_flex(), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -2510,6 +2520,8 @@ impl Render for Workspace {
             .text_color(ink.text)
             .font_family(theme::FONT)
             .text_size(px(13.))
+            .on_drag_move(cx.listener(Self::carries_tab))
+            .on_drag_move(cx.listener(Self::carries_panel))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.show_palette(Mode::Everything, window, cx);
             }))
@@ -2535,7 +2547,7 @@ impl Render for Workspace {
                 this.send_to_strata(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
-                if !this.notes_shown(window) {
+                if !this.notes_shown(window, cx) {
                     this.toggle_notes(window, cx);
                 }
                 this.notes
@@ -2625,7 +2637,19 @@ impl Render for Workspace {
                 this.run_mod(&run.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
-                this.toggle_panel(window, cx);
+                this.toggle_area(Area::Left, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRight, window, cx| {
+                this.toggle_area(Area::Right, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBottom, window, cx| {
+                this.toggle_area(Area::Bottom, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewBottomTerminal, window, cx| {
+                this.new_bottom_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetLayout, window, cx| {
+                this.reset_layout(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
@@ -2651,59 +2675,7 @@ impl Render for Workspace {
                 }
             }))
             .child(title_bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(self.rail(window, cx))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            h_resizable("body")
-                                .child(
-                                    resizable_panel()
-                                        .size(px(300.))
-                                        .size_range(px(220.)..px(560.))
-                                        .fixed()
-                                        .visible(self.panel.is_some())
-                                        .child(
-                                            div()
-                                                .size_full()
-                                                .overflow_hidden()
-                                                .bg(ink.surface)
-                                                .child(slide_in(
-                                                    shown_panel.key(),
-                                                    -SHIFT,
-                                                    div().size_full().child(panel),
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .size_range(px(360.)..Pixels::MAX)
-                                        .child(div().size_full().overflow_hidden().child(content)),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .size(px(320.))
-                                        .size_range(px(240.)..px(640.))
-                                        .fixed()
-                                        .visible(self.notes_shown(window))
-                                        .child(
-                                            div()
-                                                .size_full()
-                                                .overflow_hidden()
-                                                .bg(ink.surface)
-                                                .child(slide_in(
-                                                    "notes",
-                                                    SHIFT,
-                                                    div().size_full().child(self.notes.clone()),
-                                                )),
-                                        ),
-                                ),
-                        ),
-                    ),
-            )
+            .child(body)
             .children(updater::bar(&self.hub, cx))
             .when(
                 !self

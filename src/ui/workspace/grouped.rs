@@ -71,7 +71,12 @@ impl Workspace {
         })
         .detach();
         let (view, subscription) = self.session_view(view, window, cx);
-        self.insert(target.unwrap_or(self.focused), view, subscription, None)
+        self.insert(
+            target.unwrap_or_else(|| self.editor_pane()),
+            view,
+            subscription,
+            None,
+        )
     }
 
     pub(super) fn member_tab(
@@ -267,7 +272,8 @@ impl Workspace {
     ) -> Stateful<Div> {
         button.on_drag_move(
             cx.listener(|this, event: &DragMoveEvent<Dragged>, window, cx| {
-                if event.bounds.contains(&event.event.position) && this.panel != Some(Panel::Groups)
+                if event.bounds.contains(&event.event.position)
+                    && !this.shows(Panel::Groups.key(), window, cx)
                 {
                     this.show_panel(Some(Panel::Groups), window, cx);
                 }

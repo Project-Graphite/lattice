@@ -1,8 +1,9 @@
+use crate::docks::Area;
 use crate::mods;
 use crate::settings::{Appearance, Settings};
 use gpui_kit::{Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path};
 
@@ -13,11 +14,19 @@ pub struct Custom {
     pub rail: Vec<String>,
     pub shortcuts: BTreeMap<String, String>,
     pub mods: BTreeMap<String, String>,
+    pub areas: BTreeMap<String, Area>,
 }
 
 impl Custom {
     pub fn on(&self, feature: &str) -> bool {
         !self.off.contains(feature)
+    }
+
+    pub fn area(&self, panel: &str) -> Area {
+        self.areas
+            .get(panel)
+            .copied()
+            .unwrap_or_else(|| Area::standard(panel))
     }
 }
 
@@ -74,7 +83,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-shift-tab"]),
     shortcut(
         "lattice::TogglePanel",
-        "Show or hide the side panel",
+        "Show or hide the left side",
         &["ctrl-b", "ctrl-shift-b"],
     ),
     shortcut(
@@ -154,6 +163,22 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Add a folder to the workspace",
         &[],
     ),
+    shortcut(
+        "lattice::ToggleRight",
+        "Show or hide the right side",
+        &["ctrl-alt-b"],
+    ),
+    shortcut(
+        "lattice::ToggleBottom",
+        "Show or hide the bottom area",
+        &["ctrl-`"],
+    ),
+    shortcut(
+        "lattice::NewBottomTerminal",
+        "New terminal at the bottom",
+        &["ctrl-shift-`", "ctrl-~"],
+    ),
+    shortcut("lattice::ResetLayout", "Reset the layout", &[]),
 ];
 
 pub const FILE_SHORTCUTS: &[Shortcut] = &[
@@ -328,6 +353,28 @@ pub fn moved(order: &[&str], key: &str, onto: &str) -> Vec<String> {
     next
 }
 
+pub fn dropped(order: &[&str], key: &str, onto: Option<&str>) -> Vec<String> {
+    match onto {
+        Some(onto) => moved(order, key, onto),
+        None => order
+            .iter()
+            .filter(|&&known| known != key)
+            .chain([&key])
+            .map(|&key| key.to_owned())
+            .collect(),
+    }
+}
+
+pub fn arranged<'a>(mut ids: Vec<&'a str>, saved: &[String]) -> Vec<&'a str> {
+    let places = saved
+        .iter()
+        .enumerate()
+        .map(|(at, id)| (id.as_str(), at))
+        .collect::<HashMap<_, _>>();
+    ids.sort_by_key(|id| places.get(id).copied());
+    ids
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Bundle {
     pub lattice_customisation: u32,
@@ -471,6 +518,19 @@ mod tests {
         assert_eq!(
             moved(&standard, "sessions", "git"),
             ["files", "git", "sessions", "services"]
+        );
+    }
+
+    #[test]
+    fn a_dropped_entry_takes_the_place_it_was_dropped_on_and_new_ones_come_first() {
+        let order = ["a", "b", "c"];
+        assert_eq!(dropped(&order, "a", Some("c")), ["b", "c", "a"]);
+        assert_eq!(dropped(&order, "c", Some("a")), ["c", "a", "b"]);
+        assert_eq!(dropped(&order, "a", None), ["b", "c", "a"]);
+        let saved = ["c", "gone", "a"].map(str::to_owned);
+        assert_eq!(
+            arranged(vec!["a", "b", "c", "d"], &saved),
+            ["b", "d", "c", "a"]
         );
     }
 

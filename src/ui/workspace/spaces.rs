@@ -1,5 +1,6 @@
 use super::saved::{self, SavedSpace, Spaces};
-use super::{Pane, Panel, View, Workspace};
+use super::{BOTTOM, Pane, View, Workspace};
+use crate::docks::Docks;
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::panes::Tree;
@@ -42,6 +43,8 @@ pub(super) struct Layout {
     focused: u64,
     visited: Vec<u64>,
     closed: Vec<crate::settings::SavedTab>,
+    bottom: Pane,
+    docks: Docks,
 }
 
 impl Layout {
@@ -51,6 +54,8 @@ impl Layout {
             focused: pane,
             visited: Vec::new(),
             closed: Vec::new(),
+            bottom: Pane::new(BOTTOM),
+            docks: Docks::default(),
         }
     }
 }
@@ -61,10 +66,6 @@ pub(super) struct Space {
     pub folders: Vec<PathBuf>,
     folder: Option<PathBuf>,
     layout: Layout,
-    panel: Option<Panel>,
-    last_panel: Panel,
-    notes_open: bool,
-    mod_panel: Option<SharedString>,
 }
 
 impl Space {
@@ -133,9 +134,14 @@ impl Workspace {
                         })
                     })),
                     focused_pane: state.focused_pane,
-                    panel: state.panel.clone(),
-                    notes_open: state.notes_open,
-                    mod_panel: state.mod_panel.clone(),
+                    docks: Some(state.docks.clone().unwrap_or_else(|| {
+                        Docks::before(
+                            state.panel.as_deref(),
+                            state.mod_panel.as_deref(),
+                            state.notes_open,
+                        )
+                    })),
+                    bottom: state.bottom.clone(),
                     ..saved
                 };
             }
@@ -154,21 +160,19 @@ impl Workspace {
         self.next_id += 1;
         let mut layout = Layout::empty(self.next_id);
         self.trade(&mut layout);
+        self.docks = saved.docks.unwrap_or_else(Docks::standard);
+        self.restore(BOTTOM, &saved.bottom, window, cx);
         if let Some(panes) = saved.panes {
             self.load(panes, saved.focused_pane, window, cx);
         }
+        self.normalize();
         self.trade(&mut layout);
-        let panel = saved.panel.as_deref().and_then(Panel::from_key);
         Space {
             id: saved.id,
             name: saved.name,
             folders: saved.folders,
             folder: saved.folder,
             layout,
-            panel,
-            last_panel: panel.unwrap_or(Panel::Sessions),
-            notes_open: saved.notes_open,
-            mod_panel: saved.mod_panel.map(SharedString::from),
         }
     }
 
@@ -177,6 +181,8 @@ impl Workspace {
         swap(&mut self.focused, &mut layout.focused);
         swap(&mut self.visited, &mut layout.visited);
         swap(&mut self.closed, &mut layout.closed);
+        swap(&mut self.bottom, &mut layout.bottom);
+        swap(&mut self.docks, &mut layout.docks);
     }
 
     fn trade_with(&mut self, at: usize) {
@@ -197,18 +203,17 @@ impl Workspace {
         done
     }
 
-    fn panes_of(&self, at: usize) -> &Tree<Pane> {
-        if at == self.shown {
-            &self.panes
-        } else {
-            &self.spaces[at].layout.panes
-        }
-    }
-
     pub(super) fn tabs_of(&self, at: usize) -> Vec<u64> {
-        self.panes_of(at)
+        let (panes, bottom) = if at == self.shown {
+            (&self.panes, &self.bottom)
+        } else {
+            let layout = &self.spaces[at].layout;
+            (&layout.panes, &layout.bottom)
+        };
+        panes
             .leaves()
             .into_iter()
+            .chain([bottom])
             .flat_map(|pane| pane.tabs.iter().copied())
             .collect()
     }
@@ -233,36 +238,43 @@ impl Workspace {
 
     fn saved_space(&self, at: usize, cx: &App) -> SavedSpace {
         let space = &self.spaces[at];
-        let shown = at == self.shown;
-        let focused = if shown {
-            self.focused
+        let (folder, panes, focused, visited, bottom, docks) = if at == self.shown {
+            (
+                &self.hub.read(cx).state.folder,
+                &self.panes,
+                self.focused,
+                &self.visited,
+                &self.bottom,
+                &self.docks,
+            )
         } else {
-            space.layout.focused
+            let layout = &space.layout;
+            (
+                &space.folder,
+                &layout.panes,
+                layout.focused,
+                &layout.visited,
+                &layout.bottom,
+                &layout.docks,
+            )
         };
-        let (panes, focused_pane) = self.saved_panes(self.panes_of(at), focused, cx);
+        let focused = match visited.last() {
+            Some(&last) if focused == BOTTOM => last,
+            _ => focused,
+        };
         SavedSpace {
             id: space.id,
             name: space.name.clone(),
             folders: space.folders.clone(),
-            folder: if shown {
-                self.hub.read(cx).state.folder.clone()
-            } else {
-                space.folder.clone()
-            },
-            panes,
-            focused_pane,
-            panel: if shown { self.panel } else { space.panel }.map(|panel| panel.key().to_owned()),
-            notes_open: if shown {
-                self.notes_open
-            } else {
-                space.notes_open
-            },
-            mod_panel: if shown {
-                self.mod_panel.read(cx).key.clone()
-            } else {
-                space.mod_panel.clone()
-            }
-            .map(|key| key.to_string()),
+            folder: folder.clone(),
+            focused_pane: panes
+                .leaves()
+                .into_iter()
+                .position(|pane| pane.id == focused)
+                .unwrap_or(0),
+            panes: panes.filter_map(&mut |pane| Some(self.saved_pane(pane, cx))),
+            docks: Some(docks.clone()),
+            bottom: self.saved_pane(bottom, cx),
         }
     }
 
@@ -288,14 +300,7 @@ impl Workspace {
     }
 
     fn park(&mut self, cx: &App) {
-        let folder = self.hub.read(cx).state.folder.clone();
-        let mod_panel = self.mod_panel.read(cx).key.clone();
-        let space = &mut self.spaces[self.shown];
-        space.folder = folder;
-        space.panel = self.panel;
-        space.last_panel = self.last_panel;
-        space.notes_open = self.notes_open;
-        space.mod_panel = mod_panel;
+        self.spaces[self.shown].folder = self.hub.read(cx).state.folder.clone();
         self.trade_with(self.shown);
     }
 
@@ -309,16 +314,9 @@ impl Workspace {
         self.held = None;
         let space = &self.spaces[at];
         let (roots, folder) = (space.folders.clone(), space.folder.clone());
-        let (panel, mod_panel) = (space.panel, space.mod_panel.clone());
-        self.last_panel = space.last_panel;
-        self.notes_open = space.notes_open;
-        self.panel = None;
         self.hub.update(cx, |hub, cx| hub.enter(roots, folder, cx));
-        if let Some(key) = mod_panel {
-            self.mod_panel.update(cx, |panel, cx| panel.show(key, cx));
-        }
-        if panel.is_some() {
-            self.show_panel(panel, window, cx);
+        for key in self.shown_panels(window, cx) {
+            self.refresh_panel(&key, cx);
         }
     }
 
@@ -381,12 +379,13 @@ impl Workspace {
         {
             self.reopen_space(id, window, cx);
         } else {
+            let mut docks = self.docks.clone();
+            docks.bottom.open &= docks.bottom.shows.is_some();
             let saved = SavedSpace {
                 id: self.free_id(),
                 folders: vec![folder.clone()],
                 folder: Some(folder),
-                panel: self.panel.map(|panel| panel.key().to_owned()),
-                notes_open: self.notes_open,
+                docks: Some(docks),
                 ..SavedSpace::default()
             };
             self.add_space(saved, window, cx);

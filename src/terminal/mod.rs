@@ -22,9 +22,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
 const SCROLLBACK: usize = 10_000;
@@ -189,11 +192,29 @@ fn start(launch: &Launch, size: GridSize) -> std::io::Result<Session> {
     })
 }
 
+const TIME_TO_END: u32 = 5_000;
+
 const FIRST_SIZE: GridSize = GridSize {
     columns: 120,
     lines: 32,
     cell: gpui_kit::size(px(8.), px(16.)),
 };
+
+fn end_if_it_stays(pid: u32) {
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) } as usize;
+    if process == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let process = process as HANDLE;
+        unsafe {
+            if WaitForSingleObject(process, TIME_TO_END) == WAIT_TIMEOUT {
+                TerminateProcess(process, 1);
+            }
+            CloseHandle(process);
+        }
+    });
+}
 
 fn has_children(pid: u32) -> bool {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -694,6 +715,9 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if let Some(pid) = self.pid.filter(|_| self.exit_code.is_none()) {
+            end_if_it_stays(pid);
+        }
         if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Shutdown);
         }

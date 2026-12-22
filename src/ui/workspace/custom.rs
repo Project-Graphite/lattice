@@ -1,3 +1,4 @@
+use super::docking::CarriedPanel;
 use super::{
     GoToTab, GoToWorkspace, OpenGroup, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View,
     Workspace,
@@ -5,6 +6,7 @@ use super::{
 use crate::council::convening;
 use crate::custom::{self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS};
 use crate::devsuite::ServiceState;
+use crate::docks::{Area, RAIL};
 use crate::features;
 use crate::frame::Frame;
 use crate::live::Activity;
@@ -212,7 +214,6 @@ impl Workspace {
     pub(super) fn customised(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let (look, custom, commands) = (hub.look(), hub.custom().clone(), mod_keys(hub));
-        let [top, _] = hub.rail();
         self.zoomed = (look.size.unwrap_or(100) * hub.settings.zoom / 100).clamp(40, 300);
         theme::paint(&look, cx);
         self.keep_zoom(window, cx);
@@ -241,18 +242,7 @@ impl Workspace {
                 cx,
             );
         }
-        let open = self.panel.map(|panel| self.rail_key(panel, cx));
-        if open.is_some_and(|open| !top.iter().any(|item| item.key == open)) {
-            self.show_panel(None, window, cx);
-        }
-        if !top
-            .iter()
-            .any(|item| item.key == self.rail_key(self.last_panel, cx))
-            && let Some(first) = top.first().map(|item| item.key.clone())
-        {
-            self.last_panel = Panel::from_key(&first).unwrap_or(Panel::Sessions);
-        }
-        self.notes_open &= custom.on("strata");
+        self.close_what_is_gone(cx);
         if !custom.on("panes") {
             for at in 0..self.spaces.len() {
                 self.within(at, Self::join_panes);
@@ -267,18 +257,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn rail_key(&self, panel: Panel, cx: &App) -> SharedString {
-        match panel {
-            Panel::Mods => self.mod_panel.read(cx).key.clone().unwrap_or_default(),
-            panel => panel.key().into(),
-        }
-    }
-
     pub(super) fn run_mod(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) {
-            let key = SharedString::from(key.to_owned());
-            self.mod_panel.update(cx, |panel, cx| panel.show(key, cx));
-            self.show_panel(Some(Panel::Mods), window, cx);
+            self.show_key(&key.to_owned().into(), window, cx);
         } else {
             self.hub.update(cx, |hub, cx| hub.run_item(key, cx));
         }
@@ -310,26 +291,19 @@ impl Workspace {
             "usage" => self.open(Open::Usage, window, cx),
             "customise" => self.open(Open::Customise, window, cx),
             "settings" => self.open(Open::Preferences, window, cx),
-            key => match Panel::from_key(key) {
-                Some(panel) if panel != Panel::Mods => {
-                    let next = (self.panel != Some(panel)).then_some(panel);
-                    self.show_panel(next, window, cx);
+            key if Panel::of(key).is_some() => {
+                let key = SharedString::from(key.to_owned());
+                if self.shows(&key, window, cx) {
+                    self.close_area(self.area_of(&key, cx), window, cx);
+                } else {
+                    self.show_key(&key, window, cx);
                 }
-                _ if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) => {
-                    let open = self.panel == Some(Panel::Mods)
-                        && self.mod_panel.read(cx).key.as_deref() == Some(key);
-                    if open {
-                        self.show_panel(None, window, cx);
-                    } else {
-                        self.run_mod(key, window, cx);
-                    }
-                }
-                _ => self.run_mod(key, window, cx),
-            },
+            }
+            key => self.run_mod(key, window, cx),
         }
     }
 
-    pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let [top, mut bottom] = hub.rail();
@@ -382,8 +356,12 @@ impl Workspace {
             .iter()
             .any(|service| service.state == ServiceState::Crashed);
         let gathered = convening(&hub.live.sessions);
-        let open_panel = self.panel.map(|panel| self.rail_key(panel, cx));
-        let notes = self.notes_shown(window);
+        let open_panel = self.shown_in(Area::Left, window, cx);
+        let notes = self.notes_shown(window, cx);
+        let tools = bottom
+            .iter()
+            .map(|item| item.key.clone())
+            .collect::<Vec<_>>();
         let button = |item: &Item, cx: &mut Context<Self>| {
             let on = open_panel.as_ref() == Some(&item.key)
                 || active_page.as_ref() == Some(&item.key)
@@ -396,6 +374,9 @@ impl Workspace {
             };
             let (key, tip) = (item.key.clone(), item.title.clone());
             let groups = item.key == "groups";
+            let panel = Panel::of(&item.key).is_some();
+            let movable = !matches!(item.key.as_ref(), "customise" | "settings");
+            let fixed_tool = tools.contains(&item.key);
             let button = div()
                 .id(item.key.clone())
                 .relative()
@@ -425,6 +406,11 @@ impl Workspace {
                 }))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)));
+            let button = if movable {
+                self.movable(button, item, Area::Left, panel, fixed_tool, cx)
+            } else {
+                button
+            };
             if groups {
                 self.groups_button(button, cx)
             } else {
@@ -486,8 +472,30 @@ impl Workspace {
             .map(|item| button(item, cx))
             .collect::<Vec<_>>();
         v_flex()
+            .id("rail")
+            .drag_over::<CarriedPanel>({
+                let shade = ink.raised;
+                move |style, carried, _, _| {
+                    if carried.panel {
+                        style.bg(shade)
+                    } else {
+                        style
+                    }
+                }
+            })
+            .on_drop(cx.listener(|this, carried: &CarriedPanel, window, cx| {
+                if carried.panel {
+                    if !carried.tool {
+                        this.move_panel(&carried.key, Area::Left, None, window, cx);
+                    }
+                } else {
+                    this.hub.update(cx, |hub, cx| {
+                        hub.arrange_rail(&carried.key, None, cx);
+                    });
+                }
+            }))
             .relative()
-            .w(px(44.))
+            .w(px(RAIL))
             .h_full()
             .flex_shrink_0()
             .items_center()
