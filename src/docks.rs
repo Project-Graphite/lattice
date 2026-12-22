@@ -4,7 +4,7 @@ pub const RAIL: f32 = 44.;
 pub const BOTH_SIDES_FIT: f32 = 1_024.;
 const CONTENT_NARROWEST: f32 = 360.;
 const CONTENT_SHORTEST: f32 = 150.;
-const AROUND_THE_BOTTOM: f32 = 62.;
+pub const AROUND_THE_BOTTOM: f32 = 62.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
