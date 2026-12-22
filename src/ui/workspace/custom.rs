@@ -6,7 +6,7 @@ use super::{
 use crate::council::convening;
 use crate::custom::{self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS};
 use crate::devsuite::ServiceState;
-use crate::docks::{Area, RAIL};
+use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
 use crate::features;
 use crate::frame::Frame;
 use crate::live::Activity;
@@ -307,7 +307,9 @@ impl Workspace {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let [top, mut bottom] = hub.rail();
-        let compact = hub.look().compact == Some(true);
+        let fits = (top.len() + bottom.len() + 2) as f32 * RAIL_STEP
+            <= f32::from(window.viewport_size().height) - AROUND_THE_BOTTOM - RAIL_EDGE;
+        let compact = hub.look().compact == Some(true) || !fits;
         let step = if compact { RAIL_STEP - 6. } else { RAIL_STEP };
         let size = if compact {
             RAIL_BUTTON - 4.
@@ -494,22 +496,28 @@ impl Workspace {
                     });
                 }
             }))
-            .relative()
             .w(px(RAIL))
             .h_full()
             .flex_shrink_0()
-            .items_center()
-            .py_2()
-            .gap(px(gap))
-            .overflow_hidden()
+            .overflow_y_scroll()
             .bg(ink.surface)
             .border_r_1()
             .border_color(ink.outline)
-            .children(panel_mark.map(|mark| fade("panel-mark", mark)))
-            .children(view_mark.map(|mark| fade("view-mark", mark)))
-            .children(notes_mark.map(|mark| fade("notes-mark", mark)))
-            .children(top)
-            .child(div().flex_1())
-            .children(bottom)
+            .child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .min_h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .py_2()
+                    .gap(px(gap))
+                    .children(panel_mark.map(|mark| fade("panel-mark", mark)))
+                    .children(view_mark.map(|mark| fade("view-mark", mark)))
+                    .children(notes_mark.map(|mark| fade("notes-mark", mark)))
+                    .children(top)
+                    .child(div().flex_1())
+                    .children(bottom),
+            )
     }
 }
