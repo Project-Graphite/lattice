@@ -1,9 +1,11 @@
+pub mod language;
+
 use super::{Hub, empty, icon, tool};
 use crate::files;
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -42,6 +44,7 @@ enum Body {
         shape: Shape,
         modified: SystemTime,
         _changes: Subscription,
+        language: Entity<language::Language>,
     },
     Image,
     Other(&'static str, String),
@@ -54,6 +57,7 @@ pub struct FileTab {
     pub unsaved: bool,
     preview: bool,
     changed_outside: bool,
+    wanted: Option<(u32, u32)>,
     _working: Option<Task<()>>,
 }
 
@@ -64,6 +68,22 @@ pub enum FileEvent {
 impl EventEmitter<FileEvent> for FileTab {}
 
 impl FileTab {
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<&Entity<EditorState>> {
+        match &self.body {
+            Body::Text { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn language(&self) -> Option<&Entity<language::Language>> {
+        match &self.body {
+            Body::Text { language, .. } => Some(language),
+            _ => None,
+        }
+    }
+
     pub fn selection(&self, cx: &App) -> Option<String> {
         let Body::Text { editor, .. } = &self.body else {
             return None;
@@ -137,6 +157,7 @@ impl FileTab {
             unsaved: false,
             preview: matches!(extension(&path).as_str(), "md" | "markdown" | "mdx"),
             changed_outside: false,
+            wanted: None,
             path,
             _working: None,
         };
@@ -168,11 +189,28 @@ impl FileTab {
                     ),
                     Err(error) => Body::Other("This file could not be read", error.to_string()),
                 };
+                if let Some((line, column)) = this.wanted.take() {
+                    this.go_to(line, column, window, cx);
+                }
                 cx.emit(FileEvent::Changed);
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    pub fn go_to(&mut self, line: u32, column: u32, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.body {
+            Body::Text { editor, .. } => {
+                self.preview = false;
+                let position = Position::new(line.saturating_sub(1), column.saturating_sub(1));
+                editor.update(cx, |editor, cx| {
+                    editor.set_cursor_position(position, window, cx)
+                });
+            }
+            Body::Waiting => self.wanted = Some((line, column)),
+            Body::Image | Body::Other(..) => {}
+        }
     }
 
     fn edit(&self, text: Text, window: &mut Window, cx: &mut Context<Self>) -> Body {
@@ -185,6 +223,7 @@ impl FileTab {
                 .default_value(text.text)
         });
         Body::Text {
+            language: language::attach(&editor, &self.path, &self.hub, window, cx),
             _changes: cx.subscribe(&editor, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) && !this.unsaved {
                     this.unsaved = true;
@@ -215,7 +254,18 @@ impl FileTab {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if self.unsaved {
+        if !self.unsaved {
+            return;
+        }
+        if let Body::Text { language, .. } = &self.body
+            && let Some(formatting) =
+                language.update(cx, |language, cx| language.format_on_save(cx))
+        {
+            self._working = Some(cx.spawn(async move |this, cx| {
+                formatting.await;
+                this.update(cx, |this, cx| this.write(false, cx)).ok();
+            }));
+        } else {
             self.write(false, cx);
         }
     }
@@ -246,8 +296,12 @@ impl FileTab {
             this.update(cx, |this, cx| {
                 match written {
                     Ok(Some(now)) => {
-                        if let Body::Text { modified, .. } = &mut this.body {
+                        if let Body::Text {
+                            modified, language, ..
+                        } = &mut this.body
+                        {
                             *modified = now;
+                            language.update(cx, |language, _| language.saved());
                         }
                         this.changed_outside = false;
                         let name = files::name(&this.path);
@@ -429,14 +483,17 @@ impl Render for FileTab {
                         ),
                     )
                 }
-                Body::Text { editor, .. } => this.child(
+                Body::Text {
+                    editor, language, ..
+                } => this.child(language::around(
+                    language,
                     div()
                         .flex_1()
                         .min_h_0()
                         .font_family(MONO_FONT)
                         .text_size(px(13.))
                         .child(Editor::new(editor).appearance(false).h(relative(1.))),
-                ),
+                )),
             })
     }
 }

@@ -125,7 +125,7 @@ fn bring_forward(window: &Window, cx: &App) {
 }
 
 fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
-    vec![
+    let mut commands: Vec<(IconName, &'static str, Box<dyn Action>)> = vec![
         (IconName::Plus, "New tab", Box::new(NewSession)),
         (
             IconName::SquareTerminal,
@@ -210,7 +210,9 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Group the open tabs",
             Box::new(GroupOpenTabs),
         ),
-    ]
+    ];
+    commands.extend(super::viewer::language::commands());
+    commands
 }
 
 fn pdf(path: &Path) -> Option<String> {
@@ -794,7 +796,11 @@ impl Workspace {
                 self.session_view(view, window, cx)
             }
             Open::Kept(open) => self.make(*open, window, cx),
-            Open::Folder | Open::Page(_) | Open::Member(_) | Open::Group { .. } => unreachable!(),
+            Open::Folder
+            | Open::Page(_)
+            | Open::Member(_)
+            | Open::Group { .. }
+            | Open::FileAt { .. } => unreachable!(),
         }
     }
 
@@ -936,6 +942,13 @@ impl Workspace {
                 self.open_group(id, split, window, cx);
                 None
             }
+            Open::FileAt { path, line, column } => {
+                let id = self.fetch(Open::File(path), target, window, cx);
+                if let Some(View::File(view)) = self.view(id) {
+                    view.update(cx, |view, cx| view.go_to(line, column, window, cx));
+                }
+                Some(id)
+            }
             open => Some(self.fetch(open, target, window, cx)),
         }
     }
@@ -964,6 +977,7 @@ impl Workspace {
         );
         self.latch(cx);
         let (subject, sort) = match &open {
+            Open::FileAt { .. } => unreachable!(),
             Open::Session(id) => (Subject::Session(id.clone()), Sort::Conversation),
             Open::Resume(id) => (Subject::Session(id.clone()), Sort::Terminal),
             Open::NewSession { .. } | Open::Run { .. } | Open::Ask { .. } => {

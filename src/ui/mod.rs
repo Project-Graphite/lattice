@@ -31,7 +31,7 @@ mod source;
 mod suite;
 mod table;
 mod usage;
-mod viewer;
+pub mod viewer;
 mod web;
 mod web_state;
 mod work;
@@ -132,6 +132,11 @@ pub enum Open {
         split: bool,
     },
     Suite,
+    FileAt {
+        path: PathBuf,
+        line: u32,
+        column: u32,
+    },
 }
 
 pub enum HubEvent {
@@ -169,6 +174,7 @@ pub struct Hub {
     _mods_loading: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
+    pub language: Option<Entity<viewer::language::pool::Pool>>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -236,6 +242,7 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            language: None,
             grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {

@@ -1,0 +1,1578 @@
+mod answers;
+mod list;
+pub mod pool;
+mod providers;
+
+use crate::files;
+use crate::lsp::client::Reply;
+use crate::lsp::servers;
+use crate::lsp::text;
+use crate::theme::ink;
+use crate::ui::{Hub, HubEvent, Open, icon, tool};
+use answers::{Spot, Stop, Texts};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity, SyntaxHighlighter};
+use gpui_kit::component::input::{
+    self, CodeActionProvider, EditorState, GoToDefinition, Input, InputEvent, InputState,
+    OverviewRulerDecoration, OverviewRulerDecorationCollection, Rope, ShowCompletions, ShowHover,
+    ToggleCodeActions,
+};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use list::{Kind, List, Picked, Row};
+use lsp_types::TextEdit;
+use pool::{Document, Key, Link, Pool, PoolEvent, Status, same, within};
+use providers::{Provide, triggers};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+const ANSWER: Duration = Duration::from_secs(10);
+const LONG_ANSWER: Duration = Duration::from_secs(30);
+const OUTLINE_AFTER: Duration = Duration::from_millis(600);
+const PLACES_KEPT: usize = 50;
+
+actions!(
+    lattice,
+    [
+        Definition,
+        References,
+        Rename,
+        QuickFix,
+        FormatFile,
+        Suggest,
+        ExplainHere,
+        NextProblem,
+        PreviousProblem,
+        Problems,
+        FileSymbols,
+        ProjectSymbols,
+        GoBack,
+        GoForward,
+        ToggleFormatOnSave,
+        ToggleInlayHints,
+    ]
+);
+
+pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
+    vec![
+        (
+            IconName::ArrowRight,
+            "Go to definition",
+            Box::new(Definition),
+        ),
+        (IconName::Search, "Find references", Box::new(References)),
+        (IconName::SquarePen, "Rename symbol", Box::new(Rename)),
+        (IconName::Zap, "Quick fix", Box::new(QuickFix)),
+        (IconName::Code, "Format file", Box::new(FormatFile)),
+        (IconName::ListPlus, "Suggest here", Box::new(Suggest)),
+        (IconName::Eye, "Explain what is here", Box::new(ExplainHere)),
+        (IconName::ArrowDown, "Next problem", Box::new(NextProblem)),
+        (
+            IconName::ArrowUp,
+            "Previous problem",
+            Box::new(PreviousProblem),
+        ),
+        (IconName::TriangleAlert, "Show problems", Box::new(Problems)),
+        (
+            IconName::Layers,
+            "Go to symbol in file",
+            Box::new(FileSymbols),
+        ),
+        (
+            IconName::Boxes,
+            "Go to symbol in project",
+            Box::new(ProjectSymbols),
+        ),
+        (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
+        (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
+        (
+            IconName::Code,
+            "Turn format on save on or off",
+            Box::new(ToggleFormatOnSave),
+        ),
+        (
+            IconName::Eye,
+            "Turn inlay hints on or off",
+            Box::new(ToggleInlayHints),
+        ),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trust {
+    Unasked,
+    Yes,
+    No,
+    Outside,
+}
+
+pub struct Language {
+    hub: Entity<Hub>,
+    pool: Entity<Pool>,
+    editor: Entity<EditorState>,
+    window: AnyWindowHandle,
+    provide: Provide,
+    folder: Option<PathBuf>,
+    trust: Trust,
+    keys: Vec<Key>,
+    symbols: Vec<answers::Symbol>,
+    marks: OverviewRulerDecorationCollection,
+    cursor: usize,
+    signature: Option<(u32, String)>,
+    renaming: Option<(Entity<InputState>, Subscription)>,
+    list: Option<(Entity<List>, Subscription)>,
+    renamed: Vec<(PathBuf, Vec<TextEdit>)>,
+    _connecting: Option<Task<()>>,
+    _outline: Option<Task<()>>,
+    _asking: Option<Task<()>>,
+    _signing: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub fn attach(
+    editor: &Entity<EditorState>,
+    path: &Path,
+    hub: &Entity<Hub>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Language> {
+    let (editor, path, hub) = (editor.clone(), path.to_owned(), hub.clone());
+    cx.new(|cx| Language::new(editor, path, hub, window, cx))
+}
+
+pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
+    macro_rules! on {
+        ($element:expr, $action:ty, $method:ident) => {{
+            let language = language.clone();
+            $element.on_action(move |_: &$action, window, cx| {
+                language.update(cx, |language, cx| language.$method(window, cx));
+            })
+        }};
+    }
+    let element = v_flex().flex_1().min_h_0().key_context("Language");
+    let element = on!(element, Definition, definition);
+    let element = on!(element, References, references);
+    let element = on!(element, Rename, rename);
+    let element = on!(element, QuickFix, quick_fix);
+    let element = on!(element, FormatFile, format_now);
+    let element = on!(element, Suggest, suggest);
+    let element = on!(element, ExplainHere, explain);
+    let element = on!(element, NextProblem, next_problem);
+    let element = on!(element, PreviousProblem, previous_problem);
+    let element = on!(element, Problems, show_problems);
+    let element = on!(element, FileSymbols, file_symbols);
+    let element = on!(element, ProjectSymbols, project_symbols);
+    let element = on!(element, GoBack, back);
+    let element = on!(element, GoForward, forward);
+    let element = on!(element, ToggleFormatOnSave, toggle_format_on_save);
+    let element = on!(element, ToggleInlayHints, toggle_inlay_hints);
+    let escaping = language.clone();
+    element
+        .capture_action(move |_: &input::Escape, _, cx| {
+            escaping.update(cx, |language, cx| {
+                if language.signature.take().is_some() | language.renaming.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            });
+        })
+        .child(language.clone())
+        .child(editor)
+}
+
+fn folder_of(hub: &Hub, path: &Path) -> Option<PathBuf> {
+    hub.state
+        .folder
+        .iter()
+        .chain(&hub.state.folders_used)
+        .chain(&hub.settings.folders)
+        .filter(|folder| path.starts_with(folder))
+        .max_by_key(|folder| folder.components().count())
+        .cloned()
+}
+
+fn indented(text: &str) -> Value {
+    let tabs = text.lines().any(|line| line.starts_with('\t'));
+    let spaces = text
+        .lines()
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .filter(|spaces| *spaces > 1)
+        .min()
+        .unwrap_or(4);
+    json!({
+        "tabSize": spaces,
+        "insertSpaces": !tabs,
+        "trimTrailingWhitespace": true,
+        "insertFinalNewline": true,
+    })
+}
+
+fn outline_from_syntax(language: &str, text: &str, path: &Path) -> Vec<answers::Symbol> {
+    let mut highlighter = SyntaxHighlighter::new(language);
+    highlighter.update(None, &Rope::from(text), None);
+    let Some(tree) = highlighter.tree() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut left = vec![(tree.root_node(), 0)];
+    while let Some((node, depth)) = left.pop() {
+        let named = matches!(
+            node.kind(),
+            "function_item"
+                | "struct_item"
+                | "enum_item"
+                | "trait_item"
+                | "impl_item"
+                | "mod_item"
+                | "const_item"
+                | "static_item"
+                | "type_item"
+                | "macro_definition"
+                | "function_declaration"
+                | "generator_function_declaration"
+                | "class_declaration"
+                | "method_definition"
+                | "interface_declaration"
+                | "type_alias_declaration"
+                | "enum_declaration"
+                | "function_definition"
+                | "class_definition"
+                | "method_declaration"
+                | "struct_declaration"
+                | "namespace_declaration"
+                | "atx_heading"
+        );
+        let name = named
+            .then(|| {
+                ["name", "heading_content", "type"]
+                    .into_iter()
+                    .find_map(|field| node.child_by_field_name(field))
+            })
+            .flatten();
+        let mut inside = depth;
+        if let Some(name) = name {
+            let before = &text[..name.start_byte()];
+            let line = before.matches('\n').count() as u32 + 1;
+            let column = before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count() as u32
+                + 1;
+            found.push(answers::Symbol {
+                name: text[name.start_byte()..name.end_byte()].trim().to_owned(),
+                depth,
+                lines: (
+                    node.start_position().row as u32 + 1,
+                    node.end_position().row as u32 + 1,
+                ),
+                spot: Spot {
+                    path: path.to_owned(),
+                    line,
+                    column,
+                },
+            });
+            inside += 1;
+        }
+        for at in (0..node.child_count()).rev() {
+            if let Some(child) = node.child(at) {
+                left.push((child, inside));
+            }
+        }
+    }
+    found
+}
+
+fn inside(path: &Path, folder: &Path) -> String {
+    path.strip_prefix(folder)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+impl Language {
+    fn new(
+        editor: Entity<EditorState>,
+        path: PathBuf,
+        hub: Entity<Hub>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pool = Pool::of(&hub, cx);
+        let config = &hub.read(cx).settings.language;
+        let text = editor.read(cx).value().to_string();
+        let provide = Provide {
+            document: Rc::new(RefCell::new(Document::new(path, text, config.inlay_hints))),
+            pool: pool.clone(),
+            view: cx.weak_entity(),
+            stops: Rc::default(),
+            actions: Rc::default(),
+        };
+        let shared = Rc::new(provide.clone());
+        let view = cx.weak_entity();
+        let handle = window.window_handle();
+        editor.update(cx, |editor, _| {
+            let lsp = editor.lsp_mut();
+            lsp.completion_provider = Some(shared.clone());
+            lsp.set_completion_highlighter(Rc::new(input::highlight_characters));
+            lsp.hover_provider = Some(shared.clone());
+            lsp.definition_provider = Some(shared.clone());
+            lsp.code_action_providers = vec![shared.clone() as Rc<dyn CodeActionProvider>];
+            lsp.semantic_tokens_provider = Some(shared.clone());
+            lsp.inlay_hint_provider = Some(shared);
+            lsp.show_document = Some(Rc::new(move |params, window, cx| {
+                let Some(path) = text::path(params.uri.as_str()) else {
+                    return false;
+                };
+                let start = params.selection.unwrap_or_default().start;
+                let spot = Spot {
+                    path,
+                    line: start.line + 1,
+                    column: start.character + 1,
+                };
+                let view = view.clone();
+                window.defer(cx, move |_, cx| {
+                    view.update(cx, |view, cx| view.go(spot, cx)).ok();
+                });
+                true
+            }));
+        });
+        let marks = editor.update(cx, |editor, cx| {
+            editor.create_overview_ruler_decorations_collection(Vec::new(), cx)
+        });
+        let mut subscriptions = vec![
+            cx.subscribe_in(&editor, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.changed(cx);
+                }
+            }),
+            cx.observe(&editor, |this, editor, cx| {
+                let cursor = editor.read(cx).cursor();
+                if this.cursor != cursor {
+                    this.cursor = cursor;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&pool, |this, _, event, cx| match event {
+                PoolEvent::Status => cx.notify(),
+                PoolEvent::Problems => this.mark(cx),
+                PoolEvent::Refresh => this.refresh(cx),
+            }),
+            cx.subscribe(&hub, |this, _, event, cx| {
+                if matches!(event, HubEvent::SettingsChanged) {
+                    this.consider(cx);
+                }
+            }),
+        ];
+        subscriptions.push(cx.on_release(|this, cx| {
+            let id = this.provide.view.entity_id();
+            this.pool.update(cx, |pool, cx| pool.leave(id, cx));
+        }));
+        let mut this = Self {
+            hub,
+            pool,
+            editor,
+            window: handle,
+            provide,
+            folder: None,
+            trust: Trust::Outside,
+            keys: Vec::new(),
+            symbols: Vec::new(),
+            marks,
+            cursor: 0,
+            signature: None,
+            renaming: None,
+            list: None,
+            renamed: Vec::new(),
+            _connecting: None,
+            _outline: None,
+            _asking: None,
+            _signing: None,
+            _subscriptions: subscriptions,
+        };
+        this.consider(cx);
+        this.outline(cx);
+        this
+    }
+
+    fn path(&self) -> PathBuf {
+        self.provide.document.borrow().path.clone()
+    }
+
+    fn say(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.say(text, cx));
+    }
+
+    fn fail(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.fail(text, cx));
+    }
+
+    fn consider(&mut self, cx: &mut Context<Self>) {
+        let path = self.path();
+        let hub = self.hub.read(cx);
+        let config = hub.settings.language.clone();
+        let folder = folder_of(hub, &path);
+        let inlay_hints = config.inlay_hints;
+        if self.provide.document.borrow().inlay_hints != inlay_hints {
+            self.provide.document.borrow_mut().inlay_hints = inlay_hints;
+            self.refresh(cx);
+        }
+        self.folder = folder.clone();
+        let reached = self.pool.read(cx).reached.get(&path).cloned();
+        let (folder, only) = match (folder, reached) {
+            (Some(folder), _) => (folder, None),
+            (None, Some(key)) => {
+                let Some(folder) = self.hub.read(cx).state.folder.clone() else {
+                    return;
+                };
+                (folder, Some(key))
+            }
+            (None, None) => {
+                self.trust = Trust::Outside;
+                return;
+            }
+        };
+        let finding = cx.background_spawn({
+            let (folder, config) = (folder.clone(), config.clone());
+            async move {
+                match only {
+                    Some(key) => servers::wanted(&path, &key.root, &config)
+                        .into_iter()
+                        .filter(|wanted| wanted.id == key.id)
+                        .map(|wanted| servers::Wanted {
+                            root: key.root.clone(),
+                            ..wanted
+                        })
+                        .collect(),
+                    None => servers::wanted(&path, &folder, &config),
+                }
+            }
+        });
+        self._connecting = Some(cx.spawn(async move |this, cx| {
+            let wanted = finding.await;
+            this.update(cx, |this, cx| this.connect(folder, wanted, cx))
+                .ok();
+        }));
+    }
+
+    fn connect(&mut self, folder: PathBuf, wanted: Vec<servers::Wanted>, cx: &mut Context<Self>) {
+        if wanted.is_empty() {
+            return;
+        }
+        let trusted = &self.hub.read(cx).settings.language.trusted;
+        self.trust = match folder.ancestors().find_map(|at| trusted.get(at)) {
+            Some(true) => Trust::Yes,
+            Some(false) => Trust::No,
+            None => Trust::Unasked,
+        };
+        let view = cx.entity();
+        let document = self.provide.document.clone();
+        if self.trust == Trust::Yes {
+            self.keys = wanted
+                .iter()
+                .map(|wanted| Key {
+                    id: wanted.id.clone(),
+                    root: wanted.root.clone(),
+                })
+                .collect();
+            self.pool.update(cx, |pool, cx| {
+                for wanted in wanted {
+                    pool.use_server(wanted, folder.clone(), &view, document.clone(), cx);
+                }
+            });
+            self.refresh(cx);
+            self.mark(cx);
+        } else if !self.keys.is_empty() {
+            self.keys.clear();
+            self.pool
+                .update(cx, |pool, cx| pool.leave(view.entity_id(), cx));
+            document.borrow_mut().links.clear();
+            self.mark(cx);
+        }
+        cx.notify();
+    }
+
+    fn answer_trust(&mut self, trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| {
+                    settings.language.trusted.insert(folder, trusted);
+                },
+                cx,
+            );
+        });
+        self.editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+    }
+
+    fn ask_trust_again(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| {
+                    settings
+                        .language
+                        .trusted
+                        .retain(|known, _| !folder.starts_with(known));
+                },
+                cx,
+            );
+        });
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let (text, cursor) = (editor.value().to_string(), editor.cursor());
+        let grown = text.len() as isize - self.provide.document.borrow().text.len() as isize;
+        self.provide.document.borrow_mut().sync(&text);
+        let stop = self
+            .provide
+            .stops
+            .borrow()
+            .iter()
+            .find(|stop| {
+                grown.unsigned_abs() > 1
+                    && text
+                        .get(..cursor)
+                        .is_some_and(|before| before.ends_with(&stop.inserted))
+            })
+            .map(|Stop { inserted, select }| {
+                let start = cursor - inserted.len();
+                start + select.start..start + select.end
+            });
+        if let Some(select) = stop {
+            self.provide.stops.borrow_mut().clear();
+            self.editor
+                .update(cx, |editor, cx| editor.set_selected_range(select, cx));
+        }
+        self.sign(&text, cursor, cx);
+        self.outline(cx);
+    }
+
+    fn sign(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        let typed = text
+            .get(..cursor)
+            .and_then(|before| before.chars().next_back());
+        let Some(typed) = typed else {
+            return;
+        };
+        if typed == ')' {
+            self.signature = None;
+            cx.notify();
+            return;
+        }
+        let open = self.signature.is_some();
+        let wanted = self.provide.document.borrow().links.iter().any(|link| {
+            triggers(
+                &link.capabilities,
+                "signatureHelpProvider",
+                "triggerCharacters",
+                typed,
+            ) || open
+                && triggers(
+                    &link.capabilities,
+                    "signatureHelpProvider",
+                    "retriggerCharacters",
+                    typed,
+                )
+        });
+        if !wanted {
+            return;
+        }
+        let asked = self
+            .provide
+            .at(
+                "signatureHelpProvider",
+                "textDocument/signatureHelp",
+                cursor,
+            )
+            .into_iter()
+            .next();
+        let line = text::position(text, cursor).line;
+        let executor = cx.background_executor().clone();
+        self._signing = Some(cx.spawn(async move |this, cx| {
+            let Some((_, reply)) = asked else {
+                return;
+            };
+            let result = within(reply.receive(), ANSWER, executor)
+                .await
+                .unwrap_or_default();
+            let active = result["activeSignature"].as_u64().unwrap_or(0) as usize;
+            let said = result["signatures"][active]["label"]
+                .as_str()
+                .map(|label| (line, label.to_owned()));
+            this.update(cx, |this, cx| {
+                this.signature = said;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.refresh(cx));
+        self.outline(cx);
+    }
+
+    fn outline(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        self._outline = Some(cx.spawn(async move |this, cx| {
+            executor.timer(OUTLINE_AFTER).await;
+            let Ok((asked, path, text)) = this.update(cx, |this, _| {
+                let asked = this
+                    .provide
+                    .ask(
+                        "documentSymbolProvider",
+                        "textDocument/documentSymbol",
+                        |uri| json!({ "textDocument": { "uri": uri } }),
+                    )
+                    .into_iter()
+                    .next();
+                let document = this.provide.document.borrow();
+                (asked, document.path.clone(), document.text.clone())
+            }) else {
+                return;
+            };
+            let answering = executor.clone();
+            let symbols = executor
+                .spawn(async move {
+                    if let Some((_, reply)) = asked
+                        && let Ok(result) = within(reply.receive(), ANSWER, answering).await
+                    {
+                        let mut texts = Texts::with(&path, &text);
+                        return answers::symbols(&result, &path, &mut texts);
+                    }
+                    let language = path
+                        .extension()
+                        .map(|end| end.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    outline_from_syntax(&language, &text, &path)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.symbols = symbols;
+                if let Some((list, _)) = &this.list
+                    && list.read(cx).kind == Kind::Outline
+                {
+                    let rows = this.outline_rows();
+                    list.clone().update(cx, |list, cx| list.fill(rows, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn outline_rows(&self) -> Vec<Row> {
+        self.symbols
+            .iter()
+            .map(|symbol| Row {
+                label: symbol.name.clone(),
+                detail: format!("line {}", symbol.spot.line),
+                depth: symbol.depth,
+                spot: Some(symbol.spot.clone()),
+            })
+            .collect()
+    }
+
+    fn mark(&mut self, cx: &mut Context<Self>) {
+        let ink = ink(cx);
+        let path = self.path();
+        let text = self.provide.document.borrow().text.clone();
+        let found = self
+            .pool
+            .read(cx)
+            .problems
+            .iter()
+            .filter(|problem| same(&problem.path, &path))
+            .map(|problem| {
+                let range = text::chars_range(&text, problem.range());
+                let severity = match problem.severity() {
+                    1 => DiagnosticSeverity::Error,
+                    2 => DiagnosticSeverity::Warning,
+                    3 => DiagnosticSeverity::Info,
+                    _ => DiagnosticSeverity::Hint,
+                };
+                let mut diagnostic =
+                    Diagnostic::new(range.start..range.end, problem.message().to_owned())
+                        .with_severity(severity);
+                if let Some(source) = problem.raw["source"].as_str() {
+                    diagnostic = diagnostic.with_source(source.to_owned());
+                }
+                let mark = (problem.severity() < 3).then(|| {
+                    let start = text::offset(&text, problem.range().start);
+                    let end = text::offset(&text, problem.range().end);
+                    OverviewRulerDecoration::new(start..end.max(start)).with_color(
+                        if problem.severity() == 1 {
+                            ink.danger
+                        } else {
+                            ink.warning
+                        },
+                    )
+                });
+                (diagnostic, mark)
+            })
+            .collect::<Vec<_>>();
+        let (diagnostics, marks): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        self.editor.update(cx, |editor, cx| {
+            let rope = editor.text().clone();
+            if let Some(set) = editor.diagnostics_mut() {
+                set.reset(&rope);
+                set.extend(diagnostics);
+                cx.notify();
+            }
+        });
+        self.marks.set(marks.into_iter().flatten().collect(), cx);
+        cx.notify();
+    }
+
+    fn here(&self, cx: &App) -> Spot {
+        let editor = self.editor.read(cx);
+        let at = text::chars_position(&editor.value(), editor.cursor());
+        Spot {
+            path: self.path(),
+            line: at.line + 1,
+            column: at.character + 1,
+        }
+    }
+
+    fn open(&self, spot: Spot, cx: &mut Context<Self>) {
+        let open = Open::FileAt {
+            path: spot.path,
+            line: spot.line,
+            column: spot.column,
+        };
+        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+    }
+
+    fn go(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let here = self.here(cx);
+        let outside = self
+            .folder
+            .as_ref()
+            .is_some_and(|folder| !spot.path.starts_with(folder));
+        let key = self.keys.first().cloned().filter(|_| outside);
+        self.pool.update(cx, |pool, _| {
+            if let Some(key) = key {
+                pool.reached.insert(spot.path.clone(), key);
+            }
+            pool.back.push(here);
+            if pool.back.len() > PLACES_KEPT {
+                pool.back.remove(0);
+            }
+            pool.forward.clear();
+        });
+        self.open(spot, cx);
+    }
+
+    fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here(cx);
+        let spot = self.pool.update(cx, |pool, _| {
+            let spot = pool.back.pop()?;
+            pool.forward.push(here);
+            Some(spot)
+        });
+        if let Some(spot) = spot {
+            self.open(spot, cx);
+        }
+    }
+
+    fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here(cx);
+        let spot = self.pool.update(cx, |pool, _| {
+            let spot = pool.forward.pop()?;
+            pool.back.push(here);
+            Some(spot)
+        });
+        if let Some(spot) = spot {
+            self.open(spot, cx);
+        }
+    }
+
+    fn in_editor(&self, action: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+        window.dispatch_action(action, cx);
+    }
+
+    fn definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_editor(Box::new(GoToDefinition), window, cx);
+    }
+
+    fn quick_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_editor(Box::new(ToggleCodeActions), window, cx);
+    }
+
+    fn suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_editor(Box::new(ShowCompletions), window, cx);
+    }
+
+    fn explain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_editor(Box::new(ShowHover), window, cx);
+    }
+
+    fn show(&mut self, kind: Kind, rows: Vec<Row>, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        let list = cx.new(|cx| List::new(kind, rows, window, cx));
+        let subscription = cx.subscribe_in(&list, window, |this, _, picked, window, cx| {
+            match picked {
+                Picked::Typed(typed) => return this.search_symbols(typed.clone(), cx),
+                Picked::Row(spot) => this.go(spot.clone(), cx),
+                Picked::Apply => this.apply_rename(cx),
+                Picked::Closed => {}
+            }
+            this.list = None;
+            this.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+            cx.notify();
+        });
+        self.list = Some((list, subscription));
+        cx.notify();
+    }
+
+    fn file_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Kind::Outline, self.outline_rows(), window, cx);
+    }
+
+    fn project_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Kind::Symbols, Vec::new(), window, cx);
+        self.search_symbols(String::new(), cx);
+    }
+
+    fn search_symbols(&mut self, typed: String, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let asked = self
+            .pool
+            .read(cx)
+            .links_in(&folder)
+            .into_iter()
+            .filter(|(_, link)| link.can("workspaceSymbolProvider"))
+            .map(|(_, link)| {
+                link.connection
+                    .request("workspace/symbol", json!({ "query": typed }))
+            })
+            .collect::<Vec<_>>();
+        let executor = cx.background_executor().clone();
+        let found = cx.background_spawn(async move {
+            let mut texts = Texts::default();
+            let mut rows = Vec::new();
+            for reply in asked {
+                if let Ok(result) = within(reply.receive(), LONG_ANSWER, executor.clone()).await {
+                    rows.extend(
+                        answers::symbols(&result, &folder, &mut texts)
+                            .into_iter()
+                            .map(|symbol| Row {
+                                detail: format!(
+                                    "{}:{}",
+                                    inside(&symbol.spot.path, &folder),
+                                    symbol.spot.line
+                                ),
+                                label: symbol.name,
+                                depth: 0,
+                                spot: Some(symbol.spot),
+                            }),
+                    );
+                }
+            }
+            rows
+        });
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            let rows = found.await;
+            this.update(cx, |this, cx| {
+                if let Some((list, _)) = &this.list {
+                    list.clone().update(cx, |list, cx| list.fill(rows, cx));
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let position = text::position(
+            &self.provide.document.borrow().text,
+            self.editor.read(cx).cursor(),
+        );
+        let asked = self
+            .provide
+            .ask("referencesProvider", "textDocument/references", |uri| {
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                    "context": { "includeDeclaration": true },
+                })
+            })
+            .into_iter()
+            .next();
+        let Some((_, reply)) = asked else {
+            return;
+        };
+        let (path, text) = (self.path(), self.provide.document.borrow().text.clone());
+        let folder = self.folder.clone().unwrap_or_default();
+        let executor = cx.background_executor().clone();
+        let found = cx.background_spawn(async move {
+            let result = within(reply.receive(), LONG_ANSWER, executor).await?;
+            Ok::<_, String>(
+                answers::places(&result, &mut Texts::with(&path, &text))
+                    .into_iter()
+                    .map(|place| Row {
+                        label: format!("{}:{}", inside(&place.spot.path, &folder), place.spot.line),
+                        detail: place.preview,
+                        depth: 0,
+                        spot: Some(place.spot),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            this.update_in(cx, |this, window, cx| match found {
+                Ok(rows) => this.show(Kind::References, rows, window, cx),
+                Err(problem) => this.fail(problem, cx),
+            })
+            .ok();
+        }));
+    }
+
+    fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.folder.clone().unwrap_or_default();
+        let mut found = self
+            .pool
+            .read(cx)
+            .problems
+            .iter()
+            .filter(|problem| problem.severity() < 4 && problem.path.starts_with(&folder))
+            .map(|problem| {
+                (
+                    problem.severity(),
+                    problem.path.clone(),
+                    problem.range(),
+                    problem.message().replace('\n', " "),
+                )
+            })
+            .collect::<Vec<_>>();
+        found.sort_by(|a, b| (a.0, &a.1, a.2.start).cmp(&(b.0, &b.1, b.2.start)));
+        let open = Texts::with(&self.path(), &self.provide.document.borrow().text);
+        let reading = cx.background_spawn(async move {
+            let mut texts = open;
+            found
+                .into_iter()
+                .map(|(severity, path, range, message)| {
+                    let place = texts.place(path, range);
+                    Row {
+                        detail: format!(
+                            "{}:{}",
+                            inside(&place.spot.path, &folder),
+                            place.spot.line
+                        ),
+                        label: if severity == 1 {
+                            format!("Error: {message}")
+                        } else {
+                            message
+                        },
+                        depth: 0,
+                        spot: Some(place.spot),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let rows = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                this.show(Kind::Problems, rows, window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn step_problem(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path();
+        let text = self.provide.document.borrow().text.clone();
+        let mut found = self
+            .pool
+            .read(cx)
+            .problems
+            .iter()
+            .filter(|problem| same(&problem.path, &path) && problem.severity() < 4)
+            .map(|problem| text::offset(&text, problem.range().start))
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        let cursor = self.editor.read(cx).cursor();
+        let next = if forward {
+            found
+                .iter()
+                .find(|at| **at > cursor)
+                .or_else(|| found.first())
+        } else {
+            found
+                .iter()
+                .rev()
+                .find(|at| **at < cursor)
+                .or_else(|| found.last())
+        };
+        if let Some(&at) = next {
+            let position = text::chars_position(&text, at);
+            self.editor.update(cx, |editor, cx| {
+                editor.set_cursor_position(position, window, cx);
+            });
+        }
+    }
+
+    fn next_problem(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_problem(true, window, cx);
+    }
+
+    fn previous_problem(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_problem(false, window, cx);
+    }
+
+    fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .provide
+            .document
+            .borrow()
+            .links
+            .iter()
+            .any(|link| link.can("renameProvider"))
+        {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let (text, cursor) = (editor.value(), editor.cursor());
+        let word = |letter: char| letter.is_alphanumeric() || letter == '_';
+        let start = text[..cursor]
+            .rfind(|letter| !word(letter))
+            .map_or(0, |at| {
+                at + text[at..].chars().next().map_or(1, char::len_utf8)
+            });
+        let end = text[cursor..]
+            .find(|letter| !word(letter))
+            .map_or(text.len(), |at| cursor + at);
+        let name = text[start..end].to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        window.dispatch_action(Box::new(input::SelectAll), cx);
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let name = input.read(cx).value().to_string();
+                this.renaming = None;
+                this.editor
+                    .update(cx, |editor, cx| editor.focus(window, cx));
+                this.preview_rename(name, window, cx);
+                cx.notify();
+            }
+        });
+        self.renaming = Some((input, subscription));
+        cx.notify();
+    }
+
+    fn preview_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let position = text::position(
+            &self.provide.document.borrow().text,
+            self.editor.read(cx).cursor(),
+        );
+        let asked = self
+            .provide
+            .ask("renameProvider", "textDocument/rename", |uri| {
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                    "newName": name,
+                })
+            })
+            .into_iter()
+            .next();
+        let Some((_, reply)) = asked else {
+            return;
+        };
+        let open = Texts::with(&self.path(), &self.provide.document.borrow().text);
+        let folder = self.folder.clone().unwrap_or_default();
+        let executor = cx.background_executor().clone();
+        let found = cx.background_spawn(async move {
+            let files =
+                text::workspace_edit(&within(reply.receive(), LONG_ANSWER, executor).await?)?;
+            let mut texts = open;
+            let rows = files
+                .iter()
+                .flat_map(|(path, edits)| edits.iter().map(move |edit| (path, edit)))
+                .map(|(path, edit)| {
+                    let place = texts.place(path.clone(), edit.range);
+                    Row {
+                        label: format!("{}:{}", inside(path, &folder), place.spot.line),
+                        detail: place.preview,
+                        depth: 0,
+                        spot: None,
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok::<_, String>((files, rows))
+        });
+        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            this.update_in(cx, |this, window, cx| match found {
+                Ok((files, rows)) => {
+                    this.renamed = files;
+                    this.show(Kind::Rename, rows, window, cx);
+                }
+                Err(problem) => this.fail(problem, cx),
+            })
+            .ok();
+        }));
+    }
+
+    fn apply_rename(&mut self, cx: &mut Context<Self>) {
+        let files = std::mem::take(&mut self.renamed);
+        let count = files.len();
+        let applying = self.pool.update(cx, |pool, cx| pool.apply(files, cx));
+        cx.spawn(async move |this, cx| {
+            let applied = applying.await;
+            this.update(cx, |this, cx| match applied {
+                Ok(()) if count == 1 => this.say("Renamed in 1 file", cx),
+                Ok(()) => this.say(format!("Renamed in {count} files"), cx),
+                Err(problem) => this.fail(format!("Not renamed everywhere: {problem}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn edit(&mut self, edits: Vec<TextEdit>, cx: &mut Context<Self>) {
+        let editor = self.editor.clone();
+        self.window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let text = editor.value().to_string();
+                    let made = text::apply(&text, &edits);
+                    let Some((range, new)) = text::change(&text, &made) else {
+                        return;
+                    };
+                    let cursor = text::chars_position(&text, editor.cursor());
+                    let edit = TextEdit::new(text::chars_range(&text, range), new);
+                    editor.apply_lsp_edits(&vec![edit], window, cx);
+                    let cursor = text::chars_offset(&made, cursor);
+                    editor.set_selected_range(cursor..cursor, cx);
+                });
+            })
+            .ok();
+    }
+
+    pub fn perform(&mut self, link: Arc<Link>, action: Value, cx: &mut Context<Self>) {
+        let resolve = (action["edit"].is_null()
+            && !action["command"].is_string()
+            && link.capabilities["codeActionProvider"]["resolveProvider"] == true)
+            .then(|| {
+                link.connection
+                    .request("codeAction/resolve", action.clone())
+            });
+        let executor = cx.background_executor().clone();
+        let pool = self.pool.clone();
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            let done = async {
+                let action = match resolve {
+                    Some(reply) => within(reply.receive(), ANSWER, executor.clone()).await?,
+                    None => action,
+                };
+                if !action["edit"].is_null() {
+                    let files = text::workspace_edit(&action["edit"])?;
+                    pool.update(cx, |pool, cx| pool.apply(files, cx)).await?;
+                }
+                let command = if action["command"].is_string() {
+                    &action
+                } else {
+                    &action["command"]
+                };
+                if command["command"].is_string() {
+                    let reply = link.connection.request(
+                        "workspace/executeCommand",
+                        json!({
+                            "command": command["command"],
+                            "arguments": command["arguments"],
+                        }),
+                    );
+                    within(reply.receive(), LONG_ANSWER, executor).await?;
+                }
+                Ok::<_, String>(())
+            }
+            .await;
+            if let Err(problem) = done {
+                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+            }
+        }));
+    }
+
+    fn format(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let text = self.editor.read(cx).value().to_string();
+        self.provide.document.borrow_mut().sync(&text);
+        let options = indented(&text);
+        let (_, reply): (_, Reply) = self
+            .provide
+            .ask(
+                "documentFormattingProvider",
+                "textDocument/formatting",
+                |uri| json!({ "textDocument": { "uri": uri }, "options": options }),
+            )
+            .into_iter()
+            .next()?;
+        let executor = cx.background_executor().clone();
+        Some(cx.spawn(async move |this, cx| {
+            let result = within(reply.receive(), ANSWER, executor).await;
+            this.update(cx, |this, cx| {
+                match result.and_then(|edits| {
+                    serde_json::from_value::<Option<Vec<TextEdit>>>(edits)
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(edits) => {
+                        if this.editor.read(cx).value() == text.as_str() {
+                            this.edit(edits.unwrap_or_default(), cx);
+                        }
+                    }
+                    Err(problem) => this.fail(format!("Not formatted: {problem}"), cx),
+                }
+            })
+            .ok();
+        }))
+    }
+
+    pub fn format_on_save(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        if !self.hub.read(cx).settings.language.format_on_save {
+            return None;
+        }
+        self.format(cx)
+    }
+
+    fn format_now(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        match self.format(cx) {
+            Some(formatting) => formatting.detach(),
+            None => self.say("Nothing here can format this file", cx),
+        }
+    }
+
+    pub fn saved(&mut self) {
+        self.provide.document.borrow().saved();
+    }
+
+    fn toggle_format_on_save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.language.format_on_save ^= true, cx);
+            let on = hub.settings.language.format_on_save;
+            hub.say(
+                format!("Format on save is {}", if on { "on" } else { "off" }),
+                cx,
+            );
+        });
+    }
+
+    fn toggle_inlay_hints(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.language.inlay_hints ^= true, cx);
+        });
+    }
+
+    fn crumbs(&self, cx: &App) -> Vec<String> {
+        let path = self.path();
+        let inside = self
+            .folder
+            .as_deref()
+            .and_then(|folder| path.strip_prefix(folder).ok());
+        let mut crumbs = match inside {
+            Some(inside) => inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect(),
+            None => vec![files::name(&path)],
+        };
+        let line = self
+            .editor
+            .read(cx)
+            .text()
+            .to_string()
+            .get(..self.cursor)
+            .map_or(1, |before| before.matches('\n').count() as u32 + 1);
+        let mut deeper = 0;
+        for symbol in &self.symbols {
+            if symbol.depth >= deeper && (symbol.lines.0..=symbol.lines.1).contains(&line) {
+                crumbs.push(symbol.name.clone());
+                deeper = symbol.depth + 1;
+            }
+        }
+        crumbs
+    }
+
+    fn note(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ink = ink(cx);
+        let pool = self.pool.read(cx);
+        let mut notes = Vec::new();
+        let button = |id: ElementId, text: String| Button::new(id).xsmall().ghost().label(text);
+        if self.trust == Trust::No {
+            notes.push(
+                button(
+                    "trust-again".into(),
+                    "Code help is off for this folder".to_owned(),
+                )
+                .tooltip("Ask again")
+                .on_click(cx.listener(|this, _, _, cx| this.ask_trust_again(cx)))
+                .into_any_element(),
+            );
+        }
+        for (at, (key, status, progress)) in pool.status(&self.keys).into_iter().enumerate() {
+            let id = ElementId::from(("server", at));
+            let element = match status {
+                Status::Starting => div()
+                    .child(format!("Starting {}", key.id))
+                    .into_any_element(),
+                Status::Ready => div()
+                    .max_w(px(320.))
+                    .truncate()
+                    .child(match progress {
+                        Some(progress) => format!("{}: {progress}", key.id),
+                        None => key.id.clone(),
+                    })
+                    .into_any_element(),
+                Status::Missing => {
+                    let Some(install) = servers::install(&key.id) else {
+                        continue;
+                    };
+                    button(id, format!("Add {} code help", key.id))
+                        .tooltip(format!("Copy: {install}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(install.to_owned()));
+                            this.say(format!("Copied: {install}"), cx);
+                        }))
+                        .into_any_element()
+                }
+                Status::Off(problem) => button(id, problem)
+                    .tooltip("Try again")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pool.update(cx, |pool, cx| pool.retry(&key, cx));
+                    }))
+                    .into_any_element(),
+            };
+            notes.push(element);
+        }
+        let count = |severity: u64| {
+            pool.problems
+                .iter()
+                .filter(|problem| {
+                    problem.severity() == severity
+                        && self
+                            .folder
+                            .as_ref()
+                            .is_some_and(|folder| problem.path.starts_with(folder))
+                })
+                .count()
+        };
+        let (errors, warnings) = (count(1), count(2));
+        if errors + warnings > 0 {
+            notes.push(
+                Button::new("problem-count")
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Show problems")
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_size(px(11.5))
+                            .child(icon(IconName::CircleX, 12.).text_color(ink.danger))
+                            .child(errors.to_string())
+                            .child(icon(IconName::TriangleAlert, 12.).text_color(ink.warning))
+                            .child(warnings.to_string()),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.show_problems(window, cx)))
+                    .into_any_element(),
+            );
+        }
+        notes
+    }
+
+    fn here_problem(&self, cx: &App) -> Option<String> {
+        let path = self.path();
+        let document = self.provide.document.borrow();
+        self.pool
+            .read(cx)
+            .problems
+            .iter()
+            .filter(|problem| same(&problem.path, &path))
+            .find(|problem| {
+                let range = problem.range();
+                let start = text::offset(&document.text, range.start);
+                let end = text::offset(&document.text, range.end);
+                (start..=end).contains(&self.cursor)
+            })
+            .map(|problem| problem.message().replace('\n', " "))
+    }
+
+    fn popup(&self, content: Div, above: bool, cx: &App) -> Option<AnyElement> {
+        let bounds = self
+            .editor
+            .read(cx)
+            .range_to_bounds(&(self.cursor..self.cursor))?;
+        let (corner, at) = if above {
+            (Anchor::BottomLeft, bounds.origin)
+        } else {
+            (Anchor::TopLeft, bounds.bottom_left())
+        };
+        let ink = ink(cx);
+        Some(
+            deferred(
+                anchored()
+                    .anchor(corner)
+                    .position(at)
+                    .snap_to_window()
+                    .child(
+                        content
+                            .px_2()
+                            .py_1()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(ink.outline_strong)
+                            .bg(ink.surface)
+                            .shadow_md()
+                            .text_size(px(12.)),
+                    ),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+impl Render for Language {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
+        let crumbs = self.crumbs(cx);
+        let last = crumbs.len().saturating_sub(1);
+        let signature = self
+            .signature
+            .clone()
+            .filter(|(line, _)| {
+                let text = self.editor.read(cx).value();
+                text::position(&text, self.cursor).line == *line
+            })
+            .and_then(|(_, label)| {
+                self.popup(
+                    div().font_family(crate::theme::MONO_FONT).child(label),
+                    true,
+                    cx,
+                )
+            });
+        let renaming = self.renaming.as_ref().and_then(|(input, _)| {
+            self.popup(
+                div().w(px(260.)).child(Input::new(input).small()),
+                false,
+                cx,
+            )
+        });
+        let problem = self.here_problem(cx);
+        let notes = self.note(cx);
+        v_flex()
+            .relative()
+            .flex_shrink_0()
+            .when(self.trust == Trust::Unasked, |this| {
+                this.child(
+                    h_flex()
+                        .px_4()
+                        .py_2()
+                        .gap_2()
+                        .bg(ink.raised)
+                        .text_size(px(12.5))
+                        .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
+                        .child(div().flex_1().child(
+                            "Code help runs programs that can run code from this folder. Do you trust it?",
+                        ))
+                        .child(
+                            Button::new("trust-folder")
+                                .xsmall()
+                                .primary()
+                                .label("Trust this folder")
+                                .on_click(cx.listener(|this, _, window, cx| this.answer_trust(true, window, cx))),
+                        )
+                        .child(
+                            Button::new("distrust-folder")
+                                .xsmall()
+                                .label("Not now")
+                                .on_click(cx.listener(|this, _, window, cx| this.answer_trust(false, window, cx))),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .h(px(26.))
+                    .px_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(ink.outline)
+                    .text_size(px(11.5))
+                    .text_color(ink.muted)
+                    .child(
+                        h_flex()
+                            .id("breadcrumbs")
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
+                                let text = div()
+                                    .flex_shrink_0()
+                                    .when(at == last, |this| this.text_color(ink.text))
+                                    .child(crumb)
+                                    .into_any_element();
+                                let mark = (at < last).then(|| {
+                                    icon(IconName::ChevronRight, 11.).into_any_element()
+                                });
+                                std::iter::once(text).chain(mark)
+                            }))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.file_symbols(window, cx)),
+                            ),
+                    )
+                    .children(problem.map(|problem| {
+                        div()
+                            .max_w(px(360.))
+                            .truncate()
+                            .text_color(ink.text)
+                            .child(problem)
+                    }))
+                    .children(notes)
+                    .child(
+                        tool("file-symbols", IconName::Layers, "Go to a symbol")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.file_symbols(window, cx);
+                            })),
+                    ),
+            )
+            .children(self.list.as_ref().map(|(list, _)| {
+                deferred(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .px_4()
+                        .child(list.clone()),
+                )
+            }))
+            .children(signature)
+            .children(renaming)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -120,6 +120,31 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::NewWebTab", "New web tab", &[]),
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
+    shortcut("lattice::Definition", "Go to definition", &["f12"]),
+    shortcut("lattice::References", "Find references", &["shift-f12"]),
+    shortcut("lattice::Rename", "Rename symbol", &["f2"]),
+    shortcut("lattice::QuickFix", "Quick fix", &["ctrl-."]),
+    shortcut("lattice::FormatFile", "Format file", &["shift-alt-f"]),
+    shortcut("lattice::Suggest", "Suggest here", &["ctrl-space"]),
+    shortcut("lattice::NextProblem", "Next problem", &["f8"]),
+    shortcut(
+        "lattice::PreviousProblem",
+        "Previous problem",
+        &["shift-f8"],
+    ),
+    shortcut("lattice::Problems", "Show problems", &["ctrl-shift-m"]),
+    shortcut(
+        "lattice::FileSymbols",
+        "Go to symbol in file",
+        &["ctrl-shift-o"],
+    ),
+    shortcut(
+        "lattice::ProjectSymbols",
+        "Go to symbol in project",
+        &["ctrl-alt-o"],
+    ),
+    shortcut("lattice::GoBack", "Go back", &["alt-left"]),
+    shortcut("lattice::GoForward", "Go forward", &["alt-right"]),
 ];
 
 pub const FIXED: [&str; 9] = [

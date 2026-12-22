@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 const NOT_TERMINAL: &str = "Workspace && !Terminal";
 const ANY: &str = "Workspace";
+const IN_EDITOR: &str = "Language > Input";
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -66,13 +67,21 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
     let mut bound = Vec::new();
     let mut bindings = Vec::new();
     for (keys, action) in wanted {
+        let name = action.name();
         let context = if custom::reaches_the_terminal(&keys) {
             NOT_TERMINAL
         } else {
             ANY
         };
         if let Some(binding) = binding(&keys, action, context, cx) {
-            bound.push((keys, context));
+            bound.push((keys.clone(), context));
+            bindings.push(binding);
+        }
+        if matches!(name, "lattice::GoBack" | "lattice::GoForward")
+            && let Ok(action) = cx.build_action(name, None)
+            && let Some(binding) = self::binding(&keys, action, IN_EDITOR, cx)
+        {
+            bound.push((keys, IN_EDITOR));
             bindings.push(binding);
         }
     }

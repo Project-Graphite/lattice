@@ -74,6 +74,7 @@ pub struct Settings {
     pub links_in: LinksIn,
     pub suggest_from: BTreeSet<PathBuf>,
     pub start_page: bool,
+    pub language: crate::lsp::Config,
 }
 
 impl Default for Settings {
@@ -104,6 +105,7 @@ impl Default for Settings {
             links_in: LinksIn::Lattice,
             suggest_from: BTreeSet::new(),
             start_page: true,
+            language: Default::default(),
         }
     }
 }

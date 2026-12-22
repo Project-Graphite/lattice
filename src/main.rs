@@ -19,6 +19,7 @@ mod git;
 mod groups;
 mod live;
 mod log_text;
+mod lsp;
 mod mailbox;
 mod mods;
 mod panes;
