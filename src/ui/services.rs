@@ -1,15 +1,18 @@
+use super::browser_links::open_in_menu;
 use super::{Hub, Open, empty, heading, icon, panel_header, row, tool};
 use crate::devsuite::{self, Action, Service, ServiceState, Suite};
-use crate::theme::ink;
+use crate::theme::{Ink, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(3);
+const CONSOLE_TRIES: u32 = 40;
 
 pub struct ServicesPanel {
     hub: Entity<Hub>,
@@ -19,7 +22,30 @@ pub struct ServicesPanel {
     looked: bool,
     acting: Option<(Action, Vec<String>)>,
     watching: bool,
+    awaited: u32,
+    heard: Option<u64>,
     _polling: Option<Task<()>>,
+}
+
+pub fn state_dot(state: ServiceState, ink: &Ink) -> Div {
+    let dot = div().size(px(7.)).flex_shrink_0().rounded_full();
+    match state {
+        ServiceState::Running | ServiceState::Outside => dot.bg(ink.positive),
+        ServiceState::Starting => dot.bg(ink.warning),
+        ServiceState::Crashed => dot.bg(ink.danger),
+        ServiceState::Stopped => dot.border_1().border_color(ink.muted),
+    }
+}
+
+pub fn grouped(services: &[Service]) -> Vec<(String, Vec<&Service>)> {
+    let mut groups: Vec<(String, Vec<&Service>)> = Vec::new();
+    for service in services {
+        match groups.iter_mut().find(|(name, _)| *name == service.group) {
+            Some((_, members)) => members.push(service),
+            None => groups.push((service.group.clone(), vec![service])),
+        }
+    }
+    groups
 }
 
 impl ServicesPanel {
@@ -33,6 +59,8 @@ impl ServicesPanel {
             read: false,
             acting: None,
             watching: false,
+            awaited: 0,
+            heard: None,
             _polling: None,
         };
         this.refresh(cx);
@@ -65,7 +93,7 @@ impl ServicesPanel {
         self.refresh(cx);
     }
 
-    fn choose(&mut self, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -121,24 +149,30 @@ impl ServicesPanel {
                     .await;
                 let shown = this.update(cx, |this, cx| {
                     let settled = this.acting.as_ref().is_some_and(|(action, names)| {
-                        suite
-                            .services
-                            .iter()
-                            .filter(|service| names.contains(&service.name))
-                            .all(|service| match action {
-                                Action::Stop => !service.state.is_up(),
-                                _ => service.state == ServiceState::Running,
-                            })
+                        suite.console.is_none()
+                            && suite
+                                .services
+                                .iter()
+                                .filter(|service| names.contains(&service.name))
+                                .all(|service| match action {
+                                    Action::Stop => !service.state.is_up(),
+                                    _ => service.state == ServiceState::Running,
+                                })
                     });
                     if settled {
                         this.acting = None;
                     }
+                    this.awaited = match suite.console {
+                        Some(_) => 0,
+                        None => this.awaited.saturating_sub(1),
+                    };
+                    this.hear(&suite, cx);
                     if this.suite != suite || !this.read || settled {
                         this.suite = suite;
                         this.read = true;
                         cx.notify();
                     }
-                    repeat || this.acting.is_some()
+                    repeat || this.acting.is_some() || this.awaited > 0
                 });
                 if !shown.unwrap_or(false) {
                     break;
@@ -148,48 +182,116 @@ impl ServicesPanel {
         }));
     }
 
-    pub fn act(&mut self, action: Action, names: Vec<String>, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder.clone().filter(|_| self.acting.is_none()) else {
+    fn hear(&mut self, suite: &Suite, cx: &mut Context<Self>) {
+        let Some(last) = suite.events.iter().map(|event| event.id).max() else {
             return;
         };
-        self.acting = Some((action, names.clone()));
-        cx.notify();
-        let working = cx.background_spawn(async move { devsuite::act(&folder, action, &names) });
+        if let Some(heard) = self.heard {
+            for event in suite.events.iter().filter(|event| {
+                event.id > heard && matches!(event.r#type.as_str(), "crashed" | "actionFailed")
+            }) {
+                let message = event.message.clone();
+                self.hub.update(cx, |hub, cx| hub.fail(message, cx));
+            }
+        }
+        self.heard = Some(last);
+    }
+
+    pub fn change(
+        &mut self,
+        work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let working = cx.background_spawn(async move { work(&folder) });
         cx.spawn(async move |this, cx| {
             let result = working.await;
             this.update(cx, |this, cx| {
-                if let Err(error) = result {
+                if this.suite.console.is_some() || result.is_err() {
                     this.acting = None;
+                }
+                if let Err(error) = result {
                     this.hub.update(cx, |hub, cx| hub.fail(error, cx));
                     cx.notify();
-                } else {
-                    this.refresh(cx);
                 }
+                this.refresh(cx);
             })
             .ok();
         })
         .detach();
     }
 
+    pub fn act(&mut self, action: Action, names: Vec<String>, cx: &mut Context<Self>) {
+        if self.acting.is_some() {
+            return;
+        }
+        if matches!(action, Action::Start | Action::Stop | Action::Restart) {
+            self.acting = Some((action, names.clone()));
+            cx.notify();
+        }
+        self.change(move |folder| devsuite::act(folder, action, &names), cx);
+    }
+
+    pub fn everything(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.change(
+            move |folder| devsuite::act_on_everything(folder, action),
+            cx,
+        );
+    }
+
+    pub fn start_console(&mut self, cx: &mut Context<Self>) {
+        self.awaited = CONSOLE_TRIES;
+        cx.notify();
+        self.change(devsuite::start_console, cx);
+    }
+
+    pub fn starting_console(&self) -> bool {
+        self.awaited > 0
+    }
+
+    pub fn working(&self, name: &str) -> bool {
+        self.suite.working(name)
+            || self
+                .acting
+                .as_ref()
+                .is_some_and(|(_, names)| names.iter().any(|known| known == name))
+    }
+
+    fn show_suite(&self, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.open(Open::Suite, cx));
+    }
+
+    fn attention(&self) -> Option<String> {
+        let pending = self
+            .suite
+            .activities
+            .iter()
+            .filter(|activity| activity.pending())
+            .count();
+        let restart = self
+            .suite
+            .services
+            .iter()
+            .filter(|service| service.needs_restart)
+            .count();
+        let parts = [
+            (pending > 0).then(|| format!("{pending} running or queued")),
+            (!self.suite.problems.is_empty())
+                .then(|| format!("{} to fix", self.suite.problems.len())),
+            (restart > 0).then(|| format!("{restart} to restart")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
     fn service(&self, service: &Service, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
         let up = service.state.is_up();
-        let busy = self
-            .acting
-            .as_ref()
-            .is_some_and(|(_, names)| names.contains(&service.name));
-        let mark = match service.state {
-            ServiceState::Running | ServiceState::Outside => {
-                div().size(px(7.)).rounded_full().bg(ink.positive)
-            }
-            ServiceState::Starting => div().size(px(7.)).rounded_full().bg(ink.warning),
-            ServiceState::Crashed => div().size(px(7.)).rounded_full().bg(ink.danger),
-            ServiceState::Stopped => div()
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(ink.muted),
-        };
+        let busy = self.working(&service.name);
         let name = service.name.clone();
         let act = |id: &'static str, glyph, tip, action, cx: &mut Context<Self>| {
             let name = name.clone();
@@ -202,7 +304,7 @@ impl ServicesPanel {
         };
         let (log, url) = (service.name.clone(), service.url.clone());
         let detail = match (&service.problem, service.needs_restart) {
-            (Some(problem), _) => problem.clone(),
+            (Some(problem), _) => problem.text.clone(),
             (None, true) => "Restart it to pick up its new settings".to_owned(),
             (None, false) => [
                 (!up || service.port.is_none()).then(|| service.state.label().to_owned()),
@@ -224,7 +326,7 @@ impl ServicesPanel {
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .child(mark),
+                    .child(state_dot(service.state, ink)),
             )
             .child(
                 v_flex()
@@ -259,23 +361,35 @@ impl ServicesPanel {
                     .invisible()
                     .group_hover("service", |style| style.visible())
                     .when_some(url.filter(|_| up), |this, url| {
+                        let (hub, address) = (self.hub.clone(), url.clone());
                         this.child(
                             tool(
                                 SharedString::from(format!("web-{}", service.name)),
                                 IconName::Globe,
                                 "Open in a tab",
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    let url = url.clone();
-                                    this.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
-                                },
-                            )),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let url = url.clone();
+                                this.hub.update(cx, |hub, cx| {
+                                    hub.open(
+                                        Open::Tab {
+                                            url,
+                                            private: false,
+                                        },
+                                        cx,
+                                    )
+                                });
+                            }))
+                            .context_menu(move |menu, _, cx| {
+                                open_in_menu(menu, &hub, &address, cx)
+                            }),
                         )
                     })
                     .map(|this| {
-                        if up {
+                        if service.state == ServiceState::Outside {
+                            this
+                        } else if up {
                             this.child(act(
                                 "again",
                                 IconName::RotateCcw,
@@ -309,34 +423,35 @@ impl Render for ServicesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let suite = self.suite.clone();
-        let mut groups: Vec<(String, Vec<&Service>)> = Vec::new();
-        for service in &suite.services {
-            match groups.iter_mut().find(|(name, _)| *name == service.group) {
-                Some((_, services)) => services.push(service),
-                None => groups.push((service.group.clone(), vec![service])),
-            }
-        }
-        let console = suite.console.clone();
         v_flex()
             .size_full()
             .child(panel_header(
                 "Dev suite",
                 h_flex()
-                    .when_some(console, |this, url| {
-                        this.child(
-                            tool("console", IconName::ExternalLink, "Open its console in a tab")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let url = url.clone();
-                                    this.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
-                                })),
-                        )
-                    })
                     .child(
                         tool("refresh-suite", IconName::RefreshCw, "Refresh")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
+                    )
+                    .when(self.folder.is_some(), |this| {
+                        this.child(
+                            tool("suite-page", IconName::Maximize, "Everything it can do")
+                                .on_click(cx.listener(|this, _, _, cx| this.show_suite(cx))),
+                        )
+                    }),
                 cx,
             ))
+            .when_some(self.attention(), |this, attention| {
+                this.child(
+                    row("suite-attention", false, cx)
+                        .h(px(30.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .child(icon(IconName::TriangleAlert, 12.).text_color(ink.warning))
+                        .child(div().flex_1().truncate().child(attention))
+                        .child(icon(IconName::ChevronRight, 12.).text_color(ink.muted))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_suite(cx))),
+                )
+            })
             .map(|this| {
                 if self.folder.is_none() {
                     return this.child(empty(
@@ -358,10 +473,17 @@ impl Render for ServicesPanel {
                         IconName::ServerCog,
                         "Its services are not known yet",
                         suite.problem.clone().unwrap_or_else(|| {
-                            "Open the dev suite's console once. Lattice remembers the services after that."
+                            "Start its console once. Lattice remembers the services after that."
                                 .to_owned()
                         }),
-                        None,
+                        Some(
+                            Button::new("start-console")
+                                .small()
+                                .label("Start its console")
+                                .loading(self.starting_console())
+                                .on_click(cx.listener(|this, _, _, cx| this.start_console(cx)))
+                                .into_any_element(),
+                        ),
                         cx,
                     ));
                 }
@@ -372,7 +494,7 @@ impl Render for ServicesPanel {
                         .min_h_0()
                         .overflow_y_scroll()
                         .pb_3()
-                        .children(groups.into_iter().map(|(name, services)| {
+                        .children(grouped(&suite.services).into_iter().map(|(name, services)| {
                             let names = services
                                 .iter()
                                 .filter(|service| service.enabled && !service.state.is_up())

@@ -18,9 +18,9 @@
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice, with everything its own app does: answer permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. If the Beacon app is open, Lattice joins it instead.
 - **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
 - **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
-- **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab, and quick notes and to-dos sit in a side panel.
-- **The web.** Pages open in tabs on the WebView2 runtime that Windows already has.
-- **Dev suite.** Start, stop and follow the services of a local dev suite, found on your PC by its layout.
+- **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
+- **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
+- **Dev suite.** Run a local dev suite from here, found on your PC by its layout: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **Customise.** Turn features and integrations on or off, reorder the side rail, change shortcuts, and add [mods](docs/mods.md): pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
@@ -110,6 +110,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Open a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the side panel |
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
+| `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
 | `Ctrl+S` | Save the open file |
 | `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
@@ -146,6 +147,8 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |
 | `examples/mods/` | Two mods to start from |
 | `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
+| `src/browsers.rs` | Finds installed browsers and their profiles, bookmarks and history |
+| `src/log_text.rs`, `src/pictures.rs` | Searches service logs, and takes page screenshots and program icons |
 | `assets/` | The icon and the Graphite theme |
 
 ## Credits

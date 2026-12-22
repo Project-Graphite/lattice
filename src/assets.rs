@@ -62,7 +62,20 @@ icon_assets!(
         Table,
         Tablet,
         Zap,
-        RefreshCw
+        RefreshCw,
+        Eraser,
+        KeyRound,
+        ListChecks,
+        Terminal,
+        Wrench,
+        X,
+        Camera,
+        ChevronDown,
+        ChevronUp,
+        ChevronRight,
+        EllipsisVertical,
+        EyeOff,
+        Printer
     ]
 );
 

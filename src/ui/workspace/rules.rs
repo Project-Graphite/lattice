@@ -11,6 +11,7 @@ pub enum Subject {
     Table,
     Settings,
     Customise,
+    Suite,
     Log,
     Diff(PathBuf, What),
     Shell(Option<PathBuf>),

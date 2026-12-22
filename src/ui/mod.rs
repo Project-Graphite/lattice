@@ -1,5 +1,7 @@
 mod alert_settings;
 mod beacon_settings;
+mod browser_links;
+mod browser_settings;
 mod cast;
 mod changes;
 mod customise;
@@ -9,6 +11,7 @@ mod explorer;
 mod groups;
 mod home;
 mod launcher;
+mod log_lines;
 mod mod_panel;
 mod motion;
 mod notes;
@@ -25,10 +28,12 @@ mod session_details;
 mod sessions;
 mod snapshot;
 mod source;
+mod suite;
 mod table;
 mod usage;
 mod viewer;
 mod web;
+mod web_state;
 mod work;
 mod workspace;
 
@@ -88,6 +93,10 @@ pub enum Open {
     Shell(Option<PathBuf>),
     File(PathBuf),
     Web(String),
+    Tab {
+        url: String,
+        private: bool,
+    },
     Strata(&'static str),
     StrataPage(String),
     Usage,
@@ -122,6 +131,7 @@ pub enum Open {
         id: u64,
         split: bool,
     },
+    Suite,
 }
 
 pub enum HubEvent {
@@ -313,7 +323,20 @@ impl Hub {
     }
 
     pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
-        cx.emit(HubEvent::Open(open));
+        match open {
+            Open::Web(url) if crate::browsers::is_web(&url) => {
+                match crate::strata::path_in(&url, &self.settings.strata_url)
+                    .filter(|_| self.on("strata"))
+                {
+                    Some(page) => cx.emit(HubEvent::Open(Open::StrataPage(page.to_owned()))),
+                    None => {
+                        let links = self.settings.links_in.clone();
+                        self.open_in(&links, &url, cx);
+                    }
+                }
+            }
+            open => cx.emit(HubEvent::Open(open)),
+        }
     }
 
     pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

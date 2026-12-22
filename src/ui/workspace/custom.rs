@@ -109,7 +109,7 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::Web(_) => "web",
         View::Strata(_) => "strata",
         View::Changes(_) => "git",
-        View::Log(_) => "devsuite",
+        View::Log(_) | View::Suite(_) => "devsuite",
         View::Usage(_) => "usage",
         View::Table(_) => "table",
         View::Preferences(_) | View::Customise(_) => return None,
@@ -123,6 +123,7 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
         SavedTab::Strata => "strata",
         SavedTab::Usage => "usage",
         SavedTab::Table => "table",
+        SavedTab::Suite => "devsuite",
         SavedTab::Session { .. } | SavedTab::Shell { .. } => return None,
     })
 }
@@ -131,10 +132,10 @@ impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
             Open::File(_) => "files",
-            Open::Web(_) | Open::Page(_) => "web",
+            Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Diff { .. } | Open::Commit { .. } => "git",
-            Open::ServiceLog(_) => "devsuite",
+            Open::ServiceLog(_) | Open::Suite => "devsuite",
             Open::Usage => "usage",
             Open::Table => "table",
             Open::Member(_) | Open::Group { .. } => "groups",
@@ -146,7 +147,7 @@ impl Workspace {
         }
         match open {
             Open::File(path) => cx.open_with_system(path),
-            Open::Web(url) | Open::Page(url) => cx.open_url(url),
+            Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => cx.open_url(url),
             _ => {
                 let name = features::FEATURES
                     .iter()
@@ -183,6 +184,7 @@ impl Workspace {
             .filter_map(|tab| {
                 let busy = match &tab.view {
                     View::Session(view) => view.read(cx).is_busy(cx),
+                    View::Suite(view) => view.read(cx).is_busy(cx),
                     View::File(view) => view.read(cx).unsaved,
                     _ => false,
                 };

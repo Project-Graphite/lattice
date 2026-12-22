@@ -1,3 +1,4 @@
+use crate::browsers::LinksIn;
 use crate::custom::Custom;
 use crate::groups::Groups;
 use crate::panes::Tree;
@@ -70,6 +71,9 @@ pub struct Settings {
     pub quit_unused_minutes: u64,
     pub reuse_preview_tabs: bool,
     pub custom: Custom,
+    pub links_in: LinksIn,
+    pub suggest_from: BTreeSet<PathBuf>,
+    pub start_page: bool,
 }
 
 impl Default for Settings {
@@ -97,6 +101,9 @@ impl Default for Settings {
             quit_unused_minutes: 15,
             reuse_preview_tabs: true,
             custom: Custom::default(),
+            links_in: LinksIn::Lattice,
+            suggest_from: BTreeSet::new(),
+            start_page: true,
         }
     }
 }
@@ -111,6 +118,7 @@ pub enum SavedTab {
     Strata,
     Usage,
     Table,
+    Suite,
 }
 
 impl From<SavedTab> for crate::ui::Open {
@@ -123,6 +131,7 @@ impl From<SavedTab> for crate::ui::Open {
             SavedTab::Strata => Self::Strata("/"),
             SavedTab::Usage => Self::Usage,
             SavedTab::Table => Self::Table,
+            SavedTab::Suite => Self::Suite,
         }
     }
 }

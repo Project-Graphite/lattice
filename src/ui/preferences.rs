@@ -1,5 +1,6 @@
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
+use super::browser_settings::BrowserSettings;
 use super::notes::NotesPanel;
 use super::{Hub, Open, icon, segments, setting, settings_section, tool};
 use crate::agents::{Agent, launch};
@@ -18,6 +19,7 @@ pub struct Preferences {
     notes: Entity<NotesPanel>,
     beacon: Entity<BeaconSettings>,
     alerts: Entity<AlertSettings>,
+    browser: Entity<BrowserSettings>,
     shell: Entity<InputState>,
     home_page: Entity<InputState>,
     strata: Entity<InputState>,
@@ -69,6 +71,7 @@ impl Preferences {
         Self {
             beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
             alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
+            browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
             hub,
             notes,
             shell,
@@ -164,7 +167,7 @@ impl Render for Preferences {
         let settings = self.hub.read(cx).settings.clone();
         let connected = self.notes.read(cx).connected();
         let hub = self.hub.read(cx);
-        let [beacon, strata] = ["beacon", "strata"].map(|feature| hub.on(feature));
+        let [beacon, strata, web] = ["beacon", "strata", "web"].map(|feature| hub.on(feature));
         let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
         div().id("preferences").size_full().overflow_y_scroll().child(
             v_flex()
@@ -272,6 +275,7 @@ impl Render for Preferences {
                     this.child(self.beacon.clone())
                         .child(self.alerts.clone())
                 })
+                .when(web, |this| this.child(self.browser.clone()))
                 .child(
                     settings_section("Programs and addresses", cx)
                         .child(
@@ -279,7 +283,7 @@ impl Render for Preferences {
                                 .child(div().flex_1().child(Input::new(&self.shell).small())),
                         )
                         .child(
-                            setting("New web tab opens")
+                            setting("Home page")
                                 .child(div().flex_1().child(Input::new(&self.home_page).small())),
                         )
                         .children(strata.then(|| {

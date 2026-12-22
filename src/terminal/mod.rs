@@ -411,6 +411,10 @@ impl Terminal {
         }
     }
 
+    pub fn selection(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let mut term = self.term.lock();
         let text = term.selection_to_string().filter(|text| !text.is_empty());

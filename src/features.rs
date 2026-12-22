@@ -67,7 +67,7 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::ServerCog,
         needs: "A folder with dev.ps1 and a console",
         check: Check::DevSuite,
-        actions: &["lattice::ShowServices"],
+        actions: &["lattice::ShowServices", "lattice::ShowSuite"],
     },
     Feature {
         id: "panes",
@@ -129,6 +129,7 @@ pub const FEATURES: &[Feature] = &[
             "lattice::ShowStrata",
             "lattice::ToggleNotes",
             "lattice::NewNote",
+            "lattice::SendToStrata",
         ],
     },
     Feature {

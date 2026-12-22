@@ -16,7 +16,7 @@ use super::home::Home;
 use super::launcher::Launcher;
 use super::mod_panel::ModPanel;
 use super::motion::{fade, rise, slide_in, working};
-use super::notes::NotesPanel;
+use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
@@ -25,10 +25,11 @@ use super::services::ServicesPanel;
 use super::session::{SessionEvent, SessionTab};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::source::{SourceEvent, SourcePanel};
+use super::suite::SuitePage;
 use super::table::TableTab;
 use super::usage::UsageTab;
 use super::viewer::{FileEvent, FileTab};
-use super::web::{WebEvent, WebTab};
+use super::web::{self, WebEvent, WebTab};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
 use crate::beacon::Source;
@@ -44,7 +45,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rules::{Plan, Seen, Sort, Spot, Subject, Wanted};
@@ -80,6 +81,7 @@ actions!(
         ShowFiles,
         ShowGit,
         ShowServices,
+        ShowSuite,
         ShowUsage,
         ShowTable,
         ShowPreferences,
@@ -87,6 +89,7 @@ actions!(
         ShowCustomise,
         TogglePanel,
         ToggleNotes,
+        SendToStrata,
         Save,
         SplitRight,
         SplitDown,
@@ -133,6 +136,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::SquarePen, "New note", Box::new(NewNote)),
         (IconName::House, "Overview", Box::new(ShowOverview)),
         (IconName::Layers, "Open Strata", Box::new(ShowStrata)),
+        (
+            IconName::NotebookPen,
+            "Send selection to Strata",
+            Box::new(SendToStrata),
+        ),
         (IconName::ChartColumn, "Usage", Box::new(ShowUsage)),
         (IconName::Users, "Round table", Box::new(ShowTable)),
         (IconName::Settings, "Settings", Box::new(ShowPreferences)),
@@ -154,6 +162,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Show dev suite",
             Box::new(ShowServices),
         ),
+        (IconName::ServerCog, "Dev suite page", Box::new(ShowSuite)),
         (
             IconName::NotebookPen,
             "Show or hide notes",
@@ -260,6 +269,7 @@ enum View {
     Table(Entity<TableTab>),
     Preferences(Entity<Preferences>),
     Customise(Entity<Customise>),
+    Suite(Entity<SuitePage>),
 }
 
 impl View {
@@ -274,6 +284,7 @@ impl View {
             Self::Table(view) => view.clone().into_any_element(),
             Self::Preferences(view) => view.clone().into_any_element(),
             Self::Customise(view) => view.clone().into_any_element(),
+            Self::Suite(view) => view.clone().into_any_element(),
         }
     }
 
@@ -292,11 +303,48 @@ impl View {
             Self::Table(_) => IconName::Users,
             Self::Preferences(_) => IconName::Settings,
             Self::Customise(_) => IconName::Blocks,
+            Self::Suite(_) => IconName::ServerCog,
         })
     }
 
-    fn icon(&self, cx: &App) -> Icon {
-        self.glyph(cx).icon(13.)
+    fn icon(&self, cx: &App) -> AnyElement {
+        if let Self::Web(view) = self
+            && let Some(picture) = view.read(cx).icon(cx)
+        {
+            return img(picture).size(px(13.)).into_any_element();
+        }
+        self.glyph(cx).icon(13.).into_any_element()
+    }
+
+    fn here(&self, cx: &App) -> Option<Here> {
+        match self {
+            Self::Session(view) => {
+                let session = view.read(cx);
+                Some(Here {
+                    key: format!("session:{}", session.id.as_ref()?),
+                    what: "session",
+                    name: session.title(cx),
+                })
+            }
+            Self::File(view) => {
+                let path = &view.read(cx).path;
+                Some(Here {
+                    key: format!("file:{}", path.display()),
+                    what: "file",
+                    name: files::name(path),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn selection(&self, cx: &App) -> Option<String> {
+        match self {
+            Self::Session(view) => view.read(cx).terminal.as_ref()?.read(cx).selection(),
+            Self::File(view) => view.read(cx).selection(cx),
+            _ => None,
+        }
+        .filter(|text| !text.trim().is_empty())
     }
 
     fn place(&self, hub: &Hub, cx: &App) -> String {
@@ -325,6 +373,7 @@ impl View {
             Self::Table(_) => "Round table".to_owned(),
             Self::Preferences(_) => "Settings".to_owned(),
             Self::Customise(_) => "Customise".to_owned(),
+            Self::Suite(_) => "Dev suite".to_owned(),
         }
     }
 
@@ -344,12 +393,16 @@ impl View {
             Self::File(view) => Some(SavedTab::File {
                 path: view.read(cx).path.clone(),
             }),
-            Self::Web(view) => Some(SavedTab::Web {
-                url: view.read(cx).url.clone(),
-            }),
+            Self::Web(view) => {
+                let view = view.read(cx);
+                (!view.private).then(|| SavedTab::Web {
+                    url: view.url.clone(),
+                })
+            }
             Self::Strata(_) => Some(SavedTab::Strata),
             Self::Usage(_) => Some(SavedTab::Usage),
             Self::Table(_) => Some(SavedTab::Table),
+            Self::Suite(_) => Some(SavedTab::Suite),
             Self::Changes(_) | Self::Log(_) | Self::Preferences(_) | Self::Customise(_) => None,
         }
     }
@@ -367,6 +420,7 @@ impl View {
             Self::File(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Log(view) => view.update(cx, |view, cx| view.show(shown, cx)),
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
+            Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, cx)),
             Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) | Self::Customise(_) => {}
         }
     }
@@ -382,7 +436,14 @@ impl View {
                 }
             }
             Self::File(view) => Subject::File(view.read(cx).path.clone()),
-            Self::Web(view) => Subject::Page(view.read(cx).url.clone()),
+            Self::Web(view) => {
+                let page = view.read(cx);
+                if page.private || page.url == web::START {
+                    Subject::Own
+                } else {
+                    Subject::Page(page.url.clone())
+                }
+            }
             Self::Strata(_) => Subject::Strata,
             Self::Changes(view) => {
                 let view = view.read(cx);
@@ -393,6 +454,7 @@ impl View {
             Self::Table(_) => Subject::Table,
             Self::Preferences(_) => Subject::Settings,
             Self::Customise(_) => Subject::Customise,
+            Self::Suite(_) => Subject::Suite,
         }
     }
 
@@ -413,7 +475,7 @@ impl View {
             Self::Log(_) => Sort::Log,
             Self::Usage(_) => Sort::Usage,
             Self::Table(_) => Sort::Table,
-            Self::Preferences(_) | Self::Customise(_) => Sort::Settings,
+            Self::Preferences(_) | Self::Customise(_) | Self::Suite(_) => Sort::Settings,
         }
     }
 }
@@ -669,17 +731,18 @@ impl Workspace {
                 self.session_view(view, window, cx)
             }
             Open::File(path) => match pdf(&path) {
-                Some(url) => self.web_view(url, false, window, cx),
+                Some(url) => self.web_view(url, false, false, window, cx),
                 None => self.file_view(path, window, cx),
             },
-            Open::Web(url) => self.web_view(url, false, window, cx),
+            Open::Web(url) => self.web_view(url, false, false, window, cx),
+            Open::Tab { url, private } => self.web_view(url, false, private, window, cx),
             Open::Strata(page) => {
                 let url = self.strata_url(page, cx);
-                self.web_view(url, true, window, cx)
+                self.web_view(url, true, false, window, cx)
             }
             Open::StrataPage(page) => {
                 let url = self.strata_url(&page, cx);
-                self.web_view(url, true, window, cx)
+                self.web_view(url, true, false, window, cx)
             }
             Open::Usage => (View::Usage(cx.new(|cx| UsageTab::new(hub, cx))), None),
             Open::Table => {
@@ -709,6 +772,11 @@ impl Workspace {
                 let services = self.services.clone();
                 let view = cx.new(|cx| ServiceLog::new(hub, services, name, cx));
                 (View::Log(view), None)
+            }
+            Open::Suite => {
+                let services = self.services.clone();
+                let view = cx.new(|cx| SuitePage::new(hub, services, cx));
+                (View::Suite(view), None)
             }
             Open::Customise => {
                 let view = cx.new(|cx| Customise::new(hub, window, cx));
@@ -776,11 +844,12 @@ impl Workspace {
         &mut self,
         url: String,
         strata: bool,
+        private: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (View, Option<Subscription>) {
         let hub = self.hub.clone();
-        let view = cx.new(|cx| WebTab::new(hub, url, window, cx));
+        let view = cx.new(|cx| WebTab::new(hub, url, private, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
                 WebEvent::Changed => {
@@ -817,7 +886,7 @@ impl Workspace {
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             "palette" => self.show_palette(Mode::Everything, window, cx),
-            "web" => self.open_home_page(window, cx),
+            "web" if self.hub.read(cx).on("web") => self.open_home_page(window, cx),
             "close" => self.close_active(window, cx),
             "next" => self.step(1, window, cx),
             "previous" => self.step(-1, window, cx),
@@ -884,7 +953,11 @@ impl Workspace {
         }
         keep |= matches!(
             open,
-            Open::Resume(_) | Open::NewSession { .. } | Open::Run { .. } | Open::Ask { .. }
+            Open::Resume(_)
+                | Open::NewSession { .. }
+                | Open::Run { .. }
+                | Open::Ask { .. }
+                | Open::Tab { private: true, .. }
         );
         self.latch(cx);
         let (subject, sort) = match &open {
@@ -898,12 +971,14 @@ impl Workspace {
                 Some(url) => (Subject::Page(url), Sort::Web),
                 None => (Subject::File(path.clone()), Sort::File),
             },
-            Open::Web(url) => (Subject::Page(url.clone()), Sort::Web),
+            Open::Tab { private: true, .. } => (Subject::Own, Sort::Web),
+            Open::Web(url) | Open::Tab { url, .. } => (Subject::Page(url.clone()), Sort::Web),
             Open::Strata(_) | Open::StrataPage(_) => (Subject::Strata, Sort::Strata),
             Open::Usage => (Subject::Usage, Sort::Usage),
             Open::Table => (Subject::Table, Sort::Table),
             Open::Preferences => (Subject::Settings, Sort::Settings),
             Open::Customise => (Subject::Customise, Sort::Settings),
+            Open::Suite => (Subject::Suite, Sort::Settings),
             Open::Diff { root, file, staged } => (
                 Subject::Diff(
                     root.clone(),
@@ -1290,9 +1365,15 @@ impl Workspace {
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
         let awake = window.is_window_active();
         let overview = self.panes.leaves()[0].active.is_none();
+        let follows_services = self
+            .panes
+            .leaves()
+            .into_iter()
+            .filter_map(|pane| self.view(pane.active?))
+            .any(|view| matches!(view, View::Suite(_) | View::Log(_)));
         self.services.update(cx, |services, cx| {
             services.set_watching(
-                awake && (self.panel == Some(Panel::Services) || overview),
+                awake && (self.panel == Some(Panel::Services) || overview || follows_services),
                 cx,
             );
         });
@@ -1344,6 +1425,9 @@ impl Workspace {
                 } else {
                     "Something is still running in this terminal. Closing stops it."
                 })
+            }
+            View::Suite(view) if view.read(cx).is_busy(cx) => {
+                Some("A dev suite command is still running here. Closing stops it.")
             }
             View::File(view) if view.read(cx).unsaved => {
                 Some("This file has changes you have not saved. Closing loses them.")
@@ -1493,6 +1577,11 @@ impl Workspace {
             .as_ref()
             .map(ToString::to_string);
         let notes_open = self.notes_open;
+        let here = self
+            .active()
+            .and_then(|id| self.view(id))
+            .and_then(|view| view.here(cx));
+        self.notes.update(cx, |notes, cx| notes.set_tab(here, cx));
         self.hub.update(cx, |hub, cx| {
             let state = &mut hub.state;
             if (
@@ -1543,6 +1632,7 @@ impl Workspace {
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => busy += 1,
+                View::Suite(view) if view.read(cx).is_busy(cx) => busy += 1,
                 View::File(view) if view.read(cx).unsaved => unsaved += 1,
                 _ => {}
             }
@@ -1881,9 +1971,34 @@ impl Workspace {
         cx.notify();
     }
 
+    fn send_to_strata(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active().and_then(|id| self.view(id)) else {
+            return;
+        };
+        let Some(text) = view.selection(cx) else {
+            self.hub
+                .update(cx, |hub, cx| hub.say("Select some text first", cx));
+            return;
+        };
+        let from = view
+            .here(cx)
+            .map_or_else(|| view.title(cx), |here| here.name);
+        if !self.notes_shown(window) {
+            self.toggle_notes(window, cx);
+        }
+        self.notes.update(cx, |notes, cx| {
+            notes.write(&format!("{}\n\nFrom {from}", text.trim_end()), window, cx)
+        });
+    }
+
     fn open_home_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.hub.read(cx).settings.home_page.clone();
-        let (view, subscription) = self.web_view(url, false, window, cx);
+        let settings = &self.hub.read(cx).settings;
+        let url = if settings.start_page {
+            web::START.to_owned()
+        } else {
+            settings.home_page.clone()
+        };
+        let (view, subscription) = self.web_view(url, false, false, window, cx);
         let id = self.insert(self.focused, view, subscription, None);
         self.activate(Some(id), window, cx);
         if let Some(View::Web(view)) = self.view(id) {
@@ -2106,6 +2221,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewWebTab, window, cx| {
                 this.open_home_page(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SendToStrata, window, cx| {
+                this.send_to_strata(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 if !this.notes_shown(window) {
                     this.toggle_notes(window, cx);
@@ -2174,6 +2292,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| {
                 this.open(Open::Usage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowSuite, window, cx| {
+                this.open(Open::Suite, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowTable, window, cx| {
                 this.open(Open::Table, window, cx);

@@ -25,14 +25,18 @@ impl View {
             Self::File(view) => Some(Member::File {
                 path: view.read(cx).path.clone(),
             }),
-            Self::Web(view) => Some(Member::Web {
-                url: view.read(cx).url.clone(),
-            }),
+            Self::Web(view) => {
+                let page = view.read(cx);
+                (!page.private).then(|| Member::Web {
+                    url: page.url.clone(),
+                })
+            }
             Self::Strata(_)
             | Self::Changes(_)
             | Self::Log(_)
             | Self::Usage(_)
             | Self::Table(_)
+            | Self::Suite(_)
             | Self::Preferences(_)
             | Self::Customise(_) => None,
         }
