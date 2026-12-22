@@ -117,6 +117,7 @@ pub struct Settings {
     pub check_updates: bool,
     pub zoom: u32,
     pub editor: EditorSettings,
+    pub language: crate::lsp::Config,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -163,6 +164,7 @@ impl Default for Settings {
             check_updates: true,
             zoom: 100,
             editor: EditorSettings::default(),
+            language: Default::default(),
         }
     }
 }

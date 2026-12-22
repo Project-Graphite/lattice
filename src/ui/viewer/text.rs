@@ -2,6 +2,7 @@ use super::commands::*;
 use super::edit::{self, Change};
 use super::format::{Indent, Shape, language};
 use super::history::History;
+use super::language::{self, Language, Offered};
 use super::preview::{Preview, Rich};
 use super::safety::Stamp;
 use super::{Body, Conflict, FileTab, Loaded, Shown};
@@ -34,6 +35,7 @@ pub struct Code {
     pub preview: Option<Preview>,
     pub history: History,
     pub language: &'static str,
+    pub help: Entity<Language>,
     pub indent: Indent,
     pub finds: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
@@ -173,14 +175,16 @@ pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorStat
     }
 }
 
-fn menu(menu: NativeMenu, language: &str, in_git: bool) -> NativeMenu {
+fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> NativeMenu {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
         .menu("Cut", Box::new(Cut))
         .menu("Copy", Box::new(Copy))
         .menu("Paste", Box::new(Paste))
         .menu("Select all", Box::new(SelectAll))
-        .separator()
+        .separator();
+    let menu = offered.add(menu);
+    let menu = menu
         .menu("Select every match", Box::new(SelectAllMatches))
         .menu("Comment or uncomment", Box::new(ToggleComment))
         .menu("Find", Box::new(Find))
@@ -189,8 +193,8 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool) -> NativeMenu {
         .menu("Fold all", Box::new(FoldAll))
         .menu("Unfold all", Box::new(UnfoldAll))
         .menu("Word wrap on or off", Box::new(ToggleWordWrap));
-    let menu = if language == "json" {
-        menu.menu("Format JSON", Box::new(FormatJson))
+    let menu = if language == "json" || offered.format {
+        menu.menu("Format file", Box::new(FormatJson))
     } else {
         menu
     };
@@ -263,6 +267,7 @@ impl FileTab {
             )
         });
         let history = History::new(&editor, cx);
+        let help = language::attach(&editor, &self.path, &self.hub, window, cx);
         let changes = [
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.edited(window, cx),
@@ -290,6 +295,7 @@ impl FileTab {
             preview,
             history,
             language,
+            help,
             indent,
             finds,
             brackets,
@@ -467,6 +473,7 @@ impl FileTab {
         .absolute()
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
+        let offered = code.help.read(cx).offered();
         div()
             .id("code")
             .key_context("FileEditor")
@@ -485,7 +492,7 @@ impl FileTab {
                     .h_full()
                     .appearance(false)
                     .text_size(px(size))
-                    .context_menu(move |empty, _, _| menu(empty, language, in_git)),
+                    .context_menu(move |empty, _, _| menu(empty, language, in_git, offered)),
             )
             .children(self.sticky(code, cx))
             .children(self.blame_note(code, cx))

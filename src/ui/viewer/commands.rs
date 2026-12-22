@@ -1,4 +1,5 @@
 use super::edit::{self, Change, Selections};
+use super::language;
 use super::preview::format_json;
 use super::{FileTab, Shown, text};
 use gpui_kit::assets::IconName;
@@ -39,7 +40,7 @@ actions!(
 );
 
 pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
-    vec![
+    let mut commands: Vec<(IconName, &'static str, Box<dyn Action>)> = vec![
         (IconName::Search, "Find in this file", Box::new(Find)),
         (IconName::Replace, "Replace in this file", Box::new(Replace)),
         (IconName::Hash, "Go to line", Box::new(GoToLine)),
@@ -67,8 +68,10 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Previous change",
             Box::new(PreviousChange),
         ),
-        (IconName::Braces, "Format JSON", Box::new(FormatJson)),
-    ]
+        (IconName::Braces, "Format file", Box::new(FormatJson)),
+    ];
+    commands.extend(language::commands());
+    commands
 }
 
 impl FileTab {
@@ -227,6 +230,16 @@ impl FileTab {
         });
     }
 
+    fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(help) = self.help()
+            && help.read(cx).offered().format
+        {
+            help.update(cx, |help, cx| help.format_now(cx));
+        } else {
+            self.format_json(window, cx);
+        }
+    }
+
     fn format_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(code) = self.code() else {
             return;
@@ -332,7 +345,10 @@ impl FileTab {
         let root = on!(root, CompareWithCommit, |this, window, cx| {
             this.compare(window, cx)
         });
-        on!(root, FormatJson, |this, window, cx| this
-            .format_json(window, cx))
+        let root = on!(root, FormatJson, |this, window, cx| this.format(window, cx));
+        match self.help() {
+            Some(help) => language::bind(&help, root),
+            None => root,
+        }
     }
 }

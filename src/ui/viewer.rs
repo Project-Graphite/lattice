@@ -3,6 +3,7 @@ mod edit;
 mod find;
 mod format;
 mod history;
+pub mod language;
 mod lines;
 mod media;
 mod paged;
@@ -97,6 +98,7 @@ pub struct FileTab {
     going_to: Option<(u32, u32)>,
     hidden: bool,
     _working: Option<Task<()>>,
+    _formatting: Option<Task<()>>,
     _watching: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
@@ -202,6 +204,7 @@ impl FileTab {
             hidden: false,
             path,
             _working: None,
+            _formatting: None,
             _watching: None,
             _subscriptions: subscriptions,
         };
@@ -231,6 +234,10 @@ impl FileTab {
         self.code().map(|code| code.editor.clone())
     }
 
+    fn help(&self) -> Option<Entity<language::Language>> {
+        self.code().map(|code| code.help.clone())
+    }
+
     pub fn selection(&self, cx: &App) -> Option<String> {
         let editor = self.editor()?;
         let editor = editor.read(cx);
@@ -251,6 +258,10 @@ impl FileTab {
         self.drafts = Drafts::new(&self.hub.read(cx).paths.data, &path);
         self.path = path;
         if reads_the_same {
+            if let Some(help) = self.help() {
+                let path = self.path.clone();
+                help.update(cx, |help, cx| help.moved(path, cx));
+            }
             self.keep_draft(cx);
             self.load_history(window, cx);
             self.watch(window, cx);
@@ -608,7 +619,19 @@ impl FileTab {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        self.write(true, cx);
+        match self
+            .help()
+            .filter(|_| self.unsaved && self.conflict.is_none())
+            .and_then(|help| help.update(cx, |help, cx| help.format_on_save(cx)))
+        {
+            Some(formatting) => {
+                self._formatting = Some(cx.spawn(async move |this, cx| {
+                    formatting.await;
+                    this.update(cx, |this, cx| this.write(true, cx)).ok();
+                }));
+            }
+            None => self.write(true, cx),
+        }
     }
 
     fn write(&mut self, by_hand: bool, cx: &mut Context<Self>) {
@@ -653,6 +676,7 @@ impl FileTab {
                         code.shape = shape;
                         code.converted = false;
                         code.saved = Rope::from(tidied.as_str());
+                        code.help.update(cx, |help, _| help.saved());
                         if tidied != before.as_ref() && code.editor.read(cx).value() == before {
                             code.tidied = Some(tidied);
                         }
@@ -1033,7 +1057,10 @@ impl FileTab {
                     h_flex()
                         .size_full()
                         .items_stretch()
-                        .child(div().w_1_2().child(self.code_area(code, window, cx)))
+                        .child(div().w_1_2().child(language::around(
+                            &code.help,
+                            self.code_area(code, window, cx),
+                        )))
                         .child(
                             div()
                                 .w_1_2()
@@ -1043,7 +1070,10 @@ impl FileTab {
                         ),
                 )
             }
-            _ => whole.child(self.code_area(code, window, cx)),
+            _ => whole.child(language::around(
+                &code.help,
+                self.code_area(code, window, cx),
+            )),
         }
     }
 }

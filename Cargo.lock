@@ -4713,6 +4713,7 @@ dependencies = [
  "beacon-core",
  "gpui-kit",
  "gpui-webview",
+ "lsp-types",
  "regex",
  "rusqlite",
  "serde",

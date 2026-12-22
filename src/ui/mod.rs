@@ -188,6 +188,7 @@ pub struct Hub {
     _quit: Subscription,
     _tasks: [Task<()>; 2],
     pub workspace: Vec<PathBuf>,
+    pub language: Option<Entity<viewer::language::pool::Pool>>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -257,6 +258,7 @@ impl Hub {
             host,
             claimed: HashSet::new(),
             workspace: Vec::new(),
+            language: None,
             grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {

@@ -113,6 +113,7 @@ impl FileTab {
         let encodings = this.clone();
         let lines = this.clone();
         let languages = this.clone();
+        let (place, notes) = code.help.update(cx, |help, cx| help.status(cx));
         Some(
             h_flex()
                 .h(px(26.))
@@ -124,6 +125,8 @@ impl FileTab {
                 .border_color(ink.outline)
                 .text_size(px(11.5))
                 .text_color(ink.muted)
+                .child(place)
+                .children(notes)
                 .child(
                     chip("status-position", self.position(code, cx), "Go to line")
                         .on_click(cx.listener(|this, _, window, cx| this.open_go_to(window, cx))),

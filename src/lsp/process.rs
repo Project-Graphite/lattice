@@ -1,0 +1,128 @@
+use std::io;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+};
+
+pub struct Running {
+    child: Child,
+    job: HANDLE,
+}
+
+unsafe impl Send for Running {}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.job) };
+        let _ = self.child.wait();
+    }
+}
+
+pub fn start(
+    program: &Path,
+    args: &[String],
+    folder: &Path,
+) -> io::Result<(Running, ChildStdin, ChildStdout)> {
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut limits = unsafe { std::mem::zeroed::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let limited = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    };
+    let spawned = if limited == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Command::new(program)
+            .args(args)
+            .current_dir(folder)
+            .env("NoDefaultCurrentDirectoryInExePath", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .spawn()
+    };
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            unsafe { CloseHandle(job) };
+            return Err(error);
+        }
+    };
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        unreachable!("both were asked for as pipes");
+    };
+    if unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) } == 0 {
+        let error = io::Error::last_os_error();
+        let _ = child.kill();
+        drop(Running { child, job });
+        return Err(error);
+    }
+    resume(child.id());
+    Ok((Running { child, job }, input, output))
+}
+
+fn resume(process: u32) {
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entry = std::mem::zeroed::<THREADENTRY32>();
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut more = Thread32First(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == process {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if !thread.is_null() {
+                    ResumeThread(thread);
+                    CloseHandle(thread);
+                }
+            }
+            more = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn dropping_a_server_stops_what_it_started_too() {
+        let folder = std::env::temp_dir();
+        let shell = std::env::var_os("ComSpec").unwrap();
+        let args = ["/c", "echo ready& ping -n 60 127.0.0.1 >nul"].map(str::to_owned);
+        let (running, _input, mut output) = start(Path::new(&shell), &args, &folder).unwrap();
+        let mut ready = [0; 5];
+        output.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready");
+        let started = Instant::now();
+        drop(running);
+        output.read_to_end(&mut Vec::new()).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+}
