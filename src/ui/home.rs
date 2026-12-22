@@ -1,8 +1,10 @@
+use super::motion::{glide, rise, settle};
 use super::requests::{RequestCard, sync};
 use super::services::ServicesPanel;
 use super::usage::limits;
 use super::{
-    Hub, Open, agent_icon, ago, empty, heading, icon, row, state_mark, tokens, tool, workspace,
+    Hub, Open, agent_icon, ago, empty, heading, icon, now_ms, row, state_mark, tokens, tool,
+    workspace,
 };
 use crate::agents::{Agent, Origin};
 use crate::devsuite::ServiceState;
@@ -13,14 +15,22 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::path::PathBuf;
+use std::time::Duration;
 
-const RECENT: usize = 9;
-const IDLE: usize = 6;
+const RECENT: usize = 8;
+const IDLE: usize = 4;
+const SPACING: f32 = 24.;
+const FIELD: f32 = 300.;
+const GLOW: f32 = 150.;
+const WAVE: Duration = Duration::from_millis(1_100);
 
 pub struct Home {
     hub: Entity<Hub>,
     services: Entity<ServicesPanel>,
     cards: Vec<Entity<RequestCard>>,
+    pointer: Option<Point<Pixels>>,
+    last_pointer: Point<Pixels>,
     _observations: [Subscription; 2],
 }
 
@@ -42,6 +52,17 @@ impl Home {
             hub,
             services,
             cards: Vec::new(),
+            pointer: None,
+            last_pointer: Point::default(),
+        }
+    }
+
+    fn point_at(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let at = at.filter(|at| at.y < px(FIELD + GLOW));
+        if at != self.pointer {
+            self.pointer = at;
+            self.last_pointer = at.unwrap_or(self.last_pointer);
+            cx.notify();
         }
     }
 
@@ -53,15 +74,16 @@ impl Home {
             h_flex()
                 .id(id)
                 .flex_1()
+                .min_w_0()
                 .h(px(56.))
                 .px_4()
                 .gap_3()
                 .bg(ink.background)
                 .cursor_pointer()
-                .hover(|style| style.bg(ink.raised))
+                .hover(|style| style.bg(ink.overlay))
                 .text_size(px(13.5))
                 .child(glyph)
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         v_flex()
             .gap_3()
@@ -120,6 +142,13 @@ impl Home {
                         tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal").on_click(
                             |_, window, cx| {
                                 window.dispatch_action(Box::new(workspace::NewTerminal), cx);
+                            },
+                        ),
+                    )
+                    .child(
+                        tile("web", icon(IconName::Globe, 18.), "Web page").on_click(
+                            |_, window, cx| {
+                                window.dispatch_action(Box::new(workspace::NewWebTab), cx);
                             },
                         ),
                     ),
@@ -188,13 +217,15 @@ impl Home {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn line(
         &self,
         id: String,
         agent: Option<Agent>,
         title: String,
-        folder: Option<String>,
+        folder: Option<PathBuf>,
         when: u64,
+        open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = ink(cx);
@@ -207,14 +238,31 @@ impl Home {
             .cursor_pointer()
             .text_size(px(13.))
             .child(agent_icon(agent, 13.).text_color(ink.muted))
-            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().min_w_0().truncate().child(title))
+                    .when(open, |this| {
+                        this.child(
+                            div()
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .bg(ink.overlay)
+                                .text_size(px(11.))
+                                .text_color(ink.muted)
+                                .child("Open"),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .max_w(px(130.))
                     .truncate()
                     .text_size(px(12.))
                     .text_color(ink.muted)
-                    .children(folder),
+                    .children(folder.as_deref().map(files::name)),
             )
             .child(
                 div()
@@ -232,44 +280,10 @@ impl Home {
             .into_any_element()
     }
 
-    fn idle(&self, sessions: Vec<LiveSession>, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
-        let more = sessions.len().saturating_sub(IDLE);
-        v_flex()
-            .gap_1()
-            .child(div().pb_1().child(heading("Open and idle", cx)))
-            .children(sessions.into_iter().take(IDLE).map(|session| {
-                let folder = session.cwd.as_deref().map(files::name);
-                self.line(
-                    session.id,
-                    session.agent,
-                    session.title,
-                    folder,
-                    session.since_ms,
-                    cx,
-                )
-            }))
-            .when(more > 0, |this| {
-                this.child(
-                    div()
-                        .id("more-idle")
-                        .py_1()
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .text_color(ink.muted)
-                        .hover(|style| style.text_color(ink.text))
-                        .child(format!("{more} more"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(workspace::ShowSessions), cx);
-                        }),
-                )
-            })
-    }
-
-    fn recent(&self, cx: &mut Context<Self>) -> Div {
+    fn recent(&self, idle: Vec<LiveSession>, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let sessions = hub
+        let past = hub
             .index
             .sessions
             .iter()
@@ -282,10 +296,23 @@ impl Home {
             .take(RECENT)
             .cloned()
             .collect::<Vec<_>>();
+        let nothing = idle.is_empty() && past.is_empty();
         v_flex()
             .gap_1()
-            .child(div().pb_1().child(heading("Pick up again", cx)))
-            .when(sessions.is_empty(), |this| {
+            .child(
+                h_flex()
+                    .pb_1()
+                    .justify_between()
+                    .child(heading("Recent sessions", cx))
+                    .child(
+                        tool("home-sessions", IconName::ArrowRight, "Show every session").on_click(
+                            |_, window, cx| {
+                                window.dispatch_action(Box::new(workspace::ShowSessions), cx);
+                            },
+                        ),
+                    ),
+            )
+            .when(nothing, |this| {
                 this.child(div().text_size(px(13.)).text_color(ink.muted).child(
                     if hub.index.reading.is_some() {
                         "Reading your sessions"
@@ -294,14 +321,25 @@ impl Home {
                     },
                 ))
             })
-            .children(sessions.into_iter().map(|session| {
-                let folder = session.cwd.as_deref().map(files::name);
+            .children(idle.into_iter().take(IDLE).map(|session| {
+                self.line(
+                    session.id,
+                    session.agent,
+                    session.title,
+                    session.cwd,
+                    session.since_ms,
+                    true,
+                    cx,
+                )
+            }))
+            .children(past.into_iter().map(|session| {
                 self.line(
                     session.id,
                     Some(session.agent),
                     session.title,
-                    folder,
+                    session.cwd,
                     session.updated_ms,
+                    false,
                     cx,
                 )
             }))
@@ -390,6 +428,69 @@ fn lattice(color: Hsla) -> Div {
         .overflow_hidden()
 }
 
+fn field(glow: Point<Pixels>, strength: f32, color: Hsla) -> impl IntoElement {
+    let paint = move |wave: f32| {
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let width = f32::from(bounds.size.width);
+                let (columns, rows) = ((width / SPACING) as usize, (FIELD / SPACING) as usize);
+                let front = wave * (width + 2. * GLOW) - GLOW;
+                let glow = glow - bounds.origin;
+                for column in 0..=columns {
+                    for row in 0..rows {
+                        let (x, y) = (
+                            (column as f32 + 0.5) * SPACING,
+                            (row as f32 + 0.5) * SPACING,
+                        );
+                        let fall = 1. - y / FIELD;
+                        let near = |distance: f32| (1. - distance / GLOW).max(0.).powi(2);
+                        let lit =
+                            strength * near((x - f32::from(glow.x)).hypot(y - f32::from(glow.y)));
+                        let passing = near((x + y * 0.5 - front).abs()) * (1. - wave);
+                        let light = (0.1 + 0.5 * passing) * fall + 0.55 * lit;
+                        let half = 1. + lit;
+                        let spot = bounds.origin + point(px(x), px(y));
+                        let mut block = |from: Point<Pixels>, size: Size<Pixels>, light: f32| {
+                            window.paint_quad(fill(Bounds::new(from, size), color.opacity(light)));
+                        };
+                        block(
+                            spot - point(px(half), px(half)),
+                            size(px(half * 2.), px(half * 2.)),
+                            light.min(0.8),
+                        );
+                        if lit > 0.02 {
+                            let reach = px(SPACING - 8.);
+                            block(
+                                spot + point(px(4.), px(-0.5)),
+                                size(reach, px(1.)),
+                                lit * 0.3,
+                            );
+                            block(
+                                spot + point(px(-0.5), px(4.)),
+                                size(px(1.), reach),
+                                lit * 0.3,
+                            );
+                        }
+                    }
+                }
+            },
+        )
+        .size_full()
+    };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(FIELD))
+        .with_animation(
+            "wave",
+            Animation::new(WAVE).with_easing(settle),
+            move |field, wave| field.child(paint(wave)),
+        )
+}
+
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
@@ -410,82 +511,118 @@ impl Render for Home {
         }
         .min(sessions.len().max(1));
         let blanks = sessions.len().next_multiple_of(columns) - sessions.len();
-        let limits = limits(self.hub.read(cx), cx);
+        let now = now_ms();
+        let mut plans = self.hub.read(cx).limits();
+        plans.retain(|plan| {
+            plan.windows
+                .iter()
+                .any(|window| window.resets_ms.is_none_or(|resets| resets > now))
+        });
+        let limits = limits(plans, cx);
         let suite = self.suite(cx);
-        div().id("home").size_full().overflow_y_scroll().child(
-            v_flex()
-                .max_w(px(1_120.))
-                .mx_auto()
-                .px_8()
-                .py_10()
-                .gap_10()
-                .child(self.start(cx))
-                .when(!self.cards.is_empty(), |this| {
-                    this.child(
-                        v_flex()
-                            .gap_3()
-                            .child(heading("Waiting for you", cx))
-                            .child(
-                                lattice(ink.outline_strong).flex().flex_col().children(
-                                    self.cards
-                                        .iter()
-                                        .map(|card| div().bg(ink.background).child(card.clone())),
+        let strength = glide(
+            "glow",
+            if self.pointer.is_some() { 1. } else { 0. },
+            true,
+            window,
+            cx,
+        );
+        let at = self.pointer.unwrap_or(self.last_pointer);
+        let glow = point(
+            glide("glow-x", at.x.into(), true, window, cx),
+            glide("glow-y", at.y.into(), true, window, cx),
+        );
+        div()
+            .id("home")
+            .relative()
+            .size_full()
+            .overflow_y_scroll()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.point_at(Some(event.position), cx);
+            }))
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if !inside {
+                    this.point_at(None, cx);
+                }
+            }))
+            .child(field(glow, strength.into(), ink.text))
+            .child(
+                v_flex()
+                    .max_w(px(1_120.))
+                    .mx_auto()
+                    .px_8()
+                    .py_10()
+                    .gap_10()
+                    .child(rise("start", 0, self.start(cx)))
+                    .when(!self.cards.is_empty(), |this| {
+                        this.child(rise(
+                            "waiting",
+                            1,
+                            v_flex()
+                                .gap_3()
+                                .child(heading("Waiting for you", cx))
+                                .child(
+                                    lattice(ink.outline_strong).flex().flex_col().children(
+                                        self.cards.iter().map(|card| {
+                                            div().bg(ink.background).child(card.clone())
+                                        }),
+                                    ),
                                 ),
+                        ))
+                    })
+                    .when(nothing || !sessions.is_empty(), |this| {
+                        this.child(rise(
+                            "now",
+                            2,
+                            v_flex().gap_3().child(heading("Now", cx)).child(
+                                if sessions.is_empty() {
+                                    div()
+                                        .h(px(124.))
+                                        .border_1()
+                                        .border_color(ink.outline_strong)
+                                        .rounded(px(10.))
+                                        .child(empty(
+                                            IconName::Bot,
+                                            "No agent is running",
+                                            "Sessions appear here wherever you start them.",
+                                            None,
+                                            cx,
+                                        ))
+                                } else {
+                                    lattice(ink.outline_strong)
+                                        .grid()
+                                        .grid_cols(columns as u16)
+                                        .children(
+                                            sessions.iter().map(|session| self.live(session, cx)),
+                                        )
+                                        .children((0..blanks).map(|_| div().bg(ink.background)))
+                                },
                             ),
-                    )
-                })
-                .when(nothing || !sessions.is_empty(), |this| {
-                    this.child(v_flex().gap_3().child(heading("Now", cx)).child(
-                        if sessions.is_empty() {
-                            div()
-                                .h(px(124.))
-                                .border_1()
-                                .border_color(ink.outline_strong)
-                                .rounded(px(10.))
-                                .child(empty(
-                                    IconName::Bot,
-                                    "No agent is running",
-                                    "Sessions appear here wherever you start them.",
-                                    None,
-                                    cx,
-                                ))
-                        } else {
-                            lattice(ink.outline_strong)
-                                .grid()
-                                .grid_cols(columns as u16)
-                                .children(sessions.iter().map(|session| self.live(session, cx)))
-                                .children((0..blanks).map(|_| div().bg(ink.background)))
-                        },
-                    ))
-                })
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap_12()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_8()
-                                .when(!idle.is_empty(), |this| this.child(self.idle(idle, cx)))
-                                .child(self.recent(cx)),
-                        )
-                        .child(
-                            v_flex()
-                                .w(px(340.))
-                                .flex_shrink_0()
-                                .gap_8()
-                                .when(!limits.is_empty(), |this| {
-                                    this.child(
-                                        v_flex()
-                                            .gap_4()
-                                            .child(heading("Plan limits", cx))
-                                            .children(limits),
-                                    )
-                                })
-                                .children(suite),
-                        ),
-                ),
-        )
+                        ))
+                    })
+                    .child(rise(
+                        "lists",
+                        4,
+                        h_flex()
+                            .items_start()
+                            .gap_12()
+                            .child(v_flex().flex_1().min_w_0().child(self.recent(idle, cx)))
+                            .child(
+                                v_flex()
+                                    .w(px(340.))
+                                    .flex_shrink_0()
+                                    .gap_8()
+                                    .when(!limits.is_empty(), |this| {
+                                        this.child(
+                                            v_flex()
+                                                .gap_4()
+                                                .child(heading("Plan limits", cx))
+                                                .children(limits),
+                                        )
+                                    })
+                                    .children(suite),
+                            ),
+                    )),
+            )
     }
 }

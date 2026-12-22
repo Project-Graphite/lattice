@@ -1,4 +1,5 @@
 use super::{Hub, agent_icon, ago, heading, meter, tokens, until};
+use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
 use crate::theme::{DISPLAY_FONT, Ink, MONO_FONT, ink};
 use gpui_kit::component::tooltip::Tooltip;
@@ -259,13 +260,18 @@ impl UsageTab {
     }
 }
 
-pub fn limits(hub: &Hub, cx: &App) -> Vec<Div> {
+pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
     let ink = ink(cx);
     let now = super::now_ms();
-    hub.limits()
+    limits
         .into_iter()
         .map(|limits| {
             v_flex()
+                .id(SharedString::from(format!(
+                    "{} {}",
+                    limits.agent.key(),
+                    limits.account.as_deref().unwrap_or_default()
+                )))
                 .gap_2()
                 .child(
                     h_flex()
@@ -287,6 +293,7 @@ pub fn limits(hub: &Hub, cx: &App) -> Vec<Div> {
                 .children(limits.windows.iter().map(|window| {
                     let used = window.used_at(now);
                     h_flex()
+                        .id(SharedString::from(window.label()))
                         .gap_3()
                         .text_size(px(12.))
                         .child(
@@ -327,7 +334,7 @@ impl Render for UsageTab {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let shown = summarise(&hub.index.usage, hub.index.today, self.days, self.agent);
-        let limits = limits(hub, cx);
+        let limits = limits(hub.limits(), cx);
         let total = shown.agents.iter().map(Usage::total).sum::<u64>();
         let cached = shown
             .agents

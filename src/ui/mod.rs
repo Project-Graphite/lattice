@@ -1,6 +1,8 @@
 mod changes;
 mod explorer;
 mod home;
+mod launcher;
+mod motion;
 mod notes;
 mod palette;
 mod preferences;
@@ -238,6 +240,12 @@ impl Hub {
         crate::files::short(path, &self.paths.home)
     }
 
+    pub fn beside(&self, path: &Path) -> String {
+        path.parent()
+            .map(|parent| self.short(parent))
+            .unwrap_or_default()
+    }
+
     pub fn toggle_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.state.pinned.remove(id) {
             self.state.pinned.insert(id.to_owned());
@@ -320,18 +328,25 @@ pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
             .justify_center()
     };
     match activity {
-        Activity::NeedsYou => frame()
-            .rounded_full()
-            .bg(ink.warning.opacity(0.25))
-            .child(div().size(px(6.)).rounded_full().bg(ink.warning)),
+        Activity::NeedsYou => {
+            return motion::calling(
+                frame()
+                    .rounded_full()
+                    .child(div().size(px(6.)).rounded_full().bg(ink.warning)),
+                ink.warning,
+            )
+            .into_any_element();
+        }
         Activity::Failed => {
             frame().child(icon(IconName::TriangleAlert, 12.).text_color(ink.danger))
         }
         Activity::Stalled => {
             frame().child(icon(IconName::CirclePause, 12.).text_color(ink.warning))
         }
-        Activity::Working => frame().child(div().size(px(7.)).rounded_full().bg(ink.text)),
-        Activity::Finished => frame().child(icon(IconName::Check, 12.).text_color(ink.positive)),
+        Activity::Working => frame().child(motion::working(ink.text, cx)),
+        Activity::Finished => frame().child(motion::popping(
+            icon(IconName::Check, 12.).text_color(ink.positive),
+        )),
         Activity::Idle => frame().child(
             div()
                 .size(px(7.))
@@ -400,17 +415,18 @@ pub fn empty(
 pub fn meter(used_percent: f64, cx: &App) -> Div {
     let ink = ink(cx);
     let share = (used_percent / 100.).clamp(0., 1.) as f32;
-    div().h(px(4.)).rounded_full().bg(ink.outline_strong).child(
-        div()
-            .h_full()
-            .w(relative(share))
-            .rounded_full()
-            .bg(match share {
+    div()
+        .h(px(4.))
+        .rounded_full()
+        .bg(ink.outline_strong)
+        .child(motion::filling(
+            div().h_full().rounded_full().bg(match share {
                 0.9.. => ink.danger,
                 0.75.. => ink.warning,
                 _ => ink.text,
             }),
-    )
+            share,
+        ))
 }
 
 pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {

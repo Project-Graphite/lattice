@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 const SHORTCUTS: [(&str, &str); 15] = [
     ("ctrl-k", "Search everything"),
-    ("ctrl-n", "New session"),
+    ("ctrl-n", "New tab"),
     ("ctrl-t", "New terminal"),
     ("ctrl-w", "Close the tab"),
     ("ctrl-shift-t", "Reopen the last closed tab"),
@@ -326,7 +326,7 @@ impl Render for Preferences {
                                         .child(self.hub.read(cx).short(folder)),
                                 )
                                 .child(
-                                    tool(("forget", at), IconName::X, "Remove from this list")
+                                    tool(("forget", at), IconName::Close, "Remove from this list")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.hub.update(cx, |hub, cx| {
                                                 hub.change_settings(

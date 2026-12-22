@@ -48,9 +48,18 @@ fn paths() -> Result<Paths, String> {
     })
 }
 
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
 fn is_first() -> bool {
+    let own_data = std::env::var("LATTICE_DATA").unwrap_or_default();
+    let name = wide(&format!(
+        "Local\\Project-Graphite.Lattice{}",
+        own_data.replace('\\', "/")
+    ));
     unsafe {
-        CreateMutexW(std::ptr::null(), 0, w!("Local\\Project-Graphite.Lattice"));
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
@@ -66,11 +75,10 @@ fn is_first() -> bool {
 }
 
 fn refuse(problem: &str) {
-    let text = problem.encode_utf16().chain([0]).collect::<Vec<_>>();
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
-            text.as_ptr(),
+            wide(problem).as_ptr(),
             w!("Lattice"),
             MB_OK | MB_ICONERROR,
         )

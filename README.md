@@ -11,7 +11,7 @@
 ## What it does
 
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
-- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one row of tabs that comes back when you reopen the app.
+- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
 - **Answers through Beacon.** When [Beacon](https://github.com/Project-Graphite/beacon) is running, permission prompts, questions and plan approvals can be answered here too.
 - **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
@@ -77,8 +77,8 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 
 | Keys | Action |
 |---|---|
-| `Ctrl+K`, `Ctrl+Shift+K` | Search sessions, files, folders and commands |
-| `Ctrl+N`, `Ctrl+Shift+N` | New session |
+| `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
+| `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page, then the folder |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
 | `Ctrl+W`, `Ctrl+Shift+W` | Close the tab |

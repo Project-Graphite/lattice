@@ -58,7 +58,13 @@ pub fn hubs(folder: &Path) -> Vec<PathBuf> {
 
 pub fn short(path: &Path, home: &Path) -> String {
     path.strip_prefix(home).map_or_else(
-        |_| path.display().to_string(),
+        |_| {
+            let mut text = path.display().to_string();
+            if text.as_bytes().get(1) == Some(&b':') {
+                text[..1].make_ascii_uppercase();
+            }
+            text
+        },
         |rest| match rest.as_os_str().is_empty() {
             true => "~".to_owned(),
             false => format!(r"~\{}", rest.display()),

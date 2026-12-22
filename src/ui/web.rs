@@ -70,7 +70,8 @@ impl WebTab {
                         this.go(url, window, cx);
                     }
                     InputEvent::Focus => {
-                        window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+                        this.address
+                            .update(cx, |state, cx| state.select_all(window, cx));
                     }
                     _ => {}
                 }
@@ -138,13 +139,18 @@ impl WebTab {
             Said::Downloaded(_, false) => self
                 .hub
                 .update(cx, |hub, cx| hub.fail("The download did not finish", cx)),
-            Said::Key(key) if key == "address" => {
-                self.address.update(cx, |state, cx| state.focus(window, cx));
-            }
+            Said::Key(key) if key == "address" => self.ask(window, cx),
             Said::Key(key) => cx.emit(WebEvent::Key(key)),
         }
         cx.emit(WebEvent::Changed);
         cx.notify();
+    }
+
+    pub fn ask(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
     }
 
     fn arrive(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,6 +241,7 @@ impl WebTab {
                     })
                     .with_hotkeys_zoom(true)
                     .with_devtools(true)
+                    .with_focused(false)
                     .with_browser_accelerator_keys(true)
                     .with_initialization_script(KEYS)
                     .with_document_title_changed_handler(move |title| {

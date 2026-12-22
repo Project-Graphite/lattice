@@ -1,29 +1,35 @@
+use super::motion::glide;
 use super::{Hub, Open, agent_icon, ago, icon};
 use crate::agents::{Agent, Origin};
 use crate::files;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, h_flex, kbd::Kbd, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, kbd::Kbd, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
 use std::path::PathBuf;
 
-const ROW: Pixels = px(36.);
-const SHOWN: usize = 60;
+const ROW: f32 = 36.;
+const HEADING: f32 = 30.;
+const TALLEST: f32 = 430.;
+const AROUND: f32 = 190.;
+const EDGE: f32 = 6.;
+const EACH: usize = 6;
+const ALONE: usize = 40;
 const FILE_LIMIT: usize = 20_000;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Everything,
-    NewSession,
     Folders,
 }
 
 pub enum Act {
     Dispatch(Box<dyn Action>),
     Open(Open),
+    Tab(u64),
     Folder(PathBuf),
     ChooseFolder,
 }
@@ -33,26 +39,83 @@ impl Clone for Act {
         match self {
             Self::Dispatch(action) => Self::Dispatch(action.boxed_clone()),
             Self::Open(open) => Self::Open(open.clone()),
+            Self::Tab(id) => Self::Tab(*id),
             Self::Folder(folder) => Self::Folder(folder.clone()),
             Self::ChooseFolder => Self::ChooseFolder,
         }
     }
 }
 
-#[derive(Clone)]
-enum Glyph {
+#[derive(Clone, Copy)]
+pub enum Glyph {
     Named(IconName),
     Agent(Agent),
 }
 
+impl Glyph {
+    pub fn icon(self, size: f32) -> Icon {
+        match self {
+            Self::Named(name) => icon(name, size),
+            Self::Agent(agent) => agent_icon(Some(agent), size),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Tab,
+    Session,
+    Action,
+    File,
+    Folder,
+}
+
+impl Kind {
+    const ALL: [Self; 5] = [
+        Self::Tab,
+        Self::Session,
+        Self::Action,
+        Self::File,
+        Self::Folder,
+    ];
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Tab => "Open tabs",
+            Self::Session => "Sessions",
+            Self::Action => "Actions",
+            Self::File => "Files in this folder",
+            Self::Folder => "Folders",
+        }
+    }
+
+    fn enter(self) -> &'static str {
+        match self {
+            Self::Tab => "goes to the tab",
+            Self::Session => "opens the session",
+            Self::Action => "does it",
+            Self::File => "opens the file",
+            Self::Folder => "makes it the current folder",
+        }
+    }
+
+    fn before_typing(self) -> usize {
+        match self {
+            Self::Tab | Self::Session => 5,
+            Self::Action => ALONE,
+            Self::File | Self::Folder => 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Choice {
-    glyph: Glyph,
-    text: String,
-    detail: String,
-    when: String,
-    act: Act,
-    weight: i32,
+    pub kind: Kind,
+    pub glyph: Glyph,
+    pub text: String,
+    pub detail: String,
+    pub when: String,
+    pub act: Act,
 }
 
 pub struct Palette {
@@ -60,9 +123,12 @@ pub struct Palette {
     mode: Mode,
     input: Entity<InputState>,
     choices: Vec<Choice>,
-    shown: Vec<usize>,
+    open_files: Vec<PathBuf>,
+    headings: Vec<(Kind, f32)>,
+    shown: Vec<(usize, f32)>,
+    height: f32,
     selected: usize,
-    scroll: UniformListScrollHandle,
+    scroll: ScrollHandle,
     _reading: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -78,21 +144,25 @@ impl Palette {
     pub fn new(
         hub: Entity<Hub>,
         mode: Mode,
-        commands: Vec<(IconName, &'static str, Box<dyn Action>)>,
+        choices: Vec<Choice>,
+        open_files: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match mode {
-                Mode::Everything => "Search sessions, files, folders and commands",
-                Mode::NewSession => "Start which agent, and where?",
-                Mode::Folders => "Work in which folder?",
+                Mode::Everything => "Find a tab, session, file or action",
+                Mode::Folders => "Find a folder to work in",
             })
         });
         input.update(cx, |state, cx| state.focus(window, cx));
         let mut this = Self {
             _subscription: cx.subscribe(&input, |this, _, event, cx| match event {
-                InputEvent::Change => this.search(cx),
+                InputEvent::Change => {
+                    this.selected = 0;
+                    this.scroll.set_offset(Point::default());
+                    this.search(cx);
+                }
                 InputEvent::PressEnter { .. } => this.choose(this.selected, cx),
                 InputEvent::Blur => cx.emit(PaletteEvent::Closed),
                 InputEvent::Focus => {}
@@ -100,123 +170,62 @@ impl Palette {
             hub,
             mode,
             input,
-            choices: Vec::new(),
+            choices,
+            open_files,
+            headings: Vec::new(),
             shown: Vec::new(),
+            height: 0.,
             selected: 0,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ScrollHandle::new(),
             _reading: None,
         };
-        this.collect(commands, cx);
+        this.collect(cx);
         this.search(cx);
         this
     }
 
-    fn collect(
-        &mut self,
-        commands: Vec<(IconName, &'static str, Box<dyn Action>)>,
-        cx: &mut Context<Self>,
-    ) {
+    fn collect(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let folders = hub.folders();
-        let current = hub.state.folder.clone();
-        let folder_choices = |weight| {
-            folders.iter().map(move |folder| Choice {
+        if self.mode == Mode::Everything {
+            let sessions = hub
+                .index
+                .sessions
+                .iter()
+                .filter(|session| session.origin != Origin::Headless);
+            self.choices.extend(sessions.map(|session| Choice {
+                kind: Kind::Session,
+                glyph: Glyph::Agent(session.agent),
+                text: session.title.clone(),
+                detail: session.cwd.as_deref().map(files::name).unwrap_or_default(),
+                when: ago(session.updated_ms),
+                act: Act::Open(Open::Session(session.id.clone())),
+            }));
+        }
+        self.choices
+            .extend(hub.folders().into_iter().map(|folder| Choice {
+                kind: Kind::Folder,
                 glyph: Glyph::Named(IconName::Folder),
-                text: files::name(folder),
-                detail: hub.short(folder),
+                text: files::name(&folder),
+                detail: hub.beside(&folder),
                 when: String::new(),
-                act: Act::Folder(folder.clone()),
-                weight,
-            })
-        };
-        match self.mode {
-            Mode::Folders => {
-                self.choices.extend(folder_choices(0));
-                self.choices.push(Choice {
-                    glyph: Glyph::Named(IconName::FolderPlus),
-                    text: "Choose another folder…".to_owned(),
-                    detail: String::new(),
-                    when: String::new(),
-                    act: Act::ChooseFolder,
-                    weight: -5,
-                });
-            }
-            Mode::NewSession => {
-                let accounts = crate::agents::limits::claude_accounts(&hub.paths.home);
-                let ordered = current.iter().chain(
-                    folders
-                        .iter()
-                        .filter(|folder| Some(*folder) != current.as_ref()),
-                );
-                for (at, folder) in ordered.enumerate() {
-                    for agent in Agent::ALL {
-                        let start = |account: Option<PathBuf>| {
-                            Act::Open(Open::NewSession {
-                                agent,
-                                cwd: folder.clone(),
-                                account,
-                            })
-                        };
-                        self.choices.push(Choice {
-                            glyph: Glyph::Agent(agent),
-                            text: format!("{} in {}", agent.name(), files::name(folder)),
-                            detail: hub.short(folder),
-                            when: String::new(),
-                            act: start(None),
-                            weight: -(at as i32),
-                        });
-                        if agent == Agent::Claude {
-                            for account in accounts.iter().filter(|account| account.name.is_some())
-                            {
-                                self.choices.push(Choice {
-                                    glyph: Glyph::Agent(agent),
-                                    text: format!(
-                                        "Claude Code as {} in {}",
-                                        account.name.clone().unwrap_or_default(),
-                                        files::name(folder)
-                                    ),
-                                    detail: hub.short(folder),
-                                    when: String::new(),
-                                    act: start(account.config.parent().map(PathBuf::from)),
-                                    weight: -(at as i32) - 60,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            Mode::Everything => {
-                self.choices
-                    .extend(commands.into_iter().map(|(glyph, text, action)| Choice {
-                        glyph: Glyph::Named(glyph),
-                        text: text.to_owned(),
-                        detail: String::new(),
-                        when: String::new(),
-                        act: Act::Dispatch(action),
-                        weight: 6,
-                    }));
-                let sessions = hub
-                    .index
-                    .sessions
-                    .iter()
-                    .filter(|session| session.origin != Origin::Headless);
-                self.choices.extend(sessions.map(|session| Choice {
-                    glyph: Glyph::Agent(session.agent),
-                    text: session.title.clone(),
-                    detail: session.cwd.as_deref().map(files::name).unwrap_or_default(),
-                    when: ago(session.updated_ms),
-                    act: Act::Open(Open::Session(session.id.clone())),
-                    weight: 2,
-                }));
-                self.choices.extend(folder_choices(1));
-                if let Some(folder) = current {
-                    self.read_files(folder, cx);
-                }
-            }
+                act: Act::Folder(folder),
+            }));
+        if self.mode == Mode::Folders {
+            self.choices.push(Choice {
+                kind: Kind::Folder,
+                glyph: Glyph::Named(IconName::FolderPlus),
+                text: "Choose another folder…".to_owned(),
+                detail: String::new(),
+                when: String::new(),
+                act: Act::ChooseFolder,
+            });
+        } else if let Some(folder) = hub.state.folder.clone() {
+            self.read_files(folder, cx);
         }
     }
 
     fn read_files(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let open_files = std::mem::take(&mut self.open_files);
         let reading = cx.background_spawn(async move {
             let mut found = Vec::new();
             let mut waiting = std::collections::VecDeque::from([folder.clone()]);
@@ -226,8 +235,11 @@ impl Palette {
                         if !item.quiet {
                             waiting.push_back(item.path);
                         }
-                    } else if let Ok(inside) = item.path.strip_prefix(&folder) {
+                    } else if let Ok(inside) = item.path.strip_prefix(&folder)
+                        && !open_files.contains(&item.path)
+                    {
                         found.push(Choice {
+                            kind: Kind::File,
                             glyph: Glyph::Named(IconName::File),
                             detail: inside
                                 .parent()
@@ -236,7 +248,6 @@ impl Palette {
                             text: item.name,
                             when: String::new(),
                             act: Act::Open(Open::File(item.path)),
-                            weight: 0,
                         });
                     }
                 }
@@ -258,77 +269,86 @@ impl Palette {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_lowercase();
-        let mut scored = self
-            .choices
-            .iter()
-            .enumerate()
-            .filter_map(|(index, choice)| {
-                Some((
-                    score(&query, &choice.text, &choice.detail)? + choice.weight,
-                    index,
-                ))
-            })
-            .collect::<Vec<_>>();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.shown = scored
-            .into_iter()
-            .take(SHOWN)
-            .map(|(_, index)| index)
-            .collect();
-        self.selected = 0;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.headings.clear();
+        self.shown.clear();
+        let mut y = EDGE;
+        for (kind, found) in arrange(&self.choices, &query, self.mode) {
+            if self.mode == Mode::Everything {
+                self.headings.push((kind, y));
+                y += HEADING;
+            }
+            for index in found {
+                self.shown.push((index, y));
+                y += ROW;
+            }
+        }
+        self.height = y + EDGE;
+        self.selected = self.selected.min(self.shown.len().saturating_sub(1));
         cx.notify();
     }
 
     fn choose(&mut self, at: usize, cx: &mut Context<Self>) {
-        if let Some(choice) = self
-            .shown
-            .get(at)
-            .and_then(|&index| self.choices.get(index))
-        {
-            cx.emit(PaletteEvent::Chosen(choice.act.clone()));
+        if let Some((index, _)) = self.shown.get(at) {
+            cx.emit(PaletteEvent::Chosen(self.choices[*index].act.clone()));
         }
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if !self.shown.is_empty() {
-            self.selected =
-                (self.selected as isize + by).rem_euclid(self.shown.len() as isize) as usize;
-            self.scroll
-                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-            cx.notify();
-        }
+    fn room(&self, window: &Window) -> f32 {
+        self.height
+            .min(TALLEST)
+            .min(f32::from(window.viewport_size().height) - AROUND)
     }
 
-    fn row(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        if self.shown.is_empty() {
+            return;
+        }
+        self.selected =
+            (self.selected as isize + by).rem_euclid(self.shown.len() as isize) as usize;
+        let y = self.shown[self.selected].1;
+        let above = if self.selected == 0 { y } else { HEADING };
+        let hidden = -f32::from(self.scroll.offset().y);
+        let room = self.room(window);
+        let next = hidden.clamp((y + ROW + EDGE - room).max(0.), (y - above).max(0.));
+        self.scroll.set_offset(point(px(0.), px(-next)));
+        cx.notify();
+    }
+
+    fn row(&self, at: usize, query: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
-        let Some(choice) = self
-            .shown
-            .get(at)
-            .and_then(|&index| self.choices.get(index))
-        else {
-            return div().into_any_element();
-        };
+        let (index, y) = self.shown[at];
+        let choice = &self.choices[index];
         let keys = match &choice.act {
             Act::Dispatch(action) => {
                 Kbd::binding_for_action(action.as_ref(), Some("Workspace"), window)
             }
             _ => None,
         };
-        let choice = h_flex()
+        let strong = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        h_flex()
             .id(at)
-            .size_full()
+            .absolute()
+            .top(px(y))
+            .left(px(8.))
+            .right(px(8.))
+            .h(px(ROW))
             .px_2()
             .gap_2p5()
-            .rounded(px(6.))
             .cursor_pointer()
             .text_size(px(13.))
-            .when(at == self.selected, |this| this.bg(ink.overlay))
-            .child(match choice.glyph.clone() {
-                Glyph::Named(name) => icon(name, 14.).text_color(ink.muted),
-                Glyph::Agent(agent) => agent_icon(Some(agent), 14.).text_color(ink.muted),
-            })
-            .child(div().min_w_0().truncate().child(choice.text.clone()))
+            .child(choice.glyph.icon(14.).text_color(ink.muted))
+            .child(
+                div().max_w(relative(0.72)).truncate().child(
+                    StyledText::new(choice.text.clone()).with_highlights(
+                        matched(query, &choice.text)
+                            .into_iter()
+                            .map(|range| (range, strong)),
+                    ),
+                ),
+            )
             .child(
                 div()
                     .flex_1()
@@ -345,20 +365,88 @@ impl Palette {
                     .child(choice.when.clone()),
             )
             .children(keys)
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.selected != at {
+                    this.selected = at;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
                     this.choose(at, cx);
                 }),
-            );
-        div()
-            .w_full()
-            .h(ROW)
-            .px_2()
-            .child(choice)
+            )
             .into_any_element()
     }
+}
+
+fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>)> {
+    let typed = !query.trim().is_empty();
+    let exact = |choice: &Choice| {
+        let (text, detail) = (choice.text.to_lowercase(), choice.detail.to_lowercase());
+        query
+            .split_whitespace()
+            .all(|word| text.contains(word) || detail.contains(word))
+    };
+    let only_exact = choices.iter().any(exact);
+    let mut groups = Kind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let mut found = choices
+                .iter()
+                .enumerate()
+                .filter(|(_, choice)| choice.kind == kind && (!only_exact || exact(choice)))
+                .filter_map(|(index, choice)| {
+                    Some((score(query, &choice.text, &choice.detail)?, index))
+                })
+                .collect::<Vec<_>>();
+            found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let quality = match found.first()?.0 / query.split_whitespace().count().max(1) as i32 {
+                101.. => 2,
+                51.. => 1,
+                _ => 0,
+            };
+            let found = found.into_iter().map(|(_, index)| index);
+            Some((quality, kind, found.collect::<Vec<_>>()))
+        })
+        .collect::<Vec<_>>();
+    groups.sort_by_key(|(quality, ..)| std::cmp::Reverse(*quality));
+    let alone = groups.len() == 1;
+    groups
+        .into_iter()
+        .map(|(_, kind, mut found)| {
+            found.truncate(match mode {
+                Mode::Folders => ALONE,
+                Mode::Everything if !typed => kind.before_typing(),
+                Mode::Everything if alone => ALONE,
+                Mode::Everything => EACH,
+            });
+            (kind, found)
+        })
+        .filter(|(_, found)| !found.is_empty())
+        .collect()
+}
+
+fn matched(query: &str, text: &str) -> Vec<Range<usize>> {
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return Vec::new();
+    }
+    let mut ranges = query
+        .split_whitespace()
+        .filter_map(|word| lower.find(word).map(|at| at..at + word.len()))
+        .collect::<Vec<_>>();
+    ranges.sort_by_key(|range| range.start);
+    ranges.dedup_by(|next, last| {
+        let joined = next.start <= last.end;
+        if joined {
+            last.end = last.end.max(next.end);
+        }
+        joined
+    });
+    ranges
 }
 
 fn score(query: &str, text: &str, detail: &str) -> Option<i32> {
@@ -392,8 +480,13 @@ fn word_score(word: &str, text: &str) -> Option<i32> {
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        let query = self.input.read(cx).value().to_lowercase();
+        let picked = self.shown.get(self.selected).copied();
+        let rows = (0..self.shown.len())
+            .map(|at| self.row(at, &query, window, cx))
+            .collect::<Vec<_>>();
         v_flex()
             .w(px(640.))
             .bg(cx.theme().popover)
@@ -402,12 +495,12 @@ impl Render for Palette {
             .rounded(px(12.))
             .shadow_lg()
             .overflow_hidden()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "up" => this.step(-1, cx),
-                    "down" => this.step(1, cx),
-                    "pageup" => this.step(-8, cx),
-                    "pagedown" => this.step(8, cx),
+                    "up" => this.step(-1, window, cx),
+                    "down" => this.step(1, window, cx),
+                    "pageup" => this.step(-8, window, cx),
+                    "pagedown" => this.step(8, window, cx),
                     "escape" => cx.emit(PaletteEvent::Closed),
                     _ => return,
                 }
@@ -426,25 +519,57 @@ impl Render for Palette {
                             .prefix(icon(IconName::Search, 15.).text_color(ink.muted)),
                     ),
             )
-            .child(if self.shown.is_empty() {
-                div()
-                    .p_4()
-                    .text_size(px(13.))
-                    .text_color(ink.muted)
-                    .child("Nothing matches")
-                    .into_any_element()
-            } else {
-                uniform_list(
-                    "choices",
-                    self.shown.len(),
-                    cx.processor(|this, range: Range<usize>, window, cx| {
-                        range.map(|at| this.row(at, window, cx)).collect()
-                    }),
+            .map(|this| {
+                let Some((index, y)) = picked else {
+                    return this.child(
+                        div()
+                            .p_4()
+                            .text_size(px(13.))
+                            .text_color(ink.muted)
+                            .child("Nothing matches"),
+                    );
+                };
+                this.child(
+                    div()
+                        .id("choices")
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .h(glide("choices-height", self.room(window), true, window, cx))
+                        .child(
+                            div()
+                                .relative()
+                                .h(px(self.height))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(8.))
+                                        .right(px(8.))
+                                        .top(glide("picked", y, true, window, cx))
+                                        .h(px(ROW))
+                                        .rounded(px(7.))
+                                        .bg(ink.overlay),
+                                )
+                                .children(self.headings.iter().map(|(kind, y)| {
+                                    super::heading(kind.heading(), cx)
+                                        .absolute()
+                                        .top(px(y + 8.))
+                                        .left(px(16.))
+                                }))
+                                .children(rows),
+                        ),
                 )
-                .track_scroll(&self.scroll)
-                .h(ROW * self.shown.len().min(11) as f32 + px(12.))
-                .py(px(6.))
-                .into_any_element()
+                .child(
+                    h_flex()
+                        .h(px(32.))
+                        .px_4()
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(ink.outline)
+                        .text_size(px(11.5))
+                        .text_color(ink.muted)
+                        .child(format!("Enter {}", self.choices[index].kind.enter()))
+                        .child("Esc closes"),
+                )
             })
     }
 }
@@ -463,5 +588,51 @@ mod tests {
         assert!(score("login page", "Fix the login page", "").unwrap() > exact);
         assert_eq!(score("zebra", "Fix the login page", ""), None);
         assert_eq!(score("", "anything", ""), Some(0));
+    }
+
+    fn choice(kind: Kind, text: &str) -> Choice {
+        Choice {
+            kind,
+            glyph: Glyph::Named(IconName::File),
+            text: text.to_owned(),
+            detail: String::new(),
+            when: String::new(),
+            act: Act::ChooseFolder,
+        }
+    }
+
+    #[test]
+    fn results_stay_in_groups_that_only_move_for_a_better_kind_of_match() {
+        let choices = [
+            choice(Kind::Tab, "a login form"),
+            choice(Kind::Action, "Usage"),
+            choice(Kind::File, "index of logins"),
+            choice(Kind::Folder, "elsewhere"),
+        ];
+        assert_eq!(
+            arrange(&choices, "", Mode::Everything),
+            [(Kind::Tab, vec![0]), (Kind::Action, vec![1])]
+        );
+        let found = arrange(&choices, "login", Mode::Everything);
+        assert_eq!(found, [(Kind::Tab, vec![0]), (Kind::File, vec![2])]);
+        let found = arrange(&choices, "in", Mode::Everything);
+        assert_eq!(found, [(Kind::File, vec![2]), (Kind::Tab, vec![0])]);
+        let found = arrange(&choices, "usage", Mode::Everything);
+        assert_eq!(found, [(Kind::Action, vec![1])]);
+        assert_eq!(
+            arrange(&choices[3..], "", Mode::Folders),
+            [(Kind::Folder, vec![0])]
+        );
+    }
+
+    #[test]
+    fn matched_letters_are_marked_once() {
+        assert_eq!(
+            matched("log login fix", "Fix the Login page"),
+            [0..3, 8..13]
+        );
+        assert_eq!(matched("page fix", "Fix the login page"), [0..3, 14..18]);
+        assert!(matched("", "anything").is_empty());
+        assert!(matched("i", "İstanbul").is_empty());
     }
 }

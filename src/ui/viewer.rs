@@ -382,9 +382,21 @@ impl Render for FileTab {
                 Body::Text { editor, .. } if self.preview => {
                     let hub = self.hub.clone();
                     let folder = self.path.parent().map(Path::to_owned).unwrap_or_default();
+                    let text = editor.read(cx).value();
+                    let embeds_images = text.contains("data:image");
+                    let images = folder.clone();
                     this.child(
                         div().id("preview").flex_1().min_h_0().child(
-                            TextView::markdown("preview-text", editor.read(cx).value())
+                            TextView::markdown("preview-text", text)
+                                .when(!embeds_images, |view| {
+                                    view.image_source(move |link| {
+                                        if link.contains("://") {
+                                            link.clone().into()
+                                        } else {
+                                            images.join(link.as_ref()).into()
+                                        }
+                                    })
+                                })
                                 .selectable(true)
                                 .scrollable(true)
                                 .on_link_click(move |link, _, _, cx| {

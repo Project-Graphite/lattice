@@ -1,8 +1,12 @@
+mod tabs;
+
 use super::changes::{ChangesTab, What};
 use super::explorer::{Explorer, ExplorerEvent};
 use super::home::Home;
+use super::launcher::Launcher;
+use super::motion::{fade, glide, rise, slide_in, working};
 use super::notes::NotesPanel;
-use super::palette::{Act, Mode, Palette, PaletteEvent};
+use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
 use super::service_log::ServiceLog;
 use super::services::ServicesPanel;
@@ -12,7 +16,7 @@ use super::source::{SourceEvent, SourcePanel};
 use super::usage::UsageTab;
 use super::viewer::{FileEvent, FileTab};
 use super::web::{WebEvent, WebTab};
-use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark, tool};
+use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::agents::Agent;
 use crate::devsuite::ServiceState;
 use crate::files;
@@ -24,7 +28,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Icon, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::BTreeSet;
@@ -34,6 +38,10 @@ use std::time::Duration;
 const MESSAGE_FOR: Duration = Duration::from_secs(7);
 const CLOSED_KEPT: usize = 20;
 const BOTH_PANELS_FIT: Pixels = px(1_024.);
+const SHIFT: f32 = 18.;
+const RAIL_BUTTON: f32 = 34.;
+const RAIL_STEP: f32 = 38.;
+const RAIL_EDGE: f32 = 8.;
 
 actions!(
     lattice,
@@ -106,7 +114,7 @@ pub fn bind_keys(cx: &mut App) {
 
 fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
     vec![
-        (IconName::Plus, "New session", Box::new(NewSession)),
+        (IconName::Plus, "New tab", Box::new(NewSession)),
         (
             IconName::SquareTerminal,
             "New terminal",
@@ -209,10 +217,10 @@ impl View {
         }
     }
 
-    fn icon(&self, cx: &App) -> Icon {
-        let name = match self {
+    fn glyph(&self, cx: &App) -> Glyph {
+        Glyph::Named(match self {
             Self::Session(view) => match view.read(cx).agent {
-                Some(agent) => return agent_icon(Some(agent), 13.),
+                Some(agent) => return Glyph::Agent(agent),
                 None => IconName::SquareTerminal,
             },
             Self::File(_) => IconName::File,
@@ -222,8 +230,25 @@ impl View {
             Self::Log(_) => IconName::ScrollText,
             Self::Usage(_) => IconName::ChartColumn,
             Self::Preferences(_) => IconName::Settings,
-        };
-        icon(name, 13.)
+        })
+    }
+
+    fn icon(&self, cx: &App) -> Icon {
+        self.glyph(cx).icon(13.)
+    }
+
+    fn place(&self, hub: &Hub, cx: &App) -> String {
+        match self {
+            Self::Session(view) => view
+                .read(cx)
+                .cwd
+                .as_deref()
+                .map(|cwd| hub.short(cwd))
+                .unwrap_or_default(),
+            Self::File(view) => hub.beside(&view.read(cx).path),
+            Self::Web(view) => view.read(cx).url.clone(),
+            _ => String::new(),
+        }
     }
 
     fn title(&self, cx: &App) -> String {
@@ -286,27 +311,6 @@ struct Tab {
     _subscription: Option<Subscription>,
 }
 
-#[derive(Clone)]
-struct Dragged {
-    id: u64,
-    title: String,
-}
-
-impl Render for Dragged {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = ink(cx);
-        div()
-            .px_3()
-            .py_1()
-            .rounded(px(6.))
-            .bg(ink.overlay)
-            .border_1()
-            .border_color(ink.outline_strong)
-            .text_size(px(12.5))
-            .child(self.title.clone())
-    }
-}
-
 pub struct Workspace {
     hub: Entity<Hub>,
     focus: FocusHandle,
@@ -323,14 +327,17 @@ pub struct Workspace {
     panel: Option<Panel>,
     last_panel: Panel,
     notes_open: bool,
-    palette: Option<(Entity<Palette>, Subscription)>,
+    palette: Option<(AnyView, Subscription)>,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
+    messages: usize,
     covered: bool,
     working: BTreeSet<String>,
     asked: usize,
     leaving: bool,
-    tab_scroll: ScrollHandle,
+    held: Option<u64>,
+    strip_width: Pixels,
+    enters_from: f32,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -396,11 +403,14 @@ impl Workspace {
             palette: None,
             menu: None,
             message: None,
+            messages: 0,
             covered: false,
             working: BTreeSet::new(),
             asked: 0,
             leaving: false,
-            tab_scroll: ScrollHandle::new(),
+            held: None,
+            strip_width: Pixels::ZERO,
+            enters_from: 0.,
             _message: None,
             _subscriptions: subscriptions,
             hub,
@@ -663,10 +673,15 @@ impl Workspace {
     }
 
     fn activate(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.active_index();
         self.active = id;
+        self.enters_from = if self.active_index() < before {
+            -SHIFT
+        } else {
+            SHIFT
+        };
         self.settle(window, cx);
         if let Some(at) = self.active_index() {
-            self.tab_scroll.scroll_to_item(at);
             match &self.tabs[at].view {
                 View::Session(view) => {
                     let (id, cwd) = (view.read(cx).id.clone(), view.read(cx).cwd.clone());
@@ -808,16 +823,6 @@ impl Workspace {
                     self.activate(Some(id), window, cx);
                 }
             }
-        }
-    }
-
-    fn move_tab(&mut self, id: u64, before: u64, cx: &mut Context<Self>) {
-        let place = |id| self.tabs.iter().position(|tab| tab.id == id);
-        if let (Some(from), Some(to)) = (place(id), place(before)) {
-            let tab = self.tabs.remove(from);
-            self.tabs.insert(to, tab);
-            self.remember(cx);
-            cx.notify();
         }
     }
 
@@ -967,6 +972,7 @@ impl Workspace {
 
     fn say(&mut self, text: SharedString, failed: bool, cx: &mut Context<Self>) {
         self.message = Some((text, failed));
+        self.messages += 1;
         self._message = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(MESSAGE_FOR * if failed { 2 } else { 1 })
@@ -1005,9 +1011,66 @@ impl Workspace {
             self.hide_palette(window, cx);
             return;
         }
+        let choices = match mode {
+            Mode::Everything => self.choices(cx),
+            Mode::Folders => Vec::new(),
+        };
+        let open_files = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.view {
+                View::File(view) => Some(view.read(cx).path.clone()),
+                _ => None,
+            })
+            .collect();
         let hub = self.hub.clone();
-        let palette = cx.new(|cx| Palette::new(hub, mode, commands(), window, cx));
-        let subscription = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
+        let palette = cx.new(|cx| Palette::new(hub, mode, choices, open_files, window, cx));
+        self.raise(palette, false, window, cx);
+    }
+
+    fn show_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.hide_palette(window, cx);
+            return;
+        }
+        let hub = self.hub.clone();
+        let launcher = cx.new(|cx| Launcher::new(hub, window, cx));
+        self.raise(launcher, true, window, cx);
+    }
+
+    fn choices(&self, cx: &App) -> Vec<Choice> {
+        let hub = self.hub.read(cx);
+        let tabs = self
+            .tabs
+            .iter()
+            .filter(|tab| Some(tab.id) != self.active)
+            .map(|tab| Choice {
+                kind: Kind::Tab,
+                glyph: tab.view.glyph(cx),
+                text: tab.view.title(cx),
+                detail: tab.view.place(hub, cx),
+                when: String::new(),
+                act: Act::Tab(tab.id),
+            });
+        let actions = commands().into_iter().map(|(glyph, text, action)| Choice {
+            kind: Kind::Action,
+            glyph: Glyph::Named(glyph),
+            text: text.to_owned(),
+            detail: String::new(),
+            when: String::new(),
+            act: Act::Dispatch(action),
+        });
+        tabs.chain(actions).collect()
+    }
+
+    fn raise<V: Render + EventEmitter<PaletteEvent>>(
+        &mut self,
+        view: Entity<V>,
+        launching: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
             if this.palette.is_none() {
                 return;
             }
@@ -1016,14 +1079,15 @@ impl Workspace {
                 match act.clone() {
                     Act::Dispatch(action) => window.dispatch_action(action, cx),
                     Act::Open(open) => this.open(open, window, cx),
+                    Act::Tab(id) => this.activate(Some(id), window, cx),
                     Act::Folder(folder) => {
                         this.hub.update(cx, |hub, cx| hub.set_folder(folder, cx))
                     }
-                    Act::ChooseFolder => this.choose_folder(cx),
+                    Act::ChooseFolder => this.choose_folder(launching, window, cx),
                 }
             }
         });
-        self.palette = Some((palette, subscription));
+        self.palette = Some((view.into(), subscription));
         self.settle(window, cx);
         cx.notify();
     }
@@ -1035,7 +1099,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+    fn choose_folder(&mut self, launching: bool, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1043,7 +1107,7 @@ impl Workspace {
             prompt: Some("Work here".into()),
         });
         let hub = self.hub.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(folders))) = chosen.await
                 && let Some(folder) = folders.into_iter().next()
             {
@@ -1058,6 +1122,10 @@ impl Workspace {
                     );
                     hub.set_folder(folder, cx);
                 });
+                if launching {
+                    this.update_in(cx, |this, window, cx| this.show_launcher(window, cx))
+                        .ok();
+                }
             }
         })
         .detach();
@@ -1104,161 +1172,12 @@ impl Workspace {
     fn open_home_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.hub.read(cx).settings.home_page.clone();
         self.open(Open::Web(url), window, cx);
+        if let Some(View::Web(view)) = self.active.and_then(|id| self.view(id)) {
+            view.update(cx, |view, cx| view.ask(window, cx));
+        }
     }
 
-    fn tab(&self, at: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let ink = ink(cx);
-        let tab = &self.tabs[at];
-        let id = tab.id;
-        let active = self.active == Some(id);
-        let title = tab.view.title(cx);
-        let mark = match &tab.view {
-            View::Session(view) => view
-                .read(cx)
-                .activity(cx)
-                .filter(|activity| *activity != Activity::Idle)
-                .map(|activity| state_mark(activity, cx)),
-            View::File(view) if view.read(cx).unsaved => Some(
-                div()
-                    .size(px(7.))
-                    .m(px(2.5))
-                    .rounded_full()
-                    .bg(ink.text)
-                    .into_any_element(),
-            ),
-            _ => None,
-        };
-        let has_mark = mark.is_some();
-        h_flex()
-            .id(("tab", id))
-            .group("tab")
-            .relative()
-            .occlude()
-            .h_full()
-            .min_w(px(72.))
-            .max_w(px(240.))
-            .flex_shrink_1()
-            .pl_3()
-            .pr_1p5()
-            .gap_2()
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .border_r_1()
-            .border_color(ink.outline)
-            .text_color(if active { ink.text } else { ink.muted })
-            .map(|this| {
-                if active {
-                    this.bg(ink.background)
-                } else {
-                    this.hover(|style| style.bg(ink.raised).text_color(ink.text))
-                }
-            })
-            .child(tab.view.icon(cx))
-            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-            .child(
-                div()
-                    .relative()
-                    .size(px(18.))
-                    .flex_shrink_0()
-                    .children(mark.map(|mark| {
-                        div()
-                            .absolute()
-                            .inset(px(3.))
-                            .group_hover("tab", |style| style.invisible())
-                            .child(mark)
-                    }))
-                    .child(
-                        div()
-                            .id(("close-tab", id))
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .when(!active || has_mark, |this| this.invisible())
-                            .group_hover("tab", |style| style.visible())
-                            .hover(|style| style.bg(ink.outline_strong))
-                            .child(icon(IconName::X, 12.))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close(id, window, cx);
-                            })),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.activate(Some(id), window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
-            )
-            .on_drag(Dragged { id, title }, |dragged, _, _, cx| {
-                cx.new(|_| dragged.clone())
-            })
-            .drag_over::<Dragged>(move |style, _, _, _| style.bg(ink.overlay))
-            .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
-                this.move_tab(dragged.id, id, cx);
-            }))
-    }
-
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let ink = ink(cx);
-        let home = self.active.is_none();
-        let tabs = (0..self.tabs.len())
-            .map(|at| self.tab(at, cx).into_any_element())
-            .collect::<Vec<_>>();
-        TitleBar::new().pl_0().child(
-            h_flex()
-                .size_full()
-                .min_w_0()
-                .child(
-                    div()
-                        .id("overview")
-                        .occlude()
-                        .w(px(44.))
-                        .h_full()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .border_r_1()
-                        .border_color(ink.outline)
-                        .when(home, |this| this.bg(ink.background))
-                        .hover(|style| style.bg(ink.raised))
-                        .child(
-                            svg()
-                                .path("lattice/mark.svg")
-                                .size(px(16.))
-                                .text_color(if home { ink.text } else { ink.muted }),
-                        )
-                        .tooltip(|window, cx| Tooltip::new("Overview").build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.activate(None, window, cx);
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .id("tabs")
-                        .h_full()
-                        .min_w_0()
-                        .overflow_x_scroll()
-                        .track_scroll(&self.tab_scroll)
-                        .children(tabs),
-                )
-                .child(div().occlude().px_1().flex_shrink_0().child(
-                    tool("new-tab", IconName::Plus, "New session").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.show_palette(Mode::NewSession, window, cx);
-                        },
-                    )),
-                ))
-                .child(div().flex_1()),
-        )
-    }
-
-    fn rail(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let waiting = self
             .hub
@@ -1287,15 +1206,17 @@ impl Workspace {
             div()
                 .id(id)
                 .relative()
-                .size(px(34.))
+                .size(px(RAIL_BUTTON))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(if on { ink.text } else { ink.muted })
-                .when(on, |this| this.bg(ink.overlay))
-                .hover(|style| style.bg(ink.overlay).text_color(ink.text))
+                .hover(|style| {
+                    let style = style.text_color(ink.text);
+                    if on { style } else { style.bg(ink.raised) }
+                })
                 .child(icon(glyph, 17.))
                 .children(badge.map(|color| {
                     div()
@@ -1318,7 +1239,66 @@ impl Workspace {
                 },
             ))
         };
+        let slot = |place: Div| {
+            place
+                .absolute()
+                .left_0()
+                .w_full()
+                .h(px(RAIL_BUTTON))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(4.5))
+                        .size(px(RAIL_BUTTON))
+                        .rounded(px(8.))
+                        .bg(ink.overlay),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(9.))
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded_r(px(2.))
+                        .bg(ink.text),
+                )
+        };
+        let open_panel = self
+            .panel
+            .and_then(|open| Panel::ALL.iter().position(|(panel, _)| *panel == open));
+        let open_view = self.active.and_then(|id| self.view(id)).and_then(|view| {
+            Some(match view {
+                View::Web(_) => 4,
+                View::Strata(_) => 3,
+                View::Usage(_) => 1,
+                View::Preferences(_) => 0,
+                _ => return None,
+            })
+        });
+        let panel_mark = open_panel.map(|at| {
+            slot(div().top(glide(
+                "rail-panel",
+                RAIL_EDGE + at as f32 * RAIL_STEP,
+                true,
+                window,
+                cx,
+            )))
+        });
+        let view_mark = open_view.map(|from_end| {
+            slot(div().bottom(glide(
+                "rail-view",
+                RAIL_EDGE + from_end as f32 * RAIL_STEP,
+                true,
+                window,
+                cx,
+            )))
+        });
+        let notes_mark = self
+            .notes_shown(window)
+            .then(|| slot(div().bottom(px(RAIL_EDGE + 2. * RAIL_STEP))));
         v_flex()
+            .relative()
             .w(px(44.))
             .h_full()
             .flex_shrink_0()
@@ -1328,6 +1308,9 @@ impl Workspace {
             .bg(ink.surface)
             .border_r_1()
             .border_color(ink.outline)
+            .children(panel_mark.map(|mark| fade("panel-mark", mark)))
+            .children(view_mark.map(|mark| fade("view-mark", mark)))
+            .children(notes_mark.map(|mark| fade("notes-mark", mark)))
             .child(panel(
                 "rail-sessions",
                 IconName::MessageSquareText,
@@ -1447,7 +1430,7 @@ impl Workspace {
                 .filter(|session| session.activity == wanted)
                 .count()
         };
-        let (waiting, working) = (count(Activity::NeedsYou), count(Activity::Working));
+        let (waiting, working_now) = (count(Activity::NeedsYou), count(Activity::Working));
         let now = super::now_ms();
         let limits = hub.limits();
         let tightest = Agent::ALL.map(|agent| {
@@ -1506,13 +1489,16 @@ impl Workspace {
                     .truncate()
                     .text_center()
                     .children(self.message.clone().map(|(text, failed)| {
-                        div()
-                            .truncate()
-                            .text_color(if failed { ink.danger } else { ink.text })
-                            .child(text)
+                        fade(
+                            ("message", self.messages),
+                            div()
+                                .truncate()
+                                .text_color(if failed { ink.danger } else { ink.text })
+                                .child(text),
+                        )
                     })),
             )
-            .when(waiting + working > 0, |this| {
+            .when(waiting + working_now > 0, |this| {
                 this.child(
                     item("status-live")
                         .when(waiting > 0, |this| {
@@ -1523,7 +1509,10 @@ impl Workspace {
                                     format!("{waiting} need you")
                                 }))
                         })
-                        .when(working > 0, |this| this.child(format!("{working} working")))
+                        .when(working_now > 0, |this| {
+                            this.child(working(ink.muted, cx))
+                                .child(format!("{working_now} working"))
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.activate(None, window, cx);
                         })),
@@ -1585,10 +1574,17 @@ impl Render for Workspace {
             cx.defer_in(window, |this, window, cx| this.settle(window, cx));
         }
         let content = match self.active.and_then(|id| self.view(id)) {
-            Some(view) => view.element(),
+            Some(view @ (View::Web(_) | View::Strata(_))) => view.element(),
+            Some(view) => slide_in(
+                ("view", self.active.unwrap_or_default()),
+                self.enters_from,
+                div().size_full().child(view.element()),
+            )
+            .into_any_element(),
             None => self.home.clone().into_any_element(),
         };
-        let panel = match self.panel.unwrap_or(self.last_panel) {
+        let shown_panel = self.panel.unwrap_or(self.last_panel);
+        let panel = match shown_panel {
             Panel::Sessions => self.sessions.clone().into_any_element(),
             Panel::Files => self.explorer.clone().into_any_element(),
             Panel::Git => self.source.clone().into_any_element(),
@@ -1609,9 +1605,11 @@ impl Render for Workspace {
                 this.show_palette(Mode::Folders, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                this.show_palette(Mode::NewSession, window, cx);
+                this.show_launcher(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ChooseFolder, _, cx| this.choose_folder(cx)))
+            .on_action(cx.listener(|this, _: &ChooseFolder, window, cx| {
+                this.choose_folder(false, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 this.open(Open::Shell(None), window, cx);
             }))
@@ -1676,7 +1674,7 @@ impl Render for Workspace {
                     view.update(cx, |view, cx| view.save(cx));
                 }
             }))
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1692,12 +1690,22 @@ impl Render for Workspace {
                                         .size_range(px(220.)..px(560.))
                                         .fixed()
                                         .visible(self.panel.is_some())
-                                        .child(div().size_full().bg(ink.surface).child(panel)),
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .overflow_hidden()
+                                                .bg(ink.surface)
+                                                .child(slide_in(
+                                                    shown_panel.key(),
+                                                    -SHIFT,
+                                                    div().size_full().child(panel),
+                                                )),
+                                        ),
                                 )
                                 .child(
                                     resizable_panel()
                                         .size_range(px(360.)..Pixels::MAX)
-                                        .child(div().size_full().child(content)),
+                                        .child(div().size_full().overflow_hidden().child(content)),
                                 )
                                 .child(
                                     resizable_panel()
@@ -1705,7 +1713,17 @@ impl Render for Workspace {
                                         .size_range(px(240.)..px(640.))
                                         .fixed()
                                         .visible(self.notes_shown(window))
-                                        .child(self.notes.clone()),
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .overflow_hidden()
+                                                .bg(ink.surface)
+                                                .child(slide_in(
+                                                    "notes",
+                                                    SHIFT,
+                                                    div().size_full().child(self.notes.clone()),
+                                                )),
+                                        ),
                                 ),
                         ),
                     ),
@@ -1721,7 +1739,8 @@ impl Render for Workspace {
                 .with_priority(2)
             }))
             .children(self.palette.as_ref().map(|(palette, _)| {
-                deferred(
+                deferred(fade(
+                    "palette-in",
                     div()
                         .id("palette-shade")
                         .absolute()
@@ -1736,13 +1755,91 @@ impl Render for Workspace {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.hide_palette(window, cx)),
                         )
-                        .child(
+                        .child(rise(
+                            "palette-rise",
+                            0,
                             div()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(palette.clone()),
-                        ),
-                )
+                        )),
+                ))
                 .with_priority(1)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Settings, State};
+    use crate::ui::Paths;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Root;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn the_window_draws_with_any_number_of_tabs_and_every_overlay(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-window-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(Default::default(), cx);
+            bind_keys(cx);
+        });
+        for (count, width) in [(0, 1_360.), (3, 760.), (14, 1_360.), (40, 760.)] {
+            let tabs = (0..count)
+                .map(|at| {
+                    let path = folder.join(format!("{at}.md"));
+                    std::fs::write(&path, "# Title").unwrap();
+                    SavedTab::File { path }
+                })
+                .collect();
+            let paths = Paths {
+                home: folder.clone(),
+                data: folder.clone(),
+                settings: folder.join("settings.json"),
+                state: folder.join("state.json"),
+            };
+            let state = State {
+                tabs,
+                active_tab: count,
+                folder: Some(folder.clone()),
+                ..State::default()
+            };
+            let mut workspace = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let hub = cx.new(|cx| Hub::new(paths, Settings::default(), state, cx));
+                let view = cx.new(|cx| Workspace::new(hub, window, cx));
+                workspace = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            let workspace = workspace.unwrap();
+            cx.simulate_resize(size(px(width), px(800.)));
+            workspace.read_with(cx, |this, _| assert_eq!(this.tabs.len(), count));
+            for keys in [
+                "ctrl-shift-s",
+                "ctrl-shift-e",
+                "ctrl-shift-g",
+                "ctrl-shift-d",
+                "ctrl-shift-j",
+            ] {
+                cx.simulate_keystrokes(keys);
+            }
+            for keys in ["ctrl-shift-n", "ctrl-shift-k"] {
+                cx.simulate_keystrokes(keys);
+                workspace.read_with(cx, |this, _| assert!(this.palette.is_some(), "{keys}"));
+                cx.simulate_keystrokes("down right escape");
+                workspace.read_with(cx, |this, _| assert!(this.palette.is_none(), "{keys}"));
+            }
+            drop(workspace);
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+        }
+        let started = std::time::Instant::now();
+        while std::fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
