@@ -1,0 +1,918 @@
+mod element;
+mod keys;
+mod links;
+
+pub use element::TerminalElement;
+
+use crate::mailbox::Mailbox;
+use crate::theme::ink;
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{Config, Osc52, TermMode};
+use alacritty_terminal::tty::{self, Options, Shell};
+use alacritty_terminal::vte::ansi::{Processor, Rgb};
+use gpui_kit::*;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+
+const SCROLLBACK: usize = 10_000;
+
+#[derive(Clone)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: HashMap<String, String>,
+    pub image_paste: &'static [u8],
+}
+
+#[derive(Clone)]
+struct Listener {
+    events: Option<Mailbox<Event>>,
+    woken: Arc<AtomicBool>,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        if let Some(events) = &self.events
+            && (!matches!(event, Event::Wakeup) || !self.woken.swap(true, Ordering::AcqRel))
+        {
+            events.send(event);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct GridSize {
+    columns: usize,
+    lines: usize,
+    cell: Size<Pixels>,
+}
+
+impl GridSize {
+    fn window_size(self) -> WindowSize {
+        WindowSize {
+            num_lines: self.lines as u16,
+            num_cols: self.columns as u16,
+            cell_width: f32::from(self.cell.width).round() as u16,
+            cell_height: f32::from(self.cell.height).round() as u16,
+        }
+    }
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+pub enum TerminalEvent {
+    TitleChanged,
+    Bell,
+    Exited,
+    OpenUrl(String),
+}
+
+struct Replay {
+    parser: Processor,
+    columns: usize,
+    lines: usize,
+}
+
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Listener>>>,
+    sender: Option<EventLoopSender>,
+    replay: Option<Replay>,
+    launch: Launch,
+    size: GridSize,
+    bounds: Bounds<Pixels>,
+    focus: FocusHandle,
+    title: Option<String>,
+    exit_code: Option<i32>,
+    pid: Option<u32>,
+    marked: Option<String>,
+    selecting: bool,
+    scroll_pixels: Pixels,
+    pressed: Option<MouseButton>,
+    hovered_link: Option<(GridPoint, GridPoint, String)>,
+    font_size: Pixels,
+    _events: Option<Task<()>>,
+}
+
+impl EventEmitter<TerminalEvent> for Terminal {}
+
+impl Focusable for Terminal {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+struct Session {
+    term: Arc<FairMutex<Term<Listener>>>,
+    sender: EventLoopSender,
+    pid: Option<u32>,
+    events: Mailbox<Event>,
+    woken: Arc<AtomicBool>,
+}
+
+fn screen(listener: Listener, size: GridSize) -> Arc<FairMutex<Term<Listener>>> {
+    Arc::new(FairMutex::new(Term::new(
+        Config {
+            scrolling_history: SCROLLBACK,
+            osc52: Osc52::OnlyCopy,
+            ..Config::default()
+        },
+        &size,
+        listener,
+    )))
+}
+
+fn start(launch: &Launch, size: GridSize) -> std::io::Result<Session> {
+    let events = Mailbox::new();
+    let woken = Arc::<AtomicBool>::default();
+    let listener = Listener {
+        events: Some(events.clone()),
+        woken: woken.clone(),
+    };
+    let term = screen(listener.clone(), size);
+    let mut env = launch.env.clone();
+    env.extend(
+        [
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("TERM_PROGRAM", "Lattice"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
+    let pty = tty::new(
+        &Options {
+            shell: Some(Shell::new(launch.program.clone(), launch.args.clone())),
+            working_directory: launch.cwd.clone(),
+            drain_on_exit: true,
+            env,
+            escape_args: true,
+        },
+        size.window_size(),
+        0,
+    )?;
+    let pid = pty.child_watcher().pid().map(|pid| pid.get());
+    let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
+    let sender = event_loop.channel();
+    event_loop.spawn();
+    Ok(Session {
+        term,
+        sender,
+        pid,
+        events,
+        woken,
+    })
+}
+
+const FIRST_SIZE: GridSize = GridSize {
+    columns: 120,
+    lines: 32,
+    cell: gpui_kit::size(px(8.), px(16.)),
+};
+
+fn has_children(pid: u32) -> bool {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
+    let mut found = false;
+    while more != 0 && !found {
+        found = entry.th32ParentProcessID == pid;
+        more = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    unsafe { CloseHandle(snapshot) };
+    found
+}
+
+impl Terminal {
+    pub fn open(launch: Launch, font_size: f32, cx: &mut App) -> std::io::Result<Entity<Self>> {
+        if let Some(cwd) = launch.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+            return Err(std::io::Error::other(format!(
+                "{} no longer exists",
+                cwd.display()
+            )));
+        }
+        let session = start(&launch, FIRST_SIZE)?;
+        Ok(cx.new(|cx| {
+            let mut this = Self::new(session.term, launch, font_size, cx);
+            this._events = Some(Self::listen(session.events, session.woken, cx));
+            this.sender = Some(session.sender);
+            this.pid = session.pid;
+            this
+        }))
+    }
+
+    pub fn replay((columns, lines): (usize, usize), font_size: f32, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let listener = Listener {
+                events: None,
+                woken: Arc::default(),
+            };
+            let nothing = Launch {
+                program: String::new(),
+                args: Vec::new(),
+                cwd: None,
+                env: HashMap::new(),
+                image_paste: b"",
+            };
+            let mut this = Self::new(screen(listener, FIRST_SIZE), nothing, font_size, cx);
+            this.replay = Some(Replay {
+                parser: Processor::new(),
+                columns,
+                lines,
+            });
+            this.exit_code = Some(0);
+            this
+        })
+    }
+
+    pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if let Some(replay) = &mut self.replay {
+            let mut term = self.term.lock();
+            term.resize(GridSize {
+                columns: replay.columns,
+                lines: replay.lines,
+                ..self.size
+            });
+            replay.parser.advance(&mut *term, bytes);
+            term.resize(self.size);
+            cx.notify();
+        }
+    }
+
+    fn new(
+        term: Arc<FairMutex<Term<Listener>>>,
+        launch: Launch,
+        font_size: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            term,
+            sender: None,
+            replay: None,
+            launch,
+            size: FIRST_SIZE,
+            bounds: Bounds::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            title: None,
+            exit_code: None,
+            pid: None,
+            marked: None,
+            selecting: false,
+            scroll_pixels: px(0.),
+            pressed: None,
+            hovered_link: None,
+            font_size: px(font_size),
+            _events: None,
+        }
+    }
+
+    fn listen(inbox: Mailbox<Event>, woken: Arc<AtomicBool>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let events = inbox.receive().await;
+                woken.store(false, Ordering::Release);
+                let handled = this.update(cx, |this, cx| {
+                    for event in events {
+                        this.handle(event, cx);
+                    }
+                    cx.notify();
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Title(title) => {
+                self.title = Some(title);
+                cx.emit(TerminalEvent::TitleChanged);
+            }
+            Event::ResetTitle => {
+                self.title = None;
+                cx.emit(TerminalEvent::TitleChanged);
+            }
+            Event::ClipboardStore(_, text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
+            }
+            Event::ColorRequest(index, format) => {
+                let color = Rgba::from(element::indexed_color(index, ink(cx)));
+                let channel = |value: f32| (value * 255.).round() as u8;
+                self.write(
+                    format(Rgb {
+                        r: channel(color.r),
+                        g: channel(color.g),
+                        b: channel(color.b),
+                    })
+                    .into_bytes(),
+                );
+            }
+            Event::PtyWrite(text) => self.write(text.into_bytes()),
+            Event::TextAreaSizeRequest(format) => {
+                self.write(format(self.size.window_size()).into_bytes());
+            }
+            Event::Bell => cx.emit(TerminalEvent::Bell),
+            Event::ChildExit(status) => {
+                self.exit_code = Some(status.code().unwrap_or_default());
+                cx.emit(TerminalEvent::Exited);
+            }
+            Event::Exit if self.exit_code.is_none() => {
+                self.exit_code = Some(0);
+                cx.emit(TerminalEvent::Exited);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.exit_code.is_none() && self.pid.is_some_and(has_children)
+    }
+
+    pub fn set_font_size(&mut self, font_size: f32, cx: &mut Context<Self>) {
+        self.font_size = px(font_size);
+        cx.notify();
+    }
+
+    pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        if let Some(sender) = self.sender.as_ref().filter(|_| self.exit_code.is_none()) {
+            let _ = sender.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    fn type_text(&mut self, bytes: impl Into<Cow<'static, [u8]>>, cx: &mut Context<Self>) {
+        let mut term = self.term.lock();
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+        drop(term);
+        self.write(bytes);
+        cx.notify();
+    }
+
+    pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        let bytes = if self.mode().contains(TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
+        } else {
+            text.into_bytes()
+        };
+        self.type_text(bytes, cx);
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        match item.text() {
+            Some(text) if !text.is_empty() => self.paste_text(&text, cx),
+            _ => self.type_text(self.launch.image_paste, cx),
+        }
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut term = self.term.lock();
+        let text = term.selection_to_string().filter(|text| !text.is_empty());
+        term.selection = None;
+        drop(term);
+        cx.notify();
+        match text {
+            Some(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn mode(&self) -> TermMode {
+        if self.exit_code.is_some() {
+            TermMode::empty()
+        } else {
+            *self.term.lock().mode()
+        }
+    }
+
+    fn resize(&mut self, size: GridSize) {
+        if size != self.size {
+            self.size = size;
+            self.term.lock().resize(size);
+            if let Some(sender) = &self.sender {
+                let _ = sender.send(Msg::Resize(size.window_size()));
+            }
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let shortcut = modifiers.control && !modifiers.alt && !modifiers.platform;
+        let handled = match keystroke.key.as_str() {
+            "c" if shortcut && (modifiers.shift || self.has_selection()) => {
+                self.copy(cx);
+                true
+            }
+            "v" if shortcut => {
+                self.paste(cx);
+                true
+            }
+            "insert" if modifiers.shift => {
+                self.paste(cx);
+                true
+            }
+            "pageup" | "pagedown" if modifiers.shift => {
+                self.term
+                    .lock()
+                    .scroll_display(if keystroke.key == "pageup" {
+                        Scroll::PageUp
+                    } else {
+                        Scroll::PageDown
+                    });
+                cx.notify();
+                true
+            }
+            _ if self.exit_code.is_some() => false,
+            _ => match keys::escape_sequence(keystroke, self.mode()) {
+                Some(bytes) => {
+                    self.type_text(bytes, cx);
+                    true
+                }
+                None => false,
+            },
+        };
+        if handled {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    fn has_selection(&self) -> bool {
+        self.term
+            .lock()
+            .selection
+            .as_ref()
+            .is_some_and(|selection| !selection.is_empty())
+    }
+
+    fn grid_point(&self, position: Point<Pixels>, display_offset: usize) -> (GridPoint, Side) {
+        let local = position - self.bounds.origin;
+        let x = (local.x / self.size.cell.width).max(0.);
+        let column = (x as usize).min(self.size.columns - 1);
+        let row = ((local.y / self.size.cell.height).max(0.) as usize).min(self.size.lines - 1);
+        let side = if x.fract() > 0.5 || x as usize >= self.size.columns {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        (
+            GridPoint::new(Line(row as i32 - display_offset as i32), Column(column)),
+            side,
+        )
+    }
+
+    fn report_mouse(
+        &self,
+        button: u8,
+        pressed: bool,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+    ) {
+        let mode = self.mode();
+        let (point, _) = self.grid_point(position, 0);
+        let button = button
+            + if modifiers.shift { 4 } else { 0 }
+            + if modifiers.alt { 8 } else { 0 }
+            + if modifiers.control { 16 } else { 0 };
+        let (column, row) = (point.column.0 + 1, point.line.0 + 1);
+        if mode.contains(TermMode::SGR_MOUSE) {
+            let suffix = if pressed { 'M' } else { 'm' };
+            self.write(format!("\x1b[<{button};{column};{row}{suffix}").into_bytes());
+        } else if column < 223 && row < 223 {
+            let button = if pressed { button } else { 3 };
+            self.write(vec![
+                0x1b,
+                b'[',
+                b'M',
+                32 + button,
+                32 + column as u8,
+                32 + row as u8,
+            ]);
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let code = match event.button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            MouseButton::Navigate(_) => return,
+        };
+        if event.modifiers.control
+            && let Some((_, _, url)) = &self.hovered_link
+        {
+            cx.emit(TerminalEvent::OpenUrl(url.clone()));
+            return;
+        }
+        if self.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            self.pressed = Some(event.button);
+            self.report_mouse(code, true, event.position, event.modifiers);
+            return;
+        }
+        match event.button {
+            MouseButton::Left => {
+                let mut term = self.term.lock();
+                let offset = term.grid().display_offset();
+                let (point, side) = self.grid_point(event.position, offset);
+                let kind = match event.click_count {
+                    1 => SelectionType::Simple,
+                    2 => SelectionType::Semantic,
+                    _ => SelectionType::Lines,
+                };
+                term.selection = Some(Selection::new(kind, point, side));
+                drop(term);
+                self.selecting = true;
+                cx.notify();
+            }
+            MouseButton::Right if !self.copy(cx) => self.paste(cx),
+            _ => {}
+        }
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.selecting {
+            let mut term = self.term.lock();
+            if event.position.y < self.bounds.top() {
+                term.scroll_display(Scroll::Delta(1));
+            } else if event.position.y > self.bounds.bottom() {
+                term.scroll_display(Scroll::Delta(-1));
+            }
+            let offset = term.grid().display_offset();
+            let (point, side) = self.grid_point(event.position, offset);
+            if let Some(selection) = &mut term.selection {
+                selection.update(point, side);
+            }
+            drop(term);
+            cx.notify();
+            return;
+        }
+        if !self.bounds.contains(&event.position) {
+            return;
+        }
+        let mode = self.mode();
+        let reported = match self.pressed {
+            Some(button) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => {
+                Some(match button {
+                    MouseButton::Middle => 33,
+                    MouseButton::Right => 34,
+                    _ => 32,
+                })
+            }
+            None if mode.contains(TermMode::MOUSE_MOTION) => Some(35),
+            _ => None,
+        };
+        if let Some(code) = reported {
+            self.report_mouse(code, true, event.position, event.modifiers);
+        }
+        let link = if event.modifiers.control {
+            let term = self.term.lock();
+            let (point, _) = self.grid_point(event.position, term.grid().display_offset());
+            links::link_at(&term, point)
+        } else {
+            None
+        };
+        if link != self.hovered_link {
+            self.hovered_link = link;
+            cx.notify();
+        }
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        self.selecting = false;
+        if let Some(button) = self.pressed.take() {
+            let code = match button {
+                MouseButton::Middle => 1,
+                MouseButton::Right => 2,
+                _ => 0,
+            };
+            self.report_mouse(code, false, event.position, event.modifiers);
+        }
+        cx.notify();
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.scroll_pixels += event.delta.pixel_delta(self.size.cell.height * 3.).y;
+        let lines = (self.scroll_pixels / self.size.cell.height) as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_pixels -= self.size.cell.height * lines as f32;
+        let mode = self.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            let button = if lines > 0 { 64 } else { 65 };
+            for _ in 0..lines.unsigned_abs() {
+                self.report_mouse(button, true, event.position, event.modifiers);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let arrow = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => "\x1bOA",
+                (true, false) => "\x1b[A",
+                (false, true) => "\x1bOB",
+                (false, false) => "\x1b[B",
+            };
+            self.write(arrow.repeat(lines.unsigned_abs() as usize).into_bytes());
+        } else {
+            self.term.lock().scroll_display(Scroll::Delta(lines));
+            cx.notify();
+        }
+    }
+
+    fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let text = paths
+            .paths()
+            .iter()
+            .map(|path| format!("\"{}\"", path.display()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.paste_text(&text, cx);
+    }
+
+    #[cfg(test)]
+    pub fn screen_text(&self) -> String {
+        let term = self.term.lock();
+        term.bounds_to_string(
+            GridPoint::new(term.topmost_line(), Column(0)),
+            GridPoint::new(term.bottommost_line(), term.last_column()),
+        )
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Shutdown);
+        }
+    }
+}
+
+impl EntityInputHandler for Terminal {
+    fn text_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        _: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        self.marked.clone()
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self
+            .marked
+            .as_ref()
+            .map_or(0, |text| text.encode_utf16().count());
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.marked
+            .as_ref()
+            .map(|text| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        if !text.is_empty() {
+            self.type_text(text.to_owned().into_bytes(), cx);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let term = self.term.lock();
+        let cursor = term.grid().cursor.point;
+        let row = cursor.line.0 + term.grid().display_offset() as i32;
+        Some(Bounds::new(
+            bounds.origin
+                + point(
+                    self.size.cell.width * cursor.column.0 as f32,
+                    self.size.cell.height * row as f32,
+                ),
+            self.size.cell,
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for Terminal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("terminal")
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_hidden()
+            .px_3()
+            .py_2()
+            .bg(ink(cx).background)
+            .cursor(if self.hovered_link.is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
+            .on_drop(cx.listener(|this, paths, _, cx| this.drop_files(paths, cx)))
+            .child(TerminalElement::new(cx.entity()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use std::prelude::v1::test;
+    use std::time::{Duration, Instant};
+
+    fn command(args: &[&str], cwd: Option<PathBuf>) -> Launch {
+        Launch {
+            program: "cmd.exe".to_owned(),
+            args: args.iter().map(|&arg| arg.to_owned()).collect(),
+            cwd,
+            env: HashMap::new(),
+            image_paste: b"",
+        }
+    }
+
+    fn wait_for(
+        terminal: &Entity<Terminal>,
+        cx: &mut TestAppContext,
+        ready: impl Fn(&Terminal) -> bool,
+    ) {
+        let started = Instant::now();
+        while !terminal.read_with(cx, |terminal, _| ready(terminal)) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the screen still shows {:?}",
+                terminal.read_with(cx, |terminal, _| terminal.screen_text())
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_program_starts_in_its_folder_and_reports_how_it_ended(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-terminal-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let terminal = cx
+            .update(|cx| {
+                Terminal::open(
+                    command(&["/c", "cd & exit 3"], Some(folder.clone())),
+                    13.,
+                    cx,
+                )
+            })
+            .unwrap();
+        wait_for(&terminal, cx, |terminal| terminal.exit_code() == Some(3));
+        terminal.read_with(cx, |terminal, _| {
+            assert!(
+                terminal
+                    .screen_text()
+                    .contains(&*folder.file_name().unwrap().to_string_lossy())
+            );
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn typed_text_reaches_the_program(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let terminal = cx
+            .update(|cx| Terminal::open(command(&["/q"], None), 13., cx))
+            .unwrap();
+        wait_for(&terminal, cx, |terminal| {
+            terminal.screen_text().contains('>')
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.paste_text("set /a 40+2\r", cx);
+        });
+        wait_for(&terminal, cx, |terminal| {
+            terminal.screen_text().contains("42")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_that_is_gone_is_an_error(cx: &mut TestAppContext) {
+        let gone = PathBuf::from(r"C:\lattice-no-such-folder");
+        let error = cx
+            .update(|cx| Terminal::open(command(&["/c", "cd"], Some(gone)), 13., cx).err())
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            r"C:\lattice-no-such-folder no longer exists"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn recorded_output_is_shown_without_a_program(cx: &mut TestAppContext) {
+        let terminal = cx.update(|cx| Terminal::replay((40, 5), 13., cx));
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed(b"first\r\n\x1b[31msecond\x1b[0m", cx);
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let shown = terminal.screen_text();
+            assert!(shown.contains("first\nsecond"), "{shown:?}");
+        });
+    }
+}

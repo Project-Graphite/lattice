@@ -1,0 +1,115 @@
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub terminal_font_size: f32,
+    pub shell: Option<String>,
+    pub folders: Vec<PathBuf>,
+    pub dev_suite: Option<PathBuf>,
+    pub home_page: String,
+    pub strata_url: String,
+    pub agent_args: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::System,
+            terminal_font_size: 13.,
+            shell: None,
+            folders: Vec::new(),
+            dev_suite: None,
+            home_page: "https://www.google.com".to_owned(),
+            strata_url: "https://strata.project-graphite.com".to_owned(),
+            agent_args: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedTab {
+    Session { id: String },
+    Shell { cwd: Option<PathBuf> },
+    File { path: PathBuf },
+    Web { url: String },
+    Strata,
+    Usage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub window: Option<WindowPlace>,
+    pub tabs: Vec<SavedTab>,
+    pub active_tab: usize,
+    pub panel: Option<String>,
+    pub notes_open: bool,
+    pub folder: Option<PathBuf>,
+    pub pinned: BTreeSet<String>,
+    pub archived: BTreeSet<String>,
+}
+
+pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::other(format!("{}: {error}", path.display()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let next = path.with_extension("json.next");
+    fs::write(&next, serde_json::to_vec_pretty(value)?)?;
+    fs::rename(next, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_a_save_and_a_missing_file_gives_defaults() {
+        let folder = std::env::temp_dir().join(format!("lattice-settings-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.json");
+        assert_eq!(load::<Settings>(&path).unwrap(), Settings::default());
+        let changed = Settings {
+            appearance: Appearance::Light,
+            folders: vec![PathBuf::from(r"C:\work")],
+            ..Settings::default()
+        };
+        save(&path, &changed).unwrap();
+        assert_eq!(load::<Settings>(&path).unwrap(), changed);
+        fs::write(&path, "{ not json").unwrap();
+        assert!(load::<Settings>(&path).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

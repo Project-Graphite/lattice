@@ -1,0 +1,519 @@
+use super::{
+    Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool,
+};
+use crate::agents::launch::can_resume;
+use crate::agents::{Agent, Origin, SessionRecord};
+use crate::files;
+use crate::theme::ink;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
+
+const HEADER_HEIGHT: Pixels = px(30.);
+const SESSION_HEIGHT: Pixels = px(46.);
+const DAY_MS: u64 = 86_400_000;
+
+type HubAct = Box<dyn Fn(&mut Hub, &mut Context<Hub>)>;
+
+#[derive(Clone, PartialEq)]
+enum Line {
+    Header(&'static str, usize),
+    Live(usize),
+    Past(usize),
+}
+
+pub struct SessionsPanel {
+    hub: Entity<Hub>,
+    search: Entity<InputState>,
+    here: bool,
+    headless: bool,
+    agent: Option<Agent>,
+    show_archived: bool,
+    lines: Vec<Line>,
+    sizes: Rc<Vec<Size<Pixels>>>,
+    scroll: VirtualListScrollHandle,
+    pub selected: Option<String>,
+    _subscriptions: [Subscription; 2],
+}
+
+pub enum SessionsEvent {
+    Menu(Point<Pixels>, Entity<PopupMenu>),
+}
+
+impl EventEmitter<SessionsEvent> for SessionsPanel {}
+
+impl SessionsPanel {
+    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
+        let mut this = Self {
+            _subscriptions: [
+                cx.observe(&hub, |this, _, cx| this.arrange(cx)),
+                cx.subscribe(&search, |this, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.arrange(cx);
+                    }
+                }),
+            ],
+            hub,
+            search,
+            here: false,
+            headless: false,
+            agent: None,
+            show_archived: false,
+            lines: Vec::new(),
+            sizes: Rc::default(),
+            scroll: VirtualListScrollHandle::new(),
+            selected: None,
+        };
+        this.arrange(cx);
+        this
+    }
+
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let search = self.search.read(cx).value().to_lowercase();
+        let folder = hub.state.folder.as_deref().filter(|_| self.here);
+        let matches = |title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
+            self.agent.is_none_or(|wanted| agent == Some(wanted))
+                && folder.is_none_or(|folder| cwd.is_some_and(|cwd| cwd.starts_with(folder)))
+                && (search.is_empty()
+                    || title.to_lowercase().contains(&search)
+                    || cwd
+                        .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)))
+        };
+        let live = hub
+            .live
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| {
+                (self.headless || !session.headless)
+                    && matches(&session.title, session.cwd.as_deref(), session.agent)
+            })
+            .map(|(index, _)| Line::Live(index))
+            .collect::<Vec<_>>();
+        let running = hub
+            .live
+            .sessions
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect::<HashSet<_>>();
+        let now = super::now_ms();
+        let mut groups = [
+            ("Now", live),
+            ("Pinned", Vec::new()),
+            ("Last 24 hours", Vec::new()),
+            ("Last 7 days", Vec::new()),
+            ("Last 30 days", Vec::new()),
+            ("Older", Vec::new()),
+            ("Archived", Vec::new()),
+        ];
+        for (index, session) in hub.index.sessions.iter().enumerate() {
+            if running.contains(session.id.as_str())
+                || (!self.headless && session.origin == Origin::Headless)
+                || !matches(&session.title, session.cwd.as_deref(), Some(session.agent))
+            {
+                continue;
+            }
+            let age = now.saturating_sub(session.updated_ms);
+            let group = if session.archived || hub.state.archived.contains(&session.id) {
+                6
+            } else if hub.state.pinned.contains(&session.id) {
+                1
+            } else if age < DAY_MS {
+                2
+            } else if age < 7 * DAY_MS {
+                3
+            } else if age < 30 * DAY_MS {
+                4
+            } else {
+                5
+            };
+            groups[group].1.push(Line::Past(index));
+        }
+        let open_archive = self.show_archived || !search.is_empty();
+        self.lines.clear();
+        for (name, lines) in groups {
+            if !lines.is_empty() {
+                self.lines.push(Line::Header(name, lines.len()));
+                if name != "Archived" || open_archive {
+                    self.lines.extend(lines);
+                }
+            }
+        }
+        self.sizes = Rc::new(
+            self.lines
+                .iter()
+                .map(|line| {
+                    size(
+                        px(0.),
+                        match line {
+                            Line::Header(..) => HEADER_HEIGHT,
+                            _ => SESSION_HEIGHT,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        cx.notify();
+    }
+
+    fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        match self.lines[index].clone() {
+            Line::Header(name, count) => h_flex()
+                .id(name)
+                .h(HEADER_HEIGHT)
+                .px_3()
+                .pt_1()
+                .gap_2()
+                .child(heading(name, cx))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(ink(cx).muted)
+                        .child(count.to_string()),
+                )
+                .when(name == "Archived", |this| {
+                    this.cursor_pointer()
+                        .child(
+                            icon(
+                                if self.show_archived {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                },
+                                12.,
+                            )
+                            .text_color(ink(cx).muted),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_archived = !this.show_archived;
+                            this.arrange(cx);
+                        }))
+                })
+                .into_any_element(),
+            Line::Live(at) => {
+                let Some(session) = hub.live.sessions.get(at) else {
+                    return div().into_any_element();
+                };
+                let detail = [
+                    session.cwd.as_deref().map(files::name),
+                    session.doing.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+                self.session_row(
+                    session.id.clone(),
+                    state_mark(session.activity, cx),
+                    session.title.clone(),
+                    session.agent,
+                    detail,
+                    ago(session.since_ms),
+                    cx,
+                )
+            }
+            Line::Past(at) => {
+                let Some(session) = hub.index.sessions.get(at) else {
+                    return div().into_any_element();
+                };
+                let detail = [
+                    session.cwd.as_deref().map(files::name),
+                    session.branch.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+                self.session_row(
+                    session.id.clone(),
+                    div().into_any_element(),
+                    session.title.clone(),
+                    Some(session.agent),
+                    detail,
+                    ago(session.updated_ms),
+                    cx,
+                )
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn session_row(
+        &self,
+        id: String,
+        mark: AnyElement,
+        title: String,
+        agent: Option<Agent>,
+        detail: String,
+        when: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ink = ink(cx);
+        let selected = self.selected.as_ref() == Some(&id);
+        let opened = id.clone();
+        let menu = id.clone();
+        row(SharedString::from(id), selected, cx)
+            .h(SESSION_HEIGHT)
+            .cursor_pointer()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .child(title),
+                            )
+                            .child(mark),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .text_size(px(11.5))
+                            .text_color(ink.muted)
+                            .child(agent_icon(agent, 12.))
+                            .child(div().flex_1().min_w_0().truncate().child(detail))
+                            .child(when),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let id = opened.clone();
+                this.hub
+                    .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let menu = this.menu(&menu, window, cx);
+                    cx.emit(SessionsEvent::Menu(event.position, menu));
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn menu(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
+        let hub = self.hub.clone();
+        let record: Option<SessionRecord> = hub.read(cx).session(id).cloned();
+        let id = id.to_owned();
+        let pinned = hub.read(cx).state.pinned.contains(&id);
+        let archived = hub.read(cx).state.archived.contains(&id);
+        PopupMenu::build(window, cx, move |menu, _, _| {
+            let item = |label: &str, name, act: HubAct| {
+                let hub = hub.clone();
+                PopupMenuItem::new(label.to_owned())
+                    .icon(icon(name, 14.))
+                    .on_click(move |_, _, cx| hub.update(cx, |hub, cx| act(hub, cx)))
+            };
+            let mut menu = menu.min_w(px(190.));
+            if record.as_ref().is_some_and(can_resume) {
+                let id = id.clone();
+                menu = menu.item(item(
+                    "Continue session",
+                    IconName::Play,
+                    Box::new(move |hub, cx| hub.open(Open::Resume(id.clone()), cx)),
+                ));
+            }
+            if let Some(cwd) = record
+                .as_ref()
+                .and_then(|record| record.cwd.clone())
+                .filter(|cwd| cwd.is_dir())
+            {
+                let shell = cwd.clone();
+                menu = menu
+                    .item(item(
+                        "Open its folder",
+                        IconName::FolderTree,
+                        Box::new(move |hub, cx| {
+                            hub.set_folder(
+                                crate::git::root(&cwd).unwrap_or_else(|| cwd.clone()),
+                                cx,
+                            );
+                        }),
+                    ))
+                    .item(item(
+                        "Terminal here",
+                        IconName::SquareTerminal,
+                        Box::new(move |hub, cx| hub.open(Open::Shell(Some(shell.clone())), cx)),
+                    ));
+            }
+            let (pin, archive, copied) = (id.clone(), id.clone(), id);
+            menu.separator()
+                .item(item(
+                    if pinned { "Unpin" } else { "Pin" },
+                    if pinned {
+                        IconName::PinOff
+                    } else {
+                        IconName::Pin
+                    },
+                    Box::new(move |hub, cx| hub.toggle_pinned(&pin, cx)),
+                ))
+                .item(item(
+                    if archived {
+                        "Move out of archive"
+                    } else {
+                        "Archive"
+                    },
+                    if archived {
+                        IconName::ArchiveRestore
+                    } else {
+                        IconName::Archive
+                    },
+                    Box::new(move |hub, cx| hub.toggle_archived(&archive, cx)),
+                ))
+                .item(item(
+                    "Copy session ID",
+                    IconName::Copy,
+                    Box::new(move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                    }),
+                ))
+        })
+    }
+}
+
+impl Render for SessionsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let folder = hub.state.folder.as_deref().map(files::name);
+        let reading = hub.index.reading;
+        let filter = |id: &'static str, on: bool| {
+            h_flex()
+                .id(id)
+                .h(px(24.))
+                .px_2()
+                .gap_1()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(if on { ink.text } else { ink.muted })
+                .when(on, |this| this.bg(ink.overlay))
+                .hover(|style| style.text_color(ink.text))
+        };
+        v_flex()
+            .size_full()
+            .child(panel_header(
+                "Sessions",
+                tool("new-session", IconName::Plus, "New session").on_click(cx.listener(
+                    |_, _, window, cx| {
+                        window.dispatch_action(Box::new(super::workspace::NewSession), cx);
+                    },
+                )),
+                cx,
+            ))
+            .child(
+                div().px_3().pb_2().child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(icon(IconName::Search, 13.).text_color(ink.muted)),
+                ),
+            )
+            .child(
+                h_flex()
+                    .px_2()
+                    .pb_2()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(ink.outline)
+                    .children(Agent::ALL.map(|agent| {
+                        filter(agent.key(), self.agent == Some(agent))
+                            .child(icon(agent.icon(), 13.))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(agent.name())
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.agent = (this.agent != Some(agent)).then_some(agent);
+                                this.arrange(cx);
+                            }))
+                    }))
+                    .child(div().flex_1())
+                    .when_some(folder, |this, folder| {
+                        this.child(
+                            filter("here", self.here)
+                                .max_w(px(120.))
+                                .child(div().truncate().child(folder))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.here = !this.here;
+                                    this.arrange(cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        filter("headless", self.headless)
+                            .child(icon(IconName::Bot, 13.))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Include background jobs",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.headless = !this.headless;
+                                this.arrange(cx);
+                            })),
+                    ),
+            )
+            .child(if self.lines.is_empty() {
+                empty(
+                    IconName::MessageSquareText,
+                    if reading.is_some() {
+                        "Reading your sessions"
+                    } else {
+                        "No sessions here"
+                    },
+                    if reading.is_some() {
+                        "This happens once. After that only new messages are read."
+                    } else {
+                        "Change the filters above, or start a new session."
+                    },
+                    None,
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                v_virtual_list(
+                    cx.entity(),
+                    "session-list",
+                    self.sizes.clone(),
+                    |this, range: Range<usize>, _, cx| {
+                        range.map(|index| this.line(index, cx)).collect()
+                    },
+                )
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .into_any_element()
+            })
+            .when_some(reading, |this, (done, total)| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(ink.outline)
+                        .text_size(px(11.5))
+                        .text_color(ink.muted)
+                        .child(format!("Reading history, {done} of {total} files")),
+                )
+            })
+    }
+}

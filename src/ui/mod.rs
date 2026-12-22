@@ -1,0 +1,454 @@
+mod changes;
+mod explorer;
+mod home;
+mod notes;
+mod palette;
+mod preferences;
+mod requests;
+mod service_log;
+mod services;
+mod session;
+mod sessions;
+mod source;
+mod usage;
+mod viewer;
+mod web;
+mod workspace;
+
+pub use workspace::{Workspace, bind_keys};
+
+use crate::agents::limits::Limits;
+use crate::agents::{Agent, Index, Indexer, SessionRecord};
+use crate::git::FileChange;
+use crate::live::{Activity, Live, LiveSession, Watcher};
+use crate::settings::{self, Settings, State};
+use crate::theme::{DISPLAY_FONT, ink};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone)]
+pub struct Paths {
+    pub home: PathBuf,
+    pub data: PathBuf,
+    pub settings: PathBuf,
+    pub state: PathBuf,
+}
+
+#[derive(Clone)]
+pub enum Open {
+    Session(String),
+    Resume(String),
+    NewSession {
+        agent: Agent,
+        cwd: PathBuf,
+        account: Option<PathBuf>,
+    },
+    Shell(Option<PathBuf>),
+    File(PathBuf),
+    Web(String),
+    Strata(&'static str),
+    StrataPage(String),
+    Usage,
+    Preferences,
+    Diff {
+        root: PathBuf,
+        file: FileChange,
+        staged: bool,
+    },
+    Commit {
+        root: PathBuf,
+        hash: String,
+        subject: String,
+    },
+    ServiceLog(String),
+}
+
+pub enum HubEvent {
+    Open(Open),
+    Said(SharedString, bool),
+    FolderChanged,
+    SettingsChanged,
+}
+
+pub struct Hub {
+    pub paths: Paths,
+    pub settings: Settings,
+    pub state: State,
+    pub index: Index,
+    pub live: Live,
+    pub indexer: Indexer,
+    pub watcher: Watcher,
+    pub claimed: HashSet<String>,
+    _tasks: [Task<()>; 2],
+}
+
+impl EventEmitter<HubEvent> for Hub {}
+
+impl Hub {
+    pub fn new(paths: Paths, settings: Settings, mut state: State, cx: &mut Context<Self>) -> Self {
+        state.folder = state.folder.filter(|folder| folder.is_dir());
+        let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.data.join("index.db"));
+        let (watcher, watched) = Watcher::start(paths.home.clone());
+        indexer.refresh();
+        Self {
+            paths,
+            settings,
+            state,
+            index: Index::default(),
+            live: Live::default(),
+            indexer,
+            watcher,
+            claimed: HashSet::new(),
+            _tasks: [
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let update = indexed.receive().await.pop_back();
+                        let applied = this.update(cx, |this, cx| {
+                            this.index = update.unwrap_or_default();
+                            if let Some(problem) = this.index.problem.clone() {
+                                this.fail(format!("Session history: {problem}"), cx);
+                            }
+                            if this.state.folder.is_none() {
+                                this.state.folder = this.folders().into_iter().next();
+                                cx.emit(HubEvent::FolderChanged);
+                            }
+                            cx.notify();
+                        });
+                        if applied.is_err() {
+                            break;
+                        }
+                    }
+                }),
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let update = watched.receive().await.pop_back();
+                        let applied = this.update(cx, |this, cx| {
+                            let next = update.unwrap_or_default();
+                            let turns = |live: &Live| {
+                                live.sessions
+                                    .iter()
+                                    .map(|s| (s.id.clone(), s.activity == Activity::Working))
+                                    .collect::<std::collections::BTreeSet<_>>()
+                            };
+                            if turns(&next) != turns(&this.live) {
+                                this.indexer.refresh();
+                            }
+                            this.live = next;
+                            cx.notify();
+                        });
+                        if applied.is_err() {
+                            break;
+                        }
+                    }
+                }),
+            ],
+        }
+    }
+
+    pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
+        cx.emit(HubEvent::Open(open));
+    }
+
+    pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        cx.emit(HubEvent::Said(text.into(), false));
+    }
+
+    pub fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        cx.emit(HubEvent::Said(text.into(), true));
+    }
+
+    pub fn save_state(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = settings::save(&self.paths.state, &self.state) {
+            self.fail(format!("Could not save the window state: {error}"), cx);
+        }
+    }
+
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        change(&mut self.settings);
+        if let Err(error) = settings::save(&self.paths.settings, &self.settings) {
+            self.fail(format!("Could not save the settings: {error}"), cx);
+        }
+        cx.emit(HubEvent::SettingsChanged);
+        cx.notify();
+    }
+
+    pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.state.folder.as_ref() != Some(&folder) {
+            self.state.folder = Some(folder);
+            self.save_state(cx);
+            cx.emit(HubEvent::FolderChanged);
+            cx.notify();
+        }
+    }
+
+    pub fn session(&self, id: &str) -> Option<&SessionRecord> {
+        self.index.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub fn live_session(&self, id: &str) -> Option<&LiveSession> {
+        self.live.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub fn limits(&self) -> Vec<Limits> {
+        let mut limits = self.index.limits.clone();
+        if let Some(fresh) = &self.live.limits {
+            match limits
+                .iter_mut()
+                .find(|known| known.agent == fresh.agent && known.account.is_none())
+            {
+                Some(known) if known.at_ms >= fresh.at_ms => {}
+                Some(known) => *known = fresh.clone(),
+                None => limits.insert(0, fresh.clone()),
+            }
+        }
+        limits
+    }
+
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let mut folders = self.settings.folders.clone();
+        let recent = self
+            .index
+            .sessions
+            .iter()
+            .filter_map(|session| session.cwd.as_ref())
+            .take(400);
+        for cwd in recent {
+            let folder = crate::git::root(cwd).unwrap_or_else(|| cwd.clone());
+            if !folders.contains(&folder)
+                && folder.parent().is_some()
+                && folder != self.paths.home
+                && folder.is_dir()
+            {
+                folders.push(folder);
+            }
+            if folders.len() >= 40 {
+                break;
+            }
+        }
+        folders
+    }
+
+    pub fn short(&self, path: &Path) -> String {
+        crate::files::short(path, &self.paths.home)
+    }
+
+    pub fn toggle_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.state.pinned.remove(id) {
+            self.state.pinned.insert(id.to_owned());
+        }
+        self.save_state(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_archived(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.state.archived.remove(id) {
+            self.state.archived.insert(id.to_owned());
+        }
+        self.save_state(cx);
+        cx.notify();
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn ago(then_ms: u64) -> String {
+    let seconds = now_ms().saturating_sub(then_ms) / 1_000;
+    match seconds {
+        0..60 => "now".to_owned(),
+        60..3_600 => format!("{}m", seconds / 60),
+        3_600..86_400 => format!("{}h", seconds / 3_600),
+        86_400..2_592_000 => format!("{}d", seconds / 86_400),
+        2_592_000..31_536_000 => format!("{}mo", seconds / 2_592_000),
+        _ => format!("{}y", seconds / 31_536_000),
+    }
+}
+
+pub fn until(then_ms: u64) -> String {
+    let minutes = then_ms.saturating_sub(now_ms()) / 60_000;
+    match minutes {
+        0..60 => format!("{minutes}m"),
+        60..1_440 => format!("{}h {}m", minutes / 60, minutes % 60),
+        _ => format!("{}d {}h", minutes / 1_440, minutes % 1_440 / 60),
+    }
+}
+
+pub fn tokens(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{:.1}K", count as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1}M", count as f64 / 1e6),
+        _ => format!("{:.2}B", count as f64 / 1e9),
+    }
+}
+
+pub fn icon(name: IconName, size: f32) -> Icon {
+    Icon::new(name).size(px(size)).flex_shrink_0()
+}
+
+pub fn agent_icon(agent: Option<Agent>, size: f32) -> Icon {
+    icon(agent.map_or(IconName::Bot, Agent::icon), size)
+}
+
+pub fn tool(id: impl Into<ElementId>, name: IconName, tip: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(icon(name, 14.))
+        .tooltip(tip)
+        .accessibility_label(tip)
+}
+
+pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
+    let ink = ink(cx);
+    let frame = || {
+        div()
+            .size(px(12.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+    };
+    match activity {
+        Activity::NeedsYou => frame()
+            .rounded_full()
+            .bg(ink.warning.opacity(0.25))
+            .child(div().size(px(6.)).rounded_full().bg(ink.warning)),
+        Activity::Failed => {
+            frame().child(icon(IconName::TriangleAlert, 12.).text_color(ink.danger))
+        }
+        Activity::Stalled => {
+            frame().child(icon(IconName::CirclePause, 12.).text_color(ink.warning))
+        }
+        Activity::Working => frame().child(div().size(px(7.)).rounded_full().bg(ink.text)),
+        Activity::Finished => frame().child(icon(IconName::Check, 12.).text_color(ink.positive)),
+        Activity::Idle => frame().child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(ink.muted),
+        ),
+    }
+    .into_any_element()
+}
+
+pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(11.5))
+        .font_semibold()
+        .text_color(ink(cx).muted)
+        .child(text.into())
+}
+
+pub fn panel_header(title: impl Into<SharedString>, tools: impl IntoElement, _: &App) -> Div {
+    h_flex()
+        .h(px(40.))
+        .flex_shrink_0()
+        .pl_3()
+        .pr_2()
+        .justify_between()
+        .child(
+            div()
+                .font_family(DISPLAY_FONT)
+                .text_size(px(14.))
+                .font_semibold()
+                .child(title.into()),
+        )
+        .child(tools)
+}
+
+pub fn empty(
+    name: IconName,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    action: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let ink = ink(cx);
+    v_flex()
+        .size_full()
+        .p_6()
+        .gap_2()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .child(icon(name, 22.).text_color(ink.muted))
+        .child(div().font_semibold().text_size(px(13.)).child(title.into()))
+        .child(
+            div()
+                .max_w(px(320.))
+                .text_size(px(12.))
+                .text_color(ink.muted)
+                .child(text.into()),
+        )
+        .when_some(action, |this, action| {
+            this.child(div().pt_2().child(action))
+        })
+}
+
+pub fn meter(used_percent: f64, cx: &App) -> Div {
+    let ink = ink(cx);
+    let share = (used_percent / 100.).clamp(0., 1.) as f32;
+    div().h(px(4.)).rounded_full().bg(ink.outline_strong).child(
+        div()
+            .h_full()
+            .w(relative(share))
+            .rounded_full()
+            .bg(match share {
+                0.9.. => ink.danger,
+                0.75.. => ink.warning,
+                _ => ink.text,
+            }),
+    )
+}
+
+pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let ink = ink(cx);
+    h_flex()
+        .id(id)
+        .relative()
+        .w_full()
+        .px_3()
+        .gap_2()
+        .when(selected, |this| {
+            this.bg(ink.soft).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_1()
+                    .bottom_1()
+                    .w(px(3.))
+                    .rounded_r(px(2.))
+                    .bg(ink.text),
+            )
+        })
+        .when(!selected, |this| this.hover(|style| style.bg(ink.raised)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn counts_and_times_read_naturally() {
+        assert_eq!(tokens(950), "950");
+        assert_eq!(tokens(12_340), "12.3K");
+        assert_eq!(tokens(4_560_000), "4.6M");
+        assert_eq!(tokens(7_890_000_000), "7.89B");
+        assert_eq!(ago(now_ms()), "now");
+        assert_eq!(ago(now_ms() - 7_200_000), "2h");
+        assert_eq!(until(now_ms() + 90 * 60_000 + 500), "1h 30m");
+    }
+}

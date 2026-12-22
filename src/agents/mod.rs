@@ -1,0 +1,84 @@
+mod antigravity;
+mod claude;
+mod codex;
+mod index;
+pub mod launch;
+pub mod limits;
+mod text;
+pub mod transcript;
+
+pub use index::{Index, Indexer, Usage, UsageRow};
+
+use beacon_core::Provider;
+use gpui_kit::assets::IconName;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl Agent {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Antigravity];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|agent| agent.key() == key)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::Claude => IconName::Asterisk,
+            Self::Codex => IconName::Hexagon,
+            Self::Antigravity => IconName::Orbit,
+        }
+    }
+
+    pub fn from_provider(provider: Provider) -> Option<Self> {
+        match provider {
+            Provider::Claude => Some(Self::Claude),
+            Provider::Codex => Some(Self::Codex),
+            Provider::Antigravity => Some(Self::Antigravity),
+            Provider::Copilot | Provider::External => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Terminal,
+    Editor,
+    App,
+    Headless,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRecord {
+    pub id: String,
+    pub agent: Agent,
+    pub title: String,
+    pub cwd: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub model: Option<String>,
+    pub updated_ms: u64,
+    pub origin: Origin,
+    pub archived: bool,
+    pub transcript: PathBuf,
+}

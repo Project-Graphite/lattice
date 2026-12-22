@@ -1,0 +1,373 @@
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+const LOG_LIMIT: &str = "60";
+const UNTRACKED_PREVIEW_BYTES: u64 = 512 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+impl Change {
+    pub fn letter(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Untracked => "U",
+            Self::Conflicted => "!",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    pub change: Change,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    pub when: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub root: PathBuf,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub staged: Vec<FileChange>,
+    pub unstaged: Vec<FileChange>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Repository {
+    pub status: Status,
+    pub commits: Vec<Commit>,
+    pub branches: Vec<String>,
+}
+
+pub fn root(folder: &Path) -> Option<PathBuf> {
+    folder
+        .ancestors()
+        .find(|folder| folder.join(".git").exists())
+        .map(Path::to_owned)
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("git could not start: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let message = String::from_utf8_lossy(&output.stderr);
+        Err(match message.trim() {
+            "" => format!("git {} failed", args.first().unwrap_or(&"")),
+            message => message.to_owned(),
+        })
+    }
+}
+
+pub fn status(root: &Path) -> Result<Status, String> {
+    let mut status = parse_status(&git(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )?);
+    status.root = root.to_owned();
+    Ok(status)
+}
+
+pub fn repository(root: &Path) -> Result<Repository, String> {
+    let status = status(root)?;
+    let commits = git(
+        root,
+        &["log", "-n", LOG_LIMIT, "--format=%h%x1f%s%x1f%an%x1f%cr"],
+    )
+    .unwrap_or_default();
+    let branches = git(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ],
+    )?;
+    Ok(Repository {
+        status,
+        commits: commits
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\u{1f}').map(str::to_owned);
+                Some(Commit {
+                    hash: fields.next()?,
+                    subject: fields.next()?,
+                    author: fields.next()?,
+                    when: fields.next()?,
+                })
+            })
+            .collect(),
+        branches: branches.lines().map(str::to_owned).collect(),
+    })
+}
+
+fn parse_status(output: &str) -> Status {
+    let mut status = Status::default();
+    let mut fields = output.split('\0');
+    while let Some(line) = fields.next() {
+        if let Some(header) = line.strip_prefix("# branch.") {
+            let (name, value) = header.split_once(' ').unwrap_or((header, ""));
+            match name {
+                "head" => status.branch = value.to_owned(),
+                "upstream" => status.upstream = Some(value.to_owned()),
+                "ab" => {
+                    let mut counts = value
+                        .split(' ')
+                        .map(|count| count[1..].parse().unwrap_or_default());
+                    status.ahead = counts.next().unwrap_or_default();
+                    status.behind = counts.next().unwrap_or_default();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match kind {
+            "?" => status.unstaged.push(FileChange {
+                path: rest.to_owned(),
+                change: Change::Untracked,
+            }),
+            "u" => {
+                if let Some(path) = rest.splitn(10, ' ').nth(9) {
+                    status.unstaged.push(FileChange {
+                        path: path.to_owned(),
+                        change: Change::Conflicted,
+                    });
+                }
+            }
+            "1" | "2" => {
+                let renamed = kind == "2";
+                if renamed {
+                    fields.next();
+                }
+                let count = if renamed { 9 } else { 8 };
+                let mut parts = rest.splitn(count, ' ');
+                let (Some(letters), Some(path)) = (parts.next(), parts.last()) else {
+                    continue;
+                };
+                let change = |letter: char| match letter {
+                    'A' => Some(Change::Added),
+                    'D' => Some(Change::Deleted),
+                    'R' | 'C' => Some(Change::Renamed),
+                    '.' => None,
+                    _ => Some(Change::Modified),
+                };
+                let mut letters = letters.chars().map(change);
+                for list in [&mut status.staged, &mut status.unstaged] {
+                    if let Some(change) = letters.next().flatten() {
+                        list.push(FileChange {
+                            path: path.to_owned(),
+                            change,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    status
+}
+
+pub fn diff(root: &Path, file: &FileChange, staged: bool) -> Result<String, String> {
+    if file.change == Change::Untracked {
+        return untracked_diff(root, &file.path);
+    }
+    let mut args = vec!["diff", "--no-ext-diff", "--find-renames"];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend(["--", &file.path]);
+    git(root, &args)
+}
+
+fn untracked_diff(root: &Path, path: &str) -> Result<String, String> {
+    let file = root.join(path);
+    let size = std::fs::metadata(&file)
+        .map_err(|error| error.to_string())?
+        .len();
+    let bytes = if size <= UNTRACKED_PREVIEW_BYTES {
+        std::fs::read(file).map_err(|error| error.to_string())?
+    } else {
+        Vec::new()
+    };
+    let text = String::from_utf8(bytes).unwrap_or_default();
+    let header = format!("diff --git a/{path} b/{path}\nnew file mode 100644\n");
+    if text.is_empty() || text.contains('\0') {
+        return Ok(format!(
+            "{header}Binary files /dev/null and b/{path} differ\n"
+        ));
+    }
+    let lines = text.lines().map(|line| format!("+{line}\n"));
+    Ok(format!(
+        "{header}--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{}",
+        text.lines().count(),
+        lines.collect::<String>()
+    ))
+}
+
+pub fn commit_diff(root: &Path, hash: &str) -> Result<String, String> {
+    git(
+        root,
+        &[
+            "show",
+            "--format=",
+            "--no-ext-diff",
+            "--find-renames",
+            "--first-parent",
+            hash,
+        ],
+    )
+}
+
+pub fn stage(root: &Path, paths: &[String]) -> Result<(), String> {
+    with_paths(root, &["add", "-A", "--"], paths)
+}
+
+pub fn unstage(root: &Path, paths: &[String]) -> Result<(), String> {
+    with_paths(root, &["reset", "-q", "--"], paths)
+}
+
+pub fn discard(root: &Path, file: &FileChange) -> Result<(), String> {
+    let path = std::slice::from_ref(&file.path);
+    if file.change == Change::Untracked {
+        with_paths(root, &["clean", "-f", "-q", "--"], path)
+    } else {
+        with_paths(root, &["restore", "--"], path)
+    }
+}
+
+fn with_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<(), String> {
+    let args = args
+        .iter()
+        .copied()
+        .chain(paths.iter().map(String::as_str))
+        .collect::<Vec<_>>();
+    git(root, &args).map(drop)
+}
+
+pub fn commit(root: &Path, message: &str) -> Result<(), String> {
+    git(root, &["commit", "-m", message]).map(drop)
+}
+
+pub fn switch(root: &Path, branch: &str) -> Result<(), String> {
+    git(root, &["switch", branch]).map(drop)
+}
+
+pub fn fetch(root: &Path) -> Result<(), String> {
+    git(root, &["fetch", "--prune"]).map(drop)
+}
+
+pub fn pull(root: &Path) -> Result<(), String> {
+    git(root, &["pull", "--ff-only"]).map(drop)
+}
+
+pub fn push(root: &Path, status: &Status) -> Result<(), String> {
+    if status.upstream.is_some() {
+        git(root, &["push"]).map(drop)
+    } else {
+        git(root, &["push", "-u", "origin", &status.branch]).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_status_format_is_read_with_renames_and_conflicts() {
+        let status = parse_status(
+            "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
+             1 M. N... 100644 100644 100644 a b staged file.rs\0\
+             1 .D N... 100644 100644 000000 a b gone.rs\0\
+             2 R. N... 100644 100644 100644 a b R100 new name.rs\0old name.rs\0\
+             u UU N... 100644 100644 100644 100644 a b c fight.rs\0\
+             ? notes.txt\0",
+        );
+        assert_eq!(
+            (status.branch.as_str(), status.ahead, status.behind),
+            ("main", 2, 1)
+        );
+        let names = |files: &[FileChange]| {
+            files
+                .iter()
+                .map(|file| format!("{} {}", file.change.letter(), file.path))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&status.staged), ["M staged file.rs", "R new name.rs"]);
+        assert_eq!(
+            names(&status.unstaged),
+            ["D gone.rs", "! fight.rs", "U notes.txt"]
+        );
+    }
+
+    #[test]
+    fn a_file_can_be_staged_committed_changed_and_put_back() {
+        let root = std::env::temp_dir().join(format!("lattice-git-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.com"],
+            &["config", "core.autocrlf", "false"],
+        ] {
+            git(&root, args).unwrap();
+        }
+        fs::write(root.join("a b.txt"), "one\n").unwrap();
+        let before = status(&root).unwrap();
+        assert_eq!(before.unstaged[0].change, Change::Untracked);
+        assert!(
+            diff(&root, &before.unstaged[0], false)
+                .unwrap()
+                .contains("@@ -0,0 +1,1 @@\n+one")
+        );
+        stage(&root, &["a b.txt".to_owned()]).unwrap();
+        commit(&root, "first").unwrap();
+        fs::write(root.join("a b.txt"), "two\n").unwrap();
+        let changed = repository(&root).unwrap();
+        assert_eq!(changed.commits[0].subject, "first");
+        assert_eq!(changed.branches, ["main"]);
+        discard(&root, &changed.status.unstaged[0]).unwrap();
+        assert_eq!(fs::read_to_string(root.join("a b.txt")).unwrap(), "one\n");
+        assert!(status(&root).unwrap().unstaged.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

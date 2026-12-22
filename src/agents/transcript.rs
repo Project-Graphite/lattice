@@ -1,0 +1,225 @@
+use super::{Agent, text};
+use serde_json::Value;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+const TAIL_BYTES: u64 = 6 * 1024 * 1024;
+const DETAIL_CHARS: usize = 4_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    User(String),
+    Reply(String),
+    Tool { name: String, detail: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transcript {
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+pub fn read(agent: Agent, path: &Path) -> io::Result<Transcript> {
+    let mut file = File::open(path)?;
+    let skip = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(skip))?;
+    let mut reader = BufReader::new(file);
+    if skip > 0 {
+        reader.read_until(b'\n', &mut Vec::new())?;
+    }
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    let mut entries = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        if let Ok(line) = serde_json::from_str(line) {
+            match agent {
+                Agent::Claude => claude(&line, &mut entries),
+                Agent::Codex => codex(&line, &mut entries),
+                Agent::Antigravity => antigravity(&line, &mut entries),
+            }
+        }
+    }
+    Ok(Transcript {
+        entries,
+        truncated: skip > 0,
+    })
+}
+
+fn user(text: &str, entries: &mut Vec<Entry>) {
+    if let Some(text) = text::spoken(text) {
+        entries.push(Entry::User(text.to_owned()));
+    }
+}
+
+fn reply(text: &str, entries: &mut Vec<Entry>) {
+    if !text.trim().is_empty() {
+        entries.push(Entry::Reply(text.trim().to_owned()));
+    }
+}
+
+fn tool(name: &str, input: &Value, entries: &mut Vec<Entry>) {
+    let parsed = input
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let input = parsed.as_ref().unwrap_or(input);
+    let detail = [
+        "command",
+        "cmd",
+        "file_path",
+        "Path",
+        "CommandLine",
+        "pattern",
+        "query",
+        "url",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|key| input[key].as_str())
+    .or(input.as_str())
+    .map_or_else(
+        || match input {
+            Value::Object(fields) if fields.is_empty() => String::new(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        },
+        str::to_owned,
+    );
+    entries.push(Entry::Tool {
+        name: name.to_owned(),
+        detail: detail
+            .trim_matches('"')
+            .chars()
+            .take(DETAIL_CHARS)
+            .collect(),
+    });
+}
+
+fn claude(line: &Value, entries: &mut Vec<Entry>) {
+    let kind = line["type"].as_str().unwrap_or_default();
+    if line["isSidechain"] == true || line["isMeta"] == true {
+        return;
+    }
+    let content = &line["message"]["content"];
+    match (kind, content) {
+        ("user", Value::String(text)) => user(text, entries),
+        ("user", Value::Array(blocks)) => {
+            for block in blocks.iter().filter(|block| block["type"] == "text") {
+                user(block["text"].as_str().unwrap_or_default(), entries);
+            }
+        }
+        ("assistant", Value::Array(blocks)) => {
+            for block in blocks {
+                match block["type"].as_str() {
+                    Some("text") => reply(block["text"].as_str().unwrap_or_default(), entries),
+                    Some("tool_use") => tool(
+                        block["name"].as_str().unwrap_or("Tool"),
+                        &block["input"],
+                        entries,
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn codex(line: &Value, entries: &mut Vec<Entry>) {
+    if line["type"] != "response_item" {
+        return;
+    }
+    let item = &line["payload"];
+    match item["type"].as_str() {
+        Some("message") => {
+            for part in item["content"].as_array().into_iter().flatten() {
+                let text = part["text"].as_str().unwrap_or_default();
+                match item["role"].as_str() {
+                    Some("user") => user(text, entries),
+                    Some("assistant") => reply(text, entries),
+                    _ => {}
+                }
+            }
+        }
+        Some("function_call") => tool(
+            item["name"].as_str().unwrap_or("Tool"),
+            &item["arguments"],
+            entries,
+        ),
+        Some("custom_tool_call") => tool(
+            item["name"].as_str().unwrap_or("Tool"),
+            &item["input"],
+            entries,
+        ),
+        _ => {}
+    }
+}
+
+fn antigravity(line: &Value, entries: &mut Vec<Entry>) {
+    match line["type"].as_str() {
+        Some("USER_INPUT") => user(line["content"].as_str().unwrap_or_default(), entries),
+        Some("PLANNER_RESPONSE") => {
+            reply(line["content"].as_str().unwrap_or_default(), entries);
+            for call in line["tool_calls"].as_array().into_iter().flatten() {
+                tool(
+                    call["name"].as_str().unwrap_or("Tool"),
+                    &call["args"],
+                    entries,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_three_agents_read_the_same_way() {
+        let expected = vec![
+            Entry::User("Fix it".to_owned()),
+            Entry::Reply("Done".to_owned()),
+            Entry::Tool {
+                name: "Bash".to_owned(),
+                detail: "ls".to_owned(),
+            },
+        ];
+        let mut entries = Vec::new();
+        for line in [
+            json!({"type":"user","isMeta":true,"message":{"content":"hidden"}}),
+            json!({"type":"user","message":{"content":"Fix it"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}),
+        ] {
+            claude(&line, &mut entries);
+        }
+        assert_eq!(entries, expected);
+
+        let mut entries = Vec::new();
+        for payload in [
+            json!({"type":"message","role":"developer","content":[{"text":"rules"}]}),
+            json!({"type":"message","role":"user","content":[{"text":"<environment_context>x</environment_context>"}]}),
+            json!({"type":"message","role":"user","content":[{"text":"Fix it"}]}),
+            json!({"type":"message","role":"assistant","content":[{"text":"Done"}]}),
+            json!({"type":"function_call","name":"Bash","arguments":"{\"cmd\":\"ls\"}"}),
+        ] {
+            codex(
+                &json!({"type":"response_item","payload":payload}),
+                &mut entries,
+            );
+        }
+        assert_eq!(entries, expected);
+
+        let mut entries = Vec::new();
+        for line in [
+            json!({"type":"USER_INPUT","content":"<USER_REQUEST>\nFix it\n</USER_REQUEST>"}),
+            json!({"type":"PLANNER_RESPONSE","content":"Done","tool_calls":[{"name":"Bash","args":{"CommandLine":"\"ls\""}}]}),
+        ] {
+            antigravity(&line, &mut entries);
+        }
+        assert_eq!(entries, expected);
+    }
+}

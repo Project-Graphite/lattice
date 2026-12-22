@@ -1,0 +1,582 @@
+use super::limits::{self, Limits};
+use super::{Agent, SessionRecord, antigravity, claude, codex};
+use crate::mailbox::Mailbox;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+};
+
+const WORKERS: usize = 4;
+const REPORT_EVERY: Duration = Duration::from_millis(250);
+const READ_BUFFER: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageEntry {
+    pub id: String,
+    pub at_ms: u64,
+    pub model: String,
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageRow {
+    pub day: i64,
+    pub agent: Agent,
+    pub model: String,
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Index {
+    pub sessions: Vec<SessionRecord>,
+    pub usage: Vec<UsageRow>,
+    pub today: i64,
+    pub limits: Vec<Limits>,
+    pub reading: Option<(usize, usize)>,
+    pub problem: Option<String>,
+}
+
+pub struct Indexer {
+    requests: Sender<()>,
+}
+
+impl Indexer {
+    pub fn start(home: PathBuf, database: PathBuf) -> (Self, Mailbox<Index>) {
+        let (requests, inbox) = mpsc::channel();
+        let updates = Mailbox::new();
+        let outbox = updates.clone();
+        thread::Builder::new()
+            .name("index".to_owned())
+            .spawn(move || run(&home, &database, &inbox, &outbox))
+            .expect("the index thread starts");
+        (Self { requests }, updates)
+    }
+
+    pub fn refresh(&self) {
+        let _ = self.requests.send(());
+    }
+}
+
+fn run(home: &Path, database: &Path, inbox: &Receiver<()>, outbox: &Mailbox<Index>) {
+    let mut library = match Library::open(home.to_owned(), database) {
+        Ok(library) => library,
+        Err(error) => {
+            outbox.replace(Index {
+                problem: Some(format!("{}: {error}", database.display())),
+                ..Index::default()
+            });
+            return;
+        }
+    };
+    let mut last = Index::default();
+    while inbox.recv().is_ok() {
+        while inbox.try_recv().is_ok() {}
+        let next = library.refresh(outbox).unwrap_or_else(|error| Index {
+            problem: Some(error.to_string()),
+            ..last.clone()
+        });
+        if next != last {
+            outbox.replace(next.clone());
+            last = next;
+        }
+    }
+}
+
+struct FileState {
+    agent: Agent,
+    modified: u64,
+    offset: u64,
+    head: claude::Head,
+}
+
+struct Found {
+    path: PathBuf,
+    agent: Agent,
+    modified: u64,
+    size: u64,
+}
+
+struct Scanned {
+    found: Found,
+    offset: u64,
+    head: claude::Head,
+    entries: HashMap<String, UsageEntry>,
+    limits: Option<Limits>,
+}
+
+struct Library {
+    home: PathBuf,
+    connection: Connection,
+    files: HashMap<PathBuf, FileState>,
+    codex_limits: Option<Limits>,
+}
+
+impl Library {
+    fn open(home: PathBuf, database: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open(database)?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS file (
+                 path TEXT PRIMARY KEY, agent TEXT NOT NULL, modified INTEGER NOT NULL,
+                 offset INTEGER NOT NULL, head TEXT NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS reply (id INTEGER PRIMARY KEY, output INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS usage (
+                 hour INTEGER NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
+                 input INTEGER NOT NULL, output INTEGER NOT NULL,
+                 cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+                 PRIMARY KEY (hour, agent, model)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS codex_limits (at_ms INTEGER NOT NULL, windows TEXT NOT NULL);",
+        )?;
+        let files = connection
+            .prepare("SELECT path, agent, modified, offset, head FROM file")?
+            .query_map([], |row| {
+                Ok((
+                    PathBuf::from(row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .filter_map(|row| match row {
+                Ok((path, agent, modified, offset, head)) => Some(Ok((
+                    path,
+                    FileState {
+                        agent: Agent::from_key(&agent)?,
+                        modified,
+                        offset,
+                        head: serde_json::from_str(&head).ok()?,
+                    },
+                ))),
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        let codex_limits = connection
+            .query_row("SELECT at_ms, windows FROM codex_limits", [], |row| {
+                Ok((row.get(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?
+            .and_then(|(at_ms, windows)| {
+                Some(Limits {
+                    agent: Agent::Codex,
+                    account: None,
+                    at_ms,
+                    windows: serde_json::from_str(&windows).ok()?,
+                })
+            });
+        Ok(Self {
+            home,
+            connection,
+            files,
+            codex_limits,
+        })
+    }
+
+    fn refresh(&mut self, outbox: &Mailbox<Index>) -> rusqlite::Result<Index> {
+        let found = self.find();
+        self.files.retain(|path, _| found.contains_key(path));
+        let mut changed = found
+            .into_values()
+            .filter(|file| {
+                self.files
+                    .get(&file.path)
+                    .is_none_or(|known| known.modified != file.modified || file.size < known.offset)
+            })
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return self.index(None);
+        }
+        changed.sort_by_key(|file| std::cmp::Reverse(file.modified));
+        let total = changed.len();
+        let jobs = changed
+            .into_iter()
+            .map(|file| {
+                let known = self.files.get(&file.path);
+                let offset = known.map_or(0, |known| known.offset);
+                let restart = file.size < offset;
+                (
+                    if restart { 0 } else { offset },
+                    known
+                        .filter(|_| !restart)
+                        .map_or_else(claude::Head::default, |known| known.head.clone()),
+                    file,
+                )
+            })
+            .collect::<Vec<_>>();
+        let next = AtomicUsize::new(0);
+        let (results, scanned) = mpsc::channel();
+        thread::scope(|scope| {
+            for _ in 0..WORKERS.min(total) {
+                let (results, jobs, next) = (results.clone(), &jobs, &next);
+                scope.spawn(move || {
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                    while let Some((offset, head, file)) =
+                        jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        if results.send(scan(file, *offset, head.clone())).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(results);
+            let mut reported = Instant::now();
+            let mut batch = Vec::new();
+            let mut done = 0;
+            for result in scanned {
+                done += 1;
+                batch.extend(result.ok());
+                if reported.elapsed() > REPORT_EVERY {
+                    self.store(std::mem::take(&mut batch))?;
+                    outbox.replace(self.index(Some((done, total)))?);
+                    reported = Instant::now();
+                }
+            }
+            self.store(batch)
+        })?;
+        self.index(None)
+    }
+
+    fn find(&self) -> HashMap<PathBuf, Found> {
+        let mut found = HashMap::new();
+        let gemini = self.home.join(".gemini");
+        for (agent, root) in [
+            (Agent::Claude, self.home.join(r".claude\projects")),
+            (Agent::Codex, self.home.join(r".codex\sessions")),
+            (Agent::Codex, self.home.join(r".codex\archived_sessions")),
+        ] {
+            walk(&root, agent, &mut found);
+        }
+        for folder in ["antigravity", "antigravity-cli"] {
+            for entry in fs::read_dir(gemini.join(folder).join("brain"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if let Some(id) = entry.file_name().to_str() {
+                    let path = antigravity::transcript(&gemini, folder, id);
+                    if let Ok(metadata) = fs::metadata(&path) {
+                        add(path, &metadata, Agent::Antigravity, &mut found);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn store(&mut self, batch: Vec<Scanned>) -> rusqlite::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.connection.transaction()?;
+        {
+            let mut known = transaction.prepare_cached("SELECT output FROM reply WHERE id = ?1")?;
+            let mut remember = transaction.prepare_cached(
+                "INSERT INTO reply (id, output) VALUES (?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET output = excluded.output",
+            )?;
+            let mut count = transaction.prepare_cached(
+                "INSERT INTO usage VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (hour, agent, model) DO UPDATE SET
+                     input = input + excluded.input, output = output + excluded.output,
+                     cache_read = cache_read + excluded.cache_read,
+                     cache_write = cache_write + excluded.cache_write",
+            )?;
+            let mut save = transaction
+                .prepare_cached("INSERT OR REPLACE INTO file VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            for scanned in batch {
+                for entry in scanned.entries.into_values() {
+                    let id = fingerprint(&entry.id);
+                    let before: Option<u64> = known.query_row([id], |row| row.get(0)).optional()?;
+                    let usage = match before {
+                        Some(output) if entry.usage.output <= output => continue,
+                        Some(output) => Usage {
+                            output: entry.usage.output - output,
+                            ..Usage::default()
+                        },
+                        None => entry.usage,
+                    };
+                    remember.execute(params![id, entry.usage.output])?;
+                    count.execute(params![
+                        entry.at_ms / 3_600_000,
+                        scanned.found.agent.key(),
+                        entry.model,
+                        usage.input,
+                        usage.output,
+                        usage.cache_read,
+                        usage.cache_write
+                    ])?;
+                }
+                save.execute(params![
+                    scanned.found.path.to_string_lossy(),
+                    scanned.found.agent.key(),
+                    scanned.found.modified,
+                    scanned.offset,
+                    serde_json::to_string(&scanned.head).expect("a session head is plain data")
+                ])?;
+                if let Some(limits) = scanned.limits
+                    && self
+                        .codex_limits
+                        .as_ref()
+                        .is_none_or(|known| known.at_ms < limits.at_ms)
+                {
+                    transaction.execute("DELETE FROM codex_limits", [])?;
+                    transaction.execute(
+                        "INSERT INTO codex_limits VALUES (?1, ?2)",
+                        params![
+                            limits.at_ms,
+                            serde_json::to_string(&limits.windows).expect("limits are plain data")
+                        ],
+                    )?;
+                    self.codex_limits = Some(limits);
+                }
+                self.files.insert(
+                    scanned.found.path,
+                    FileState {
+                        agent: scanned.found.agent,
+                        modified: scanned.found.modified,
+                        offset: scanned.offset,
+                        head: scanned.head,
+                    },
+                );
+            }
+        }
+        transaction.commit()
+    }
+
+    fn index(&self, reading: Option<(usize, usize)>) -> rusqlite::Result<Index> {
+        let projects = self.home.join(r".claude\projects");
+        let mut sessions = self
+            .files
+            .iter()
+            .filter(|(path, file)| {
+                file.agent == Agent::Claude
+                    && path.parent().and_then(Path::parent) == Some(projects.as_path())
+            })
+            .filter_map(|(path, file)| claude::record(path, file.modified, &file.head))
+            .collect::<Vec<_>>();
+        let mut problem = None;
+        for others in [
+            codex::sessions(&self.home.join(".codex")),
+            antigravity::sessions(&self.home.join(".gemini")),
+        ] {
+            match others {
+                Ok(others) => sessions.extend(others),
+                Err(error) => problem = Some(error.to_string()),
+            }
+        }
+        sessions.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let usage = self
+            .connection
+            .prepare_cached(
+                "SELECT unixepoch(date(hour * 3600, 'unixepoch', 'localtime')) / 86400 AS day, agent, model,
+                        sum(input), sum(output), sum(cache_read), sum(cache_write)
+                 FROM usage GROUP BY day, agent, model ORDER BY day",
+            )?
+            .query_map([], |row| {
+                Ok(UsageRow {
+                    day: row.get(0)?,
+                    agent: Agent::from_key(&row.get::<_, String>(1)?).unwrap_or(Agent::Claude),
+                    model: row.get(2)?,
+                    usage: Usage {
+                        input: row.get(3)?,
+                        output: row.get(4)?,
+                        cache_read: row.get(5)?,
+                        cache_write: row.get(6)?,
+                    },
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut limits = limits::claude(&self.home);
+        limits.extend(self.codex_limits.clone());
+        Ok(Index {
+            sessions,
+            usage,
+            today: self.connection.query_row(
+                "SELECT unixepoch(date('now', 'localtime')) / 86400",
+                [],
+                |row| row.get(0),
+            )?,
+            limits,
+            reading,
+            problem,
+        })
+    }
+}
+
+fn walk(folder: &Path, agent: Agent, found: &mut HashMap<PathBuf, Found>) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let path = entry.path();
+        if metadata.is_dir() {
+            walk(&path, agent, found);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            add(path, &metadata, agent, found);
+        }
+    }
+}
+
+fn add(path: PathBuf, metadata: &fs::Metadata, agent: Agent, found: &mut HashMap<PathBuf, Found>) {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_millis() as u64);
+    found.insert(
+        path.clone(),
+        Found {
+            path,
+            agent,
+            modified,
+            size: metadata.len(),
+        },
+    );
+}
+
+fn scan(file: &Found, start: u64, mut head: claude::Head) -> io::Result<Scanned> {
+    let mut reader = BufReader::with_capacity(READ_BUFFER, File::open(&file.path)?);
+    reader.seek(SeekFrom::Start(start))?;
+    let conversation = file
+        .path
+        .ancestors()
+        .nth(3)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut offset = start;
+    let mut limits = None;
+    let mut entries = HashMap::<String, UsageEntry>::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        offset += read as u64;
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        let entry = match file.agent {
+            Agent::Claude => claude::read_line(text, &mut head),
+            Agent::Codex => codex::read_line(text, &mut limits),
+            Agent::Antigravity => antigravity::read_line(text, &conversation),
+        };
+        if let Some(entry) = entry {
+            match entries.get_mut(&entry.id) {
+                Some(known) if known.usage.output >= entry.usage.output => {}
+                Some(known) => *known = entry,
+                None => {
+                    entries.insert(entry.id.clone(), entry);
+                }
+            }
+        }
+    }
+    Ok(Scanned {
+        found: Found {
+            path: file.path.clone(),
+            ..*file
+        },
+        offset,
+        head,
+        entries,
+        limits,
+    })
+}
+
+fn fingerprint(id: &str) -> i64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    }) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn reply(id: &str, output: u64) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-22T10:00:00Z","cwd":"C:\\work","message":{{"id":"{id}","model":"claude-opus-5-6","usage":{{"input_tokens":1,"output_tokens":{output}}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn replies_are_counted_once_and_new_lines_are_added_on_the_next_refresh() {
+        let home = std::env::temp_dir().join(format!("lattice-index-{}", std::process::id()));
+        let project = home.join(r".claude\projects\C--work");
+        fs::create_dir_all(&project).unwrap();
+        let session = project.join("one.jsonl");
+        fs::write(
+            &session,
+            format!("{}\n{}\n{}\n", reply("a", 1), reply("a", 40), reply("b", 5)),
+        )
+        .unwrap();
+        fs::write(project.join("fork.jsonl"), format!("{}\n", reply("a", 40))).unwrap();
+        let outbox = Mailbox::new();
+        let database = home.join("index.db");
+        let mut library = Library::open(home.clone(), &database).unwrap();
+        let index = library.refresh(&outbox).unwrap();
+        assert_eq!(index.sessions.len(), 2);
+        assert_eq!(index.usage.len(), 1);
+        assert_eq!(
+            (index.usage[0].usage.input, index.usage[0].usage.output),
+            (2, 45)
+        );
+
+        let mut file = File::options().append(true).open(&session).unwrap();
+        writeln!(file, "{}", reply("c", 10)).unwrap();
+        write!(file, "{{\"type\":\"assist").unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        drop((file, library));
+        let mut library = Library::open(home.clone(), &database).unwrap();
+        let index = library.refresh(&outbox).unwrap();
+        assert_eq!(index.usage[0].usage.output, 55);
+        drop(library);
+        fs::remove_dir_all(home).unwrap();
+    }
+}

@@ -1,0 +1,438 @@
+use super::{Hub, empty, icon, tool};
+use crate::files;
+use crate::theme::{MONO_FONT, ink};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+const LARGEST: u64 = 4 * 1024 * 1024;
+const IMAGES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"];
+const BOM: char = '\u{feff}';
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    bom: bool,
+    windows_lines: bool,
+}
+
+struct Text {
+    text: String,
+    shape: Shape,
+    modified: SystemTime,
+}
+
+enum Read {
+    Text(Text),
+    Binary,
+    Large(u64),
+}
+
+enum Body {
+    Waiting,
+    Text {
+        editor: Entity<EditorState>,
+        shape: Shape,
+        modified: SystemTime,
+        _changes: Subscription,
+    },
+    Image,
+    Other(&'static str, String),
+}
+
+pub struct FileTab {
+    hub: Entity<Hub>,
+    pub path: PathBuf,
+    body: Body,
+    pub unsaved: bool,
+    preview: bool,
+    changed_outside: bool,
+    _working: Option<Task<()>>,
+}
+
+pub enum FileEvent {
+    Changed,
+}
+
+impl EventEmitter<FileEvent> for FileTab {}
+
+fn read(path: &Path) -> io::Result<Read> {
+    let metadata = fs::metadata(path)?;
+    if metadata.len() > LARGEST {
+        return Ok(Read::Large(metadata.len()));
+    }
+    let bytes = fs::read(path)?;
+    let modified = metadata.modified()?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => {
+            let (text, shape) = open(&text);
+            Read::Text(Text {
+                text,
+                shape,
+                modified,
+            })
+        }
+        _ => Read::Binary,
+    })
+}
+
+fn open(text: &str) -> (String, Shape) {
+    let bom = text.starts_with(BOM);
+    let text = text.strip_prefix(BOM).unwrap_or(text);
+    let windows = text.matches("\r\n").count();
+    let windows_lines = windows > 0 && windows == text.matches('\n').count();
+    (
+        if windows_lines {
+            text.replace("\r\n", "\n")
+        } else {
+            text.to_owned()
+        },
+        Shape { bom, windows_lines },
+    )
+}
+
+fn close(text: &str, shape: Shape) -> String {
+    let text = if shape.windows_lines {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.to_owned()
+    };
+    if shape.bom {
+        format!("{BOM}{text}")
+    } else {
+        text
+    }
+}
+
+impl FileTab {
+    pub fn new(
+        hub: Entity<Hub>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            hub,
+            body: Body::Waiting,
+            unsaved: false,
+            preview: matches!(extension(&path).as_str(), "md" | "markdown" | "mdx"),
+            changed_outside: false,
+            path,
+            _working: None,
+        };
+        this.load(window, cx);
+        this
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if IMAGES.contains(&extension(&self.path).as_str()) {
+            self.body = Body::Image;
+            return;
+        }
+        let path = self.path.clone();
+        let reading = cx.background_spawn(async move { read(&path) });
+        self._working = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                this.unsaved = false;
+                this.changed_outside = false;
+                this.body = match read {
+                    Ok(Read::Text(text)) => this.edit(text, window, cx),
+                    Ok(Read::Binary) => Body::Other(
+                        "This is not a text file",
+                        "Open it with its usual app instead.".to_owned(),
+                    ),
+                    Ok(Read::Large(size)) => Body::Other(
+                        "This file is too large to edit here",
+                        format!("It is {} MB.", size / 1024 / 1024),
+                    ),
+                    Err(error) => Body::Other("This file could not be read", error.to_string()),
+                };
+                cx.emit(FileEvent::Changed);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn edit(&self, text: Text, window: &mut Window, cx: &mut Context<Self>) -> Body {
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(extension(&self.path))
+                .line_number(true)
+                .searchable(true)
+                .soft_wrap(false)
+                .default_value(text.text)
+        });
+        Body::Text {
+            _changes: cx.subscribe(&editor, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) && !this.unsaved {
+                    this.unsaved = true;
+                    cx.emit(FileEvent::Changed);
+                    cx.notify();
+                }
+            }),
+            editor,
+            shape: text.shape,
+            modified: text.modified,
+        }
+    }
+
+    pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Body::Text { modified, .. } = &self.body
+            && shown
+            && fs::metadata(&self.path)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|now| now != *modified)
+        {
+            if self.unsaved {
+                self.changed_outside = true;
+                cx.notify();
+            } else {
+                self.load(window, cx);
+            }
+        }
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.unsaved {
+            self.write(false, cx);
+        }
+    }
+
+    fn write(&mut self, replace: bool, cx: &mut Context<Self>) {
+        let Body::Text {
+            editor,
+            shape,
+            modified,
+            ..
+        } = &self.body
+        else {
+            return;
+        };
+        let text = close(&editor.read(cx).value(), *shape);
+        let (path, known) = (self.path.clone(), *modified);
+        self.unsaved = false;
+        let writing = cx.background_spawn(async move {
+            let current = fs::metadata(&path).and_then(|metadata| metadata.modified());
+            if !replace && current.is_ok_and(|current| current != known) {
+                return Ok(None);
+            }
+            fs::write(&path, text)?;
+            fs::metadata(&path)?.modified().map(Some)
+        });
+        self._working = Some(cx.spawn(async move |this, cx| {
+            let written = writing.await;
+            this.update(cx, |this, cx| {
+                match written {
+                    Ok(Some(now)) => {
+                        if let Body::Text { modified, .. } = &mut this.body {
+                            *modified = now;
+                        }
+                        this.changed_outside = false;
+                        let name = files::name(&this.path);
+                        this.hub
+                            .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
+                    }
+                    Ok(None) => {
+                        this.unsaved = true;
+                        this.changed_outside = true;
+                    }
+                    Err(error) => {
+                        this.unsaved = true;
+                        this.hub
+                            .update(cx, |hub, cx| hub.fail(format!("Not saved: {error}"), cx));
+                    }
+                }
+                cx.emit(FileEvent::Changed);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.emit(FileEvent::Changed);
+        cx.notify();
+    }
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|end| end.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+impl Render for FileTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
+        let markdown = matches!(extension(&self.path).as_str(), "md" | "markdown" | "mdx");
+        let (reveal, usual) = (self.path.clone(), self.path.clone());
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .h(px(38.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(ink.outline)
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(ink.muted)
+                            .child(self.hub.read(cx).short(&self.path)),
+                    )
+                    .when(self.unsaved, |this| {
+                        this.child(
+                            Button::new("save-file")
+                                .xsmall()
+                                .primary()
+                                .label("Save")
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        )
+                    })
+                    .when(markdown, |this| {
+                        this.child(
+                            tool(
+                                "preview",
+                                if self.preview {
+                                    IconName::Code
+                                } else {
+                                    IconName::Eye
+                                },
+                                if self.preview { "Edit" } else { "Preview" },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.preview = !this.preview;
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .child(
+                        tool("reveal", IconName::FolderOpen, "Show in Explorer")
+                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                    )
+                    .child(
+                        tool(
+                            "usual-app",
+                            IconName::ExternalLink,
+                            "Open with its usual app",
+                        )
+                        .on_click(move |_, _, cx| cx.open_with_system(&usual)),
+                    ),
+            )
+            .when(self.changed_outside, |this| {
+                this.child(
+                    h_flex()
+                        .px_4()
+                        .py_2()
+                        .gap_2()
+                        .bg(ink.raised)
+                        .text_size(px(12.5))
+                        .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child("Something else changed this file since you opened it"),
+                        )
+                        .child(
+                            Button::new("theirs")
+                                .xsmall()
+                                .label("Load the new version")
+                                .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
+                        )
+                        .child(
+                            Button::new("mine")
+                                .xsmall()
+                                .danger()
+                                .label("Save mine over it")
+                                .on_click(cx.listener(|this, _, _, cx| this.write(true, cx))),
+                        ),
+                )
+            })
+            .map(|this| match &self.body {
+                Body::Waiting => this,
+                Body::Image => this.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_6()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            img(self.path.clone())
+                                .max_w_full()
+                                .max_h_full()
+                                .object_fit(ObjectFit::ScaleDown),
+                        ),
+                ),
+                Body::Other(title, detail) => {
+                    this.child(empty(IconName::File, *title, detail.clone(), None, cx))
+                }
+                Body::Text { editor, .. } if self.preview => {
+                    let hub = self.hub.clone();
+                    let folder = self.path.parent().map(Path::to_owned).unwrap_or_default();
+                    this.child(
+                        div().id("preview").flex_1().min_h_0().child(
+                            TextView::markdown("preview-text", editor.read(cx).value())
+                                .selectable(true)
+                                .scrollable(true)
+                                .on_link_click(move |link, _, _, cx| {
+                                    let beside =
+                                        folder.join(link.split('#').next().unwrap_or_default());
+                                    let open = if !link.contains("://") && beside.is_file() {
+                                        super::Open::File(beside)
+                                    } else {
+                                        super::Open::Web(link.to_string())
+                                    };
+                                    hub.update(cx, |hub, cx| hub.open(open, cx));
+                                })
+                                .px_8()
+                                .py_6()
+                                .text_size(px(14.))
+                                .line_height(relative(1.6)),
+                        ),
+                    )
+                }
+                Body::Text { editor, .. } => this.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .font_family(MONO_FONT)
+                        .text_size(px(13.))
+                        .child(Editor::new(editor).appearance(false).h(relative(1.))),
+                ),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_file_keeps_its_line_endings_and_its_mark() {
+        for text in [
+            "one\r\ntwo\r\n",
+            "one\ntwo\n",
+            "one\r\ntwo\nthree",
+            "\u{feff}one\r\ntwo",
+            "",
+        ] {
+            let (shown, shape) = open(text);
+            assert_eq!(close(&shown, shape), text);
+        }
+        assert_eq!(open("a\r\nb").0, "a\nb");
+    }
+}

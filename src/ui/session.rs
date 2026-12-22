@@ -1,0 +1,700 @@
+use super::requests::{RequestCard, sync};
+use super::{Hub, Open, agent_icon, empty, icon, state_mark, tokens, tool};
+use crate::agents::transcript::{self, Entry};
+use crate::agents::{Agent, launch};
+use crate::files;
+use crate::live::Activity;
+use crate::terminal::{Launch, Terminal, TerminalEvent};
+use crate::theme::{MONO_FONT, ink};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+pub struct SessionTab {
+    hub: Entity<Hub>,
+    pub agent: Option<Agent>,
+    pub id: Option<String>,
+    pub cwd: Option<PathBuf>,
+    account: Option<PathBuf>,
+    known: HashSet<String>,
+    pub terminal: Option<Entity<Terminal>>,
+    reading: bool,
+    entries: Vec<Entry>,
+    truncated: bool,
+    read_ms: Option<u64>,
+    list: ListState,
+    expanded: HashSet<usize>,
+    cards: Vec<Entity<RequestCard>>,
+    pub shown: bool,
+    pub rang: bool,
+    problem: Option<String>,
+    _reading: Option<Task<()>>,
+    _observation: Subscription,
+    _terminal: Option<Subscription>,
+}
+
+pub enum SessionEvent {
+    Changed,
+    Finished,
+}
+
+impl EventEmitter<SessionEvent> for SessionTab {}
+
+impl SessionTab {
+    fn new(
+        hub: Entity<Hub>,
+        agent: Option<Agent>,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(600.));
+        list.set_follow_mode(FollowMode::Tail);
+        Self {
+            _observation: cx.observe_in(&hub, window, |this, _, window, cx| {
+                this.follow(window, cx);
+            }),
+            hub,
+            agent,
+            id: None,
+            cwd,
+            account: None,
+            known: HashSet::new(),
+            terminal: None,
+            reading: false,
+            entries: Vec::new(),
+            truncated: false,
+            read_ms: None,
+            list,
+            expanded: HashSet::new(),
+            cards: Vec::new(),
+            shown: false,
+            rang: false,
+            problem: None,
+            _reading: None,
+            _terminal: None,
+        }
+    }
+
+    pub fn shell(
+        hub: Entity<Hub>,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(hub, None, cwd, window, cx)
+    }
+
+    pub fn start(
+        hub: Entity<Hub>,
+        agent: Agent,
+        cwd: PathBuf,
+        account: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let known = {
+            let hub = hub.read(cx);
+            hub.index
+                .sessions
+                .iter()
+                .map(|session| session.id.clone())
+                .chain(hub.live.sessions.iter().map(|session| session.id.clone()))
+                .collect()
+        };
+        let mut this = Self::new(hub, Some(agent), Some(cwd), window, cx);
+        this.account = account;
+        this.known = known;
+        this
+    }
+
+    pub fn past(hub: Entity<Hub>, id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (agent, cwd) = {
+            let hub = hub.read(cx);
+            match (hub.session(&id), hub.live_session(&id)) {
+                (Some(record), _) => (Some(record.agent), record.cwd.clone()),
+                (None, Some(live)) => (live.agent, live.cwd.clone()),
+                (None, None) => (None, None),
+            }
+        };
+        hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
+        let mut this = Self::new(hub, agent, cwd, window, cx);
+        this.id = Some(id);
+        this.reading = true;
+        this
+    }
+
+    pub fn title(&self, cx: &App) -> String {
+        let hub = self.hub.read(cx);
+        let known = self.id.as_ref().and_then(|id| {
+            hub.session(id)
+                .map(|session| session.title.clone())
+                .or_else(|| hub.live_session(id).map(|session| session.title.clone()))
+        });
+        let folder = || self.cwd.as_deref().map(files::name);
+        known.unwrap_or_else(|| match self.agent {
+            Some(agent) => format!("New {} session", agent.name()),
+            None => self
+                .terminal
+                .as_ref()
+                .and_then(|terminal| running(terminal.read(cx).title()?))
+                .map(str::to_owned)
+                .or_else(folder)
+                .unwrap_or_else(|| "Terminal".to_owned()),
+        })
+    }
+
+    pub fn activity(&self, cx: &App) -> Option<Activity> {
+        self.id
+            .as_ref()
+            .and_then(|id| self.hub.read(cx).live_session(id))
+            .map(|session| session.activity)
+            .or_else(|| self.rang.then_some(Activity::NeedsYou))
+    }
+
+    pub fn is_busy(&self, cx: &App) -> bool {
+        let Some(terminal) = &self.terminal else {
+            return false;
+        };
+        if self.agent.is_some() {
+            terminal.read(cx).exit_code().is_none()
+                && matches!(
+                    self.activity(cx),
+                    Some(Activity::Working | Activity::NeedsYou)
+                )
+        } else {
+            terminal.read(cx).is_busy()
+        }
+    }
+
+    pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if !shown {
+            return;
+        }
+        self.rang = false;
+        if self.terminal.is_none() && self.problem.is_none() && !self.reading {
+            self.launch(window, cx);
+        }
+        self.follow(window, cx);
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(terminal) = self.terminal.as_ref().filter(|_| !self.reading) {
+            window.focus(&terminal.focus_handle(cx), cx);
+        }
+    }
+
+    pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.is_none() {
+            self.launch(window, cx);
+        }
+        if self.terminal.is_some() {
+            self.reading = false;
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn prepare(&self, cx: &App) -> Result<Launch, String> {
+        let hub = self.hub.read(cx);
+        let home = &hub.paths.home;
+        match (self.agent, &self.id) {
+            (None, _) => Ok(launch::shell(self.cwd.clone(), &hub.settings)),
+            (_, Some(id)) => launch::resume(
+                hub.session(id)
+                    .ok_or("Lattice has not read this session's history yet")?,
+                &hub.settings,
+                home,
+            ),
+            (Some(agent), None) => launch::start(
+                agent,
+                self.cwd.clone().unwrap_or_else(|| home.clone()),
+                self.account.as_deref(),
+                &hub.settings,
+                home,
+            ),
+        }
+    }
+
+    fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.prepare(cx).and_then(|launch| {
+            let font_size = self.hub.read(cx).settings.terminal_font_size;
+            Terminal::open(launch, font_size, cx)
+                .map_err(|error| format!("The terminal could not start: {error}"))
+        });
+        match opened {
+            Ok(terminal) => {
+                self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
+                self.terminal = Some(terminal);
+                self.problem = None;
+            }
+            Err(problem) => self.problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    fn heard(
+        &mut self,
+        _: &Entity<Terminal>,
+        event: &TerminalEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TerminalEvent::TitleChanged => cx.emit(SessionEvent::Changed),
+            TerminalEvent::Bell => {
+                if !self.shown || !window.is_window_active() {
+                    self.rang = true;
+                    cx.emit(SessionEvent::Changed);
+                }
+            }
+            TerminalEvent::Exited => {
+                self.hub.read(cx).indexer.refresh();
+                let clean = self
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.read(cx).exit_code() == Some(0));
+                if self.agent.is_none() && clean {
+                    cx.emit(SessionEvent::Finished);
+                }
+            }
+            TerminalEvent::OpenUrl(url) => {
+                let url = url.clone();
+                self.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.is_some() && self.id.is_none() {
+            self.adopt(cx);
+        }
+        let Some(id) = self.id.clone() else {
+            return;
+        };
+        if self.agent.is_none() || self.cwd.is_none() {
+            let hub = self.hub.read(cx);
+            if let Some(record) = hub.session(&id) {
+                self.agent = Some(record.agent);
+                self.cwd = record.cwd.clone();
+            }
+        }
+        if self.shown {
+            sync(&mut self.cards, &self.hub.clone(), Some(&id), window, cx);
+            if self.reading {
+                self.read(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn adopt(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let mine = |id: &str, agent: Option<Agent>, cwd: Option<&Path>| {
+            agent == self.agent
+                && !self.known.contains(id)
+                && !hub.claimed.contains(id)
+                && cwd
+                    .zip(self.cwd.as_deref())
+                    .is_some_and(|(theirs, mine)| theirs == mine)
+        };
+        let found = hub
+            .live
+            .sessions
+            .iter()
+            .find(|session| mine(&session.id, session.agent, session.cwd.as_deref()))
+            .map(|session| session.id.clone())
+            .or_else(|| {
+                hub.index
+                    .sessions
+                    .iter()
+                    .find(|session| mine(&session.id, Some(session.agent), session.cwd.as_deref()))
+                    .map(|session| session.id.clone())
+            });
+        if let Some(id) = found {
+            self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
+            self.id = Some(id);
+            cx.emit(SessionEvent::Changed);
+        }
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let Some(record) = self.id.as_ref().and_then(|id| hub.session(id)) else {
+            return;
+        };
+        if self.read_ms == Some(record.updated_ms) {
+            return;
+        }
+        self.read_ms = Some(record.updated_ms);
+        let (agent, path) = (record.agent, record.transcript.clone());
+        let reading = cx.background_spawn(async move { transcript::read(agent, &path) });
+        self._reading = Some(cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            this.update(cx, |this, cx| {
+                match read {
+                    Ok(transcript) => {
+                        let added = transcript
+                            .entries
+                            .starts_with(&this.entries)
+                            .then_some(this.entries.len());
+                        match added {
+                            Some(from) if from > 0 => this
+                                .list
+                                .splice(from..from, transcript.entries.len() - from),
+                            _ => {
+                                this.expanded.clear();
+                                this.list.reset(transcript.entries.len());
+                            }
+                        }
+                        this.entries = transcript.entries;
+                        this.truncated = transcript.truncated;
+                    }
+                    Err(error) => {
+                        this.problem = Some(format!("Its history could not be read: {error}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading = !self.reading;
+        self.follow(window, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn entry(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let ink = ink(cx);
+        let wide = || div().w_full().max_w(px(860.)).mx_auto().px_5();
+        let markdown = |text: String, cx: &mut Context<Self>| {
+            let hub = self.hub.clone();
+            TextView::markdown(("entry", index), text)
+                .selectable(true)
+                .on_link_click(move |link, _, _, cx| {
+                    let link = link.to_string();
+                    hub.update(cx, |hub, cx| hub.open(open_link(link), cx));
+                })
+                .text_color(crate::theme::ink(cx).text)
+        };
+        match self.entries.get(index) {
+            Some(Entry::User(text)) => wide()
+                .pt_5()
+                .pb_2()
+                .child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(8.))
+                        .bg(ink.raised)
+                        .border_1()
+                        .border_color(ink.outline)
+                        .text_size(px(13.5))
+                        .child(markdown(text.clone(), cx)),
+                )
+                .into_any_element(),
+            Some(Entry::Reply(text)) => wide()
+                .py_2()
+                .text_size(px(13.5))
+                .line_height(relative(1.55))
+                .child(markdown(text.clone(), cx))
+                .into_any_element(),
+            Some(Entry::Tool { name, detail }) => {
+                let open = self.expanded.contains(&index);
+                wide()
+                    .child(
+                        h_flex()
+                            .id(("tool", index))
+                            .min_h(px(24.))
+                            .gap_2()
+                            .items_start()
+                            .py_0p5()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(ink.muted)
+                            .hover(|style| style.text_color(ink.text))
+                            .child(
+                                icon(
+                                    if open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    12.,
+                                )
+                                .mt(px(3.)),
+                            )
+                            .child(div().flex_shrink_0().child(name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(11.5))
+                                    .when(!open, |this| this.truncate())
+                                    .child(if open {
+                                        detail.clone()
+                                    } else {
+                                        detail.lines().next().unwrap_or_default().to_owned()
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded.remove(&index) {
+                                    this.expanded.insert(index);
+                                }
+                                this.list.splice(index..index + 1, 1);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        }
+    }
+
+    fn header(&self, agent: Agent, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let record = self.id.as_ref().and_then(|id| hub.session(id));
+        let live = self.id.as_ref().and_then(|id| hub.live_session(id));
+        let elsewhere = live.is_some() && self.terminal.is_none();
+        let facts = [
+            self.cwd.as_deref().map(|cwd| hub.short(cwd)),
+            live.and_then(|live| live.branch.clone())
+                .or_else(|| record.and_then(|record| record.branch.clone())),
+            live.and_then(|live| live.model.clone())
+                .or_else(|| record.and_then(|record| record.model.clone())),
+            live.and_then(|live| live.context_tokens)
+                .map(|context| format!("{} context", tokens(context))),
+            live.and_then(|live| live.account.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let can_continue = self.terminal.is_none() && record.is_some_and(launch::can_resume);
+        h_flex()
+            .h(px(38.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(ink.outline)
+            .text_size(px(12.))
+            .child(agent_icon(Some(agent), 14.))
+            .children(live.map(|live| {
+                h_flex()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .child(state_mark(live.activity, cx))
+                    .child(live.activity.label())
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(ink.muted)
+                    .child(facts),
+            )
+            .when(self.terminal.is_some() && self.id.is_some(), |this| {
+                this.child(
+                    tool(
+                        "session-view",
+                        if self.reading {
+                            IconName::SquareTerminal
+                        } else {
+                            IconName::ScrollText
+                        },
+                        if self.reading {
+                            "Show the terminal"
+                        } else {
+                            "Read it as a conversation"
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
+                )
+            })
+            .when(can_continue, |this| {
+                this.when(elsewhere, |this| {
+                    this.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(ink.muted)
+                            .child("Open somewhere else"),
+                    )
+                })
+                .child(
+                    Button::new("continue")
+                        .xsmall()
+                        .map(|button| if elsewhere { button } else { button.primary() })
+                        .label("Continue here")
+                        .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
+                )
+            })
+    }
+
+    fn ending(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let terminal = self.terminal.as_ref()?;
+        let code = terminal.read(cx).exit_code()?;
+        Some(
+            h_flex()
+                .h(px(40.))
+                .flex_shrink_0()
+                .px_3()
+                .gap_2()
+                .border_t_1()
+                .border_color(ink.outline)
+                .bg(ink.surface)
+                .text_size(px(12.5))
+                .child(div().flex_1().text_color(ink.muted).child(if code == 0 {
+                    "This session has ended".to_owned()
+                } else {
+                    format!("This session ended with code {code}")
+                }))
+                .child(
+                    Button::new("again")
+                        .small()
+                        .label(if self.id.is_some() {
+                            "Continue"
+                        } else {
+                            "Start again"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.terminal = None;
+                            this.launch(window, cx);
+                            this.focus(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("close")
+                        .ghost()
+                        .small()
+                        .label("Close tab")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionEvent::Finished))),
+                ),
+        )
+    }
+}
+
+fn running(title: &str) -> Option<&str> {
+    let title = title
+        .split_once(".exe - ")
+        .map_or(title, |(_, command)| command);
+    let lower = title.to_lowercase();
+    let shell = lower.ends_with(".exe")
+        || lower.starts_with("powershell")
+        || lower.starts_with("windows powershell")
+        || lower.starts_with("administrator");
+    (!shell).then_some(title.trim())
+}
+
+pub fn open_link(link: String) -> Open {
+    let path = Path::new(&link);
+    if path.is_absolute() && path.is_file() {
+        Open::File(path.to_owned())
+    } else {
+        Open::Web(link)
+    }
+}
+
+impl Render for SessionTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
+        let ending = self.ending(cx);
+        v_flex()
+            .size_full()
+            .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
+            .when_some(self.problem.clone(), |this, problem| {
+                this.child(
+                    h_flex()
+                        .px_4()
+                        .py_2()
+                        .gap_2()
+                        .bg(ink.raised)
+                        .text_size(px(12.5))
+                        .child(icon(IconName::TriangleAlert, 13.).text_color(ink.danger))
+                        .child(div().flex_1().child(problem)),
+                )
+            })
+            .map(|this| {
+                if self.reading {
+                    if self.entries.is_empty() {
+                        return this.child(empty(
+                            IconName::MessageSquareText,
+                            "Nothing said yet",
+                            "The conversation appears here once there is one.",
+                            None,
+                            cx,
+                        ));
+                    }
+                    return this
+                        .when(self.truncated, |this| {
+                            this.child(
+                                div()
+                                    .py_1()
+                                    .text_center()
+                                    .text_size(px(11.5))
+                                    .text_color(ink.muted)
+                                    .child("Showing the latest part of a long session"),
+                            )
+                        })
+                        .child(
+                            div().flex_1().min_h_0().child(
+                                list(
+                                    self.list.clone(),
+                                    cx.processor(|this, index, _, cx| this.entry(index, cx)),
+                                )
+                                .size_full(),
+                            ),
+                        );
+                }
+                this.when_some(self.terminal.clone(), |this, terminal| {
+                    this.child(div().flex_1().min_h_0().child(terminal))
+                })
+            })
+            .when(!self.cards.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .id("requests")
+                        .flex_shrink_0()
+                        .max_h(relative(0.6))
+                        .overflow_y_scroll()
+                        .border_t_1()
+                        .border_color(ink.outline_strong)
+                        .bg(ink.surface)
+                        .children(self.cards.iter().cloned()),
+                )
+            })
+            .children(ending)
+            .font_normal()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_shell_title_that_only_names_the_program_is_not_shown() {
+        assert_eq!(running(r"C:\Program Files\PowerShell\7\pwsh.exe"), None);
+        assert_eq!(running("Windows PowerShell"), None);
+        assert_eq!(running("npm run dev"), Some("npm run dev"));
+        assert_eq!(
+            running(r"C:\WINDOWS\SYSTEM32\cmd.exe - ping -n 20"),
+            Some("ping -n 20")
+        );
+    }
+}

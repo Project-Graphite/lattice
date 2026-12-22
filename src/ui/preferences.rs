@@ -1,0 +1,384 @@
+use super::notes::NotesPanel;
+use super::{Hub, heading, icon, tool};
+use crate::agents::{Agent, launch};
+use crate::settings::Appearance;
+use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+const SHORTCUTS: [(&str, &str); 15] = [
+    ("ctrl-k", "Search everything"),
+    ("ctrl-n", "New session"),
+    ("ctrl-t", "New terminal"),
+    ("ctrl-w", "Close the tab"),
+    ("ctrl-shift-t", "Reopen the last closed tab"),
+    ("ctrl-tab", "Next tab"),
+    ("ctrl-1", "Go to a tab by its place"),
+    ("ctrl-b", "Show or hide the side panel"),
+    ("ctrl-j", "Show or hide notes"),
+    ("ctrl-shift-s", "Sessions"),
+    ("ctrl-shift-e", "Files"),
+    ("ctrl-shift-g", "Git"),
+    ("ctrl-shift-d", "Dev suite"),
+    ("ctrl-shift-k", "Search, from inside a terminal"),
+    ("ctrl-alt-t", "New terminal, from inside a terminal"),
+];
+
+pub struct Preferences {
+    hub: Entity<Hub>,
+    notes: Entity<NotesPanel>,
+    shell: Entity<InputState>,
+    home_page: Entity<InputState>,
+    strata: Entity<InputState>,
+    args: [Entity<InputState>; 3],
+    found: [Option<String>; 3],
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Preferences {
+    pub fn new(
+        hub: Entity<Hub>,
+        notes: Entity<NotesPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = hub.read(cx).settings.clone();
+        let home = hub.read(cx).paths.home.clone();
+        let mut field = |placeholder: &'static str, value: String| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            })
+        };
+        let shell = field("PowerShell", settings.shell.unwrap_or_default());
+        let home_page = field("https://", settings.home_page);
+        let strata = field("https://", settings.strata_url);
+        let args = Agent::ALL.map(|agent| {
+            field(
+                "Extra arguments",
+                settings
+                    .agent_args
+                    .get(agent.key())
+                    .map(|args| args.join(" "))
+                    .unwrap_or_default(),
+            )
+        });
+        let mut subscriptions = vec![
+            cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.observe(&notes, |_, _, cx| cx.notify()),
+        ];
+        for input in [&shell, &home_page, &strata].into_iter().chain(&args) {
+            subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.keep(cx);
+                }
+            }));
+        }
+        Self {
+            hub,
+            notes,
+            shell,
+            home_page,
+            strata,
+            args,
+            found: Agent::ALL
+                .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        let typed = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let mut next = self.hub.read(cx).settings.clone();
+        next.shell = Some(typed(&self.shell)).filter(|shell| !shell.is_empty());
+        for (address, input) in [
+            (&mut next.home_page, &self.home_page),
+            (&mut next.strata_url, &self.strata),
+        ] {
+            let text = typed(input);
+            if text.starts_with("https://") || text.starts_with("http://") {
+                *address = text.trim_end_matches('/').to_owned();
+            }
+        }
+        for (agent, input) in Agent::ALL.iter().zip(&self.args) {
+            let args = typed(input)
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if args.is_empty() {
+                next.agent_args.remove(agent.key());
+            } else {
+                next.agent_args.insert(agent.key().to_owned(), args);
+            }
+        }
+        if next != self.hub.read(cx).settings {
+            self.hub
+                .update(cx, |hub, cx| hub.change_settings(|now| *now = next, cx));
+        }
+    }
+
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        let hub = self.hub.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(folders))) = chosen.await {
+                hub.update(cx, |hub, cx| {
+                    hub.change_settings(
+                        |settings| {
+                            for folder in folders {
+                                if !settings.folders.contains(&folder) {
+                                    settings.folders.push(folder);
+                                }
+                            }
+                        },
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn resize(
+        &self,
+        id: &'static str,
+        glyph: IconName,
+        by: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        tool(id, glyph, "Change the size").on_click(cx.listener(move |this, _, _, cx| {
+            this.hub.update(cx, |hub, cx| {
+                hub.change_settings(
+                    |now| {
+                        now.terminal_font_size = (now.terminal_font_size + by).clamp(8., 28.);
+                    },
+                    cx,
+                );
+            });
+        }))
+    }
+}
+
+impl Render for Preferences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
+        let settings = self.hub.read(cx).settings.clone();
+        let connected = self.notes.read(cx).connected();
+        let section = |title: &'static str, cx: &App| {
+            v_flex()
+                .gap_3()
+                .pt_6()
+                .border_t_1()
+                .border_color(ink.outline)
+                .child(heading(title, cx))
+        };
+        let line = |name: &'static str| {
+            h_flex()
+                .min_h(px(32.))
+                .gap_4()
+                .text_size(px(13.))
+                .child(div().w(px(190.)).flex_shrink_0().child(name))
+        };
+        div().id("preferences").size_full().overflow_y_scroll().child(
+            v_flex()
+                .max_w(px(760.))
+                .mx_auto()
+                .p_8()
+                .gap_6()
+                .child(
+                    div()
+                        .font_family(DISPLAY_FONT)
+                        .font_semibold()
+                        .text_size(px(22.))
+                        .child("Settings"),
+                )
+                .child(
+                    section("Look", cx)
+                        .child(
+                            line("Appearance").child(
+                                h_flex()
+                                    .p(px(2.))
+                                    .gap(px(2.))
+                                    .rounded(px(8.))
+                                    .bg(ink.raised)
+                                    .children(
+                                        [
+                                            ("Like Windows", Appearance::System),
+                                            ("Dark", Appearance::Dark),
+                                            ("Light", Appearance::Light),
+                                        ]
+                                        .map(|(label, appearance)| {
+                                            let on = settings.appearance == appearance;
+                                            div()
+                                                .id(label)
+                                                .h(px(26.))
+                                                .px_3()
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(6.))
+                                                .cursor_pointer()
+                                                .text_size(px(12.5))
+                                                .text_color(if on { ink.text } else { ink.muted })
+                                                .when(on, |this| this.bg(ink.outline_strong))
+                                                .child(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    theme::set(appearance, cx);
+                                                    this.hub.update(cx, |hub, cx| {
+                                                        hub.change_settings(
+                                                            |now| now.appearance = appearance,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }))
+                                        }),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            line("Terminal text size").child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(self.resize("smaller", IconName::Minus, -1., cx))
+                                    .child(
+                                        div()
+                                            .w(px(20.))
+                                            .text_center()
+                                            .font_family(MONO_FONT)
+                                            .child(format!("{}", settings.terminal_font_size)),
+                                    )
+                                    .child(self.resize("larger", IconName::Plus, 1., cx)),
+                            ),
+                        ),
+                )
+                .child(
+                    section("Agents", cx).children(Agent::ALL.iter().enumerate().map(
+                        |(at, agent)| {
+                            line(agent.name())
+                                .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(ink.muted)
+                                        .child(
+                                            self.found[at]
+                                                .clone()
+                                                .unwrap_or_else(|| "Not installed".to_owned()),
+                                        ),
+                                )
+                        },
+                    )),
+                )
+                .child(
+                    section("Programs and addresses", cx)
+                        .child(
+                            line("Terminal program")
+                                .child(div().flex_1().child(Input::new(&self.shell).small())),
+                        )
+                        .child(
+                            line("New web tab opens")
+                                .child(div().flex_1().child(Input::new(&self.home_page).small())),
+                        )
+                        .child(
+                            line("Strata address")
+                                .child(div().flex_1().child(Input::new(&self.strata).small())),
+                        )
+                        .child(line("Strata notes").child(if connected {
+                            Button::new("disconnect")
+                                .small()
+                                .label("Disconnect")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notes.update(cx, |notes, cx| notes.disconnect(cx));
+                                }))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_color(ink.muted)
+                                .child("Not connected. Open notes with Ctrl+J to connect.")
+                                .into_any_element()
+                        })),
+                )
+                .child(
+                    section("Folders", cx)
+                        .children(settings.folders.iter().enumerate().map(|(at, folder)| {
+                            h_flex()
+                                .h(px(28.))
+                                .gap_2()
+                                .text_size(px(13.))
+                                .child(icon(IconName::Folder, 13.).text_color(ink.muted))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .child(self.hub.read(cx).short(folder)),
+                                )
+                                .child(
+                                    tool(("forget", at), IconName::X, "Remove from this list")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.hub.update(cx, |hub, cx| {
+                                                hub.change_settings(
+                                                    |now| {
+                                                        now.folders.remove(at);
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        })),
+                                )
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(ink.muted)
+                                .child("Folders you work in are found on their own. Add one here to keep it first in the list."),
+                        )
+                        .child(
+                            h_flex().child(
+                                Button::new("add-folder")
+                                    .small()
+                                    .label("Add a folder")
+                                    .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+                            ),
+                        ),
+                )
+                .child(
+                    section("Shortcuts", cx).child(
+                        div().grid().grid_cols(2).gap_x_8().gap_y_2().children(
+                            SHORTCUTS.iter().filter_map(|(keys, what)| {
+                                Some(
+                                    h_flex()
+                                        .justify_between()
+                                        .text_size(px(13.))
+                                        .child(*what)
+                                        .child(Kbd::new(Keystroke::parse(keys).ok()?)),
+                                )
+                            }),
+                        ),
+                    ),
+                )
+                .child(
+                    div()
+                        .pt_4()
+                        .text_size(px(12.))
+                        .text_color(ink.muted)
+                        .child(format!(
+                            "Lattice {}. The idea comes from Mourad ElSheraey's control centre for Claude Code.",
+                            env!("CARGO_PKG_VERSION")
+                        )),
+                ),
+        )
+    }
+}
