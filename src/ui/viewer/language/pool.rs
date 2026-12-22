@@ -710,7 +710,10 @@ fn rewrite(path: &Path, mut edits: Vec<TextEdit>) -> std::io::Result<()> {
         }
     }
     let made = text::apply(body, &edits);
-    fs::write(path, if mark { format!("{BOM}{made}") } else { made })
+    crate::files::write(
+        path,
+        if mark { format!("{BOM}{made}") } else { made }.as_bytes(),
+    )
 }
 
 fn initialize_params(root: &Value) -> Value {
