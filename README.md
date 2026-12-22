@@ -19,7 +19,12 @@
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice. You can answer Claude Code's permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. Codex and Antigravity show their progress here and ask their questions in their own terminal. If the Beacon app is open, Lattice joins it instead.
 - **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
-- **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
+- **Layout.** Put any panel on the left, on the right or at the bottom by dragging its icon, and keep terminals at the bottom in their own row of tabs. Buttons in the title bar open and close each side, and **Reset the layout** brings the standard one back. Zoom the whole window with `Ctrl+=` and `Ctrl+-`.
+- **Files.** Create, rename, duplicate, move, copy and paste, also to and from Windows Explorer, delete to the recycle bin and undo, with Git colours on changed, new, ignored and conflicted files. Jump to the `.agents` and `.archive` folders that apply to the current folder.
+- **Find anything.** `Ctrl+P` opens a file by name; add `:line:column` to land there, or start with `>` to run a command. `Ctrl+Shift+F` searches inside files with case, whole word and regular expression options and include and exclude patterns, and replaces with a preview and undo.
+- **Editor.** Multiple cursors, find and replace, folding, sticky headers and the usual VS Code line shortcuts. The gutter shows what changed since the last commit; click a mark to see the old lines, undo them, stage them or ask an agent about them. Unsaved text is kept through closing, crashes and updates. Changes made on disk, by you or an agent, appear in place, and if you have unsaved edits too, both versions are shown side by side. Images, Markdown, CSV and notebooks have their own views, very large files open read-only and binary files open as hex.
+- **Code help.** Completions, hover, go to definition, references, rename with a preview, quick fixes, formatting, problems and symbols, from the language server already on your PC. Lattice downloads nothing: when it finds no server, the file's top bar copies the command that installs one. A server can run code from your project, so Lattice asks once per folder whether you trust it. It starts with the first file that needs it and stops a few minutes after the last one closes.
+- **Git.** Stage, commit, switch branch, push, pull and read diffs.
 - **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
 - **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
 - **Dev suite.** Run a local dev suite from here, found on your PC by its layout: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
@@ -143,14 +148,39 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Alt+W` | Close the workspace |
 | `Ctrl+Shift+U` | Groups |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Open a group |
-| `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the side panel |
+| `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the left side |
+| `Ctrl+Alt+B` | Show or hide the right side |
+| ``Ctrl+` `` | Show or hide the bottom area |
+| ``Ctrl+Shift+` `` | New terminal at the bottom |
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
 | `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
-| `Ctrl+S` | Save the open file |
+| `Ctrl+P`, `Ctrl+Alt+P` | Open a file by name |
+| `Ctrl+Shift+F` | Search inside files. `F4` and `Shift+F4` step through the results |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
 | `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
 | `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
+
+In a file:
+
+| Keys | Action |
+|---|---|
+| `Ctrl+S` | Save |
+| `Ctrl+F`, `Ctrl+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
+| `Ctrl+G` | Go to a line |
+| `Ctrl+D`, `Ctrl+Shift+L` | Select the next match, every match |
+| `Ctrl+Alt+Shift+Up`, `Down` | Add a cursor above or below |
+| `Alt+Up`, `Alt+Down`, `Shift+Alt+Up`, `Shift+Alt+Down` | Move or copy the line |
+| `Ctrl+Shift+K` | Delete the line |
+| `Ctrl+Enter`, `Ctrl+Shift+Enter` | Insert a line below or above |
+| `Ctrl+/`, `Ctrl+L`, `Ctrl+M` | Comment, select the line, jump to the matching bracket |
+| `Ctrl+Shift+[`, `Ctrl+Shift+]`, `Ctrl+Alt+[`, `Ctrl+Alt+]` | Fold, unfold, fold all, unfold all |
+| `Alt+Z`, `Ctrl+Shift+V` | Word wrap, preview |
+| `Alt+F5`, `Shift+Alt+F5` | Next or previous change since the last commit |
+| `F12`, `Shift+F12`, `F2` | Go to definition, references, rename |
+| `Ctrl+.`, `Shift+Alt+F` | Quick fixes, format |
+| `F8`, `Ctrl+Shift+M` | Next problem, all problems |
+| `Ctrl+Shift+O`, `Ctrl+Alt+O` | Symbols in the file, in the project |
 
 Change any of them in **Customise > Rail and shortcuts**. Hold `Shift` while Lattice starts, or start it
 with `--plain`, to open it with all your changes and mods switched off.
@@ -177,6 +207,9 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/agents/` | Reads each agent's sessions, conversations, usage and limits, and starts them |
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
+| `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
+| `src/files/`, `src/finder.rs`, `src/search.rs` | File operations and safe writing, finding files by name, searching inside them |
+| `src/spaces.rs`, `src/docks.rs` | What a workspace keeps, and which panel sits where |
 | `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
 | `src/council.rs` | Which agents sit together: delegated jobs, subagents and shared rules |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
