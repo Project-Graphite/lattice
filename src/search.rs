@@ -214,7 +214,7 @@ fn parse(record: &[u8]) -> Option<(String, Vec<Hit>)> {
 
 fn grep(root: &Path, query: &Query) -> std::process::Command {
     let repository = git::root(root).is_some();
-    let mut command = git::command(root);
+    let mut command = git::without_launcher(root);
     for setting in [
         "color.grep.match=red",
         "color.grep.matchSelected=red",

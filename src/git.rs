@@ -2,6 +2,7 @@ use std::io::Write as _;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const LOG_LIMIT: &str = "60";
@@ -71,7 +72,26 @@ pub fn root(folder: &Path) -> Option<PathBuf> {
 }
 
 pub fn command(root: &Path) -> Command {
-    let mut command = Command::new("git");
+    prepared("git".as_ref(), root)
+}
+
+pub fn without_launcher(root: &Path) -> Command {
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    let git = GIT.get_or_init(|| {
+        Command::new("git")
+            .arg("--exec-path")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .map(|found| Path::new(String::from_utf8_lossy(&found.stdout).trim()).join("git.exe"))
+            .filter(|git| git.is_file())
+            .unwrap_or_else(|| "git".into())
+    });
+    prepared(git, root)
+}
+
+fn prepared(git: &Path, root: &Path) -> Command {
+    let mut command = Command::new(git);
     command
         .arg("-C")
         .arg(root)
