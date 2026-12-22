@@ -132,6 +132,11 @@ pub enum Open {
         split: bool,
     },
     Suite,
+    FileAt {
+        path: PathBuf,
+        line: u32,
+        column: u32,
+    },
 }
 
 pub enum HubEvent {

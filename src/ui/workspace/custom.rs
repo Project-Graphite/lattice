@@ -131,7 +131,7 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
 impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
-            Open::File(_) => "files",
+            Open::File(_) | Open::FileAt { .. } => "files",
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Diff { .. } | Open::Commit { .. } => "git",
@@ -146,7 +146,7 @@ impl Workspace {
             return false;
         }
         match open {
-            Open::File(path) => cx.open_with_system(path),
+            Open::File(path) | Open::FileAt { path, .. } => cx.open_with_system(path),
             Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => cx.open_url(url),
             _ => {
                 let name = features::FEATURES

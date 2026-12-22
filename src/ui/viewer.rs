@@ -3,7 +3,7 @@ use crate::files;
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -54,6 +54,8 @@ pub struct FileTab {
     pub unsaved: bool,
     preview: bool,
     changed_outside: bool,
+    going_to: Option<(u32, u32)>,
+    focus: FocusHandle,
     _working: Option<Task<()>>,
 }
 
@@ -73,6 +75,15 @@ impl FileTab {
             .value()
             .get(editor.selected_range())
             .map(str::to_owned)
+    }
+}
+
+fn centre_cursor(editor: &mut EditorState, cx: &mut Context<EditorState>) {
+    let cursor = editor.cursor();
+    if let Some(at) = editor.range_to_bounds(&(cursor..cursor)) {
+        let mut offset = editor.scroll_offset();
+        offset.y = (offset.y + editor.input_bounds().center().y - at.center().y).min(px(0.));
+        editor.set_scroll_offset(offset, cx);
     }
 }
 
@@ -137,6 +148,8 @@ impl FileTab {
             unsaved: false,
             preview: matches!(extension(&path).as_str(), "md" | "markdown" | "mdx"),
             changed_outside: false,
+            going_to: None,
+            focus: cx.focus_handle(),
             path,
             _working: None,
         };
@@ -168,11 +181,49 @@ impl FileTab {
                     ),
                     Err(error) => Body::Other("This file could not be read", error.to_string()),
                 };
+                if this.focus.is_focused(window) {
+                    this.focus(window, cx);
+                }
                 cx.emit(FileEvent::Changed);
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.body {
+            Body::Text { editor, .. } if !self.preview => {
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+            }
+            _ => window.focus(&self.focus, cx),
+        }
+    }
+
+    pub fn go_to(&mut self, line: u32, column: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.going_to = Some((line, column));
+        self.preview = false;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Body::Text { editor, .. } = &self.body else {
+            return;
+        };
+        let Some((line, column)) = self.going_to.take() else {
+            return;
+        };
+        let editor = editor.clone();
+        editor.update(cx, |editor, cx| {
+            let position = Position::new(line.saturating_sub(1), column.saturating_sub(1));
+            editor.unfold_at(position, cx);
+            let offset = editor.text().position_to_offset(&position);
+            editor.set_selected_range(offset..offset, cx);
+        });
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, cx| editor.update(cx, centre_cursor));
+        });
     }
 
     fn edit(&self, text: Text, window: &mut Window, cx: &mut Context<Self>) -> Body {
@@ -281,11 +332,21 @@ fn extension(path: &Path) -> String {
 }
 
 impl Render for FileTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.going_to.is_some()
+            && let Body::Text { editor, .. } = &self.body
+        {
+            if editor.read(cx).line_height().is_some() {
+                cx.defer_in(window, Self::arrive);
+            } else {
+                window.request_animation_frame();
+            }
+        }
         let ink = ink(cx);
         let markdown = matches!(extension(&self.path).as_str(), "md" | "markdown" | "mdx");
         let (reveal, usual) = (self.path.clone(), self.path.clone());
         v_flex()
+            .track_focus(&self.focus)
             .size_full()
             .child(
                 h_flex()
@@ -444,6 +505,7 @@ impl Render for FileTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
 
     #[test]
@@ -459,5 +521,53 @@ mod tests {
             assert_eq!(close(&shown, shape), text);
         }
         assert_eq!(open("a\r\nb").0, "a\nb");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_opens_at_a_line_and_column(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-position-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.txt");
+        fs::write(&path, "one\ntwo\nthree\n".repeat(200)).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let paths = super::super::Paths {
+            home: folder.clone(),
+            beacon: folder.join("beacon"),
+            data: folder.clone(),
+            settings: folder.join("settings.json"),
+            state: folder.join("state.json"),
+        };
+        let mut file = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let hub = cx.new(|cx| {
+                Hub::new(
+                    paths,
+                    Default::default(),
+                    Default::default(),
+                    false,
+                    false,
+                    cx,
+                )
+            });
+            let view = cx.new(|cx| FileTab::new(hub, path.clone(), window, cx));
+            file = Some(view.clone());
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let file = file.unwrap();
+        cx.update(|window, cx| file.update(cx, |file, cx| file.go_to(302, 3, window, cx)));
+        cx.run_until_parked();
+        file.read_with(cx, |file, cx| {
+            let Body::Text { editor, .. } = &file.body else {
+                panic!("the file was not read");
+            };
+            assert_eq!(editor.read(cx).cursor_position(), Position::new(301, 2));
+        });
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        fs::remove_dir_all(folder).ok();
     }
 }

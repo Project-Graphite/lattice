@@ -731,7 +731,7 @@ impl Workspace {
                 let view = cx.new(|cx| SessionTab::shell(hub, cwd, window, cx));
                 self.session_view(view, window, cx)
             }
-            Open::File(path) => match pdf(&path) {
+            Open::File(path) | Open::FileAt { path, .. } => match pdf(&path) {
                 Some(url) => self.web_view(url, false, false, window, cx),
                 None => self.file_view(path, window, cx),
             },
@@ -970,7 +970,7 @@ impl Workspace {
                 (Subject::Own, Sort::Terminal)
             }
             Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
-            Open::File(path) => match pdf(path) {
+            Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
                 Some(url) => (Subject::Page(url), Sort::Web),
                 None => (Subject::File(path.clone()), Sort::File),
             },
@@ -1079,6 +1079,9 @@ impl Workspace {
                 view.update(cx, |view, cx| view.switch(name, cx));
             }
             (View::Changes(view), _) if known => view.update(cx, |view, cx| view.refresh(cx)),
+            (View::File(view), Open::FileAt { line, column, .. }) => {
+                view.update(cx, |view, cx| view.go_to(line, column, window, cx));
+            }
             _ => {}
         }
         id
@@ -1390,6 +1393,10 @@ impl Workspace {
                 view.update(cx, |view, cx| view.focus(window, cx));
             }
             Some(Some(View::Web(_) | View::Strata(_))) => window.focus(&self.focus, cx),
+            Some(Some(View::File(view))) => {
+                self.release_pages(cx);
+                view.update(cx, |view, cx| view.focus(window, cx));
+            }
             Some(_) => {
                 self.release_pages(cx);
                 window.focus(&self.focus, cx);
