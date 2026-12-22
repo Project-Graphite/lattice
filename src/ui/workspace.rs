@@ -1,3 +1,4 @@
+mod grouped;
 mod layout;
 mod rules;
 mod tabs;
@@ -5,6 +6,7 @@ mod tabs;
 use super::changes::{ChangesTab, What};
 use super::drag::{Dragged, Load};
 use super::explorer::{Explorer, ExplorerEvent};
+use super::groups::{GroupsEvent, GroupsPanel};
 use super::home::Home;
 use super::launcher::Launcher;
 use super::motion::{fade, glide, rise, slide_in, working};
@@ -86,12 +88,19 @@ actions!(
         FocusRight,
         FocusUp,
         FocusDown,
+        ShowGroups,
+        NewGroup,
+        GroupOpenTabs,
     ]
 );
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
 pub struct GoToTab(usize);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = lattice, no_json)]
+pub struct OpenGroup(usize);
 
 pub fn bind_keys(cx: &mut App) {
     const ANY: Option<&str> = Some("Workspace");
@@ -126,7 +135,24 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-right", FocusRight, ANY),
         KeyBinding::new("ctrl-alt-up", FocusUp, ANY),
         KeyBinding::new("ctrl-alt-down", FocusDown, ANY),
+        KeyBinding::new("ctrl-shift-u", ShowGroups, ANY),
     ]);
+    cx.bind_keys(
+        [
+            "ctrl-shift-1",
+            "ctrl-shift-2",
+            "ctrl-shift-3",
+            "ctrl-shift-4",
+            "ctrl-shift-5",
+            "ctrl-shift-6",
+            "ctrl-shift-7",
+            "ctrl-shift-8",
+            "ctrl-shift-9",
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|(keys, at)| KeyBinding::new(keys, OpenGroup(at), ANY)),
+    );
     cx.bind_keys(
         [
             "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
@@ -215,6 +241,13 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Go to the pane below",
             Box::new(FocusDown),
         ),
+        (IconName::Boxes, "Show groups", Box::new(ShowGroups)),
+        (IconName::Plus, "New group", Box::new(NewGroup)),
+        (
+            IconName::ListPlus,
+            "Group the open tabs",
+            Box::new(GroupOpenTabs),
+        ),
     ]
 }
 
@@ -233,14 +266,16 @@ enum Panel {
     Files,
     Git,
     Services,
+    Groups,
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 5] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
         (Self::Services, "services"),
+        (Self::Groups, "groups"),
     ];
 
     fn key(self) -> &'static str {
@@ -450,6 +485,7 @@ pub struct Workspace {
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
     notifier: Entity<Notifier>,
+    groups: Entity<GroupsPanel>,
     tabs: Vec<Tab>,
     panes: Tree<Pane>,
     focused: u64,
@@ -465,6 +501,7 @@ pub struct Workspace {
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
     messages: usize,
+    undoable: bool,
     covered: bool,
     working: BTreeSet<String>,
     asked: usize,
@@ -487,6 +524,8 @@ impl Workspace {
             notifier.set_in_front(window.is_window_active(), cx);
             notifier
         });
+        let groups = cx.new(|cx| GroupsPanel::new(hub.clone(), cx));
+        hub.update(cx, |hub, cx| hub.look_for_groups(cx));
         let state = hub.read(cx).state.clone();
         let panel = state.panel.as_deref().and_then(Panel::from_key);
         let weak = cx.weak_entity();
@@ -501,6 +540,10 @@ impl Workspace {
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::SettingsChanged => this.restyle(cx),
                 HubEvent::FolderChanged => cx.notify(),
+                HubEvent::Undoable(text) => {
+                    this.say(text.clone(), false, cx);
+                    this.undoable = true;
+                }
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
             cx.observe(&source, |_, _, cx| cx.notify()),
@@ -531,6 +574,10 @@ impl Workspace {
                     }
                 }
             }),
+            cx.subscribe_in(&groups, window, |this, _, event, window, cx| {
+                let GroupsEvent::Menu(at, menu) = event;
+                this.show_menu(*at, menu.clone(), window, cx);
+            }),
             cx.observe_window_activation(window, |this, window, cx| this.woke(window, cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::system_changed(window.appearance(), cx);
@@ -546,6 +593,7 @@ impl Workspace {
             services,
             notes,
             notifier,
+            groups,
             tabs: Vec::new(),
             panes: Tree::Pane(Pane::new(1)),
             focused: 1,
@@ -561,6 +609,7 @@ impl Workspace {
             menu: None,
             message: None,
             messages: 0,
+            undoable: false,
             covered: false,
             working: BTreeSet::new(),
             asked: 0,
@@ -676,6 +725,7 @@ impl Workspace {
                 (View::Log(view), None)
             }
             Open::Kept(open) => self.make(*open, window, cx),
+            Open::Member(_) | Open::Group { .. } => unreachable!(),
         }
     }
 
@@ -788,8 +838,26 @@ impl Workspace {
     }
 
     fn open(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.fetch(open, None, window, cx);
-        self.activate(Some(id), window, cx);
+        if let Some(id) = self.place(open, None, window, cx) {
+            self.activate(Some(id), window, cx);
+        }
+    }
+
+    fn place(
+        &mut self,
+        open: Open,
+        target: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        match open {
+            Open::Member(member) => self.member_tab(member, target, window, cx),
+            Open::Group { id, split } => {
+                self.open_group(id, split, window, cx);
+                None
+            }
+            open => Some(self.fetch(open, target, window, cx)),
+        }
     }
 
     fn fetch(
@@ -846,7 +914,7 @@ impl Workspace {
                 Sort::Diff,
             ),
             Open::ServiceLog(_) => (Subject::Log, Sort::Log),
-            Open::Kept(_) => unreachable!(),
+            Open::Kept(_) | Open::Member(_) | Open::Group { .. } => unreachable!(),
         };
         let this = &*self;
         let seen = this
@@ -921,20 +989,18 @@ impl Workspace {
         id
     }
 
-    pub fn open_all(
+    fn open_all(
         &mut self,
-        tabs: Vec<SavedTab>,
+        tabs: Vec<Open>,
         split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut opened = Vec::new();
-        for saved in tabs {
-            let mut id = self.fetch(Open::Kept(Box::new(saved.clone().into())), None, window, cx);
-            if opened.contains(&id) {
-                let (view, subscription) = self.make(saved.into(), window, cx);
-                id = self.insert(self.focused, view, subscription, None);
-            }
+        for open in tabs {
+            let Some(id) = self.place(open, None, window, cx) else {
+                continue;
+            };
             let crowded = opened
                 .iter()
                 .any(|&other| self.holder(other) == self.holder(id));
@@ -943,6 +1009,9 @@ impl Workspace {
             }
             opened.push(id);
             self.activate(Some(id), window, cx);
+        }
+        if let Some(&first) = opened.first() {
+            self.activate(Some(first), window, cx);
         }
     }
 
@@ -1501,10 +1570,11 @@ impl Workspace {
 
     fn woke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let awake = window.is_window_active();
-        self.hub.update(cx, |hub, _| {
+        self.hub.update(cx, |hub, cx| {
             hub.watcher.set_active(awake);
             if awake {
                 hub.indexer.refresh();
+                hub.look_for_groups(cx);
             }
         });
         self.notifier
@@ -1548,6 +1618,7 @@ impl Workspace {
     fn say(&mut self, text: SharedString, failed: bool, cx: &mut Context<Self>) {
         self.message = Some((text, failed));
         self.messages += 1;
+        self.undoable = false;
         self._message = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(MESSAGE_FOR * if failed { 2 } else { 1 })
@@ -1715,6 +1786,9 @@ impl Workspace {
         if panel == Some(Panel::Files) {
             self.explorer
                 .update(cx, |explorer, cx| explorer.refresh(cx));
+        }
+        if panel == Some(Panel::Groups) {
+            self.hub.update(cx, |hub, cx| hub.look_for_groups(cx));
         }
         self.watch(window, cx);
         self.remember(cx);
@@ -1920,6 +1994,17 @@ impl Workspace {
                 crashed.then_some(ink.danger),
                 cx,
             ))
+            .child(self.groups_button(
+                panel(
+                    "rail-groups",
+                    IconName::Boxes,
+                    "Groups",
+                    Panel::Groups,
+                    None,
+                    cx,
+                ),
+                cx,
+            ))
             .child(div().flex_1())
             .child(
                 button(
@@ -1981,6 +2066,7 @@ impl Workspace {
 
     fn status_bar(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
+        let undo = self.undo_button(cx);
         let hub = self.hub.read(cx);
         let item = |id: &'static str| {
             h_flex()
@@ -2065,6 +2151,8 @@ impl Workspace {
                     .px_3()
                     .truncate()
                     .text_center()
+                    .flex()
+                    .justify_center()
                     .children(self.message.clone().map(|(text, failed)| {
                         fade(
                             ("message", self.messages),
@@ -2073,7 +2161,8 @@ impl Workspace {
                                 .text_color(if failed { ink.danger } else { ink.text })
                                 .child(text),
                         )
-                    })),
+                    }))
+                    .children(undo),
             )
             .when(waiting + working_now > 0, |this| {
                 this.child(
@@ -2160,6 +2249,7 @@ impl Render for Workspace {
             Panel::Files => self.explorer.clone().into_any_element(),
             Panel::Git => self.source.clone().into_any_element(),
             Panel::Services => self.services.clone().into_any_element(),
+            Panel::Groups => self.groups.clone().into_any_element(),
         };
         v_flex()
             .key_context("Workspace")
@@ -2267,6 +2357,18 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleNotes, window, cx| {
                 this.toggle_notes(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowGroups, window, cx| {
+                this.show_panel(Some(Panel::Groups), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewGroup, window, cx| {
+                this.new_group(Vec::new(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupOpenTabs, window, cx| {
+                this.group_open_tabs(window, cx);
+            }))
+            .on_action(cx.listener(|this, open: &OpenGroup, window, cx| {
+                this.open_group_at(open.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Save, _, cx| {
                 if let Some(View::File(view)) = this.active().and_then(|id| this.view(id)) {

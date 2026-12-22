@@ -1,3 +1,4 @@
+use crate::groups::Groups;
 use crate::panes::Tree;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,7 @@ pub struct State {
     pub focused_pane: usize,
     pub folders_used: Vec<PathBuf>,
     pub last_started: Option<String>,
+    pub groups: Groups,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

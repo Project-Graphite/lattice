@@ -209,27 +209,19 @@ impl Workspace {
     }
 
     fn land(&mut self, load: Load, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
-        let id = match aim {
-            Aim::Strip { pane, at } => {
-                let id = match load {
-                    Load::Tab(id) => id,
-                    Load::Open(open) => self.fetch(open, Some(pane), window, cx),
-                };
-                self.move_tab_to(id, pane, Some(at));
-                id
-            }
-            Aim::Body { pane, side } => {
-                let target = side.map_or(pane, |side| self.add_pane(pane, side));
-                let id = match load {
-                    Load::Tab(id) => id,
-                    Load::Open(open) => self.fetch(open, Some(target), window, cx),
-                };
-                self.move_tab_to(id, target, None);
-                self.tidy(target);
-                id
-            }
+        let (pane, at) = match aim {
+            Aim::Strip { pane, at } => (pane, Some(at)),
+            Aim::Body { pane, side } => (side.map_or(pane, |side| self.add_pane(pane, side)), None),
         };
-        if self.holder(id).is_some() {
+        let id = match load {
+            Load::Tab(id) => Some(id),
+            Load::Open(open) => self.place(open, Some(pane), window, cx),
+        };
+        if let Some(id) = id {
+            self.move_tab_to(id, pane, at);
+        }
+        self.tidy(pane);
+        if let Some(id) = id.filter(|&id| self.holder(id).is_some()) {
             self.activate(Some(id), window, cx);
         }
     }

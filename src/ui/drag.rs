@@ -1,4 +1,5 @@
 use super::Open;
+use crate::groups::Member;
 use crate::theme::ink;
 use gpui_kit::*;
 
@@ -12,6 +13,8 @@ pub enum Load {
 pub struct Dragged {
     pub load: Load,
     pub title: SharedString,
+    pub member: Option<Member>,
+    pub from: Option<(u64, usize)>,
 }
 
 impl Dragged {
@@ -19,6 +22,8 @@ impl Dragged {
         Self {
             load: Load::Tab(id),
             title: title.into(),
+            member: None,
+            from: None,
         }
     }
 
@@ -26,7 +31,13 @@ impl Dragged {
         Self {
             load: Load::Open(open),
             title: title.into(),
+            member: None,
+            from: None,
         }
+    }
+
+    pub fn holding(self, member: Option<Member>) -> Self {
+        Self { member, ..self }
     }
 
     pub fn preview(&self, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
@@ -34,21 +45,25 @@ impl Dragged {
     }
 }
 
+pub fn chip(title: SharedString, cx: &App) -> Div {
+    let ink = ink(cx);
+    div()
+        .px_3()
+        .py_1()
+        .max_w(px(208.))
+        .truncate()
+        .rounded(px(7.))
+        .bg(ink.overlay)
+        .border_1()
+        .border_color(ink.outline_strong)
+        .shadow_lg()
+        .text_size(px(12.5))
+        .text_color(ink.text)
+        .child(title)
+}
+
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = ink(cx);
-        div()
-            .px_3()
-            .py_1()
-            .max_w(px(208.))
-            .truncate()
-            .rounded(px(7.))
-            .bg(ink.overlay)
-            .border_1()
-            .border_color(ink.outline_strong)
-            .shadow_lg()
-            .text_size(px(12.5))
-            .text_color(ink.text)
-            .child(self.title.clone())
+        chip(self.title.clone(), cx)
     }
 }

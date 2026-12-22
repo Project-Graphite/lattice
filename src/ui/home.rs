@@ -1,3 +1,4 @@
+use super::groups::cards;
 use super::motion::{glide, rise, settle};
 use super::requests::{RequestCard, press, sync};
 use super::services::ServicesPanel;
@@ -568,6 +569,7 @@ impl Render for Home {
                     .py_10()
                     .gap_10()
                     .child(rise("start", 0, self.start(cx)))
+                    .children(cards(&self.hub, cx).map(|cards| rise("groups", 1, cards)))
                     .when(!self.cards.is_empty(), |this| {
                         this.child(rise(
                             "waiting",

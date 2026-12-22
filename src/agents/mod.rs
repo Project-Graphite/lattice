@@ -11,9 +11,11 @@ pub use index::{Index, Indexer, Usage, UsageRow};
 
 use beacon_core::Provider;
 use gpui_kit::assets::IconName;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Agent {
     Claude,
     Codex,

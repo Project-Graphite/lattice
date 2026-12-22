@@ -1,6 +1,8 @@
 use super::drag::Dragged;
+use super::groups::add_menu;
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files::{self, Item};
+use crate::groups::Member;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -176,10 +178,12 @@ impl Explorer {
         } else {
             path.parent().map(Path::to_owned).unwrap_or_default()
         };
-        PopupMenu::build(window, cx, move |menu, _, _| {
+        let member = member(item);
+        PopupMenu::build(window, cx, move |menu, window, cx| {
+            let menu = add_menu(menu, &hub, member.clone(), window, cx).separator();
             let (terminal, project) = (place.clone(), place);
             let (reveal, copied, opened) = (path.clone(), path.clone(), path);
-            let hubs = (hub.clone(), hub);
+            let hubs = (hub.clone(), hub.clone());
             menu.min_w(px(190.))
                 .item(
                     PopupMenuItem::new("Terminal here")
@@ -246,7 +250,8 @@ impl Explorer {
                 Open::File(line.item.path.clone())
             },
             line.item.name.clone(),
-        );
+        )
+        .holding(Some(member(&item)));
         row(index, self.selected.as_ref() == Some(&line.item.path), cx)
             .h(ROW)
             .pl(px(8. + 14. * line.depth as f32))
@@ -309,6 +314,15 @@ impl Explorer {
                 }),
             )
             .into_any_element()
+    }
+}
+
+fn member(item: &Item) -> Member {
+    let path = item.path.clone();
+    if item.folder {
+        Member::Folder { path }
+    } else {
+        Member::File { path }
     }
 }
 

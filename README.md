@@ -11,7 +11,9 @@
 ## What it does
 
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
-- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app.
+- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
+- **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
+- **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together, then open them all at once or side by side from the Groups panel, the overview or search. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice, with everything its own app does: answer permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. If the Beacon app is open, Lattice joins it instead.
 - **Folders and Git.** Browse and edit files, preview Markdown, and jump to the `.agents` and `.archive` folders that apply to the current folder. Stage, commit, switch branch, push, pull and read diffs.
@@ -99,6 +101,11 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+T` | Reopen the last closed tab |
 | `Ctrl+W`, `Ctrl+Shift+W` | Close the tab |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+1` to `Ctrl+9` | Move between tabs |
+| `Ctrl+\`, `Ctrl+Alt+\` | Split right |
+| `Ctrl+Shift+\` | Split down |
+| `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
+| `Ctrl+Shift+U` | Groups |
+| `Ctrl+Shift+1` to `Ctrl+Shift+9` | Open a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the side panel |
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
@@ -122,6 +129,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/agents/` | Reads each agent's sessions, conversations, usage and limits, and starts them |
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
+| `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
 | `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |

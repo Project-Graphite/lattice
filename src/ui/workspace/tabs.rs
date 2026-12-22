@@ -3,6 +3,7 @@ use super::{Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::theme::ink;
+use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
 use crate::ui::{icon, state_mark, tool};
 use gpui_kit::assets::IconName;
@@ -103,7 +104,8 @@ impl Workspace {
         let alone = self
             .holder(id)
             .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
-        PopupMenu::build(window, cx, move |menu, _, _| {
+        let (hub, member) = (self.hub.clone(), self.tab_member(id, cx));
+        PopupMenu::build(window, cx, move |menu, window, cx| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
             let item = |label: &'static str, glyph, act: Act| {
                 let this = this.clone();
@@ -136,6 +138,9 @@ impl Workspace {
                 IconName::ArrowRight,
                 |this, id, window, cx| this.move_across(id, window, cx),
             ))
+            .when_some(member, |menu, member| {
+                add_menu(menu.separator(), &hub, member, window, cx)
+            })
             .separator()
             .item(item("Close", IconName::Close, |this, id, window, cx| {
                 this.close(id, window, cx)
@@ -317,7 +322,10 @@ impl Workspace {
                         this.show_menu(event.position, menu, window, cx);
                     }),
                 )
-                .on_drag(Dragged::tab(id, title), Dragged::preview),
+                .on_drag(
+                    Dragged::tab(id, title).holding(self.tab_member(id, cx)),
+                    Dragged::preview,
+                ),
         )
     }
 
