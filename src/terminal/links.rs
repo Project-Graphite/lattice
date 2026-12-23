@@ -62,10 +62,14 @@ pub fn names_at<T>(term: &Term<T>, point: Point, cwd: Option<&Path>) -> Option<N
     })
 }
 
-fn prompt_folder<T>(term: &Term<T>, line: Line) -> Option<PathBuf> {
+pub fn prompt(text: &str) -> Option<PathBuf> {
     static PROMPT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:\([^)]+\) )?(?:PS )?((?:[A-Za-z]:|\\\\|/)\\?[^<>|]*)>").unwrap()
     });
+    Some(PathBuf::from(PROMPT.captures(text)?.get(1)?.as_str()))
+}
+
+fn prompt_folder<T>(term: &Term<T>, line: Line) -> Option<PathBuf> {
     (term.topmost_line().0..=line.0)
         .rev()
         .take(PROMPT_LOOKED_FOR)
@@ -74,7 +78,7 @@ fn prompt_folder<T>(term: &Term<T>, line: Line) -> Option<PathBuf> {
             let text = (0..term.columns())
                 .map(|column| row[Column(column)].c)
                 .collect::<String>();
-            Some(PathBuf::from(PROMPT.captures(&text)?.get(1)?.as_str()))
+            prompt(&text)
         })
 }
 

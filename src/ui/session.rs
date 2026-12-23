@@ -413,6 +413,14 @@ impl SessionTab {
         self.terminal.is_some() || !self.message.read(cx).value().is_empty()
     }
 
+    pub fn folder(&self, cx: &App) -> Option<PathBuf> {
+        self.terminal
+            .as_ref()
+            .filter(|_| self.agent.is_none() && self.program.is_none())
+            .and_then(|terminal| terminal.read(cx).folder())
+            .or_else(|| self.cwd.clone())
+    }
+
     pub fn untouched_shell(&self, cx: &App) -> bool {
         self.agent.is_none()
             && self.id.is_none()

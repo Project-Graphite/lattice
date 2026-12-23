@@ -215,6 +215,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+U` | Groups |
 | `Ctrl+F` | In a terminal, find text in what it printed |
 | `Ctrl+Up`, `Ctrl+Down` | In a terminal, go to the command above or below |
+| `Ctrl+Shift+A`, `Ctrl+Shift+L` | In a terminal, select everything or clear it |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Swap to a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the left side |
 | `Ctrl+Alt+B` | Show or hide the right side |

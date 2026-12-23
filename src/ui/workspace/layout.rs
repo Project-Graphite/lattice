@@ -161,7 +161,7 @@ impl Workspace {
             }
             None => {
                 let cwd = match active.and_then(|id| self.view(id)) {
-                    Some(View::Session(view)) => view.read(cx).cwd.clone(),
+                    Some(View::Session(view)) => view.read(cx).folder(cx),
                     _ => None,
                 };
                 let cwd = cwd.or_else(|| self.desk.read(cx).folder.clone());

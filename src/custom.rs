@@ -372,6 +372,12 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
         "Go to the command below",
         &["ctrl-down"],
     ),
+    shortcut(
+        "terminal::SelectAll",
+        "Select everything in the terminal",
+        &["ctrl-shift-a"],
+    ),
+    shortcut("terminal::Clear", "Clear the terminal", &["ctrl-shift-l"]),
 ];
 
 pub const FIXED: [&str; 9] = [

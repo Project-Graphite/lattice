@@ -588,7 +588,7 @@ impl View {
                     (Some(id), _) => Some(SavedTab::Session { id: id.clone() }),
                     (None, None) if view.runs_a_program() => None,
                     (None, None) => Some(SavedTab::Shell {
-                        cwd: view.cwd.clone(),
+                        cwd: view.folder(cx),
                     }),
                     (None, Some(_)) => None,
                 }
@@ -2794,14 +2794,14 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
-        let editing = match self.active().and_then(|id| self.view(id)) {
+        let in_front = match self.active().and_then(|id| self.view(id)) {
             Some(View::File(_)) => viewer::palette_commands(),
             Some(View::Session(view)) if view.read(cx).terminal.is_some() => {
                 crate::terminal::palette_commands()
             }
             _ => Vec::new(),
         };
-        let editing = editing.into_iter().map(|(glyph, text, action)| Choice {
+        let in_front = in_front.into_iter().map(|(glyph, text, action)| Choice {
             kind: Kind::Action,
             glyph: Glyph::Named(glyph),
             text: text.to_owned(),
@@ -2824,7 +2824,7 @@ impl Workspace {
                 act: Act::Open(Open::Script(Box::new(script.clone()))),
             });
         tabs.chain(spaces)
-            .chain(editing)
+            .chain(in_front)
             .chain(actions)
             .chain(scripts)
             .chain(mods)
