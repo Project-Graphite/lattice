@@ -1,4 +1,6 @@
+mod brackets;
 mod commands;
+mod crumbs;
 mod edit;
 mod find;
 mod format;
@@ -637,6 +639,7 @@ impl FileTab {
         self.find_again(cx);
         self.mark_changes(window, cx);
         self.update_preview(cx);
+        self.colour_brackets(cx);
         let Some(code) = self.code_mut() else {
             return;
         };
@@ -896,6 +899,7 @@ impl FileTab {
         }
         self.mark_changes(window, cx);
         cx.notify();
+        self.colour_brackets(cx);
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {
@@ -943,14 +947,7 @@ impl FileTab {
             .border_b_1()
             .border_color(ink.outline)
             .text_size(px(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(ink.muted)
-                    .child(self.hub.read(cx).short(&self.path)),
-            )
+            .child(self.crumbs(cx))
             .when(self.unsaved, |this| {
                 this.child(div().text_color(ink.warning).child("Not saved"))
                     .child(
@@ -1064,7 +1061,7 @@ fn options_menu(
     settings: &EditorSettings,
 ) -> PopupMenu {
     type Flag = fn(&mut EditorSettings) -> &mut bool;
-    let flags: [(&str, Flag, bool); 7] = [
+    let flags: [(&str, Flag, bool); 8] = [
         ("Word wrap", |s| &mut s.word_wrap, settings.word_wrap),
         ("Whitespace", |s| &mut s.whitespace, settings.whitespace),
         (
@@ -1087,6 +1084,7 @@ fn options_menu(
             |s| &mut s.auto_close,
             settings.auto_close,
         ),
+        ("Coloured brackets", |s| &mut s.brackets, settings.brackets),
         ("Who changed the line", |s| &mut s.blame, settings.blame),
     ];
     let item = |label: &str, checked: bool, change: Box<dyn Fn(&mut EditorSettings)>| {

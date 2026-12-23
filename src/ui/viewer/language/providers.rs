@@ -3,18 +3,23 @@ use super::answers::{self, Spot, Stop, Texts};
 use super::pool::{Document, Link, Pool, within};
 use crate::lsp::client::Reply;
 use crate::lsp::text;
+use crate::snippets;
+use crate::ui::Hub;
+use crate::ui::desk::Desk;
+use crate::ui::viewer::format::{self, Indent};
 use gpui_kit::component::input::{
     CodeActionProvider, CompletionProvider, DefinitionProvider,
     DocumentRangeSemanticTokensProvider, EditorState, HoverProvider, InlayHintProvider, Rope,
 };
 use gpui_kit::*;
 use lsp_types::{
-    CodeAction, CompletionContext, CompletionItem, CompletionResponse, Hover, HoverContents,
-    InlayHint, LocationLink, MarkupContent, MarkupKind, Position, Range, SemanticTokens,
-    SemanticTokensLegend, Uri,
+    CodeAction, CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, Hover,
+    HoverContents, InlayHint, InsertTextFormat, LocationLink, MarkupContent, MarkupKind, Position,
+    Range, SemanticTokens, SemanticTokensLegend, Uri,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -34,6 +39,60 @@ pub struct Provide {
     pub view: WeakEntity<Language>,
     pub stops: Rc<RefCell<Vec<Stop>>>,
     pub actions: Actions,
+    pub snippets: Snippets,
+}
+
+#[derive(Clone)]
+pub struct Snippets {
+    hub: Entity<Hub>,
+    desk: Entity<Desk>,
+}
+
+impl Snippets {
+    pub fn new(hub: &Entity<Hub>, desk: &Entity<Desk>) -> Self {
+        Self {
+            hub: hub.clone(),
+            desk: desk.clone(),
+        }
+    }
+
+    fn offered(
+        &self,
+        path: PathBuf,
+        text: String,
+        word: usize,
+        typed: String,
+        cx: &App,
+    ) -> Task<Vec<CompletionItem>> {
+        let paths = &self.hub.read(cx).paths;
+        let (data, home) = (paths.data.clone(), paths.home.clone());
+        let folders = self.desk.read(cx).here();
+        cx.background_spawn(async move {
+            let language = snippets::known_as(format::language(&path, &text), &path);
+            let known = snippets::load(&data, &home, &folders, language);
+            let wanted = typed.to_lowercase();
+            let line = &text[text[..word].rfind('\n').map_or(0, |at| at + 1)..word];
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let unit = if known.is_empty() {
+                String::new()
+            } else {
+                Indent::detect(&text).unit()
+            };
+            known
+                .iter()
+                .flat_map(|snippet| snippet.prefixes.iter().map(move |prefix| (snippet, prefix)))
+                .filter(|(_, prefix)| prefix.to_lowercase().starts_with(&wanted))
+                .map(|(snippet, prefix)| CompletionItem {
+                    label: prefix.clone(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some(snippet.about.clone()),
+                    insert_text: Some(snippets::filled(&snippet.body, &path, indent, &unit)),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..CompletionItem::default()
+                })
+                .collect()
+        })
+    }
 }
 
 fn word_start(text: &str, offset: usize) -> usize {
@@ -128,9 +187,17 @@ impl CompletionProvider for Provide {
             );
             asked.push((link.clone(), reply));
         }
-        if asked.is_empty() {
+        if word == offset && asked.is_empty() {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
+        let typed = &text[word..offset];
+        let own = if typed.is_empty() {
+            Task::ready(Vec::new())
+        } else {
+            let path = self.document.borrow().path.clone();
+            self.snippets
+                .offered(path, text.clone(), word, typed.to_owned(), cx)
+        };
         let (links, replies): (Vec<_>, Vec<_>) = asked.into_iter().unzip();
         let connections = links
             .iter()
@@ -141,7 +208,11 @@ impl CompletionProvider for Provide {
             .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
         let made = cx.background_spawn(async move {
-            let mut items = Vec::new();
+            let mut items = own
+                .await
+                .into_iter()
+                .map(|item| (usize::MAX, item))
+                .collect::<Vec<_>>();
             for (at, reply) in replies.into_iter().enumerate() {
                 let Ok(mut result) = within(reply.receive(), ANSWER, executor.clone()).await else {
                     continue;
@@ -161,7 +232,7 @@ impl CompletionProvider for Provide {
                 .iter()
                 .take(RESOLVED)
                 .enumerate()
-                .filter(|(_, (at, _))| connections[*at].1)
+                .filter(|(_, (at, _))| connections.get(*at).is_some_and(|(_, resolves)| *resolves))
                 .map(|(index, (at, item))| {
                     let params = serde_json::to_value(item).unwrap_or_default();
                     let reply = connections[*at].0.request("completionItem/resolve", params);

@@ -36,6 +36,7 @@ mod scripts;
 mod search;
 mod settings;
 mod shortcut;
+mod snippets;
 mod strata;
 mod terminal;
 mod theme;
@@ -43,6 +44,7 @@ mod tray;
 mod ui;
 mod updates;
 mod versions;
+mod vscode;
 mod watch;
 mod worktime;
 

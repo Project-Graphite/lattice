@@ -38,6 +38,7 @@ actions!(
         FormatJson,
         FileHistory,
         LinesHistory,
+        EditSnippets,
     ]
 );
 
@@ -80,6 +81,11 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::RotateCcwClock,
             "History of these lines",
             Box::new(LinesHistory),
+        ),
+        (
+            IconName::Code,
+            "Edit snippets for this kind of file",
+            Box::new(EditSnippets),
         ),
     ];
     commands.extend(language::commands());
@@ -359,6 +365,9 @@ impl FileTab {
         });
         let root = on!(root, FormatJson, |this, window, cx| this.format(window, cx));
         let root = on!(root, FileHistory, |this, _window, cx| this.show_history(cx));
+        let root = on!(root, EditSnippets, |this, _window, cx| {
+            this.edit_snippets(cx)
+        });
         let root = on!(root, LinesHistory, |this, _window, cx| {
             this.show_line_history(cx)
         });
