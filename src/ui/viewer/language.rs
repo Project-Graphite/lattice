@@ -5,9 +5,7 @@ pub mod pool;
 mod providers;
 
 use crate::files;
-use crate::lsp::client::Reply;
-use crate::lsp::servers;
-use crate::lsp::text;
+use crate::lsp::{prettier, servers, text};
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
@@ -155,6 +153,7 @@ pub struct Language {
     renaming: Option<(Entity<InputState>, Subscription)>,
     list: Option<(Entity<List>, Subscription)>,
     renamed: (Vec<(PathBuf, Vec<TextEdit>)>, Texts),
+    unformatted: Option<String>,
     _connecting: Option<Task<()>>,
     _outline: Option<Task<()>>,
     _asking: Option<Task<()>>,
@@ -480,6 +479,7 @@ impl Language {
             renaming: None,
             list: None,
             renamed: Default::default(),
+            unformatted: None,
             _connecting: None,
             _outline: None,
             _asking: None,
@@ -524,7 +524,15 @@ impl Language {
         self.outline(cx);
     }
 
-    pub fn offered(&self) -> Offered {
+    fn uses_prettier(&self, cx: &App) -> bool {
+        self.pool
+            .read(cx)
+            .status(&self.keys)
+            .iter()
+            .any(|(key, ..)| key.id == prettier::ID)
+    }
+
+    pub fn offered(&self, cx: &App) -> Offered {
         let document = self.provide.document.borrow();
         let can = |provider| document.links.iter().any(|link| link.can(provider));
         Offered {
@@ -534,7 +542,7 @@ impl Language {
             references: can("referencesProvider"),
             rename: can("renameProvider"),
             quick_fix: can("codeActionProvider"),
-            format: can("documentFormattingProvider"),
+            format: can("documentFormattingProvider") || self.uses_prettier(cx),
         }
     }
 
@@ -717,6 +725,7 @@ impl Language {
             self.editor
                 .update(cx, |editor, cx| editor.set_selected_range(select, cx));
         }
+        self.unformatted = None;
         self.sign(&text, cursor, cx);
         self.same.clear(cx);
         self.mark_same(cx);
@@ -1302,22 +1311,33 @@ impl Language {
 
     fn format(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
         self.tell_servers(cx);
-        let text = self.provide.document.borrow().text.clone();
-        let options = json!({
-            "tabSize": indent.width,
-            "insertSpaces": !indent.tabs,
-            "trimTrailingWhitespace": true,
-            "insertFinalNewline": true,
-        });
-        let (_, reply): (_, Reply) = self
-            .provide
-            .ask(
-                "documentFormattingProvider",
-                "textDocument/formatting",
-                |uri| json!({ "textDocument": { "uri": uri }, "options": options }),
-            )
-            .into_iter()
-            .next()?;
+        let by_prettier = self.uses_prettier(cx);
+        let document = self.provide.document.borrow();
+        let text = document.text.clone();
+        let reply = document
+            .links
+            .iter()
+            .filter(|link| link.can("documentFormattingProvider") && link.shows(&document))
+            .find(|link| (link.id == prettier::ID) == by_prettier)
+            .map(|link| {
+                link.connection.request(
+                    "textDocument/formatting",
+                    json!({
+                        "textDocument": { "uri": document.uri },
+                        "options": {
+                            "tabSize": indent.width,
+                            "insertSpaces": !indent.tabs,
+                            "trimTrailingWhitespace": true,
+                            "insertFinalNewline": true,
+                        },
+                    }),
+                )
+            });
+        drop(document);
+        self.unformatted = (by_prettier && reply.is_none())
+            .then(|| "Not formatted: Prettier is not running".to_owned());
+        cx.notify();
+        let reply = reply?;
         let executor = cx.background_executor().clone();
         Some(cx.spawn(async move |this, cx| {
             let result = within(reply.receive(), ANSWER, executor).await;
@@ -1331,7 +1351,10 @@ impl Language {
                             this.edit(edits.unwrap_or_default(), cx);
                         }
                     }
-                    Err(problem) => this.fail(format!("Not formatted: {problem}"), cx),
+                    Err(problem) => {
+                        this.unformatted = Some(format!("Not formatted: {problem}"));
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -1420,6 +1443,18 @@ impl Language {
         let pool = self.pool.read(cx);
         let mut notes = Vec::new();
         let button = |id: ElementId, text: String| Button::new(id).xsmall().ghost().label(text);
+        if let Some(problem) = self.unformatted.clone() {
+            notes.push(
+                h_flex()
+                    .id("unformatted")
+                    .max_w(px(420.))
+                    .gap_1()
+                    .child(icon(IconName::CircleX, 12.).text_color(ink.danger))
+                    .child(div().min_w_0().truncate().child(problem.clone()))
+                    .tooltip(move |window, cx| Tooltip::new(problem.clone()).build(window, cx))
+                    .into_any_element(),
+            );
+        }
         if self.trust == Trust::No {
             notes.push(
                 button(

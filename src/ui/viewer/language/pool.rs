@@ -53,6 +53,7 @@ struct Shown {
 }
 
 pub struct Link {
+    pub id: String,
     pub connection: Connection,
     pub capabilities: Value,
     shown: Mutex<HashMap<String, Shown>>,
@@ -520,6 +521,7 @@ impl Pool {
             json!({ "settings": servers::configuration(&key.id, &key.root) }),
         );
         let link = Arc::new(Link {
+            id: key.id.clone(),
             connection,
             capabilities: answer["capabilities"].clone(),
             shown: Mutex::default(),

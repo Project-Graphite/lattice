@@ -1,4 +1,5 @@
 pub mod client;
+pub mod prettier;
 #[cfg_attr(target_os = "linux", path = "../linux/lsp_process.rs")]
 pub mod process;
 pub mod servers;
