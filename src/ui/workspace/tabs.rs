@@ -6,7 +6,7 @@ use crate::system::WINDOW_BUTTONS;
 use crate::theme::ink;
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
-use crate::ui::{icon, state_mark, tool};
+use crate::ui::{Open, icon, state_mark, tool, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -113,7 +113,26 @@ impl Workspace {
             .holder(id)
             .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
         let hub = self.hub.clone();
+        let last = self.row_of(id).last() == Some(&id);
+        let (address, relative, place) = match &self.entry(id).view {
+            View::File(view) => {
+                let path = view.read(cx).path.clone();
+                let relative = self
+                    .desk
+                    .read(cx)
+                    .roots(cx)
+                    .iter()
+                    .find_map(|root| path.strip_prefix(root).ok())
+                    .map(|path| path.display().to_string());
+                (Some(path.display().to_string()), relative, Some(path))
+            }
+            View::Web(view) if view.read(cx).url != web::START => {
+                (Some(view.read(cx).url.clone()), None, None)
+            }
+            _ => (None, None, None),
+        };
         let below = self.holder(id) == Some(BOTTOM);
+        let across = !alone || self.order().len() > 1;
         let splits = hub.read(cx).on("panes") && !below;
         let member = self.tab_member(id, cx);
         let others = self
@@ -165,11 +184,46 @@ impl Workspace {
                     IconName::Rows2,
                     |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
                 ))
-                .item(item(
-                    "Move to other side",
-                    IconName::ArrowRight,
-                    |this, id, window, cx| this.move_across(id, window, cx),
-                ))
+                .when(across, |menu| {
+                    menu.item(item(
+                        "Move to other side",
+                        IconName::ArrowRight,
+                        |this, id, window, cx| this.move_across(id, window, cx),
+                    ))
+                })
+            })
+            .when_some(address.clone(), |menu, address| {
+                let copy = |label: &'static str, text: String| {
+                    PopupMenuItem::new(label)
+                        .icon(icon(IconName::Copy, 14.))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        })
+                };
+                let place = place.clone();
+                menu.separator()
+                    .item(copy(
+                        if place.is_some() {
+                            "Copy path"
+                        } else {
+                            "Copy address"
+                        },
+                        address,
+                    ))
+                    .when_some(relative.clone(), |menu, relative| {
+                        menu.item(copy("Copy relative path", relative))
+                    })
+                    .when_some(place, |menu, place| {
+                        let this = this.clone();
+                        menu.item(
+                            PopupMenuItem::new("Show in the file list")
+                                .icon(icon(IconName::FolderTree, 14.))
+                                .on_click(move |_, window, cx| {
+                                    let open = Open::Place(place.clone());
+                                    this.update(cx, |this, cx| this.open(open, window, cx)).ok();
+                                }),
+                        )
+                    })
             })
             .when_some(member, |menu, member| {
                 add_menu(menu.separator(), &hub, member, window, cx)
@@ -206,6 +260,18 @@ impl Workspace {
                     "Close others",
                     IconName::Close,
                     |this, id, window, cx| this.close_others(id, window, cx),
+                ))
+                .when(!last, |menu| {
+                    menu.item(item(
+                        "Close to the right",
+                        IconName::Close,
+                        |this, id, window, cx| this.close_right(id, window, cx),
+                    ))
+                })
+                .item(item(
+                    "Close all",
+                    IconName::Close,
+                    |this, id, window, cx| this.close_all(id, window, cx),
                 ))
             })
         })

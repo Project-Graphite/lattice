@@ -47,7 +47,7 @@ pub(super) struct Layout {
     panes: Tree<Pane>,
     focused: u64,
     visited: Vec<u64>,
-    closed: Vec<crate::settings::SavedTab>,
+    closed: Vec<crate::ui::Open>,
     bottom: Pane,
     docks: Docks,
 }

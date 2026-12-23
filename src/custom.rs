@@ -172,6 +172,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::MoveAcross", "Move the tab to the other side", &[]),
     shortcut("lattice::EvenPanes", "Even out the panes", &[]),
     shortcut("lattice::CloseOthers", "Close other tabs", &[]),
+    shortcut("lattice::CloseRight", "Close tabs to the right", &[]),
+    shortcut("lattice::CloseAll", "Close every tab in the pane", &[]),
     shortcut("lattice::ShowGroups", "Groups", &["ctrl-shift-u"]),
     shortcut("lattice::NewGroup", "New group", &[]),
     shortcut("lattice::GroupOpenTabs", "Group the open tabs", &[]),
