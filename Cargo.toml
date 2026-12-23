@@ -1,6 +1,6 @@
 [package]
 name = "lattice"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 description = "A native workspace for coding agents, terminals, folders, the web and Strata"
@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
-beacon-cli = { git = "https://github.com/Project-Graphite/beacon", tag = "v0.2.3" }
-beacon-core = { git = "https://github.com/Project-Graphite/beacon", tag = "v0.2.3" }
+beacon-cli = { git = "https://github.com/Project-Graphite/beacon", tag = "v0.2.4" }
+beacon-core = { git = "https://github.com/Project-Graphite/beacon", tag = "v0.2.4" }
 flate2 = "1"
 gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "gpui-fast",
