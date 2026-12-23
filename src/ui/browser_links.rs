@@ -1,6 +1,7 @@
 use super::web_state::{Browser, browsing};
 use super::{Hub, HubEvent, Open};
 use crate::browsers::{self, Choice, LinksIn};
+use crate::system;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
@@ -15,7 +16,7 @@ pub struct Target {
 
 pub fn targets(found: &[Browser]) -> Vec<Target> {
     let windows = Target {
-        label: "Windows default".to_owned(),
+        label: system::USUAL_BROWSER.to_owned(),
         links: LinksIn::Windows,
         icon: None,
     };

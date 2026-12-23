@@ -1,7 +1,9 @@
 pub mod client;
+#[cfg_attr(target_os = "linux", path = "../linux/lsp_process.rs")]
 pub mod process;
 pub mod servers;
 pub mod text;
+#[cfg_attr(target_os = "linux", path = "../linux/lsp_watch.rs")]
 pub mod watch;
 
 use serde::{Deserialize, Serialize};

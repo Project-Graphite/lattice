@@ -37,7 +37,7 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
 }
 
 pub fn path_from_uri(uri: &str) -> Option<PathBuf> {
-    let path = uri.strip_prefix("file:///")?;
+    let path = uri.strip_prefix(if cfg!(windows) { "file:///" } else { "file://" })?;
     let mut bytes = Vec::with_capacity(path.len());
     let mut rest = path.bytes();
     while let Some(byte) = rest.next() {
@@ -49,7 +49,9 @@ pub fn path_from_uri(uri: &str) -> Option<PathBuf> {
         }
     }
     Some(PathBuf::from(
-        String::from_utf8(bytes).ok()?.replace('/', "\\"),
+        String::from_utf8(bytes)
+            .ok()?
+            .replace('/', std::path::MAIN_SEPARATOR_STR),
     ))
 }
 
@@ -105,9 +107,15 @@ mod tests {
             Some(1_797_943_599_855)
         );
         assert_eq!(iso_ms("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
+        #[cfg(windows)]
         assert_eq!(
             path_from_uri("file:///c%3A/My%20Work/app"),
             Some(PathBuf::from(r"c:\My Work\app"))
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            path_from_uri("file:///home/My%20Work/app"),
+            Some(PathBuf::from("/home/My Work/app"))
         );
     }
 }

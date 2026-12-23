@@ -1,7 +1,7 @@
 use super::{Hub, HubEvent, Open, icon, setting, settings_section};
 use crate::theme::ink;
 use crate::updates::{self, RUNNING, Release};
-use crate::versions::{Install, is_installed};
+use crate::versions::{self, Install, is_installed};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
@@ -141,7 +141,7 @@ impl Hub {
         let looking = cx.background_spawn(async {
             (
                 updates::newer(),
-                std::env::current_exe().is_ok_and(|exe| Install { exe }.is_custom()),
+                versions::program().is_ok_and(|exe| Install { exe }.is_custom()),
             )
         });
         cx.spawn(async move |this, cx| {
@@ -388,7 +388,7 @@ pub fn about(hub: &Entity<Hub>, cx: &App) -> Div {
                         .small()
                         .label(label)
                         .on_click(act(hub, move |hub, cx| {
-                            match std::env::current_exe() {
+                            match versions::program() {
                                 Ok(exe) => hub.open(Open::File(exe.with_file_name(file)), cx),
                                 Err(error) => hub.fail(error.to_string(), cx),
                             }

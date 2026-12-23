@@ -1,6 +1,6 @@
 use super::{Download, START, WebTab};
 use crate::browsers::is_web;
-use crate::pictures;
+use crate::engine::{self, TAKES_PICTURES};
 use crate::theme::ink;
 use crate::ui::browser_links::{labelled, targets};
 use crate::ui::{Open, tool};
@@ -9,7 +9,6 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable, Sizable, h_flex};
 use gpui_kit::*;
-use wry::WebViewExtWindows;
 
 fn bar(cx: &App) -> Div {
     h_flex()
@@ -27,7 +26,7 @@ impl WebTab {
         let loading = std::mem::replace(&mut self.loading, false);
         self.with_view(cx, |view| {
             if loading {
-                unsafe { view.raw().webview().Stop() }.map_err(|error| error.to_string())
+                engine::stop(view.raw())
             } else {
                 view.raw().reload().map_err(|error| error.to_string())
             }
@@ -71,8 +70,7 @@ impl WebTab {
         let Some(view) = &self.view else {
             return;
         };
-        let window = view.read(cx).raw().hwnd().0 as isize;
-        let taken = pictures::window(window);
+        let taken = engine::picture(view.read(cx).raw());
         self.hub.update(cx, |hub, cx| match taken {
             Ok(picture) => {
                 cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
@@ -115,11 +113,11 @@ impl WebTab {
                 tool("web-larger", IconName::Plus, "Zoom in")
                     .on_click(cx.listener(|this, _, _, cx| this.set_zoom(this.zoom + 0.1, cx))),
             )
-            .child(
+            .children(TAKES_PICTURES.then(|| {
                 small("web-picture", "Screenshot", IconName::Camera)
                     .disabled(blank)
-                    .on_click(cx.listener(|this, _, _, cx| this.screenshot(cx))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.screenshot(cx)))
+            }))
             .child(
                 small("web-print", "Print", IconName::Printer)
                     .disabled(blank)
@@ -133,10 +131,7 @@ impl WebTab {
                 small("web-developer", "Developer tools", IconName::Code)
                     .disabled(blank)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.with_view(cx, |view| {
-                            unsafe { view.raw().webview().OpenDevToolsWindow() }
-                                .map_err(|error| error.to_string())
-                        });
+                        this.with_view(cx, |view| engine::open_tools(view.raw()));
                     })),
             )
             .child(

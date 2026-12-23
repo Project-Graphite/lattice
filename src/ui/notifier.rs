@@ -8,12 +8,11 @@ use crate::frame::screen_is_taken;
 use crate::live::Live;
 use crate::settings::ShowPill;
 use crate::shortcut::Shortcut;
+use crate::system::beep;
 use crate::tray::{Chosen, Tray};
 use beacon_core::{Decision, Request};
 use gpui_kit::*;
 use std::time::Duration;
-use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, MB_ICONEXCLAMATION};
 
 const GATHER: Duration = Duration::from_secs(2);
 const AWAY_CHECK: Duration = Duration::from_secs(5);
@@ -53,16 +52,6 @@ pub struct Notifier {
 }
 
 impl EventEmitter<NotifierEvent> for Notifier {}
-
-fn sound(waiting: bool) {
-    unsafe {
-        MessageBeep(if waiting {
-            MB_ICONEXCLAMATION
-        } else {
-            MB_ICONASTERISK
-        })
-    };
-}
 
 impl Notifier {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
@@ -137,7 +126,7 @@ impl Notifier {
             if settings.sounds && !self.in_front {
                 let waiting = raised.iter().any(|raised| raised.needs != FINISHED);
                 if waiting || settings.notify_finished {
-                    sound(waiting);
+                    beep(waiting);
                 }
             }
             if self._gathering.is_none() {
@@ -241,7 +230,7 @@ impl Notifier {
                         let hub = this.hub.read(cx);
                         this.alerts.again(&hub.live);
                         if hub.settings.sounds {
-                            sound(true);
+                            beep(true);
                         }
                         this.notify(cx);
                     });

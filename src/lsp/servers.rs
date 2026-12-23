@@ -1,6 +1,8 @@
 use super::Config;
-use crate::agents::launch::quoted;
+use crate::agents::launch::powershell_quoted;
+use crate::system::{candidates, is_program};
 use serde_json::{Value, json};
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +14,7 @@ const EDITORS: [&str; 5] = [
     ".antigravity",
 ];
 const PYTHONS: [&str; 3] = [".venv", "venv", "env"];
+const PYTHON_PROGRAMS: &str = if cfg!(windows) { "Scripts" } else { "bin" };
 const ENDINGS: [&str; 3] = ["exe", "cmd", "bat"];
 
 #[derive(Clone, Copy)]
@@ -56,7 +59,7 @@ const KNOWN: &[Known] = &[
         needs: &[],
         ways: &[
             Way::Program("rust-analyzer", &[]),
-            Way::Bundled("rust-lang.rust-analyzer-", r"server\rust-analyzer.exe"),
+            Way::Bundled("rust-lang.rust-analyzer-", "server/rust-analyzer"),
         ],
         install: "rustup component add rust-analyzer",
     },
@@ -176,7 +179,7 @@ const KNOWN: &[Known] = &[
         ],
         ways: &[
             Way::Program("vscode-eslint-language-server", &["--stdio"]),
-            Way::Script("dbaeumer.vscode-eslint-", r"server\out\eslintServer.js"),
+            Way::Script("dbaeumer.vscode-eslint-", "server/out/eslintServer.js"),
         ],
         install: "npm install -g vscode-langservers-extracted",
     },
@@ -196,11 +199,11 @@ const KNOWN: &[Known] = &[
             "tailwind.config.ts",
             "tailwind.config.cjs",
             "tailwind.config.mjs",
-            r"node_modules\tailwindcss",
+            "node_modules/tailwindcss",
         ],
         ways: &[
             Way::Program("tailwindcss-language-server", &["--stdio"]),
-            Way::Script("bradlc.vscode-tailwindcss-", r"dist\tailwindServer.js"),
+            Way::Script("bradlc.vscode-tailwindcss-", "dist/tailwindServer.js"),
         ],
         install: "npm install -g @tailwindcss/language-server",
     },
@@ -212,7 +215,7 @@ const KNOWN: &[Known] = &[
         needs: &[],
         ways: &[
             Way::Program("yaml-language-server", &["--stdio"]),
-            Way::Script("redhat.vscode-yaml-", r"dist\languageserver.js"),
+            Way::Script("redhat.vscode-yaml-", "dist/languageserver.js"),
         ],
         install: "npm install -g yaml-language-server",
     },
@@ -246,7 +249,7 @@ const KNOWN: &[Known] = &[
         needs: &[],
         ways: &[
             Way::Program("lua-language-server", &[]),
-            Way::Bundled("sumneko.lua-", r"server\bin\lua-language-server.exe"),
+            Way::Bundled("sumneko.lua-", "server/bin/lua-language-server"),
         ],
         install: "winget install LuaLS.lua-language-server",
     },
@@ -354,24 +357,23 @@ pub fn install(id: &str) -> Option<&'static str> {
 fn program(name: &str, folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     folders
         .into_iter()
-        .flat_map(|folder| ENDINGS.map(|end| folder.join(format!("{name}.{end}"))))
-        .find(|candidate| candidate.is_file() && !is_empty_rustup_stub(candidate))
+        .flat_map(|folder| candidates(&folder, name, &ENDINGS))
+        .find(|candidate| is_program(candidate) && !is_empty_rustup_stub(candidate))
 }
 
 fn is_empty_rustup_stub(program: &Path) -> bool {
-    let Some(home) = program
-        .to_string_lossy()
-        .to_lowercase()
-        .strip_suffix(r"\.cargo\bin\rust-analyzer.exe")
-        .map(PathBuf::from)
-    else {
+    let analyzer = format!("rust-analyzer{EXE_SUFFIX}");
+    let Some(home) = program.ancestors().nth(3).filter(|home| {
+        let bundled = home.join(".cargo").join("bin").join(&analyzer);
+        program.as_os_str().eq_ignore_ascii_case(bundled)
+    }) else {
         return false;
     };
-    !fs::read_dir(home.join(r".rustup\toolchains"))
+    !fs::read_dir(home.join(".rustup").join("toolchains"))
         .into_iter()
         .flatten()
         .flatten()
-        .any(|toolchain| toolchain.path().join(r"bin\rust-analyzer.exe").is_file())
+        .any(|toolchain| toolchain.path().join("bin").join(&analyzer).is_file())
 }
 
 fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<PathBuf> {
@@ -379,14 +381,13 @@ fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<Path
         .ancestors()
         .take_while(|at| at.starts_with(folder))
         .flat_map(|at| {
-            std::iter::once(at.join(r"node_modules\.bin"))
-                .chain(PYTHONS.map(|python| at.join(python).join("Scripts")))
+            std::iter::once(at.join("node_modules").join(".bin"))
+                .chain(PYTHONS.map(|python| at.join(python).join(PYTHON_PROGRAMS)))
         });
-    let shared = places
-        .path
-        .iter()
-        .cloned()
-        .chain([places.home.join(r".cargo\bin"), places.home.join(r"go\bin")]);
+    let shared = places.path.iter().cloned().chain([
+        places.home.join(".cargo").join("bin"),
+        places.home.join("go").join("bin"),
+    ]);
     program(name, near.chain(shared))
 }
 
@@ -398,7 +399,8 @@ fn extensions(prefix: &str, inside: &str, home: &Path) -> Option<PathBuf> {
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
         .filter_map(|entry| {
-            let found = entry.path().join(inside);
+            let mut found = entry.path();
+            found.extend(inside.split('/'));
             Some((fs::metadata(&found).ok()?.modified().ok()?, found))
         })
         .max()
@@ -409,14 +411,19 @@ fn native_typescript(root: &Path, folder: &Path) -> Option<Command> {
     root.ancestors()
         .take_while(|at| at.starts_with(folder))
         .find_map(|at| {
-            let package = fs::read(at.join(r"node_modules\typescript\package.json")).ok()?;
+            let package = fs::read(
+                at.join("node_modules")
+                    .join("typescript")
+                    .join("package.json"),
+            )
+            .ok()?;
             let version = serde_json::from_slice::<Value>(&package).ok()?["version"]
                 .as_str()?
                 .split('.')
                 .next()?
                 .parse::<u32>()
                 .ok()?;
-            let program = program("tsc", [at.join(r"node_modules\.bin")])?;
+            let program = program("tsc", [at.join("node_modules").join(".bin")])?;
             (version >= 7).then(|| Command {
                 program,
                 args: vec!["--lsp".to_owned(), "--stdio".to_owned()],
@@ -427,13 +434,13 @@ fn native_typescript(root: &Path, folder: &Path) -> Option<Command> {
 fn powershell(places: &Places) -> Option<Command> {
     let start = extensions(
         "ms-vscode.powershell-",
-        r"modules\PowerShellEditorServices\Start-EditorServices.ps1",
+        "modules/PowerShellEditorServices/Start-EditorServices.ps1",
         &places.home,
     )?;
     let modules = start.parent()?.parent()?;
     let shell = program("pwsh", places.path.iter().cloned())
         .or_else(|| program("powershell", places.path.iter().cloned()))?;
-    let quoted = |path: &Path| quoted(&path.to_string_lossy());
+    let quoted = |path: &Path| powershell_quoted(&path.to_string_lossy());
     let script = format!(
         "& {} -BundledModulesPath {} -LogPath {} -SessionDetailsPath {} -FeatureFlags @() -AdditionalModules @() -HostName Lattice -HostProfileId lattice -HostVersion 1.0.0 -Stdio -LogLevel Warning",
         quoted(&start),
@@ -496,7 +503,8 @@ pub fn command(
             })
         }
         Way::Bundled(prefix, inside) => {
-            extensions(prefix, inside, &places.home).map(|program| Command {
+            let inside = format!("{inside}{EXE_SUFFIX}");
+            extensions(prefix, &inside, &places.home).map(|program| Command {
                 program,
                 args: Vec::new(),
             })
@@ -534,22 +542,25 @@ mod tests {
     fn put(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
 
     #[test]
     fn a_server_is_found_by_its_full_place_and_never_beside_the_files() {
         let base = std::env::temp_dir().join(format!("lattice-servers-{}", std::process::id()));
         let (folder, bin) = (base.join("project"), base.join("bin"));
+        let analyzer = format!("rust-analyzer{EXE_SUFFIX}");
         put(&folder.join("Cargo.toml"));
-        put(&folder.join(r"inner\Cargo.toml"));
-        let file = folder.join(r"inner\src\main.rs");
+        put(&folder.join("inner").join("Cargo.toml"));
+        let file = folder.join("inner").join("src").join("main.rs");
         put(&file);
-        put(&folder.join("rust-analyzer.exe"));
-        put(&folder.join(r"inner\src\rust-analyzer.cmd"));
+        put(&folder.join(&analyzer));
+        put(&folder.join("inner").join("src").join("rust-analyzer.cmd"));
         let home = base.join("home");
         let places = Places {
             home: home.clone(),
-            path: vec![home.join(r".cargo\bin"), bin.clone()],
+            path: vec![home.join(".cargo").join("bin"), bin.clone()],
             data: base.clone(),
         };
         let config = Config::default();
@@ -557,14 +568,14 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].root, folder);
         assert_eq!(command(&found[0], &folder, &places, &config), None);
-        put(&home.join(r".cargo\bin\rust-analyzer.exe"));
+        put(&home.join(".cargo").join("bin").join(&analyzer));
         assert_eq!(command(&found[0], &folder, &places, &config), None);
-        put(&bin.join("rust-analyzer.exe"));
+        put(&bin.join(&analyzer));
         assert_eq!(
             command(&found[0], &folder, &places, &config)
                 .unwrap()
                 .program,
-            bin.join("rust-analyzer.exe")
+            bin.join(&analyzer)
         );
         fs::remove_dir_all(base).unwrap();
     }

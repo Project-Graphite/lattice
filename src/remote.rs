@@ -1,29 +1,16 @@
 use crate::agents::Agent;
 use crate::mailbox::Mailbox;
+use crate::pipe::{self, Listener, Pipe};
+use crate::system;
 use serde_json::{Value, json};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-};
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
-use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES,
-};
-use windows_sys::w;
 
 const HELLO: usize = 68;
 const LONGEST_REQUEST: u64 = 16 * 1024;
@@ -54,21 +41,11 @@ struct Shared {
 impl Remote {
     pub fn start(data: &Path) -> io::Result<(Self, Mailbox<Asked>)> {
         let mut random = [0; 40];
-        let filled = unsafe {
-            BCryptGenRandom(
-                ptr::null_mut(),
-                random.as_mut_ptr(),
-                random.len() as u32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        };
-        if filled != 0 {
-            return Err(io::Error::other("Windows gave no random bytes"));
-        }
+        system::random(&mut random)?;
         let hex = random.map(|byte| format!("{byte:02x}")).concat();
         let (name, token) = hex.split_at(16);
-        let name = format!(r"\\.\pipe\lattice-{name}");
-        let mut waiting = instance(&name, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
+        let name = pipe::name(data, name);
+        let mut listener = Listener::new(&name)?;
         fs::write(data.join("endpoint"), format!("{name}\n{token}\n"))?;
         let asks = Mailbox::new();
         let shared = Arc::new(Shared {
@@ -77,7 +54,7 @@ impl Remote {
             latest: Mutex::default(),
             changed: Condvar::new(),
             watchers: AtomicUsize::new(0),
-            name: name.clone(),
+            name,
             closed: AtomicBool::new(false),
             endpoint: data.join("endpoint"),
         });
@@ -85,11 +62,9 @@ impl Remote {
         thread::Builder::new()
             .name("remote".to_owned())
             .spawn(move || {
-                while accept(&waiting).is_ok()
+                while let Ok(pipe) = listener.accept()
                     && !serving.closed.load(Ordering::SeqCst)
-                    && let Ok(next) = instance(&name, 0)
                 {
-                    let pipe = std::mem::replace(&mut waiting, next);
                     let shared = serving.clone();
                     thread::spawn(move || shared.serve(pipe));
                 }
@@ -115,14 +90,14 @@ impl Drop for Remote {
     fn drop(&mut self) {
         self.0.closed.store(true, Ordering::SeqCst);
         let _ = fs::remove_file(&self.0.endpoint);
-        let _ = File::open(&self.0.name);
+        let _ = pipe::connect(&self.0.name);
         let _latest = self.0.latest.lock().unwrap_or_else(PoisonError::into_inner);
         self.0.changed.notify_all();
     }
 }
 
 impl Shared {
-    fn serve(&self, mut pipe: File) -> io::Result<()> {
+    fn serve(&self, mut pipe: Pipe) -> io::Result<()> {
         let mut hello = [0; HELLO];
         pipe.read_exact(&mut hello)?;
         if hello != self.hello.as_bytes() {
@@ -142,10 +117,10 @@ impl Shared {
             Err(problem) => json!({"ok": false, "error": problem}),
         };
         pipe.write_all(format!("{reply}\n").as_bytes())?;
-        pipe.sync_all()
+        pipe::finish(&pipe)
     }
 
-    fn follow(&self, pipe: &mut File) -> io::Result<()> {
+    fn follow(&self, pipe: &mut Pipe) -> io::Result<()> {
         self.ask(Ask::Look).map_err(io::Error::other)?;
         let mut seen = 0;
         loop {
@@ -202,59 +177,9 @@ fn read(request: &Value) -> Result<Ask, String> {
     }
 }
 
-fn instance(name: &str, first: u32) -> io::Result<File> {
-    let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
-    unsafe {
-        let mut only_the_owner = ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            w!("D:P(A;;GA;;;OW)"),
-            SDDL_REVISION_1,
-            &mut only_the_owner,
-            ptr::null_mut(),
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let pipe = CreateNamedPipeW(
-            name.as_ptr(),
-            PIPE_ACCESS_DUPLEX | first,
-            PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
-            64 * 1024,
-            4 * 1024,
-            0,
-            &SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: only_the_owner,
-                bInheritHandle: 0,
-            },
-        );
-        let problem = io::Error::last_os_error();
-        LocalFree(only_the_owner);
-        if pipe == INVALID_HANDLE_VALUE {
-            Err(problem)
-        } else {
-            Ok(File::from_raw_handle(pipe))
-        }
-    }
-}
-
-fn accept(pipe: &File) -> io::Result<()> {
-    if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), ptr::null_mut()) } != 0 {
-        return Ok(());
-    }
-    let problem = io::Error::last_os_error();
-    if problem.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) {
-        Ok(())
-    } else {
-        Err(problem)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::OpenOptions;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
@@ -268,14 +193,10 @@ mod tests {
             Self(folder)
         }
 
-        fn connect(&self, token: Option<&str>, request: &Value) -> BufReader<File> {
+        fn connect(&self, token: Option<&str>, request: &Value) -> BufReader<Pipe> {
             let endpoint = fs::read_to_string(self.0.join("endpoint")).unwrap();
             let (name, known) = endpoint.trim_end().split_once('\n').unwrap();
-            let mut pipe = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(name)
-                .unwrap();
+            let mut pipe = pipe::connect(name).unwrap();
             let hello = format!("LAT1{}{request}\n", token.unwrap_or(known));
             pipe.write_all(hello.as_bytes()).unwrap();
             BufReader::new(pipe)
@@ -288,7 +209,7 @@ mod tests {
         }
     }
 
-    fn line(pipe: &mut BufReader<File>) -> Value {
+    fn line(pipe: &mut BufReader<Pipe>) -> Value {
         let mut line = String::new();
         pipe.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap_or_default()

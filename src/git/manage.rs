@@ -137,7 +137,7 @@ fn parse_worktrees(listed: &str) -> Vec<Worktree> {
         let (name, value) = field.split_once(' ').unwrap_or((field, ""));
         if name == "worktree" {
             found.push(Worktree {
-                path: PathBuf::from(value.replace('/', "\\")),
+                path: PathBuf::from(value.replace('/', std::path::MAIN_SEPARATOR_STR)),
                 ..Worktree::default()
             });
             continue;

@@ -10,7 +10,7 @@ use std::prelude::v1::test;
 fn project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
-    fs::write(root.join(r"src\alpha.rs"), "one\ntwo needle\n").unwrap();
+    fs::write(root.join("src").join("alpha.rs"), "one\ntwo needle\n").unwrap();
     fs::write(root.join("beta.txt"), "needle\r\nother\r\n").unwrap();
     root
 }
@@ -29,8 +29,8 @@ fn open<'a>(
         home: folder.to_owned(),
         beacon: folder.join(".data"),
         data: folder.join(".data"),
-        settings: folder.join(r".data\settings.json"),
-        state: folder.join(r".data\state.json"),
+        settings: folder.join(".data").join("settings.json"),
+        state: folder.join(".data").join("state.json"),
     };
     fs::create_dir_all(&paths.data).unwrap();
     let state = State {
@@ -118,7 +118,7 @@ fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
     cx.run_until_parked();
     cx.simulate_input("deep/er/new.rs");
     cx.simulate_keystrokes("enter");
-    let made = root.join(r"deep\er\new.rs");
+    let made = root.join("deep").join("er").join("new.rs");
     until(cx, |cx| shown(&workspace, cx) == Some(made.clone()));
 
     cx.simulate_keystrokes("ctrl-shift-e");
@@ -126,12 +126,12 @@ fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
     cx.run_until_parked();
     cx.simulate_input("renamed");
     cx.simulate_keystrokes("enter");
-    let renamed = root.join(r"deep\er\renamed.rs");
+    let renamed = root.join("deep").join("er").join("renamed.rs");
     until(cx, |cx| shown(&workspace, cx) == Some(renamed.clone()));
     assert!(renamed.is_file() && !made.exists());
 
     cx.simulate_keystrokes("ctrl-shift-e ctrl-c ctrl-v");
-    let copy = root.join(r"deep\er\renamed copy.rs");
+    let copy = root.join("deep").join("er").join("renamed copy.rs");
     until(cx, |_| copy.is_file());
     cx.simulate_keystrokes("ctrl-z");
     until(cx, |_| !copy.exists());
