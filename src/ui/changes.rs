@@ -5,7 +5,7 @@ use crate::git::{self, Change, FileChange};
 use crate::theme::{MONO_FONT, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::diff::{
     Diff, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffMode, DiffSide, DiffState,
 };
@@ -306,6 +306,7 @@ impl ChangesTab {
                 match (moved, &this.shown) {
                     (Ok(()), Some(shown)) => {
                         shown.update(cx, |state, cx| state.set_selected_lines(None, cx));
+                        this.hub.update(cx, |_, cx| cx.emit(HubEvent::Staged));
                     }
                     (Err(problem), _) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
                     _ => {}
@@ -512,7 +513,7 @@ impl Render for ChangesTab {
                             .render_gutter_marker(move |marker, _, _| {
                                 let (this, place) = (view.clone(), marker.position().clone());
                                 tool(marker.id().clone(), sign, one)
-                                    .outline()
+                                    .with_variant(ButtonVariant::Default)
                                     .size_4()
                                     .on_click(move |_, _, cx| {
                                         this.update(cx, |this, cx| {
