@@ -1,4 +1,5 @@
 mod asking;
+pub mod beside;
 mod custom;
 mod docking;
 #[cfg(test)]
@@ -6,15 +7,18 @@ mod file_tests;
 mod grouped;
 mod layout;
 mod layouts;
+pub mod packing;
 mod rules;
-mod saved;
+pub mod saved;
 mod spaces;
 mod switcher;
 mod tabs;
 
+use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything};
 use custom::{RunMod, bind_shortcuts, saved_feature};
 pub use layouts::SwitchWorkspace;
-use saved::{SavedSpace, Spaces};
+use packing::{PackedPane, Parcel};
+use saved::SavedSpace;
 use spaces::Space;
 pub use spaces::{
     AddWorkspaceFolder, ChooseWorkspaceFolder, CloseWorkspace, GoToWorkspace, NewWorkspace,
@@ -24,6 +28,7 @@ pub use spaces::{
 use super::changes::{ChangesTab, What};
 use super::customise::Customise;
 use super::customised::ModPart;
+use super::desk::{Desk, DeskEvent};
 use super::drag::{Dragged, Load};
 use super::explorer::{Explorer, ExplorerEvent};
 use super::groups::{GroupsEvent, GroupsPanel};
@@ -47,7 +52,9 @@ use super::updater;
 use super::usage::UsageTab;
 use super::viewer::{self, FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
+use super::windows::{self, Contents, Screen};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
+use crate::TITLE;
 use crate::agents::Agent;
 use crate::beacon::Source;
 use crate::docks::{Area, Docks};
@@ -69,7 +76,7 @@ use gpui_kit::*;
 use rules::{Plan, Seen, Sort, Spot, Subject, Wanted};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const MESSAGE_FOR: Duration = Duration::from_secs(7);
@@ -80,6 +87,7 @@ const RAIL_BUTTON: f32 = 34.;
 const RAIL_STEP: f32 = 38.;
 const RAIL_EDGE: f32 = 8.;
 const BOTTOM: u64 = 0;
+static NEXT: AtomicU64 = AtomicU64::new(1);
 const LIMITS_EVERY_MS: u64 = 15 * 60_000;
 
 actions!(
@@ -148,6 +156,10 @@ pub struct OpenGroup(pub usize);
 
 pub fn bind_keys(cx: &mut App) {
     bind_shortcuts(&Default::default(), &[], cx);
+}
+
+fn fresh() -> u64 {
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn bring_forward(window: &Window, cx: &App) {
@@ -278,6 +290,26 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Previous workspace",
             Box::new(PreviousWorkspace),
         ),
+        (
+            IconName::AppWindow,
+            "Open a workspace in a new window",
+            Box::new(NewWindow),
+        ),
+        (
+            IconName::ExternalLink,
+            "Move the workspace to its own window",
+            Box::new(MoveWorkspaceOut),
+        ),
+        (
+            IconName::FlaskConical,
+            "New scratch workspace, an empty folder to try things in",
+            Box::new(NewScratch),
+        ),
+        (
+            IconName::ListFilter,
+            "Show only this workspace's sessions, or every session",
+            Box::new(ShowEverything),
+        ),
         (IconName::Close, "Close workspace", Box::new(CloseWorkspace)),
         (
             IconName::SquarePen,
@@ -313,6 +345,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             Box::new(NewBottomTerminal),
         ),
         (IconName::Undo2, "Reset the layout", Box::new(ResetLayout)),
+        (
+            IconName::Close,
+            "Quit Lattice, every window comes back next time",
+            Box::new(QuitLattice),
+        ),
     ]
 }
 
@@ -636,6 +673,11 @@ impl Pane {
 
 pub struct Workspace {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
+    window: AnyWindowHandle,
+    gone: bool,
+    apart: bool,
+    titled: String,
     focus: FocusHandle,
     home: Entity<Home>,
     sessions: Entity<SessionsPanel>,
@@ -654,7 +696,6 @@ pub struct Workspace {
     visited: Vec<u64>,
     area: Rect,
     aim: Option<layout::Aim>,
-    next_id: u64,
     closed: Vec<SavedTab>,
     bottom: Pane,
     docks: Docks,
@@ -673,27 +714,79 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
     spaces: Vec<Space>,
     shown: usize,
-    recent: Vec<SavedSpace>,
-    written: Spaces,
 }
 
 impl Workspace {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let services = cx.new(|cx| ServicesPanel::new(hub.clone(), cx));
-        let sessions = cx.new(|cx| SessionsPanel::new(hub.clone(), window, cx));
-        let explorer = cx.new(|cx| Explorer::new(hub.clone(), cx));
-        let search = cx.new(|cx| SearchPanel::new(hub.clone(), window, cx));
-        let source = cx.new(|cx| SourcePanel::new(hub.clone(), window, cx));
-        let notes = cx.new(|cx| NotesPanel::new(hub.clone(), window, cx));
-        let home = cx.new(|cx| Home::new(hub.clone(), services.clone(), window, cx));
         let notifier = cx.new(|cx| {
             let mut notifier = Notifier::new(hub.clone(), cx);
             notifier.set_in_front(window.is_window_active(), cx);
             notifier
         });
-        let groups = cx.new(|cx| GroupsPanel::new(hub.clone(), cx));
         hub.update(cx, |hub, cx| hub.look_for_groups(cx));
         let state = hub.read(cx).state.clone();
+        let mut this = Self::blank(hub, notifier, window, cx);
+        this.restore_spaces(&state, window, cx);
+        if !this.hub.read(cx).background {
+            this.open_waiting(cx);
+        }
+        this
+    }
+
+    pub fn beside(
+        hub: Entity<Hub>,
+        notifier: Entity<Notifier>,
+        contents: Contents,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::blank(hub, notifier, window, cx);
+        for packed in contents.spaces {
+            let space = this.build_space(packed, window, cx);
+            this.spaces.push(space);
+        }
+        let shown = this.space_at(contents.current).unwrap_or_default();
+        this.enter_space(shown, window, cx);
+        this
+    }
+
+    fn open_waiting(&self, cx: &mut Context<Self>) {
+        let (hub, notifier) = (self.hub.clone(), self.notifier.clone());
+        if hub.update(cx, |hub, _| {
+            std::mem::replace(&mut hub.screens.reopened, true)
+        }) {
+            return;
+        }
+        cx.defer(move |cx| {
+            for saved in hub.read(cx).screens.waiting.clone() {
+                windows::open(hub.clone(), notifier.clone(), saved.into(), false, cx);
+            }
+        });
+    }
+
+    fn blank(
+        hub: Entity<Hub>,
+        notifier: Entity<Notifier>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let handle = window.window_handle();
+        let desk = cx.new(|_| Desk::new(hub.clone()));
+        let workspace = cx.weak_entity();
+        hub.update(cx, |hub, _| {
+            hub.show_screen(handle, workspace, desk.downgrade());
+        });
+        if let Some(frame) = Frame::of(window) {
+            frame.mark();
+        }
+        let services = cx.new(|cx| ServicesPanel::new(hub.clone(), cx));
+        let sessions = cx.new(|cx| SessionsPanel::new(desk.clone(), window, cx));
+        let explorer = cx.new(|cx| Explorer::new(desk.clone(), cx));
+        let search = cx.new(|cx| SearchPanel::new(desk.clone(), window, cx));
+        let source = cx.new(|cx| SourcePanel::new(desk.clone(), window, cx));
+        let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
+        let home = cx.new(|cx| Home::new(desk.clone(), services.clone(), window, cx));
+        let groups = cx.new(|cx| GroupsPanel::new(desk.clone(), cx));
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| this.may_leave(window, cx))
@@ -702,24 +795,37 @@ impl Workspace {
         let subscriptions = vec![
             Self::escape_cancels_drags(cx),
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
+                HubEvent::SettingsChanged => this.restyle(cx),
+                HubEvent::Customised => this.customised(window, cx),
+                _ if !this.is_front(cx) => {}
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
                 HubEvent::Raise => bring_forward(window, cx),
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
-                HubEvent::SettingsChanged => this.restyle(cx),
-                HubEvent::FolderChanged => cx.notify(),
+                HubEvent::Folder(folder) => {
+                    this.desk
+                        .update(cx, |desk, cx| desk.set_folder(folder.clone(), cx));
+                }
                 HubEvent::Undoable(text) => {
                     this.say(text.clone(), false, cx);
                     this.undoable = true;
                 }
-                HubEvent::Customised => this.customised(window, cx),
                 HubEvent::Restart => {
-                    this.keep_place(window, cx);
                     if this.nothing_is_lost(true, window, cx) {
-                        window.remove_window();
+                        this.leave_all(window, cx);
                     }
                 }
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
+            cx.subscribe_in(&desk, window, |this, _, event, window, cx| match event {
+                DeskEvent::FolderChanged => cx.notify(),
+                DeskEvent::Started(space, session) => {
+                    this.started_behind(*space, session.clone(), window, cx);
+                }
+                DeskEvent::Everything(everything) => {
+                    let shown = this.shown;
+                    this.show_everything(shown, *everything, cx);
+                }
+            }),
             cx.observe(&source, |_, _, cx| cx.notify()),
             cx.observe(&services, |_, _, cx| cx.notify()),
             cx.subscribe_in(&sessions, window, |this, _, event, window, cx| {
@@ -766,17 +872,23 @@ impl Workspace {
                 this.show_menu(*at, menu.clone(), window, cx);
             }),
             cx.subscribe_in(&notifier, window, |this, _, event, window, cx| {
-                bring_forward(window, cx);
-                match event {
-                    NotifierEvent::Open(Some(id)) => {
-                        this.open(Open::Session(id.clone()), window, cx);
-                    }
-                    NotifierEvent::Open(None) => {}
+                if !this.is_front(cx) {
+                    return;
+                }
+                let open = match event {
+                    NotifierEvent::Open(id) => id.clone().map(Open::Session),
                     NotifierEvent::Quit => {
-                        if this.nothing_is_lost(false, window, cx) {
-                            window.remove_window();
-                        }
+                        bring_forward(window, cx);
+                        this.quit(window, cx);
+                        return;
                     }
+                };
+                let elsewhere = open.as_ref().and_then(|open| this.elsewhere(open, cx));
+                if elsewhere.is_none() {
+                    bring_forward(window, cx);
+                }
+                if let Some(open) = open {
+                    this.open(open, window, cx);
                 }
             }),
             cx.subscribe_in(&groups, window, |this, _, event, window, cx| {
@@ -790,7 +902,18 @@ impl Workspace {
                 this.restyle(cx);
             }),
         ];
-        let mut this = Self {
+        cx.defer_in(window, |this, window, cx| {
+            this.customised(window, cx);
+            this.settle(window, cx);
+            this.focus_active(window, cx);
+        });
+        let pane = fresh();
+        Self {
+            desk,
+            window: handle,
+            gone: false,
+            apart: false,
+            titled: String::new(),
             focus: cx.focus_handle(),
             home,
             sessions,
@@ -804,12 +927,11 @@ impl Workspace {
             notifier,
             groups,
             tabs: Vec::new(),
-            panes: Tree::Pane(Pane::new(1)),
-            focused: 1,
+            panes: Tree::Pane(Pane::new(pane)),
+            focused: pane,
             visited: Vec::new(),
             area: Rect::default(),
             aim: None,
-            next_id: 1,
             closed: Vec::new(),
             bottom: Pane::new(BOTTOM),
             docks: Docks::default(),
@@ -828,40 +950,32 @@ impl Workspace {
             _subscriptions: subscriptions,
             spaces: Vec::new(),
             shown: 0,
-            recent: Vec::new(),
-            written: Spaces::default(),
             hub,
-        };
-        this.restore_spaces(&state, window, cx);
-        cx.defer_in(window, |this, window, cx| {
-            this.customised(window, cx);
-            this.settle(window, cx);
-            this.focus_active(window, cx);
-        });
-        this
+        }
+    }
+
+    fn is_front(&self, cx: &App) -> bool {
+        self.hub.read(cx).screens.is_front(self.window)
     }
 
     fn load(
         &mut self,
-        saved: Tree<SavedPane>,
+        packed: Tree<PackedPane>,
         focused: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(panes) = saved.filter_map(&mut |_| {
-            self.next_id += 1;
-            Some(Pane::new(self.next_id))
-        }) else {
-            return;
-        };
-        self.panes = panes;
+        let mut contents = Vec::new();
+        self.panes = packed.map(&mut |pane| {
+            contents.push(pane);
+            Pane::new(fresh())
+        });
         let ids = self.order();
         self.focused = ids.get(focused).copied().unwrap_or(ids[0]);
-        for (pane, saved) in ids.into_iter().zip(saved.leaves()) {
-            self.restore(pane, saved, window, cx);
-        }
-        for (pane, saved) in self.order().into_iter().zip(saved.leaves()) {
-            if self.pane(pane).tabs.is_empty() && !saved.tabs.is_empty() {
+        for (pane, packed) in ids.into_iter().zip(contents) {
+            let filled = !packed.tabs.is_empty();
+            self.restore(pane, packed, window, cx);
+            if filled && self.pane(pane).tabs.is_empty() {
                 self.prune(pane);
             }
         }
@@ -871,18 +985,33 @@ impl Workspace {
     fn restore(
         &mut self,
         pane: u64,
-        saved: &SavedPane,
+        packed: PackedPane,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for (at, tab) in saved.tabs.iter().enumerate() {
-            if saved_feature(tab).is_some_and(|feature| !self.hub.read(cx).on(feature)) {
-                continue;
-            }
-            let (view, subscription) = self.make(tab.clone().into(), window, cx);
+        for (at, parcel) in packed.tabs.into_iter().enumerate() {
+            let mut known = None;
+            let (view, subscription) = match parcel {
+                Parcel::Saved(tab)
+                    if saved_feature(&tab)
+                        .is_some_and(|feature| !self.hub.read(cx).on(feature)) =>
+                {
+                    continue;
+                }
+                Parcel::Saved(tab) => self.make(tab.into(), window, cx),
+                Parcel::Open(open) => self.make(open, window, cx),
+                Parcel::Session(tab, view) => {
+                    known = Some(tab);
+                    view.update(cx, |view, cx| view.settle_in(window, cx));
+                    self.session_view(view, window, cx)
+                }
+            };
             let id = self.insert(pane, view, subscription, Some(at));
-            self.entry_mut(id).preview = saved.preview.contains(&at);
-            if saved.active == at + 1 {
+            if let Some(known) = known {
+                self.hub.update(cx, |hub, _| hub.tab_moved(known, id));
+            }
+            self.entry_mut(id).preview = packed.preview.contains(&at);
+            if packed.active == at + 1 {
                 self.pane_mut(pane).active = Some(id);
             }
         }
@@ -894,7 +1023,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (View, Option<Subscription>) {
-        let hub = self.hub.clone();
+        let (hub, desk) = (self.hub.clone(), self.desk.clone());
         match open {
             Open::Session(id) | Open::Resume(id) => {
                 let view = cx.new(|cx| SessionTab::past(hub, id, window, cx));
@@ -928,7 +1057,7 @@ impl Workspace {
             }
             Open::Usage => (View::Usage(cx.new(|cx| UsageTab::new(hub, cx))), None),
             Open::Table => {
-                let view = cx.new(|cx| TableTab::new(hub, window, cx));
+                let view = cx.new(|cx| TableTab::new(desk, window, cx));
                 (View::Table(view), None)
             }
             Open::Preferences => {
@@ -1024,8 +1153,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (View, Option<Subscription>) {
-        let hub = self.hub.clone();
-        let view = cx.new(|cx| FileTab::new(hub, path, window, cx));
+        let desk = self.desk.clone();
+        let view = cx.new(|cx| FileTab::new(desk, path, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
                 FileEvent::Changed => {
@@ -1121,6 +1250,8 @@ impl Workspace {
             "nextspace" => self.step_space(1, window, cx),
             "previousspace" => self.step_space(-1, window, cx),
             "closespace" => window.dispatch_action(Box::new(CloseWorkspace), cx),
+            "spaceout" => window.dispatch_action(Box::new(MoveWorkspaceOut), cx),
+            "newwindow" => window.dispatch_action(Box::new(NewWindow), cx),
             _ => {
                 if let Some(at) = key.strip_prefix("tab").and_then(|at| at.parse().ok()) {
                     self.go_to(at, window, cx);
@@ -1132,6 +1263,13 @@ impl Workspace {
     }
 
     fn open(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(screen) = self.elsewhere(&open, cx) {
+            screen.update(cx, move |other, window, cx| {
+                bring_forward(window, cx);
+                other.open(open, window, cx);
+            });
+            return;
+        }
         self.route(&open, window, cx);
         if let Some(id) = self.place(open, None, window, cx) {
             self.activate(Some(id), window, cx);
@@ -1187,7 +1325,7 @@ impl Workspace {
             open => (open, target.is_some()),
         };
         if let Open::Shell(cwd @ None) = &mut open {
-            *cwd = self.hub.read(cx).state.folder.clone();
+            *cwd = self.desk.read(cx).folder.clone();
         }
         keep |= matches!(
             open,
@@ -1476,8 +1614,7 @@ impl Workspace {
         subscription: Option<Subscription>,
         at: Option<usize>,
     ) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
+        let id = fresh();
         self.tabs.push(Tab {
             id,
             view,
@@ -1586,7 +1723,7 @@ impl Workspace {
                 });
                 if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
                     let folder = git::root(&cwd).unwrap_or(cwd);
-                    self.hub.update(cx, |hub, cx| hub.set_folder(folder, cx));
+                    self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
                 }
             }
             Some(View::File(view)) => {
@@ -1751,7 +1888,7 @@ impl Workspace {
         }
         match self.at_risk(id, cx) {
             Some(reason) => self.confirm(
-                "Close this tab?",
+                ("Close this tab?", "Close it"),
                 reason.to_owned(),
                 move |this, window, cx| this.drop_tab(id, window, cx),
                 window,
@@ -1788,7 +1925,7 @@ impl Workspace {
                 risky.len()
             );
             self.confirm(
-                "Close them too?",
+                ("Close them too?", "Close them"),
                 reason,
                 move |this, window, cx| {
                     for &id in &risky {
@@ -1803,7 +1940,7 @@ impl Workspace {
 
     fn confirm(
         &mut self,
-        title: &'static str,
+        (title, does): (&'static str, &'static str),
         reason: String,
         then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
@@ -1816,7 +1953,7 @@ impl Workspace {
             dialog
                 .title(title)
                 .description(reason.clone())
-                .ok_text("Close it")
+                .ok_text(does)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| then(this, window, cx));
@@ -1892,7 +2029,10 @@ impl Workspace {
         }
     }
 
-    fn remember(&mut self, cx: &mut Context<Self>) {
+    pub fn remember(&mut self, cx: &mut Context<Self>) {
+        if self.gone {
+            return;
+        }
         let SavedSpace {
             id,
             panes,
@@ -1907,9 +2047,15 @@ impl Workspace {
             .and_then(|id| self.view(id))
             .and_then(|view| view.here(cx));
         self.notes.update(cx, |notes, cx| notes.set_tab(here, cx));
+        let folder = self.desk.read(cx).folder.clone();
+        let window = self.window;
         self.hub.update(cx, |hub, cx| {
+            if !hub.screens.is_first(window) {
+                return;
+            }
             let state = &mut hub.state;
             if (
+                &state.folder,
                 &state.panes,
                 state.focused_pane,
                 &state.panel,
@@ -1919,6 +2065,7 @@ impl Workspace {
                 &state.bottom,
                 state.workspace,
             ) != (
+                &folder,
                 &panes,
                 focused,
                 &panel,
@@ -1929,6 +2076,7 @@ impl Workspace {
                 Some(id),
             ) {
                 state.workspace = Some(id);
+                state.folder = folder;
                 state.docks = docks;
                 state.bottom = bottom;
                 state.mod_panel = mod_panel;
@@ -1960,28 +2108,64 @@ impl Workspace {
         saved
     }
 
-    fn keep_place(&self, window: &Window, cx: &mut Context<Self>) {
-        let maximized = window.is_maximized();
+    fn place_of(&self, window: &Window) -> WindowPlace {
         let zoom = Frame::zoom_of(window);
         let bounds = window
             .window_bounds()
             .get_bounds()
             .map(|length| length * zoom);
+        WindowPlace {
+            x: bounds.origin.x.into(),
+            y: bounds.origin.y.into(),
+            width: bounds.size.width.into(),
+            height: bounds.size.height.into(),
+            maximized: window.is_maximized(),
+        }
+    }
+
+    fn keep_place(&self, window: &Window, cx: &mut Context<Self>) {
+        let (place, window) = (self.place_of(window), self.window);
         self.hub.update(cx, |hub, cx| {
-            hub.state.window = Some(WindowPlace {
-                x: bounds.origin.x.into(),
-                y: bounds.origin.y.into(),
-                width: bounds.size.width.into(),
-                height: bounds.size.height.into(),
-                maximized,
-            });
-            hub.save_state(cx);
+            if hub.screens.is_first(window) {
+                if hub.state.window.as_ref() != Some(&place) {
+                    hub.state.window = Some(place);
+                    hub.save_state(cx);
+                }
+            } else {
+                hub.keep_window_place(window, place);
+                hub.write_screens(cx);
+            }
         });
+    }
+
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nothing_is_lost(false, window, cx) {
+            self.leave_all(window, cx);
+        }
+    }
+
+    fn leave_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_place(window, cx);
+        let others = self.hub.update(cx, |hub, _| {
+            hub.screens.leaving = true;
+            let others = hub.screens.beside(self.window);
+            others.cloned().collect::<Vec<Screen>>()
+        });
+        for other in others {
+            other.update(cx, |other, window, cx| {
+                other.keep_place(window, cx);
+                window.remove_window();
+            });
+        }
+        window.remove_window();
     }
 
     fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.keep_place(window, cx);
         let hub = self.hub.read(cx);
+        if hub.screens.beside(self.window).next().is_some() {
+            return self.leave_window(window, cx);
+        }
         if hub.settings.keep_running && hub.on("beacon") {
             if let Some(frame) = Frame::of(window) {
                 cx.spawn(async move |_, _| frame.hide()).detach();
@@ -1998,34 +2182,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         RESTART.store(restart, Ordering::Relaxed);
-        let (mut busy, mut downloading) = (0, false);
-        for tab in &self.tabs {
-            match &tab.view {
-                View::Session(view) if view.read(cx).is_busy(cx) => busy += 1,
-                View::Suite(view) if view.read(cx).is_busy(cx) => busy += 1,
-                View::File(view) => view.update(cx, |view, cx| view.keep_draft_now(cx)),
-                View::Web(view) | View::Strata(view) => {
-                    downloading |= view.read(cx).is_downloading();
-                }
-                _ => {}
+        let hub = self.hub.read(cx);
+        let updating = hub.update.is_installing();
+        let others = hub.screens.beside(self.window).cloned().collect::<Vec<_>>();
+        let mut risks = self.risks(cx);
+        for other in others {
+            if let Some(other) = other.workspace.upgrade() {
+                risks = risks.and(other.update(cx, |other, cx| other.risks(cx)));
             }
         }
-        let note = self.notes.read(cx).unsaved(cx);
-        let updating = self.hub.read(cx).update.is_installing();
-        if self.leaving || (busy == 0 && !downloading && !note && !updating) {
-            return true;
-        }
-        let this = cx.entity();
         let reason = [
-            (busy > 0).then(|| format!("{busy} terminals or sessions are still running and stop.")),
-            downloading.then(|| "A download is still running and stops.".to_owned()),
-            note.then(|| "A note has text that is not in Strata yet.".to_owned()),
+            risks.reason(),
             updating.then(|| "An update is being put in place.".to_owned()),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" ");
+        if self.leaving || reason.is_empty() {
+            return true;
+        }
+        let this = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
@@ -2038,8 +2215,10 @@ impl Workspace {
                 .ok_text(if restart { "Restart" } else { "Close it" })
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, _| this.leaving = true);
-                    window.remove_window();
+                    this.update(cx, |this, cx| {
+                        this.leaving = true;
+                        this.leave_all(window, cx);
+                    });
                     true
                 })
         });
@@ -2066,6 +2245,12 @@ impl Workspace {
         }
         self.services.update(cx, |services, cx| services.find(cx));
         self.follow_groups(cx);
+        if self.desk.read(cx).folder.is_none()
+            && self.spaces[self.shown].folders.is_empty()
+            && let Some(folder) = self.hub.read(cx).folders().into_iter().next()
+        {
+            self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+        }
         if window.is_window_active() {
             self.hub
                 .update(cx, |hub, cx| hub.ask_for_limits(LIMITS_EVERY_MS, cx));
@@ -2074,10 +2259,19 @@ impl Workspace {
     }
 
     fn woke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_place(window, cx);
         let awake = window.is_window_active();
+        let handle = self.window;
+        let active = cx.active_window();
         self.hub.update(cx, |hub, cx| {
-            hub.watcher.set_active(awake);
+            let lattice = hub
+                .screens
+                .all()
+                .iter()
+                .any(|screen| Some(screen.window) == active);
+            hub.watcher.set_active(awake || lattice);
             if awake {
+                hub.came_forward(handle);
                 hub.indexer.refresh();
                 hub.look_for_groups(cx);
                 hub.reload_mods(cx);
@@ -2086,6 +2280,7 @@ impl Workspace {
         self.notifier
             .update(cx, |notifier, cx| notifier.set_in_front(awake, cx));
         if awake {
+            self.open_waiting(cx);
             self.source.update(cx, |source, cx| source.refresh(cx));
             let panels = self.shown_panels(window, cx);
             if panels.iter().any(|key| key == Panel::Files.key()) {
@@ -2251,8 +2446,8 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        let hub = self.hub.clone();
-        let palette = cx.new(|cx| Palette::new(hub, mode, choices, open_files, window, cx));
+        let desk = self.desk.clone();
+        let palette = cx.new(|cx| Palette::new(desk, mode, choices, open_files, window, cx));
         self.raise(palette, false, window, cx);
     }
 
@@ -2261,8 +2456,8 @@ impl Workspace {
             self.hide_palette(window, cx);
             return;
         }
-        let hub = self.hub.clone();
-        let launcher = cx.new(|cx| Launcher::new(hub, window, cx));
+        let desk = self.desk.clone();
+        let launcher = cx.new(|cx| Launcher::new(desk, window, cx));
         self.raise(launcher, true, window, cx);
     }
 
@@ -2359,7 +2554,8 @@ impl Workspace {
 
     fn closed_choices(&self, cx: &App) -> Vec<Choice> {
         let hub = self.hub.read(cx);
-        self.recent
+        hub.screens
+            .recent
             .iter()
             .map(|space| Choice {
                 kind: Kind::Closed,
@@ -2388,6 +2584,9 @@ impl Workspace {
                 return;
             }
             this.hide_palette(window, cx);
+            if matches!(event, PaletteEvent::Closed) {
+                this.apart = false;
+            }
             if let PaletteEvent::Chosen(act) = event {
                 match act.clone() {
                     Act::Dispatch(action) => window.dispatch_action(action, cx),
@@ -2434,12 +2633,10 @@ impl Workspace {
                         },
                         cx,
                     );
-                    if launching {
-                        hub.set_folder(folder, cx);
-                    }
                 });
                 this.update_in(cx, |this, window, cx| {
                     if launching {
+                        this.desk.update(cx, |desk, cx| desk.set_folder(chosen, cx));
                         this.show_launcher(window, cx);
                     } else {
                         this.work_in(chosen, window, cx);
@@ -2500,7 +2697,8 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|style| style.bg(ink.overlay).text_color(ink.text))
         };
-        let folder = hub.state.folder.as_deref().map(files::name);
+        let desk = self.desk.read(cx);
+        let folder = desk.folder.as_deref().map(files::name);
         let repository = self.source.read(cx).repository.as_ref();
         let compact = hub.look().compact == Some(true);
         let suite = &self.services.read(cx).suite;
@@ -2509,13 +2707,20 @@ impl Workspace {
             .iter()
             .filter(|service| service.state.is_up())
             .count();
+        let sight = desk.sight(hub);
         let count = |wanted: Activity| {
             hub.live
                 .sessions
                 .iter()
                 .filter(|session| session.activity == wanted)
+                .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
                 .count()
         };
+        let calling = hub
+            .neighbours(desk.space)
+            .into_iter()
+            .filter(|_| !sight.everything())
+            .find(|neighbour| neighbour.activity == Activity::NeedsYou);
         let (waiting, working_now) = (count(Activity::NeedsYou), count(Activity::Working));
         let now = super::now_ms();
         let limits = hub.limits();
@@ -2619,6 +2824,24 @@ impl Workspace {
                         })),
                 )
             })
+            .children(calling.map(|neighbour| {
+                let space = neighbour.space;
+                item("status-neighbour")
+                    .child(state_mark(Activity::NeedsYou, cx))
+                    .child(
+                        div()
+                            .max_w(px(140.))
+                            .truncate()
+                            .child(format!("In {}", neighbour.name)),
+                    )
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(format!("{}: {}", neighbour.name, neighbour.said))
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_workspace(space, window, cx);
+                    }))
+            }))
             .when(!suite.services.is_empty(), |this| {
                 this.child(
                     item("status-services")
@@ -2725,9 +2948,15 @@ impl Render for Workspace {
         if !cx.has_active_drag() && self.carrying.take() == Some(docking::Carrying::Edge) {
             cx.defer_in(window, Self::rearranged);
         }
-        let switcher = (self.spaces.len() > 1).then(|| self.switcher_row(window, cx));
+        let title = format!("{} - {TITLE}", self.spaces[self.shown].name());
+        if self.titled != title {
+            window.set_window_title(&title);
+            self.titled = title;
+        }
+        let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
-        Self::space_actions(v_flex(), cx)
+        let element = Self::beside_actions(v_flex(), cx);
+        Self::space_actions(element, cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
             .size_full()

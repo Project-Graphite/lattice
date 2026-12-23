@@ -227,7 +227,14 @@ impl Pill {
             }
         }
         if self.open {
-            sync(&mut self.cards, &self.hub.clone(), None, true, window, cx);
+            sync(
+                &mut self.cards,
+                &self.hub.clone(),
+                |_, _| true,
+                true,
+                window,
+                cx,
+            );
         }
         if std::mem::replace(&mut self.rows, rows) != rows {
             settle(&self.cards, cx);

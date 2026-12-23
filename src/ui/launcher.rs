@@ -1,3 +1,4 @@
+use super::desk::Desk;
 use super::motion::glide;
 use super::palette::{Act, PaletteEvent};
 use super::{Hub, Open, icon};
@@ -80,7 +81,8 @@ pub struct Launcher {
 impl EventEmitter<PaletteEvent> for Launcher {}
 
 impl Launcher {
-    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a folder"));
         input.update(cx, |state, cx| state.focus(window, cx));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name it (optional)"));
@@ -90,7 +92,7 @@ impl Launcher {
             _ => {}
         });
         let known = hub.read(cx);
-        let mut folders = known.folders();
+        let mut folders = desk.read(cx).known_folders(cx);
         if !folders.contains(&known.paths.home) {
             folders.push(known.paths.home.clone());
         }

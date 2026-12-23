@@ -2,7 +2,7 @@ use crate::docks::Docks;
 use crate::files;
 use crate::groups::Member;
 use crate::panes::Tree;
-use crate::settings::SavedPane;
+use crate::settings::{SavedPane, WindowPlace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,17 @@ pub struct SavedSpace {
     pub arranged: bool,
     pub group: Option<u64>,
     pub members: Vec<Member>,
+    pub parent: Option<u64>,
+    pub own: Vec<String>,
+    pub everything: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindow {
+    pub place: Option<WindowPlace>,
+    pub current: u64,
+    pub open: Vec<SavedSpace>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +39,8 @@ pub struct Spaces {
     pub current: u64,
     pub open: Vec<SavedSpace>,
     pub recent: Vec<SavedSpace>,
+    pub beside: Vec<SavedWindow>,
+    pub last: u64,
 }
 
 pub fn name(given: Option<&str>, folders: &[PathBuf]) -> String {

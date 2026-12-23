@@ -1,5 +1,6 @@
 use super::layouts::outline;
 use super::{Dragged, Load, Workspace};
+use crate::scopes::Sight;
 use crate::theme::ink;
 use crate::ui::drag::chip;
 use crate::ui::{icon, state_mark, tool};
@@ -27,6 +28,10 @@ impl Render for DraggedSpace {
 }
 
 impl Workspace {
+    pub(super) fn has_switcher(&self, cx: &App) -> bool {
+        self.spaces.len() > 1 || self.hub.read(cx).screens.all().len() > 1
+    }
+
     pub(super) fn switcher(&self, room: f32, cx: &mut Context<Self>) -> Div {
         let each = room / self.spaces.len() as f32;
         h_flex()
@@ -189,6 +194,21 @@ impl Workspace {
             .find(|space| space.id == id)
             .map(|space| space.folders.clone())
             .unwrap_or_default();
+        let hub = self.hub.read(cx);
+        let windows = hub
+            .screens
+            .beside(window.window_handle())
+            .filter_map(|screen| {
+                let other = screen.workspace.upgrade()?;
+                Some((other.read(cx).shown_name(), screen.clone()))
+            })
+            .collect::<Vec<_>>();
+        let sight = Sight {
+            scopes: &hub.scopes,
+            space: id,
+        };
+        let (alone, everything) = (sight.is_alone(), sight.everything());
+        let apart = self.can_move_out(id);
         PopupMenu::build(window, cx, move |menu, _, _| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
             let item = |label: &'static str, glyph, act: Act| {
@@ -223,6 +243,45 @@ impl Workspace {
                             }),
                     );
                 }
+            }
+            menu = menu.separator();
+            if apart {
+                menu = menu.item(item(
+                    "Move to its own window",
+                    IconName::ExternalLink,
+                    |this, id, window, cx| this.move_out(id, window, cx),
+                ));
+            }
+            for (name, screen) in windows {
+                let this = this.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(format!("Move to {name}'s window"))
+                        .icon(icon(IconName::AppWindow, 14.))
+                        .on_click(move |_, window, cx| {
+                            let screen = screen.clone();
+                            this.update(cx, |this, cx| this.move_into(id, screen, window, cx))
+                                .ok();
+                        }),
+                );
+            }
+            if !alone {
+                let this = this.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(if everything {
+                        "Show only its own sessions"
+                    } else {
+                        "Show every session here"
+                    })
+                    .icon(icon(IconName::ListFilter, 14.))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            if let Some(at) = this.space_at(id) {
+                                this.show_everything(at, !everything, cx);
+                            }
+                        })
+                        .ok();
+                    }),
+                );
             }
             menu.separator().item(item(
                 "Close workspace",

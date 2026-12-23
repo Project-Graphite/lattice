@@ -122,6 +122,7 @@ pub struct Group {
     pub mark: Mark,
     pub members: Vec<Member>,
     pub folded: bool,
+    pub space: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

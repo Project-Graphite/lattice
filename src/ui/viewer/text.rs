@@ -287,7 +287,7 @@ impl FileTab {
             )
         });
         let history = History::new(&editor, cx);
-        let help = language::attach(&editor, &self.path, &self.hub, window, cx);
+        let help = language::attach(&editor, &self.path, &self.desk, window, cx);
         let changes = [
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.edited(window, cx),

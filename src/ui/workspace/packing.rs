@@ -1,0 +1,437 @@
+use super::saved::SavedSpace;
+use super::spaces::Layout;
+use super::{Pane, View, Workspace, bring_forward, fresh};
+use crate::panes::Tree;
+use crate::settings::{SavedPane, SavedTab};
+use crate::ui::changes::What;
+use crate::ui::session::SessionTab;
+use crate::ui::windows::{self, Contents, Screen, next_to};
+use crate::ui::{Open, web};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Sizable, WindowExt, h_flex};
+use gpui_kit::*;
+
+pub enum Parcel {
+    Saved(SavedTab),
+    Open(Open),
+    Session(u64, Entity<SessionTab>),
+}
+
+#[derive(Default)]
+pub struct PackedPane {
+    pub tabs: Vec<Parcel>,
+    pub active: usize,
+    pub preview: Vec<usize>,
+}
+
+pub struct Packed {
+    pub space: SavedSpace,
+    pub panes: Option<Tree<PackedPane>>,
+    pub bottom: PackedPane,
+}
+
+impl From<SavedPane> for PackedPane {
+    fn from(saved: SavedPane) -> Self {
+        Self {
+            tabs: saved.tabs.into_iter().map(Parcel::Saved).collect(),
+            active: saved.active,
+            preview: saved.preview,
+        }
+    }
+}
+
+impl From<SavedSpace> for Packed {
+    fn from(space: SavedSpace) -> Self {
+        Self {
+            panes: space
+                .panes
+                .as_ref()
+                .and_then(|panes| panes.filter_map(&mut |pane| Some(pane.clone().into()))),
+            bottom: space.bottom.clone().into(),
+            space,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Risks {
+    pub busy: usize,
+    pub downloading: bool,
+    pub note: bool,
+}
+
+impl View {
+    fn parcel(&self, tab: u64, cx: &App) -> Option<Parcel> {
+        Some(match self {
+            Self::Session(view) => Parcel::Session(tab, view.clone()),
+            Self::File(view) => Parcel::Open(view.read(cx).place(cx)),
+            Self::Web(view) if view.read(cx).private => Parcel::Open(Open::Tab {
+                url: view.read(cx).url.clone(),
+                private: true,
+            }),
+            Self::Web(view) if view.read(cx).url == web::START => {
+                Parcel::Open(Open::Web(web::START.to_owned()))
+            }
+            Self::Changes(view) => {
+                let view = view.read(cx);
+                let root = view.root.clone();
+                Parcel::Open(match view.what.clone() {
+                    What::File { file, staged } => Open::Diff { root, file, staged },
+                    What::Commit { hash, subject } => Open::Commit {
+                        root,
+                        hash,
+                        subject,
+                    },
+                    What::Compare { left, right } => Open::Compare { left, right },
+                })
+            }
+            Self::Log(view) => Parcel::Open(Open::ServiceLog(view.read(cx).name.clone())),
+            Self::Preferences(_) => Parcel::Open(Open::Preferences),
+            Self::Customise(_) => Parcel::Open(Open::Customise),
+            view => Parcel::Saved(view.saved(cx)?),
+        })
+    }
+}
+
+impl Workspace {
+    fn packed_pane(&self, pane: &Pane, cx: &App) -> PackedPane {
+        let mut packed = PackedPane::default();
+        for &id in &pane.tabs {
+            let tab = self.entry(id);
+            if let Some(parcel) = tab.view.parcel(id, cx) {
+                packed.tabs.push(parcel);
+                if pane.active == Some(id) {
+                    packed.active = packed.tabs.len();
+                }
+                if tab.preview {
+                    packed.preview.push(packed.tabs.len() - 1);
+                }
+            }
+        }
+        packed
+    }
+
+    fn pack(&self, at: usize, cx: &App) -> Packed {
+        Packed {
+            space: self.saved_space(at, cx),
+            panes: self
+                .panes_of(at)
+                .filter_map(&mut |pane| Some(self.packed_pane(pane, cx))),
+            bottom: self.packed_pane(self.bottom_of(at), cx),
+        }
+    }
+
+    fn with_layouts(&self, id: u64) -> Vec<u64> {
+        self.spaces
+            .iter()
+            .filter(|space| space.id == id || space.parent == Some(id))
+            .map(|space| space.id)
+            .collect()
+    }
+
+    fn lift(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) -> Vec<Packed> {
+        let staying = self
+            .spaces
+            .iter()
+            .position(|space| !ids.contains(&space.id));
+        if let Some(at) = staying
+            && ids.contains(&self.spaces[self.shown].id)
+        {
+            self.show_space(at, window, cx);
+        }
+        self.release_pages(cx);
+        let mut packed = Vec::new();
+        for &id in ids {
+            let Some(at) = self.space_at(id) else {
+                continue;
+            };
+            packed.push(self.pack(at, cx));
+            let gone = self.tabs_of(at);
+            for tab in self.tabs.iter().filter(|tab| gone.contains(&tab.id)) {
+                if let View::File(view) = &tab.view {
+                    view.update(cx, |view, cx| view.keep_draft_now(cx));
+                }
+                tab.view.show(false, window, cx);
+            }
+            if at == self.shown {
+                self.trade(&mut Layout::empty(fresh()));
+                self.gone = true;
+            } else {
+                self.spaces.remove(at);
+                if at < self.shown {
+                    self.shown -= 1;
+                }
+            }
+            self.tabs.retain(|tab| !gone.contains(&tab.id));
+        }
+        if !self.gone {
+            self.remember(cx);
+            cx.notify();
+        }
+        packed
+    }
+
+    pub fn take_in(
+        &mut self,
+        packed: Vec<Packed>,
+        current: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for packed in packed {
+            let space = self.build_space(packed, window, cx);
+            self.spaces.push(space);
+        }
+        if let Some(at) = self.space_at(current) {
+            self.show_space(at, window, cx);
+        }
+        self.remember(cx);
+    }
+
+    fn moving(
+        &mut self,
+        ids: Vec<u64>,
+        then: impl Fn(&mut Self, &[u64], &mut Window, &mut Context<Self>) + Clone + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stops = ids
+            .iter()
+            .filter_map(|&id| self.space_at(id))
+            .flat_map(|at| self.tabs_of(at))
+            .find_map(|tab| match &self.entry(tab).view {
+                View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
+                    Some("A download is still running in it. Moving stops the download.")
+                }
+                View::Suite(view) if view.read(cx).is_busy(cx) => {
+                    Some("A dev suite command is still running in it. Moving stops the command.")
+                }
+                _ => None,
+            });
+        match stops {
+            None => then(self, &ids, window, cx),
+            Some(reason) => self.confirm(
+                ("Move this workspace?", "Move it"),
+                reason.to_owned(),
+                move |this, window, cx| then(this, &ids, window, cx),
+                window,
+                cx,
+            ),
+        }
+    }
+
+    pub(super) fn shown_name(&self) -> String {
+        self.spaces[self.shown].name()
+    }
+
+    pub(super) fn can_move_out(&self, id: u64) -> bool {
+        self.with_layouts(id).len() < self.spaces.len()
+    }
+
+    pub(super) fn move_out(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_move_out(id) {
+            self.say(
+                "This workspace has the window to itself already".into(),
+                false,
+                cx,
+            );
+            return;
+        }
+        self.moving(
+            self.with_layouts(id),
+            move |this, ids, window, cx| {
+                let place = next_to(&this.place_of(window));
+                let spaces = this.lift(ids, window, cx);
+                this.send_away(
+                    Contents {
+                        place: Some(place),
+                        spaces,
+                        current: id,
+                    },
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn send_away(&self, contents: Contents, cx: &mut Context<Self>) {
+        let (hub, notifier) = (self.hub.clone(), self.notifier.clone());
+        hub.update(cx, |hub, _| {
+            hub.screens.waiting.push(super::saved::SavedWindow {
+                place: contents.place.clone(),
+                current: contents.current,
+                open: contents
+                    .spaces
+                    .iter()
+                    .map(|packed| packed.space.clone())
+                    .collect(),
+            });
+        });
+        cx.defer(move |cx| windows::open(hub, notifier, contents, true, cx));
+    }
+
+    pub(super) fn move_into(
+        &mut self,
+        id: u64,
+        target: Screen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.moving(
+            self.with_layouts(id),
+            move |this, ids, window, cx| this.hand_to(&target, ids, id, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn hand_to(
+        &mut self,
+        target: &Screen,
+        ids: &[u64],
+        current: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let packed = self.lift(ids, window, cx);
+        target.update(cx, move |other, window, cx| {
+            other.take_in(packed, current, window, cx);
+            bring_forward(window, cx);
+        });
+        if self.gone {
+            window.remove_window();
+        }
+    }
+
+    pub(super) fn risks(&self, cx: &mut Context<Self>) -> Risks {
+        let mut risks = Risks {
+            note: self.notes.read(cx).unsaved(cx),
+            ..Risks::default()
+        };
+        for tab in &self.tabs {
+            match &tab.view {
+                View::Session(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
+                View::Suite(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
+                View::File(view) => view.update(cx, |view, cx| view.keep_draft_now(cx)),
+                View::Web(view) | View::Strata(view) => {
+                    risks.downloading |= view.read(cx).is_downloading();
+                }
+                _ => {}
+            }
+        }
+        risks
+    }
+
+    pub(super) fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let risks = self.risks(cx);
+        if !self.leaving
+            && let Some(reason) = risks.reason()
+        {
+            self.ask_to_leave(reason, window, cx);
+            return false;
+        }
+        for at in (0..self.spaces.len()).filter(|&at| at != self.shown) {
+            self.keep_recent(at, cx);
+        }
+        self.keep_recent(self.shown, cx);
+        self.gone = true;
+        true
+    }
+
+    fn ask_to_leave(&mut self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let hub = self.hub.read(cx);
+        let Some(other) = hub.screens.beside(window.window_handle()).next().cloned() else {
+            return;
+        };
+        let name = other
+            .workspace
+            .upgrade()
+            .map(|other| other.read(cx).shown_name())
+            .unwrap_or_default();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (keep, close, other) = (this.clone(), this.clone(), other.clone());
+            dialog
+                .title("Close this window?")
+                .child(reason.clone())
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("stay")
+                                .small()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("close-window")
+                                .danger()
+                                .small()
+                                .label("Close it")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    close.update(cx, |this, cx| {
+                                        this.leaving = true;
+                                        if this.leave_window(window, cx) {
+                                            window.remove_window();
+                                        }
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("keep-running")
+                                .primary()
+                                .small()
+                                .label(format!("Move it to {name}'s window"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    keep.update(cx, |this, cx| {
+                                        let ids = this
+                                            .spaces
+                                            .iter()
+                                            .map(|space| space.id)
+                                            .collect::<Vec<_>>();
+                                        let shown = this.spaces[this.shown].id;
+                                        this.hand_to(&other, &ids, shown, window, cx);
+                                    });
+                                }),
+                        ),
+                )
+        });
+        cx.notify();
+    }
+}
+
+impl Risks {
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            busy: self.busy + other.busy,
+            downloading: self.downloading || other.downloading,
+            note: self.note || other.note,
+        }
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        let reason = [
+            (self.busy > 0).then(|| {
+                format!(
+                    "{} terminals or sessions are still running and stop.",
+                    self.busy
+                )
+            }),
+            self.downloading
+                .then(|| "A download is still running and stops.".to_owned()),
+            self.note
+                .then(|| "A note has text that is not in Strata yet.".to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+        (!reason.is_empty()).then_some(reason)
+    }
+}

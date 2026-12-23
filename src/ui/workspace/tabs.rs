@@ -686,7 +686,7 @@ impl Workspace {
                 })
                 .collect()
         };
-        let topmost = self.spaces.len() < 2;
+        let topmost = !self.has_switcher(cx);
         let mut height = ROW;
         let strips = spans
             .into_iter()

@@ -168,8 +168,8 @@ impl Workspace {
         if let Some(panel) = self.mod_panels.get(key) {
             return panel.clone();
         }
-        let hub = self.hub.clone();
-        let panel = cx.new(|cx| ModPanel::new(hub, cx));
+        let desk = self.desk.clone();
+        let panel = cx.new(|cx| ModPanel::new(desk, cx));
         panel.update(cx, |panel, cx| panel.show(key.clone(), cx));
         self.mod_panels.insert(key.clone(), panel.clone());
         panel
@@ -387,7 +387,7 @@ impl Workspace {
     }
 
     pub(super) fn new_bottom_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.hub.read(cx).state.folder.clone();
+        let folder = self.desk.read(cx).folder.clone();
         let (view, subscription) = self.make(Open::Shell(folder), window, cx);
         let id = self.insert(BOTTOM, view, subscription, None);
         self.activate(Some(id), window, cx);
@@ -629,7 +629,7 @@ impl Workspace {
             .bg(ink.surface)
             .children(headings)
             .child(div().flex_1().min_h_0().children(body))
-            .when(area == Area::Left && self.spaces.len() < 2, |this| {
+            .when(area == Area::Left && !self.has_switcher(cx), |this| {
                 this.relative().child(
                     div()
                         .absolute()

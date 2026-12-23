@@ -1,4 +1,5 @@
-use super::{Hub, Open};
+use super::Hub;
+use super::desk::{Desk, DeskEvent};
 use crate::agents::SessionRecord;
 use crate::agents::background::{self, Job, Removal, Start};
 use crate::theme::ink;
@@ -33,7 +34,13 @@ impl Hub {
         .detach();
     }
 
-    pub fn start_in_background(&mut self, start: Start, cx: &mut Context<Self>) {
+    pub fn start_in_background(
+        &mut self,
+        start: Start,
+        desk: Entity<Desk>,
+        cx: &mut Context<Self>,
+    ) {
+        let space = desk.read(cx).space;
         let (home, settings) = (self.paths.home.clone(), self.settings.clone());
         let starting =
             cx.background_spawn(async move { background::start(&home, &start, &settings) });
@@ -45,7 +52,7 @@ impl Hub {
                     this.indexer.refresh();
                     this.jobs = background::read(&this.paths.home);
                     if this.job(&session).is_some() {
-                        this.open(Open::Session(session), cx);
+                        desk.update(cx, |_, cx| cx.emit(DeskEvent::Started(space, session)));
                     }
                 }
                 Err(problem) => this.fail(problem, cx),
@@ -55,7 +62,12 @@ impl Hub {
         .detach();
     }
 
-    pub fn continue_in_background(&mut self, session: &SessionRecord, cx: &mut Context<Self>) {
+    pub fn continue_in_background(
+        &mut self,
+        session: &SessionRecord,
+        desk: Entity<Desk>,
+        cx: &mut Context<Self>,
+    ) {
         let start = Start {
             cwd: session
                 .cwd
@@ -64,7 +76,7 @@ impl Hub {
             resume: Some(session.id.clone()),
             ..Start::default()
         };
-        self.start_in_background(start, cx);
+        self.start_in_background(start, desk, cx);
     }
 
     pub fn stop_job(&mut self, job: Job, cx: &mut Context<Self>) {

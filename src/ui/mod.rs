@@ -9,6 +9,7 @@ mod changes;
 mod context;
 mod customise;
 mod customised;
+mod desk;
 mod drag;
 mod explorer;
 mod groups;
@@ -40,9 +41,11 @@ mod usage;
 mod viewer;
 mod web;
 mod web_state;
+mod windows;
 mod work;
 mod workspace;
 
+pub use windows::options as window_options;
 pub use workspace::Workspace;
 
 use crate::agents::background::Job;
@@ -56,6 +59,7 @@ use crate::groups::Member;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
+use crate::scopes::Scope;
 use crate::settings::{self, Settings, State};
 use crate::terminal::Launch;
 use crate::theme::{DISPLAY_FONT, ink};
@@ -158,7 +162,7 @@ pub enum HubEvent {
     Open(Open),
     Raise,
     Said(SharedString, bool),
-    FolderChanged,
+    Folder(PathBuf),
     SettingsChanged,
     Undoable(SharedString),
     Customised,
@@ -194,7 +198,9 @@ pub struct Hub {
     _mods_loading: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
-    pub workspace: Vec<PathBuf>,
+    pub screens: windows::Screens,
+    pub scopes: Vec<Scope>,
+    _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
 }
 
@@ -267,7 +273,9 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
-            workspace: Vec::new(),
+            screens: Default::default(),
+            scopes: Vec::new(),
+            _closing: windows::follow_closing(cx),
             language: None,
             grouping: Default::default(),
             _tasks: [
@@ -278,10 +286,6 @@ impl Hub {
                             this.index = update.unwrap_or_default();
                             if let Some(problem) = this.index.problem.clone() {
                                 this.fail(format!("Session history: {problem}"), cx);
-                            }
-                            if this.state.folder.is_none() {
-                                this.state.folder = this.folders().into_iter().next();
-                                cx.emit(HubEvent::FolderChanged);
                             }
                             this.publish();
                             cx.notify();
@@ -529,53 +533,18 @@ impl Hub {
         }
     }
 
-    pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+    pub fn used_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let used = &mut self.state.folders_used;
-        if used.first() != Some(&folder) {
-            used.retain(|known| *known != folder);
-            used.insert(0, folder.clone());
+        if used.first().is_none_or(|first| first != folder) {
+            used.retain(|known| known != folder);
+            used.insert(0, folder.to_owned());
             used.truncate(FOLDERS_KEPT);
             self.save_state(cx);
         }
-        if self.state.folder.as_ref() != Some(&folder) {
-            self.state.folder = Some(folder);
-            self.save_state(cx);
-            cx.emit(HubEvent::FolderChanged);
-            cx.notify();
-        }
     }
 
-    pub fn enter(
-        &mut self,
-        folders: Vec<PathBuf>,
-        folder: Option<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        self.workspace = folders;
-        self.state.folder = None;
-        match folder {
-            Some(folder) => self.set_folder(folder, cx),
-            None => {
-                cx.emit(HubEvent::FolderChanged);
-                cx.notify();
-            }
-        }
-    }
-
-    pub fn here(&self) -> Vec<PathBuf> {
-        if self.workspace.len() > 1 {
-            self.workspace.clone()
-        } else {
-            self.state.folder.clone().into_iter().collect()
-        }
-    }
-
-    pub fn roots(&self) -> Vec<PathBuf> {
-        if self.on("files") {
-            self.here()
-        } else {
-            Vec::new()
-        }
+    pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(HubEvent::Folder(folder));
     }
 
     pub fn session(&self, id: &str) -> Option<&SessionRecord> {
@@ -584,6 +553,17 @@ impl Hub {
 
     pub fn live_session(&self, id: &str) -> Option<&LiveSession> {
         self.live.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub fn cwd_of(&self, id: &str) -> Option<&Path> {
+        self.session(id)
+            .and_then(|session| session.cwd.as_deref())
+            .or_else(|| {
+                let live = self.live.sessions.iter().chain(&self.live.hidden);
+                live.filter(|session| session.id == id)
+                    .find_map(|session| session.cwd.as_deref())
+            })
+            .or_else(|| self.job(id).map(|job| job.cwd.as_path()))
     }
 
     pub fn limits(&self) -> Vec<Limits> {
