@@ -170,7 +170,7 @@ impl Workspace {
             }
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
-            Open::Diff { .. } | Open::Commit { .. } => "git",
+            Open::Diff { .. } | Open::Commit { .. } | Open::Stash { .. } => "git",
             Open::ServiceLog(_) | Open::Suite => "devsuite",
             Open::Usage => "usage",
             Open::Table => "table",

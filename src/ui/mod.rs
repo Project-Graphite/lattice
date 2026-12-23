@@ -130,6 +130,11 @@ pub enum Open {
         hash: String,
         subject: String,
     },
+    Stash {
+        root: PathBuf,
+        hash: String,
+        message: String,
+    },
     ServiceLog(String),
     Kept(Box<Open>),
     Member(Member),

@@ -23,6 +23,10 @@ pub enum What {
         left: Option<PathBuf>,
         right: PathBuf,
     },
+    Stash {
+        hash: String,
+        message: String,
+    },
 }
 
 pub struct ChangesTab {
@@ -61,6 +65,7 @@ impl ChangesTab {
                 .unwrap_or(&file.path)
                 .to_owned(),
             What::Commit { subject, .. } => subject.clone(),
+            What::Stash { message, .. } => message.clone(),
             What::Compare { right, .. } => files::name(right),
         }
     }
@@ -71,6 +76,7 @@ impl ChangesTab {
             let patch = match &what {
                 What::File { file, staged } => git::diff(&root, file, *staged),
                 What::Commit { hash, .. } => git::commit_diff(&root, hash),
+                What::Stash { hash, .. } => git::manage::stash_diff(&root, hash),
                 What::Compare { left: None, right } => git::since_commit(right),
                 What::Compare {
                     left: Some(left),
@@ -132,6 +138,7 @@ impl Render for ChangesTab {
                 if *staged { "Staged" } else { "Not staged" }.to_owned(),
             ),
             What::Commit { hash, subject } => (subject.clone(), hash.clone()),
+            What::Stash { message, .. } => (message.clone(), "Stash".to_owned()),
             What::Compare { left, right } => (
                 self.hub.read(cx).short(right),
                 match left {
@@ -142,7 +149,7 @@ impl Render for ChangesTab {
         };
         let file = match &self.what {
             What::File { file, .. } => Some(self.root.join(&file.path)),
-            What::Commit { .. } => None,
+            What::Commit { .. } | What::Stash { .. } => None,
             What::Compare { right, .. } => Some(right.clone()),
         };
         v_flex()
@@ -205,7 +212,10 @@ impl Render for ChangesTab {
                     cx,
                 )),
                 (None, Some(shown)) => this.child(div().flex_1().min_h_0().child(
-                    Diff::new(shown).header_visible(matches!(self.what, What::Commit { .. })),
+                    Diff::new(shown).header_visible(matches!(
+                        self.what,
+                        What::Commit { .. } | What::Stash { .. }
+                    )),
                 )),
                 (None, None) => this,
             })

@@ -964,6 +964,15 @@ impl Workspace {
                 let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
                 (View::Changes(view), None)
             }
+            Open::Stash {
+                root,
+                hash,
+                message,
+            } => {
+                let what = What::Stash { hash, message };
+                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
+                (View::Changes(view), None)
+            }
             Open::ServiceLog(name) => {
                 let services = self.services.clone();
                 let view = cx.new(|cx| ServiceLog::new(hub, services, name, cx));
@@ -1274,6 +1283,20 @@ impl Workspace {
                     What::Commit {
                         hash: hash.clone(),
                         subject: subject.clone(),
+                    },
+                ),
+                Sort::Diff,
+            ),
+            Open::Stash {
+                root,
+                hash,
+                message,
+            } => (
+                Subject::Diff(
+                    root.clone(),
+                    What::Stash {
+                        hash: hash.clone(),
+                        message: message.clone(),
                     },
                 ),
                 Sort::Diff,

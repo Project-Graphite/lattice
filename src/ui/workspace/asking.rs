@@ -35,6 +35,9 @@ impl View {
                             file.path
                         ),
                         What::Commit { hash, .. } => format!("This is about commit {hash}."),
+                        What::Stash { hash, message } => format!(
+                            "This is about the stashed changes \"{message}\", kept by Git as {hash}."
+                        ),
                         What::Compare { left: None, right } => format!(
                             "This is about what changed in {} since the last commit.",
                             right.display()

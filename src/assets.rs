@@ -96,6 +96,7 @@ icon_assets!(
         FileLock,
         FileMusic,
         FilePlus,
+        FolderGit2,
         FileSearch,
         FileSpreadsheet,
         FileTerminal,

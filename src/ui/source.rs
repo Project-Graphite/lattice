@@ -1,5 +1,9 @@
+mod dialogs;
+mod graph;
+mod manage;
+
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
-use crate::git::{self, Change, FileChange, Repository};
+use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -9,6 +13,7 @@ use gpui_kit::component::{Disableable, ElementExt, Sizable, WindowExt, h_flex, v
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,11 +21,35 @@ use std::time::Duration;
 
 const ROW: Pixels = px(26.);
 const EVERY: Duration = Duration::from_secs(5);
+const DETACHED: &str = "(detached)";
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Section {
+    Staged,
+    Changes,
+    Stashes,
+    Worktrees,
+    Commits,
+}
+
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Staged => "Staged",
+            Self::Changes => "Changes",
+            Self::Stashes => "Stashes",
+            Self::Worktrees => "Worktrees",
+            Self::Commits => "Recent commits",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
 enum Line {
-    Header(&'static str, usize),
+    Header(Section, usize),
     File(FileChange, bool),
+    Stash(usize),
+    Worktree(usize),
     Commit(usize),
 }
 
@@ -31,6 +60,13 @@ pub struct SourcePanel {
     problem: Option<String>,
     message: Entity<TextareaState>,
     lines: Vec<Line>,
+    graph: Vec<Row>,
+    lanes: usize,
+    folded: HashSet<Section>,
+    selected: Option<usize>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    list_at: Rc<Cell<Point<Pixels>>>,
     under_branch: Rc<Cell<Point<Pixels>>>,
     busy: Option<&'static str>,
     _reading: Option<Task<()>>,
@@ -63,6 +99,13 @@ impl SourcePanel {
                     .auto_grow(2, 8)
             }),
             lines: Vec::new(),
+            graph: Vec::new(),
+            lanes: 0,
+            folded: HashSet::new(),
+            selected: None,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            list_at: Rc::default(),
             under_branch: Rc::default(),
             busy: None,
             _reading: None,
@@ -86,6 +129,8 @@ impl SourcePanel {
         }
         self.root = root;
         self.repository = None;
+        self.selected = None;
+        self._reading = None;
         self.lines.clear();
         self.refresh(cx);
     }
@@ -130,23 +175,66 @@ impl SourcePanel {
     }
 
     fn arrange(&mut self, repository: &Repository) {
+        let chosen = self.selected.and_then(|at| self.lines.get(at).cloned());
         self.lines.clear();
-        for (name, files, staged) in [
-            ("Staged", &repository.status.staged, true),
-            ("Changes", &repository.status.unstaged, false),
+        self.graph = git::graph::rows(
+            repository
+                .commits
+                .iter()
+                .map(|commit| (commit.hash.as_str(), commit.parents.as_slice())),
+        );
+        self.lanes = self.graph.iter().map(Row::width).max().unwrap_or_default();
+        let status = &repository.status;
+        for (files, section) in [
+            (&status.staged, Section::Staged),
+            (&status.unstaged, Section::Changes),
         ] {
+            let staged = section == Section::Staged;
             if !files.is_empty() {
-                self.lines.push(Line::Header(name, files.len()));
-                self.lines
-                    .extend(files.iter().map(|file| Line::File(file.clone(), staged)));
+                self.lines.push(Line::Header(section, files.len()));
+                if !self.folded.contains(&section) {
+                    self.lines
+                        .extend(files.iter().map(|file| Line::File(file.clone(), staged)));
+                }
             }
         }
-        if !repository.commits.is_empty() {
-            self.lines
-                .push(Line::Header("Recent commits", repository.commits.len()));
-            self.lines
-                .extend((0..repository.commits.len()).map(Line::Commit));
+        let worktrees = if repository.commits.is_empty() {
+            0
+        } else {
+            repository.worktrees.len()
+        };
+        type Make = fn(usize) -> Line;
+        for (section, count, make) in [
+            (
+                Section::Stashes,
+                repository.stashes.len(),
+                Line::Stash as Make,
+            ),
+            (Section::Worktrees, worktrees, Line::Worktree as Make),
+            (
+                Section::Commits,
+                repository.commits.len(),
+                Line::Commit as Make,
+            ),
+        ] {
+            if count > 0 {
+                self.lines.push(Line::Header(section, count));
+                if !self.folded.contains(&section) {
+                    self.lines.extend((0..count).map(make));
+                }
+            }
         }
+        self.selected = chosen.and_then(|chosen| self.lines.iter().position(|l| *l == chosen));
+    }
+
+    fn fold(&mut self, section: Section, cx: &mut Context<Self>) {
+        if !self.folded.remove(&section) {
+            self.folded.insert(section);
+        }
+        if let Some(repository) = self.repository.clone() {
+            self.arrange(&repository);
+        }
+        cx.notify();
     }
 
     fn work(
@@ -156,9 +244,52 @@ impl SourcePanel {
         job: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.root.clone().filter(|_| self.busy.is_none()) else {
+        if let Some(root) = self.root.clone() {
+            self.work_at(root, doing, done, job, cx);
+        }
+    }
+
+    fn attempt<T: Send + 'static>(
+        &mut self,
+        root: PathBuf,
+        doing: &'static str,
+        job: impl FnOnce(PathBuf) -> Result<T, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
             return;
-        };
+        }
+        self.busy = Some(doing);
+        cx.notify();
+        let working = cx.background_spawn(async move { job(root) });
+        self._working = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = working.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match result {
+                    Ok(done) => then(this, done, window, cx),
+                    Err(error) => this.hub.update(cx, |hub, cx| hub.fail(error, cx)),
+                }
+                this.refresh(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn work_at(
+        &mut self,
+        root: PathBuf,
+        doing: &'static str,
+        done: &'static str,
+        job: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
         self.busy = Some(doing);
         cx.notify();
         let working = cx.background_spawn(async move { job(root) });
@@ -212,9 +343,16 @@ impl SourcePanel {
     fn branch_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
         let this = cx.entity();
         let repository = self.repository.clone().unwrap_or_default();
-        PopupMenu::build(window, cx, move |menu, _, _| {
+        PopupMenu::build(window, cx, move |menu, window, cx| {
             let current = repository.status.branch;
-            repository.branches.into_iter().take(40).fold(
+            let others = repository
+                .branches
+                .iter()
+                .filter(|branch| **branch != current)
+                .cloned()
+                .collect::<Vec<_>>();
+            let named = repository.branches.contains(&current);
+            let menu = repository.branches.into_iter().take(40).fold(
                 menu.min_w(px(220.)).max_h(px(420.)).scrollable(true),
                 |menu, branch| {
                     let this = this.clone();
@@ -235,7 +373,41 @@ impl SourcePanel {
                             }),
                     )
                 },
-            )
+            );
+            let menu =
+                menu.separator()
+                    .item(manage::entry(&this, "New branch…", |this, window, cx| {
+                        this.new_branch(None, window, cx)
+                    }));
+            let menu = if named {
+                let current = current.clone();
+                menu.item(manage::entry(
+                    &this,
+                    "Rename this branch…",
+                    move |this, window, cx| this.rename_branch(current.clone(), window, cx),
+                ))
+            } else {
+                menu
+            };
+            if others.is_empty() {
+                return menu;
+            }
+            let this = this.clone();
+            menu.submenu("Delete a branch", window, cx, move |menu, _, _| {
+                others.iter().take(40).fold(
+                    menu.max_h(px(420.)).scrollable(true),
+                    |menu, branch| {
+                        let branch = branch.clone();
+                        menu.item(manage::entry(
+                            &this,
+                            branch.clone(),
+                            move |this, window, cx| {
+                                this.delete_branch(branch.clone(), window, cx);
+                            },
+                        ))
+                    },
+                )
+            })
         })
     }
 
@@ -265,58 +437,136 @@ impl SourcePanel {
         });
     }
 
+    fn activate(&mut self, line: Line, cx: &mut Context<Self>) {
+        let (Some(root), Some(repository)) = (self.root.clone(), &self.repository) else {
+            return;
+        };
+        let open = match line {
+            Line::Header(section, _) => return self.fold(section, cx),
+            Line::File(file, staged) => Some(Open::Diff { root, file, staged }),
+            Line::Stash(at) => repository.stashes.get(at).map(|stash| Open::Stash {
+                root,
+                hash: stash.hash.clone(),
+                message: stash.message.clone(),
+            }),
+            Line::Worktree(at) => repository
+                .worktrees
+                .get(at)
+                .map(|worktree| Open::Workspace(worktree.path.clone())),
+            Line::Commit(at) => repository.commits.get(at).map(|commit| Open::Commit {
+                root,
+                hash: commit.hash.clone(),
+                subject: commit.subject.clone(),
+            }),
+        };
+        if let Some(open) = open {
+            self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        }
+    }
+
+    fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(index);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn context(
+        &mut self,
+        index: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick(index, window, cx);
+        if let Some(menu) = self.row_menu(index, window, cx) {
+            cx.emit(SourceEvent::Menu(at, menu));
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let menu = keystroke.key == "menu" || keystroke.key == "f10" && keystroke.modifiers.shift;
+        if !menu && keystroke.modifiers.modified() {
+            return;
+        }
+        let last = self.lines.len().saturating_sub(1);
+        let chosen = self.selected;
+        match keystroke.key.as_str() {
+            "up" => self.selected = Some(chosen.map_or(last, |at| at.saturating_sub(1))),
+            "down" => self.selected = Some(chosen.map_or(0, |at| (at + 1).min(last))),
+            "home" => self.selected = Some(0),
+            "end" => self.selected = Some(last),
+            "escape" if chosen.is_some() => self.selected = None,
+            "enter" => {
+                if let Some(line) = chosen.and_then(|at| self.lines.get(at).cloned()) {
+                    self.activate(line, cx);
+                }
+            }
+            _ if menu => {
+                let Some(index) = chosen else {
+                    return;
+                };
+                let scrolled = self.scroll.0.borrow().base_handle.offset().y;
+                let at = self.list_at.get() + point(px(24.), ROW * (index + 1) as f32 + scrolled);
+                self.context(index, at, window, cx);
+            }
+            _ => return,
+        }
+        if let Some(at) = self.selected {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn pressed(
+        index: usize,
+        line: Line,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _, window, cx| {
+            this.pick(index, window, cx);
+            this.activate(line.clone(), cx);
+        })
+    }
+
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
+        let selected = self.selected == Some(index);
+        let asked = cx.listener(move |this: &mut Self, event: &MouseDownEvent, window, cx| {
+            this.context(index, event.position, window, cx);
+        });
         match self.lines.get(index).cloned() {
             None => div().into_any_element(),
-            Some(Line::Header(name, count)) => h_flex()
-                .h(ROW)
-                .px_3()
-                .gap_2()
-                .child(heading(name, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(11.5))
-                        .text_color(ink.muted)
-                        .child(count.to_string()),
-                )
-                .when(name != "Recent commits", |this| {
-                    let staged = name == "Staged";
-                    this.child(
-                        tool(
-                            name,
-                            if staged {
-                                IconName::Minus
+            Some(Line::Header(section, count)) => {
+                let folded = self.folded.contains(&section);
+                row(("section", index), selected, cx)
+                    .h(ROW)
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .child(
+                        icon(
+                            if folded {
+                                IconName::ChevronRight
                             } else {
-                                IconName::Plus
+                                IconName::ChevronDown
                             },
-                            if staged { "Unstage all" } else { "Stage all" },
+                            12.,
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let status = this.repository.clone().unwrap_or_default().status;
-                            let files = if staged {
-                                status.staged
-                            } else {
-                                status.unstaged
-                            };
-                            let paths = files.into_iter().map(|file| file.path).collect::<Vec<_>>();
-                            this.work(
-                                "Staging",
-                                "",
-                                move |root| {
-                                    if staged {
-                                        git::unstage(&root, &paths)
-                                    } else {
-                                        git::stage(&root, &paths)
-                                    }
-                                },
-                                cx,
-                            );
-                        })),
+                        .text_color(ink.muted),
                     )
-                })
-                .into_any_element(),
+                    .child(heading(section.name(), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .text_color(ink.muted)
+                            .child(count.to_string()),
+                    )
+                    .children(self.header_tool(section, cx))
+                    .on_click(Self::pressed(index, Line::Header(section, count), cx))
+                    .into_any_element()
+            }
             Some(Line::File(file, staged)) => {
                 let (name, folder) = match file.path.rsplit_once('/') {
                     Some((folder, name)) => (name.to_owned(), folder.to_owned()),
@@ -328,7 +578,8 @@ impl SourcePanel {
                     Change::Modified | Change::Renamed => ink.warning,
                 };
                 let (opened, toggled, dropped) = (file.clone(), file.path.clone(), file.clone());
-                row(("change", index), false, cx)
+                row(("change", index), selected, cx)
+                    .on_mouse_down(MouseButton::Right, asked)
                     .group("change")
                     .h(ROW)
                     .cursor_pointer()
@@ -395,14 +646,84 @@ impl SourcePanel {
                                 )),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(root) = this.root.clone() {
-                            let file = opened.clone();
-                            this.hub.update(cx, |hub, cx| {
-                                hub.open(Open::Diff { root, file, staged }, cx);
-                            });
-                        }
+                    .on_click(Self::pressed(index, Line::File(opened, staged), cx))
+                    .into_any_element()
+            }
+            Some(Line::Stash(at)) => {
+                let Some(stash) = self
+                    .repository
+                    .as_ref()
+                    .and_then(|repository| repository.stashes.get(at))
+                else {
+                    return div().into_any_element();
+                };
+                row(("stash", index), selected, cx)
+                    .h(ROW)
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .on_mouse_down(MouseButton::Right, asked)
+                    .child(icon(IconName::Archive, 13.).text_color(ink.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(stash.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(ink.muted)
+                            .child(stash.when.clone()),
+                    )
+                    .on_click(Self::pressed(index, Line::Stash(at), cx))
+                    .into_any_element()
+            }
+            Some(Line::Worktree(at)) => {
+                let Some(worktree) = self
+                    .repository
+                    .as_ref()
+                    .and_then(|repository| repository.worktrees.get(at))
+                else {
+                    return div().into_any_element();
+                };
+                let here = self.root.as_ref() == Some(&worktree.path);
+                row(("worktree", index), selected, cx)
+                    .h(ROW)
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .on_mouse_down(MouseButton::Right, asked)
+                    .child(icon(IconName::FolderGit2, 13.).text_color(if here {
+                        ink.text
+                    } else {
+                        ink.muted
                     }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(160.))
+                            .truncate()
+                            .child(crate::files::name(&worktree.path)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(ink.muted)
+                            .child(worktree.branch.clone().unwrap_or("detached".to_owned())),
+                    )
+                    .when(here, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(ink.muted)
+                                .child("here"),
+                        )
+                    })
+                    .on_click(Self::pressed(index, Line::Worktree(at), cx))
                     .into_any_element()
             }
             Some(Line::Commit(at)) => {
@@ -414,10 +735,17 @@ impl SourcePanel {
                 else {
                     return div().into_any_element();
                 };
-                row(("commit", index), false, cx)
+                row(("commit", index), selected, cx)
                     .h(ROW)
+                    .gap_1p5()
                     .cursor_pointer()
                     .text_size(px(12.5))
+                    .on_mouse_down(MouseButton::Right, asked)
+                    .children(
+                        self.graph
+                            .get(at)
+                            .map(|row| graph::graph(row.clone(), self.lanes, commit.is_head(), cx)),
+                    )
                     .child(
                         div()
                             .flex_shrink_0()
@@ -426,6 +754,7 @@ impl SourcePanel {
                             .text_color(ink.muted)
                             .child(commit.hash.clone()),
                     )
+                    .children(names(&commit.refs, cx))
                     .child(
                         div()
                             .flex_1()
@@ -434,27 +763,23 @@ impl SourcePanel {
                             .child(commit.subject.clone()),
                     )
                     .tooltip({
-                        let about = format!("{}, {}", commit.author, commit.when);
+                        let about = format!(
+                            "{}\n{}, {}{}",
+                            commit.subject,
+                            commit.author,
+                            commit.when,
+                            commit
+                                .refs
+                                .iter()
+                                .map(|name| format!("\n{name}"))
+                                .collect::<String>()
+                        );
                         move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(about.clone())
                                 .build(window, cx)
                         }
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(root) = this.root.clone() {
-                            let (hash, subject) = (commit.hash.clone(), commit.subject.clone());
-                            this.hub.update(cx, |hub, cx| {
-                                hub.open(
-                                    Open::Commit {
-                                        root,
-                                        hash,
-                                        subject,
-                                    },
-                                    cx,
-                                );
-                            });
-                        }
-                    }))
+                    .on_click(Self::pressed(index, Line::Commit(at), cx))
                     .into_any_element()
             }
         }
@@ -489,13 +814,20 @@ impl SourcePanel {
                             .hover(|style| style.bg(ink.overlay))
                             .text_size(px(12.5))
                             .child(icon(IconName::GitBranch, 13.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(status.branch.clone()),
-                            )
+                            .child(div().flex_1().min_w_0().truncate().child(
+                                if status.branch == DETACHED {
+                                    repository
+                                        .commits
+                                        .iter()
+                                        .find(|commit| commit.is_head())
+                                        .map_or_else(
+                                            || "Detached".to_owned(),
+                                            |commit| format!("Detached at {}", commit.hash),
+                                        )
+                                } else {
+                                    status.branch.clone()
+                                },
+                            ))
                             .child(icon(IconName::ChevronDown, 12.).text_color(ink.muted))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -534,7 +866,7 @@ impl SourcePanel {
                                 this.label(status.ahead.to_string())
                             })
                             .tooltip("Push")
-                            .disabled(self.busy.is_some())
+                            .disabled(self.busy.is_some() || status.branch == DETACHED)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let status = push_status.clone();
                                 this.work(
@@ -548,22 +880,66 @@ impl SourcePanel {
             )
             .child(Textarea::new(&self.message).text_size(px(13.)))
             .child(
-                Button::new("commit")
-                    .primary()
-                    .small()
-                    .w_full()
-                    .label(match self.busy {
-                        Some(doing) => doing.to_owned(),
-                        None if status.staged.is_empty() && changes > 0 => {
-                            "Commit all changes".to_owned()
-                        }
-                        None => "Commit".to_owned(),
-                    })
-                    .loading(self.busy.is_some())
-                    .disabled(!ready)
-                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("commit")
+                            .primary()
+                            .small()
+                            .flex_1()
+                            .label(match self.busy {
+                                Some(doing) => doing.to_owned(),
+                                None if status.staged.is_empty() && changes > 0 => {
+                                    "Commit all changes".to_owned()
+                                }
+                                None => "Commit".to_owned(),
+                            })
+                            .loading(self.busy.is_some())
+                            .disabled(!ready)
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                    )
+                    .child(
+                        tool("more-git", IconName::Ellipsis, "Amend, undo and stash").on_click(
+                            cx.listener(|this, event: &ClickEvent, window, cx| {
+                                let menu = this.more_menu(window, cx);
+                                cx.emit(SourceEvent::Menu(event.position(), menu));
+                            }),
+                        ),
+                    ),
             )
     }
+}
+
+fn names(refs: &[String], cx: &App) -> Vec<Div> {
+    let ink = ink(cx);
+    refs.iter()
+        .filter(|name| !name.ends_with("/HEAD"))
+        .map(|name| {
+            let (current, name) = match name.strip_prefix("HEAD -> ") {
+                Some(name) => (true, name),
+                None => (name == "HEAD", name.as_str()),
+            };
+            let tag = name.strip_prefix("tag: ");
+            div()
+                .flex_shrink(1.)
+                .min_w(px(28.))
+                .max_w(px(96.))
+                .px_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if current {
+                    ink.muted
+                } else {
+                    ink.outline_strong
+                })
+                .truncate()
+                .text_size(px(10.5))
+                .text_color(if current { ink.text } else { ink.muted })
+                .when(tag.is_some(), |this| this.bg(ink.raised))
+                .child(tag.unwrap_or(name).to_owned())
+        })
+        .take(2)
+        .collect()
 }
 
 impl Render for SourcePanel {
@@ -591,15 +967,28 @@ impl Render for SourcePanel {
                     cx,
                 )),
                 (Some(repository), _) => this.child(self.top(&repository, cx)).child(
-                    uniform_list(
-                        "changes",
-                        self.lines.len(),
-                        cx.processor(|this, range: Range<usize>, _, cx| {
-                            range.map(|index| this.line(index, cx)).collect()
-                        }),
-                    )
-                    .flex_1()
-                    .py_1(),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .key_context("GitList")
+                        .track_focus(&self.focus)
+                        .on_key_down(cx.listener(Self::key))
+                        .on_prepaint({
+                            let list_at = self.list_at.clone();
+                            move |bounds, _, _| list_at.set(bounds.origin)
+                        })
+                        .child(
+                            uniform_list(
+                                "changes",
+                                self.lines.len(),
+                                cx.processor(|this, range: Range<usize>, _, cx| {
+                                    range.map(|index| this.line(index, cx)).collect()
+                                }),
+                            )
+                            .track_scroll(&self.scroll)
+                            .size_full()
+                            .py_1(),
+                        ),
                 ),
                 (None, _) => this.when_some(self.problem.clone(), |this, problem| {
                     this.child(div().p_3().child(heading(problem, cx)))
