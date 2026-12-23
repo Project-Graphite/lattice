@@ -1,3 +1,7 @@
+mod session;
+
+pub use session::review;
+
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
 use crate::git::part::{self, Patch, Place};
@@ -36,6 +40,7 @@ pub enum What {
         hash: String,
         message: String,
     },
+    Session(String),
 }
 
 pub struct ChangesTab {
@@ -49,6 +54,7 @@ pub struct ChangesTab {
     conflicted: Option<String>,
     patch: Patch,
     parts: Vec<(DiffLinePosition, Vec<usize>)>,
+    session: Option<session::Session>,
     seen: Option<Vec<Option<SystemTime>>>,
     _reading: Option<Task<()>>,
     _watching: Option<Task<()>>,
@@ -78,6 +84,7 @@ impl ChangesTab {
             conflicted: None,
             patch: Patch::default(),
             parts: Vec::new(),
+            session: None,
             seen: None,
             _reading: None,
             _watching: None,
@@ -98,15 +105,28 @@ impl ChangesTab {
             What::Commit { subject, .. } => subject.clone(),
             What::Stash { message, .. } => message.clone(),
             What::Compare { right, .. } => files::name(right),
+            What::Session(_) => self
+                .session
+                .as_ref()
+                .map(session::Session::title)
+                .unwrap_or_default(),
         }
     }
 
-    fn places(&self) -> Vec<PathBuf> {
+    fn places(&self, cx: &App) -> Vec<PathBuf> {
         match &self.what {
             What::File { file, .. } => std::iter::once(file.on_disk(&self.root))
                 .chain(git::combine::folder(&self.root).map(|git| git.join("index")))
                 .collect(),
             What::Compare { left, right } => left.iter().chain([right]).cloned().collect(),
+            What::Session(id) => {
+                let record = self.hub.read(cx).session(id);
+                record
+                    .map(|record| record.transcript.clone())
+                    .into_iter()
+                    .chain(self.session.iter().flat_map(session::Session::paths))
+                    .collect()
+            }
             What::Commit { .. } | What::Stash { .. } => Vec::new(),
         }
     }
@@ -115,17 +135,15 @@ impl ChangesTab {
         if shown == self._watching.is_some() {
             return;
         }
-        let places = self.places();
-        self._watching = (shown && !places.is_empty()).then(|| {
+        self._watching = (shown && !self.places(cx).is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
                 let mut share = None;
-                loop {
-                    let now = wsl::generation(&places[0]);
+                while let Ok(places) = this.read_with(cx, |this, cx| this.places(cx)) {
+                    let now = places.first().and_then(|place| wsl::generation(place));
                     if now.is_none() || now != share {
                         share = now;
-                        let looked = places.clone();
                         let looking = cx.background_spawn(async move {
-                            looked
+                            places
                                 .iter()
                                 .map(|path| fs::metadata(path).and_then(|found| found.modified()))
                                 .map(Result::ok)
@@ -151,6 +169,9 @@ impl ChangesTab {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let (root, what) = (self.root.clone(), self.what.clone());
+        if let What::Session(id) = &what {
+            return self.look_at_session(id, cx);
+        }
         let reading = cx.background_spawn(async move {
             if let What::File {
                 file,
@@ -165,6 +186,7 @@ impl ChangesTab {
                 What::File { file, staged } => git::diff(&root, file, *staged),
                 What::Commit { hash, .. } => git::commit_diff(&root, hash),
                 What::Stash { hash, .. } => git::manage::stash_diff(&root, hash),
+                What::Session(_) => return Ok(Default::default()),
                 What::Compare { left: None, right } => git::since_commit(right),
                 What::Compare {
                     left: Some(left),
@@ -206,32 +228,10 @@ impl ChangesTab {
                                 .collect()
                         });
                         this.patch = patch;
-                        this.counts = files.iter().fold((0, 0), |(added, deleted), file| {
-                            (added + file.additions(), deleted + file.deletions())
-                        });
                         this.problem = files
                             .is_empty()
                             .then(|| "There is nothing to show".to_owned());
-                        let mode = this.mode;
-                        match &this.shown {
-                            Some(shown) => {
-                                shown.update(cx, |state, cx| state.set_files(files, cx));
-                            }
-                            None => {
-                                let shown = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
-                                this._choosing =
-                                    Some(cx.subscribe(&shown, |_, _, event: &DiffEvent, cx| {
-                                        if matches!(
-                                            event,
-                                            DiffEvent::ConflictResolved(..)
-                                                | DiffEvent::SelectionChanged(_)
-                                        ) {
-                                            cx.notify();
-                                        }
-                                    }));
-                                this.shown = Some(shown);
-                            }
-                        }
+                        this.display(files, cx);
                     }
                     Err(problem) => this.problem = Some(problem),
                 }
@@ -239,6 +239,30 @@ impl ChangesTab {
             })
             .ok();
         }));
+    }
+
+    fn display(&mut self, files: Vec<DiffFile>, cx: &mut Context<Self>) {
+        self.counts = files.iter().fold((0, 0), |(added, deleted), file| {
+            (added + file.additions(), deleted + file.deletions())
+        });
+        let mode = self.mode;
+        match &self.shown {
+            Some(shown) => {
+                shown.update(cx, |state, cx| state.set_files(files, cx));
+            }
+            None => {
+                let shown = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
+                self._choosing = Some(cx.subscribe(&shown, |_, _, event: &DiffEvent, cx| {
+                    if matches!(
+                        event,
+                        DiffEvent::ConflictResolved(..) | DiffEvent::SelectionChanged(_)
+                    ) {
+                        cx.notify();
+                    }
+                }));
+                self.shown = Some(shown);
+            }
+        }
     }
 
     fn turn(&mut self, cx: &mut Context<Self>) {
@@ -385,6 +409,7 @@ impl Render for ChangesTab {
                     None => "Compared with the last commit".to_owned(),
                 },
             ),
+            What::Session(_) => (self.title(), String::new()),
         };
         let left = self.left(cx);
         let chosen = self.chosen(cx);
@@ -411,7 +436,7 @@ impl Render for ChangesTab {
         };
         let file = match &self.what {
             What::File { file, .. } => Some(self.root.join(&file.path)),
-            What::Commit { .. } | What::Stash { .. } => None,
+            What::Commit { .. } | What::Stash { .. } | What::Session(_) => None,
             What::Compare { right, .. } => Some(right.clone()),
         };
         v_flex()
@@ -427,6 +452,7 @@ impl Render for ChangesTab {
                     .text_size(px(12.5))
                     .child(div().min_w_0().truncate().child(title))
                     .child(div().flex_1().text_color(ink.muted).child(detail))
+                    .children(self.session_tools(cx))
                     .child(
                         h_flex()
                             .gap_2()
@@ -504,10 +530,10 @@ impl Render for ChangesTab {
                 )),
                 (None, Some(shown)) => this.child(
                     div().flex_1().min_h_0().child(
-                        Diff::new(shown)
+                        self.session_diff(Diff::new(shown), cx)
                             .header_visible(matches!(
                                 self.what,
-                                What::Commit { .. } | What::Stash { .. }
+                                What::Commit { .. } | What::Stash { .. } | What::Session(_)
                             ))
                             .gutter_markers(markers)
                             .render_gutter_marker(move |marker, _, _| {

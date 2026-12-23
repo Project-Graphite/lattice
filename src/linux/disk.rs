@@ -1,9 +1,10 @@
 use super::ops::{relocate, taken, told};
 use crate::lsp::text;
 use crate::system;
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,22 +34,33 @@ pub fn links(path: &Path) -> u32 {
     fs::metadata(path).map_or(0, |file| file.nlink() as u32)
 }
 
-fn device(path: &Path) -> Option<u64> {
-    path.ancestors()
-        .find_map(|known| fs::symlink_metadata(known).ok())
-        .map(|found| found.dev())
+fn mount(path: &Path) -> Option<(u32, u32, u64)> {
+    path.ancestors().find_map(|known| {
+        let name = CString::new(known.as_os_str().as_bytes()).ok()?;
+        let mut found = unsafe { std::mem::zeroed::<libc::statx>() };
+        let failed = unsafe {
+            libc::statx(
+                libc::AT_FDCWD,
+                name.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+                libc::STATX_MNT_ID,
+                &mut found,
+            )
+        };
+        (failed == 0).then_some((found.stx_dev_major, found.stx_dev_minor, found.stx_mnt_id))
+    })
 }
 
 fn bin_for(path: &Path) -> Option<PathBuf> {
     let folder = path.parent()?;
     let own = system::data("Trash")?.with_file_name("Trash");
-    let here = device(folder)?;
-    if device(&own) == Some(here) {
+    let here = mount(folder)?;
+    if mount(&own) == Some(here) {
         return Some(own);
     }
     let top = folder
         .ancestors()
-        .take_while(|above| device(above) == Some(here))
+        .take_while(|above| mount(above) == Some(here))
         .last()?;
     Some(top.join(format!(".Trash-{}", unsafe { libc::getuid() })))
 }

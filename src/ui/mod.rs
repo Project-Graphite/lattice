@@ -56,6 +56,7 @@ pub use workspace::Workspace;
 
 use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
+use crate::agents::review::Kept;
 use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
@@ -150,6 +151,10 @@ pub enum Open {
         root: PathBuf,
         hash: String,
         message: String,
+    },
+    Review {
+        root: PathBuf,
+        id: String,
     },
     ServiceLog(String),
     Kept(Box<Open>),
@@ -719,6 +724,14 @@ impl Hub {
         path.parent()
             .map(|parent| self.short(parent))
             .unwrap_or_default()
+    }
+
+    pub fn keep_changes(&mut self, id: &str, keep: impl FnOnce(&mut Kept), cx: &mut Context<Self>) {
+        let mut kept = std::mem::take(&mut self.state.kept);
+        keep(kept.entry(id.to_owned()).or_default());
+        kept.retain(|id, _| self.session(id).is_some());
+        self.state.kept = kept;
+        self.save_state(cx);
     }
 
     pub fn toggle_pinned(&mut self, id: &str, cx: &mut Context<Self>) {

@@ -85,6 +85,7 @@ impl View {
                         subject,
                     },
                     What::Compare { left, right } => Open::Compare { left, right },
+                    What::Session(id) => Open::Review { root, id },
                     What::Stash { hash, message } => Open::Stash {
                         root,
                         hash,

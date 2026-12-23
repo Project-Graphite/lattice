@@ -1,4 +1,5 @@
 use super::asker::{About, LINES_SENT};
+use super::changes::review;
 use super::links::open_link;
 use super::list::counted_problems;
 use super::requests::{RequestCard, press, sync};
@@ -883,6 +884,14 @@ impl SessionTab {
                     .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
                 )
             })
+            .children(self.id.clone().map(|id| {
+                tool("review", IconName::GitCompare, "Review what it changed").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.hub
+                            .update(cx, |hub, cx| hub.open(review(hub, &id), cx));
+                    }),
+                )
+            }))
             .children(self.id.clone().map(|id| {
                 tool(
                     "details",

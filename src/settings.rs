@@ -1,4 +1,5 @@
 use crate::agents::limits::Window;
+use crate::agents::review::Kept;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
 use crate::docks::Docks;
@@ -318,6 +319,7 @@ pub struct State {
     pub recent_commands: Vec<String>,
     pub reveal_off: bool,
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
+    pub kept: BTreeMap<String, Kept>,
     pub split_diffs: bool,
 }
 

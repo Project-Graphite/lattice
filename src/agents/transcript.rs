@@ -42,11 +42,7 @@ pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
     let mut entries = Vec::new();
     for text in bytes.split_inclusive(|&byte| byte == b'\n') {
         match serde_json::from_str(&String::from_utf8_lossy(text)) {
-            Ok(line) => match agent {
-                Agent::Claude => claude(&line, &mut entries),
-                Agent::Codex => codex(&line, &mut entries),
-                Agent::Antigravity => antigravity(&line, &mut entries),
-            },
+            Ok(line) => entries.extend(self::entries(agent, &line)),
             Err(_) if !text.ends_with(b"\n") => break,
             Err(_) => {}
         }
@@ -58,6 +54,16 @@ pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
         from_the_start,
         read_to,
     })
+}
+
+pub fn entries(agent: Agent, line: &Value) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    match agent {
+        Agent::Claude => claude(line, &mut entries),
+        Agent::Codex => codex(line, &mut entries),
+        Agent::Antigravity => antigravity(line, &mut entries),
+    }
+    entries
 }
 
 fn user(text: &str, entries: &mut Vec<Entry>) {
