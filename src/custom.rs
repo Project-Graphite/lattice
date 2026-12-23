@@ -534,7 +534,7 @@ pub fn is_plain_name(name: &str) -> bool {
     matches!(parts.next(), Some(Component::Normal(_)))
         && parts.next().is_none()
         && !name.ends_with(['.', ' '])
-        && !name.contains(':')
+        && !name.contains([':', '\\'])
 }
 
 pub fn read_bundle(text: &str) -> Result<Bundle, String> {
@@ -628,7 +628,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("lattice-bundle-{}", std::process::id()));
         let (from, to) = (folder.join("from"), folder.join("to"));
         fs::create_dir_all(from.join("docs")).unwrap();
-        fs::write(from.join(r"docs\mod.json"), r#"{"name": "Docs"}"#).unwrap();
+        fs::write(from.join("docs").join("mod.json"), r#"{"name": "Docs"}"#).unwrap();
         let mut settings = Settings {
             appearance: Appearance::Light,
             ..Settings::default()
@@ -656,7 +656,7 @@ mod tests {
             [("mine".to_owned(), "kept".to_owned())].into()
         );
         assert_eq!(
-            fs::read_to_string(to.join(r"docs\mod.json")).unwrap(),
+            fs::read_to_string(to.join("docs").join("mod.json")).unwrap(),
             r#"{"name": "Docs"}"#
         );
         fs::remove_dir_all(folder).unwrap();

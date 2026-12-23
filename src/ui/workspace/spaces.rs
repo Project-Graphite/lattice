@@ -1011,7 +1011,7 @@ pub(super) mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::settings::{SavedTab, Settings};
-    use crate::terminal::Launch;
+    use crate::terminal::tests::waiting;
     use crate::theme;
     use crate::ui::{Hub, Paths};
     use gpui_kit::component::Root;
@@ -1120,13 +1120,7 @@ pub(super) mod tests {
         folder: &Path,
         window: &mut VisualTestContext,
     ) -> (u64, Entity<crate::ui::session::SessionTab>) {
-        let launch = Launch {
-            program: "cmd.exe".to_owned(),
-            args: ["/k", "cd.>started"].map(str::to_owned).to_vec(),
-            cwd: Some(folder.to_owned()),
-            env: Default::default(),
-            image_paste: b"",
-        };
+        let launch = waiting(folder);
         let opened = workspace.update_in(window, |this, window, cx| {
             let title = "Program".to_owned();
             this.open(Open::Run { title, launch }, window, cx);
@@ -1150,7 +1144,7 @@ pub(super) mod tests {
     ) {
         let rig = Rig::new("spaces-back", cx);
         let old = State {
-            tabs: vec![rig.file(r"one\a.md"), rig.file(r"one\b.md")],
+            tabs: vec![rig.file("one/a.md"), rig.file("one/b.md")],
             active_tab: 2,
             folder: Some(rig.at("one")),
             ..State::default()
@@ -1160,7 +1154,7 @@ pub(super) mod tests {
             assert_eq!(names(this), ["one"]);
             assert_eq!(files(this, 0, cx), ["a.md", "b.md"]);
             this.open(Open::Workspace(rig.at("two")), window, cx);
-            this.open(Open::File(rig.at(r"two\c.md")), window, cx);
+            this.open(Open::File(rig.at("two/c.md")), window, cx);
             this.open(Open::Workspace(rig.at("three")), window, cx);
             this.open(Open::Workspace(rig.at("two")), window, cx);
             assert_eq!(names(this), ["one", "two", "three"]);
@@ -1190,7 +1184,7 @@ pub(super) mod tests {
         let by_an_older_lattice = State {
             workspace: None,
             panes: None,
-            tabs: vec![rig.file(r"two\a.md")],
+            tabs: vec![rig.file("two/a.md")],
             active_tab: 1,
             ..saved
         };
@@ -1260,8 +1254,8 @@ pub(super) mod tests {
         let rig = Rig::new("spaces-move", cx);
         let state = State {
             tabs: vec![
-                rig.file(r"one\a.md"),
-                rig.file(r"one\b.md"),
+                rig.file("one/a.md"),
+                rig.file("one/b.md"),
                 SavedTab::Session {
                     id: "made-up".to_owned(),
                 },
@@ -1274,7 +1268,7 @@ pub(super) mod tests {
         workspace.update_in(&mut window, |this, window, cx| {
             this.open(Open::Workspace(rig.at("two")), window, cx);
             let (first, second) = (this.spaces[0].id, this.spaces[1].id);
-            this.open(Open::File(rig.at(r"one\a.md")), window, cx);
+            this.open(Open::File(rig.at("one/a.md")), window, cx);
             assert_eq!(this.shown, 1);
             assert_eq!(this.tabs.len(), 4);
             this.open(Open::Session("made-up".to_owned()), window, cx);
@@ -1324,7 +1318,7 @@ pub(super) mod tests {
                     let folder = rig.at(&format!("project-{at}"));
                     this.open(Open::Workspace(folder), window, cx);
                 }
-                for file in [r"one\a.md", r"one\b.md", r"one\c.md"] {
+                for file in ["one/a.md", "one/b.md", "one/c.md"] {
                     this.open(Open::Kept(Box::new(Open::File(rig.at(file)))), window, cx);
                 }
             }
@@ -1399,7 +1393,7 @@ pub(super) mod tests {
                 SavedTab::Session {
                     id: "one".to_owned(),
                 },
-                rig.file(r"one\a.md"),
+                rig.file("one/a.md"),
             ],
             active_tab: 1,
             folder: Some(rig.at("one")),
@@ -1481,7 +1475,7 @@ pub(super) mod tests {
     fn a_new_layout_fills_its_empty_panes_and_stays_after_a_restart(cx: &mut TestAppContext) {
         let rig = Rig::new("spaces-shape", cx);
         let state = State {
-            tabs: vec![rig.file(r"one\a.md")],
+            tabs: vec![rig.file("one/a.md")],
             active_tab: 1,
             folder: Some(rig.at("one")),
             ..State::default()
@@ -1499,8 +1493,8 @@ pub(super) mod tests {
             assert_eq!(names(this), ["one", "two", "one 2"]);
             assert_eq!(this.order().len(), 4);
             assert_eq!(this.hub.read(cx).state.folder, Some(rig.at("one")));
-            this.open(Open::File(rig.at(r"one\b.md")), window, cx);
-            this.open(Open::File(rig.at(r"two\c.md")), window, cx);
+            this.open(Open::File(rig.at("one/b.md")), window, cx);
+            this.open(Open::File(rig.at("two/c.md")), window, cx);
             this.open(Open::Session("made-up".to_owned()), window, cx);
             assert_eq!(this.shown, 2);
         });

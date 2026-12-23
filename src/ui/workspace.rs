@@ -3570,13 +3570,7 @@ mod tests {
         let workspace = workspace.unwrap();
         cx.run_until_parked();
         workspace.update_in(cx, |this, window, cx| {
-            let launch = crate::terminal::Launch {
-                program: "cmd.exe".to_owned(),
-                args: ["/k", "cd.>started"].map(str::to_owned).to_vec(),
-                cwd: Some(folder.clone()),
-                env: Default::default(),
-                image_paste: b"",
-            };
+            let launch = crate::terminal::tests::waiting(&folder);
             this.open(
                 Open::Run {
                     title: "Program".to_owned(),

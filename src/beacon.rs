@@ -1,3 +1,4 @@
+use beacon_cli::settings::HELPER_FILE_NAME;
 use beacon_core::focus::{self, Desktop, JumpResult};
 use beacon_core::{
     AccountSources, ClaudeAgentsLister, ClaudeUsageProber, Config, ControlClient, Core, CoreHandle,
@@ -7,11 +8,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-use windows_sys::w;
-
-const HELPER: &str = "beacon-hook.exe";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Source {
@@ -109,27 +105,10 @@ impl Host {
 
 pub fn is_connected(home: &Path) -> bool {
     let bin = home.join("bin");
-    bin.join(HELPER).is_file()
+    bin.join(HELPER_FILE_NAME).is_file()
         || [Provider::Codex, Provider::Antigravity, Provider::Copilot]
             .iter()
-            .any(|provider| bin.join(provider.key()).join(HELPER).is_file())
-}
-
-pub fn app_is_open() -> bool {
-    let separate = ["LATTICE_DATA", "BEACON_HOME"]
-        .iter()
-        .all(|name| std::env::var_os(name).is_some());
-    if separate {
-        return false;
-    }
-    unsafe {
-        let running = OpenMutexW(
-            SYNCHRONIZATION_SYNCHRONIZE,
-            0,
-            w!("com.project-graphite.beacon-sim"),
-        );
-        !running.is_null() && CloseHandle(running) != 0
-    }
+            .any(|provider| bin.join(provider.key()).join(HELPER_FILE_NAME).is_file())
 }
 
 pub fn ask(home: &Path, request: &Request) -> Result<Reply, String> {
@@ -177,7 +156,7 @@ mod tests {
         assert_eq!(host.source(), Source::Elsewhere);
         assert!(ask(&home, &Request::Snapshot).is_err());
 
-        fs::write(home.join("bin").join(HELPER), "").unwrap();
+        fs::write(home.join("bin").join(HELPER_FILE_NAME), "").unwrap();
         host.start().unwrap();
         assert_eq!(host.source(), Source::Here);
         let second = Host::new(home.clone(), true);

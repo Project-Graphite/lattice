@@ -2,13 +2,12 @@ param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot
 $notices = Join-Path $repository 'THIRD-PARTY-NOTICES.txt'
-$target = 'x86_64-pc-windows-msvc'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Push-Location $repository
 try {
-    $built = cargo tree --locked --target $target -e normal --prefix none -f '{p}' | ForEach-Object { ($_ -split ' ')[0, 1] -join ' ' }
+    $built = cargo tree --locked --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu -e normal --prefix none -f '{p}' | ForEach-Object { ($_ -split ' ')[0, 1] -join ' ' }
     if ($LASTEXITCODE) { throw 'The list of packages could not be read.' }
-    $metadata = cargo metadata --locked --format-version 1 --filter-platform $target
+    $metadata = cargo metadata --locked --format-version 1
     if ($LASTEXITCODE) { throw 'The packages could not be read.' }
 } finally { Pop-Location }
 Add-Type -AssemblyName System.Web.Extensions
@@ -51,12 +50,12 @@ Add-Text 'Microsoft Edge WebView2 loader' (Join-Path $repository 'assets\licence
 $line = '-' * 80
 $out = @(
     "Lattice`nCopyright (c) 2026 Project Graphite contributors`nMIT License. The full text is in the file LICENSE next to this one."
-    "This file lists the software by other people that lattice.exe and beacon-hook.exe contain, with the`nlicence of each and then the licence texts. Where a package offers a choice of licences, Lattice uses`nit under MIT when that is one of them. The address below each package is where its source code is."
+    "This file lists the software by other people that Lattice and its beacon-hook contain, on Windows, on`nLinux or on both, with the licence of each and then the licence texts. Where a package offers a choice of licences, Lattice uses`nit under MIT when that is one of them. The address below each package is where its source code is."
     "$line`nALSO INSIDE`n$line"
     "The Rust standard library`n    MIT OR Apache-2.0`n    Copyright (c) The Rust Project contributors`n    https://github.com/rust-lang/rust"
     "SQLite`n    Public domain`n    https://www.sqlite.org/copyright.html"
     "Lucide icons, partly from Feather`n    ISC AND MIT, in the texts below under gpui-kit-assets`n    https://lucide.dev"
-    "Microsoft Edge WebView2 loader`n    BSD-3-Clause, in the texts below`n    https://developer.microsoft.com/microsoft-edge/webview2"
+    "Microsoft Edge WebView2 loader, on Windows`n    BSD-3-Clause, in the texts below`n    https://developer.microsoft.com/microsoft-edge/webview2"
     "$line`nPACKAGES`n$line"
     ($list -join "`n`n")
     foreach ($text in $order) { "$line`n$($groups[$text] -join ', ')`n$line`n`n$text" }

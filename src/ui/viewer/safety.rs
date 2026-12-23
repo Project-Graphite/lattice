@@ -1,5 +1,6 @@
 use super::format::{Encoding, Shape};
 use crate::files;
+use crate::system::folded;
 use gpui_kit::{App, AppContext as _};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -72,7 +73,7 @@ pub struct Drafts {
 impl Drafts {
     pub fn new(data: &Path, path: &Path) -> Self {
         let mut hasher = DefaultHasher::new();
-        path.to_string_lossy().to_lowercase().hash(&mut hasher);
+        folded(&path.to_string_lossy()).hash(&mut hasher);
         Self {
             file: data
                 .join("drafts")
