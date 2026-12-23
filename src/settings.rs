@@ -183,6 +183,7 @@ pub struct Settings {
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
     pub debug: crate::debug::Config,
+    pub discord_project: bool,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -234,6 +235,7 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             language: Default::default(),
             debug: Default::default(),
+            discord_project: false,
         }
     }
 }

@@ -75,6 +75,7 @@ icon_assets!(
         Sparkles,
         Table,
         Tablet,
+        Gamepad2,
         Zap,
         RefreshCw,
         Eraser,

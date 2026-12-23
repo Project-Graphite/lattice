@@ -40,8 +40,9 @@
 - **Dev suite, as a mod.** Run a local dev suite from here, found on your PC by its layout, a folder with `dev.ps1` and `console`: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **Settings you can search.** Type what you want to change, in your own words, and every setting that matches shows up from all pages, ready to change there. The editor's options have a page too. What few people change is in a [settings file](docs/settings.md), which Lattice follows as soon as you save it.
-- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and the dev suite are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
+- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate, Discord and the dev suite are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
+- **On your Discord profile, as a mod.** Others see that you use Lattice, since when, and how many agents are working. The name of the folder you work in is only added if you set `discord_project` in the [settings file](docs/settings.md).
 
 ## Screens
 
@@ -334,6 +335,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/linux/`, `src/system.rs` | What differs between Windows and Linux: each file in `src/linux/` stands in for the one of the same name |
 | `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
 | `src/remote.rs` | The local pipe that Slate connects to |
+| `src/discord.rs` | Tells the Discord app what your profile shows |
 | `src/features.rs`, `src/custom.rs`, `src/mods.rs` | The features that can be switched off, your changes, and the mod format |
 | `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |
 | `src/updates.rs` | Looks for a new release, downloads it and checks it |

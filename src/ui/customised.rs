@@ -2,13 +2,14 @@ use super::{Hub, HubEvent, Open};
 use crate::agents::{Agent, launch};
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
+use crate::discord::{Discord, Shown};
 use crate::docks::Area;
-use crate::handed;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
 use crate::terminal::Launch;
 use crate::watch;
+use crate::{files, handed};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -157,6 +158,41 @@ impl Hub {
         }
         self.watcher.wake();
         self.pipe(cx);
+        self.show_on_discord(cx);
+    }
+
+    pub(super) fn show_on_discord(&mut self, cx: &mut Context<Self>) {
+        if !self.on("discord") {
+            self.discord = None;
+            self.on_discord = false;
+            return;
+        }
+        let folder = self.state.folder.as_deref();
+        let project = folder.filter(|_| self.settings.discord_project);
+        let shown = Shown::new(&self.live, project.map(files::name), self.opened_ms);
+        if self.discord.is_none() {
+            match Discord::start() {
+                Ok((discord, connected)) => {
+                    let following = cx.spawn(async move |this, cx| {
+                        loop {
+                            let now = connected.receive().await.pop_back();
+                            let told = this.update(cx, |this, cx| {
+                                this.on_discord = now == Some(true);
+                                cx.notify();
+                            });
+                            if told.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    self.discord = Some((discord, following));
+                }
+                Err(error) => fail_later(format!("Discord cannot be told: {error}"), cx),
+            }
+        }
+        if let Some((discord, _)) = &mut self.discord {
+            discord.show(shown);
+        }
     }
 
     pub(super) fn pipe(&mut self, cx: &mut Context<Self>) {

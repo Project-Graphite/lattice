@@ -64,6 +64,7 @@ use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, la
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
+use crate::discord::Discord;
 use crate::git::FileChange;
 use crate::groups::Member;
 use crate::handed::Handed;
@@ -247,6 +248,9 @@ pub struct Hub {
     pub indexer: Indexer,
     pub watcher: Watcher,
     remote: Option<Remote>,
+    discord: Option<(Discord, Task<()>)>,
+    pub on_discord: bool,
+    opened_ms: u64,
     installed: Vec<Agent>,
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
@@ -328,6 +332,9 @@ impl Hub {
             indexer,
             watcher,
             remote: None,
+            discord: None,
+            on_discord: false,
+            opened_ms: now_ms(),
             plain,
             mods: Vec::new(),
             update: Default::default(),
@@ -385,6 +392,7 @@ impl Hub {
                             }
                             this.live = next;
                             this.publish();
+                            this.show_on_discord(cx);
                             cx.notify();
                         });
                         if applied.is_err() {
@@ -395,6 +403,7 @@ impl Hub {
             ],
         };
         this.pipe(cx);
+        this.show_on_discord(cx);
         this.watch_mods(cx);
         this.watch_releases(cx);
         this.follow_jobs(cx);
