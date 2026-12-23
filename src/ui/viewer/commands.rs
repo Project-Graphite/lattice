@@ -53,12 +53,55 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
     let mut commands: Vec<(IconName, &'static str, Box<dyn Action>)> = vec![
         (IconName::Search, "Find in this file", Box::new(Find)),
         (IconName::Replace, "Replace in this file", Box::new(Replace)),
+        (IconName::ArrowDown, "Next match", Box::new(FindNext)),
+        (IconName::ArrowUp, "Previous match", Box::new(FindPrevious)),
         (IconName::Hash, "Go to line", Box::new(GoToLine)),
+        (
+            IconName::TextCursor,
+            "Select the next match",
+            Box::new(SelectNextMatch),
+        ),
+        (
+            IconName::TextCursor,
+            "Select every match",
+            Box::new(SelectAllMatches),
+        ),
+        (
+            IconName::TextCursor,
+            "Select the line",
+            Box::new(SelectLine),
+        ),
+        (IconName::ArrowUp, "Move the line up", Box::new(MoveLineUp)),
+        (
+            IconName::ArrowDown,
+            "Move the line down",
+            Box::new(MoveLineDown),
+        ),
+        (IconName::Copy, "Copy the line up", Box::new(CopyLineUp)),
+        (IconName::Copy, "Copy the line down", Box::new(CopyLineDown)),
+        (IconName::Trash, "Delete the line", Box::new(DeleteLine)),
+        (
+            IconName::CornerDownLeft,
+            "Insert a line below",
+            Box::new(InsertLineBelow),
+        ),
+        (
+            IconName::CornerUpLeft,
+            "Insert a line above",
+            Box::new(InsertLineAbove),
+        ),
+        (
+            IconName::Brackets,
+            "Jump to the matching bracket",
+            Box::new(JumpToBracket),
+        ),
         (
             IconName::Code,
             "Comment or uncomment",
             Box::new(ToggleComment),
         ),
+        (IconName::ChevronRight, "Fold", Box::new(Fold)),
+        (IconName::ChevronDown, "Unfold", Box::new(Unfold)),
         (IconName::ChevronRight, "Fold all", Box::new(FoldAll)),
         (IconName::ChevronDown, "Unfold all", Box::new(UnfoldAll)),
         (

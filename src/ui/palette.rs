@@ -1,6 +1,8 @@
 use super::desk::Desk;
 use super::kinds::file_icon;
 use super::motion::glide;
+use super::viewer::GoToLine;
+use super::viewer::language::{FileSymbols, ProjectSymbols};
 use super::{Hub, Open, agent_icon, ago, icon};
 use crate::agents::background::Start;
 use crate::agents::{Agent, Origin};
@@ -33,6 +35,7 @@ pub enum Mode {
     Folders,
     Open,
     Files,
+    Commands,
 }
 
 pub enum Act {
@@ -154,6 +157,8 @@ pub struct Palette {
     input: Entity<InputState>,
     choices: Vec<Choice>,
     open_files: Vec<PathBuf>,
+    current: Option<PathBuf>,
+    behind: Option<FocusHandle>,
     headings: Vec<(Kind, f32)>,
     shown: Vec<(usize, f32)>,
     height: f32,
@@ -177,6 +182,7 @@ impl Palette {
         mode: Mode,
         choices: Vec<Choice>,
         open_files: Vec<PathBuf>,
+        current: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -185,13 +191,22 @@ impl Palette {
                 Mode::Everything => "Find a tab, session, file or action",
                 Mode::Folders => "Find a folder to work in",
                 Mode::Open => "Open a folder as a workspace",
+                Mode::Files if current.is_some() => {
+                    "Open a file by name. > runs a command, @ finds a symbol, : goes to a line"
+                }
                 Mode::Files => "Open a file by name, or > for commands",
+                Mode::Commands => "Run a command",
             })
         });
+        let behind = window.focused(cx);
         input.update(cx, |state, cx| state.focus(window, cx));
         let mut this = Self {
             _subscription: cx.subscribe(&input, |this, _, event, cx| match event {
                 InputEvent::Change => {
+                    if let Some(action) = this.leads_to(cx) {
+                        cx.emit(PaletteEvent::Chosen(Act::Dispatch(action)));
+                        return;
+                    }
                     this.selected = 0;
                     this.scroll.set_offset(Point::default());
                     this.search(cx);
@@ -224,6 +239,8 @@ impl Palette {
             input,
             choices,
             open_files,
+            current,
+            behind,
             headings: Vec::new(),
             shown: Vec::new(),
             height: 0.,
@@ -237,9 +254,39 @@ impl Palette {
         this
     }
 
+    fn leads_to(&self, cx: &App) -> Option<Box<dyn Action>> {
+        if self.mode != Mode::Files || self.current.is_none() {
+            return None;
+        }
+        match self.input.read(cx).value().as_ref() {
+            "@" => Some(Box::new(FileSymbols)),
+            "#" => Some(Box::new(ProjectSymbols)),
+            ":" => Some(Box::new(GoToLine)),
+            _ => None,
+        }
+    }
+
     fn collect(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let desk = self.desk.read(cx);
+        let used = |choice: &Choice| {
+            hub.state
+                .recent_commands
+                .iter()
+                .position(|name| choice.kind == Kind::Action && *name == choice.text)
+        };
+        for choice in &mut self.choices {
+            if used(choice).is_some() {
+                choice.when = "recent".to_owned();
+            }
+        }
+        self.choices
+            .sort_by_key(|choice| used(choice).unwrap_or(usize::MAX));
+        match self.mode {
+            Mode::Commands => return,
+            Mode::Files => return self.read_files(cx),
+            _ => {}
+        }
         if self.mode == Mode::Everything && hub.on("groups") {
             self.choices.extend(desk.groups(hub).map(|group| {
                 Choice {
@@ -355,7 +402,7 @@ impl Palette {
         }
         let query = self.input.read(cx).value().to_string();
         let (name, position) = finder::split_position(&query);
-        let commands = query.starts_with(['>', '@']);
+        let commands = self.mode == Mode::Commands || query.starts_with('>');
         let name = name.to_owned();
         let hub = self.hub.read(cx);
         let cache = cx.try_global::<Cache>();
@@ -369,10 +416,16 @@ impl Palette {
                 Some((root, files))
             })
             .collect::<Vec<_>>();
-        let recent = hub
-            .state
-            .recent_files
-            .iter()
+        let mut used = hub.state.recent_files.iter().collect::<Vec<_>>();
+        if name.is_empty()
+            && used
+                .first()
+                .is_some_and(|&first| Some(first) == self.current.as_ref())
+        {
+            used.rotate_left(1);
+        }
+        let recent = used
+            .into_iter()
             .filter_map(|path| {
                 roots.iter().enumerate().find_map(|(at, (root, _))| {
                     let inside = path.strip_prefix(root).ok()?;
@@ -476,6 +529,11 @@ impl Palette {
 
     fn choose(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some((index, _)) = self.shown.get(at) {
+            let choice = &self.choices[*index];
+            if choice.kind == Kind::Action {
+                let name = choice.text.clone();
+                self.hub.update(cx, |hub, cx| hub.used_command(name, cx));
+            }
             cx.emit(PaletteEvent::Chosen(self.choices[*index].act.clone()));
         }
     }
@@ -506,14 +564,22 @@ impl Palette {
         let (index, y) = self.shown[at];
         let choice = &self.choices[index];
         let keys = match &choice.act {
-            Act::Dispatch(action) => {
-                Kbd::binding_for_action(action.as_ref(), Some("Workspace"), window)
-            }
+            Act::Dispatch(action) => self
+                .behind
+                .as_ref()
+                .and_then(|behind| Kbd::binding_for_action_in(action.as_ref(), behind, window))
+                .or_else(|| Kbd::binding_for_action(action.as_ref(), Some("Workspace"), window)),
             _ => None,
         };
+        let query = query.trim_start_matches('>');
         let found = match choice.kind {
             Kind::File => fuzzy(query, &choice.text),
-            _ => matched(query.trim_start_matches('>'), &choice.text),
+            _ => matched(query, &choice.text),
+        };
+        let found = if found.is_empty() && choice.kind == Kind::Action {
+            fuzzy(query, &choice.text)
+        } else {
+            found
         };
         let strong = HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
@@ -571,10 +637,14 @@ impl Palette {
 }
 
 fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>)> {
-    if mode == Mode::Files {
-        let (kind, query) = match query.strip_prefix('>') {
+    let commands = match mode {
+        Mode::Commands => Some(query.trim_start_matches('>')),
+        Mode::Files | Mode::Everything => query.strip_prefix('>'),
+        Mode::Folders | Mode::Open => None,
+    };
+    if commands.is_some() || mode == Mode::Files {
+        let (kind, query) = match commands {
             Some(rest) => (Kind::Action, rest.trim()),
-            None if query.starts_with('@') => return Vec::new(),
             None => (Kind::File, ""),
         };
         let mut found = choices
@@ -598,9 +668,17 @@ fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>
             .all(|word| text.contains(word) || detail.contains(word))
     };
     let only_exact = choices.iter().any(exact);
+    let exact_action = choices
+        .iter()
+        .any(|choice| choice.kind == Kind::Action && exact(choice));
     let mut groups = Kind::ALL
         .into_iter()
         .filter_map(|kind| {
+            let only_exact = if kind == Kind::Action {
+                exact_action
+            } else {
+                only_exact
+            };
             let mut found = choices
                 .iter()
                 .enumerate()
@@ -632,7 +710,7 @@ fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>
         .map(|(_, kind, mut found)| {
             found.truncate(match mode {
                 Mode::Folders | Mode::Open => ALONE,
-                Mode::Files => usize::MAX,
+                Mode::Files | Mode::Commands => usize::MAX,
                 Mode::Everything if !typed => kind.before_typing(),
                 Mode::Everything if alone => ALONE,
                 Mode::Everything => EACH,
@@ -696,6 +774,16 @@ fn word_score(word: &str, text: &str) -> Option<i32> {
                 .next_back()
                 .is_some_and(|before| !before.is_alphanumeric());
         return Some(100 + if starts { 40 } else { 0 } - (lower.len() as i32 / 8).min(30));
+    }
+    let mut starts = lower
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter_map(|part| part.chars().next());
+    if word.chars().count() > 1
+        && word
+            .chars()
+            .all(|wanted| starts.any(|first| first == wanted))
+    {
+        return Some(60);
     }
     let mut letters = lower.char_indices();
     let mut gaps = 0;
@@ -873,5 +961,27 @@ mod tests {
         assert_eq!(matched("page fix", "Fix the login page"), [0..3, 14..18]);
         assert!(matched("", "anything").is_empty());
         assert!(matched("i", "İstanbul").is_empty());
+    }
+
+    #[test]
+    fn commands_are_found_by_an_arrow_or_their_first_letters() {
+        let choices = [
+            choice(Kind::Session, "often opened"),
+            choice(Kind::Action, "Open a file by name"),
+            choice(Kind::Action, "Zoom out"),
+        ];
+        let commands = [(Kind::Action, vec![1])];
+        for mode in [Mode::Everything, Mode::Files, Mode::Commands] {
+            assert_eq!(arrange(&choices, ">file", mode), commands);
+        }
+        assert_eq!(arrange(&choices, "ofn", Mode::Commands), commands);
+        assert_eq!(
+            arrange(&choices, "", Mode::Commands),
+            [(Kind::Action, vec![1, 2])]
+        );
+        let found = arrange(&choices, "oo", Mode::Everything);
+        assert_eq!(found, [(Kind::Action, vec![2])]);
+        let found = arrange(&choices, "of", Mode::Everything);
+        assert_eq!(found, [(Kind::Session, vec![0]), (Kind::Action, vec![1])]);
     }
 }

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CopyFileW, GetFileInformationByHandle, GetLongPathNameW,
     MoveFileExW, ReplaceFileW,
@@ -16,6 +16,17 @@ use windows_sys::Win32::UI::Shell::{
 
 pub fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn wide_of_any_length(path: &Path) -> io::Result<Vec<u16>> {
+    let full = std::path::absolute(path)?;
+    let on_drive = matches!(
+        full.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    );
+    let mut name = OsString::from(if on_drive { r"\\?\" } else { "" });
+    name.push(full);
+    Ok(wide(Path::new(&name)))
 }
 
 pub fn same(one: &Path, other: &Path) -> bool {
@@ -31,11 +42,13 @@ fn succeeded(result: i32) -> io::Result<()> {
 }
 
 pub fn shift(from: &Path, to: &Path) -> io::Result<()> {
-    succeeded(unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) })
+    let (from, to) = (wide_of_any_length(from)?, wide_of_any_length(to)?);
+    succeeded(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
 }
 
 pub fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
-    succeeded(unsafe { CopyFileW(wide(from).as_ptr(), wide(to).as_ptr(), 1) })
+    let (from, to) = (wide_of_any_length(from)?, wide_of_any_length(to)?);
+    succeeded(unsafe { CopyFileW(from.as_ptr(), to.as_ptr(), 1) })
 }
 
 pub fn replace(old: &Path, new: &Path) -> io::Result<()> {
@@ -113,7 +126,9 @@ fn binned(info: &[u8]) -> Option<(u64, String)> {
         .map(|&pair| u16::from_le_bytes(pair))
         .take_while(|&unit| unit != 0)
         .collect::<Vec<_>>();
-    Some((number(16)?, String::from_utf16_lossy(&name)))
+    let name = String::from_utf16_lossy(&name);
+    let plain = name.strip_prefix(r"\\?\").unwrap_or(&name);
+    Some((number(16)?, plain.to_owned()))
 }
 
 pub fn restore(path: &Path) -> Result<(), String> {

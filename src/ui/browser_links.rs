@@ -78,7 +78,7 @@ impl Hub {
                 url: url.to_owned(),
                 private: false,
             })),
-            LinksIn::Windows => cx.open_url(url),
+            LinksIn::Windows => self.open_outside(url, cx),
             LinksIn::Browser(choice) => {
                 let (choice, url) = (choice.clone(), url.to_owned());
                 self.in_background(

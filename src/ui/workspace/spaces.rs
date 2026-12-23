@@ -753,6 +753,7 @@ impl Workspace {
                 cwd
             }
             Open::NewSession { cwd, .. } => Some(cwd.clone()),
+            Open::Handed(handed) => Some(handed.path.clone()),
             Open::Member(Member::Session { id, .. }) => {
                 if let Some(at) = self.parked_session(id, cx) {
                     self.show_space(at, window, cx);
@@ -769,7 +770,7 @@ impl Workspace {
         }
     }
 
-    fn space_holding(&self, cwd: &Path) -> Option<usize> {
+    pub(super) fn space_holding(&self, cwd: &Path) -> Option<usize> {
         let folders = self
             .spaces
             .iter()
@@ -1029,6 +1030,7 @@ pub(super) mod tests {
             cx.executor().allow_parking();
             let folder =
                 std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+            std::fs::remove_dir_all(&folder).ok();
             for project in ["one", "two", "three"] {
                 std::fs::create_dir_all(folder.join(project)).unwrap();
                 for file in ["a.md", "b.md", "c.md"] {

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const LOOK: Duration = Duration::from_secs(15);
 const LOOK_FOR_A_FIRST: Duration = Duration::from_secs(60);
+const LOOK_WHILE_AWAY: Duration = Duration::from_secs(120);
 const READ: Duration = Duration::from_secs(45);
 const READ_ON_FOCUS: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(10);
@@ -29,6 +30,7 @@ static DISTROS: RwLock<Vec<Distro>> = RwLock::new(Vec::new());
 static WATCHER: OnceLock<Thread> = OnceLock::new();
 static COPIES: OnceLock<PathBuf> = OnceLock::new();
 static NUDGED: AtomicBool = AtomicBool::new(false);
+static AWAY: AtomicBool = AtomicBool::new(false);
 
 pub fn distros() -> Vec<Distro> {
     DISTROS
@@ -306,7 +308,13 @@ pub fn watch(copies: PathBuf) -> Mailbox<()> {
                     }
                     outbox.replace(());
                 }
-                thread::park_timeout(if none { LOOK_FOR_A_FIRST } else { LOOK });
+                thread::park_timeout(if AWAY.load(Ordering::Relaxed) {
+                    LOOK_WHILE_AWAY
+                } else if none {
+                    LOOK_FOR_A_FIRST
+                } else {
+                    LOOK
+                });
             }
         });
     match watching {
@@ -316,6 +324,10 @@ pub fn watch(copies: PathBuf) -> Mailbox<()> {
         Err(error) => eprintln!("WSL is not watched: {error}"),
     }
     changes
+}
+
+pub fn set_away(away: bool) {
+    AWAY.store(away, Ordering::Relaxed);
 }
 
 pub fn nudge() {

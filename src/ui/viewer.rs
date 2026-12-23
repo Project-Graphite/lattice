@@ -27,7 +27,7 @@ use crate::settings::{Autosave, EditorSettings};
 use crate::system::REVEAL;
 use crate::theme::ink;
 use crate::wsl;
-pub use commands::palette_commands;
+pub use commands::{GoToLine, palette_commands};
 use find::Bar;
 use format::{Encoding, Rules};
 pub use format::{Shape, language as language_of};

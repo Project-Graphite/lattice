@@ -19,11 +19,14 @@ impl Hub {
             loop {
                 let update = watched.receive().await.pop_back();
                 let applied = this.update(cx, |this, cx| {
-                    this.jobs = update.unwrap_or_default();
+                    let mut next = update.unwrap_or_default();
                     if this.left.out(crate::agents::Agent::Claude) {
-                        this.jobs.clear();
+                        next.clear();
                     }
-                    this.indexer.refresh();
+                    if !background::same_states(&this.jobs, &next) {
+                        this.indexer.refresh();
+                    }
+                    this.jobs = next;
                     cx.notify();
                 });
                 if applied.is_err() {
