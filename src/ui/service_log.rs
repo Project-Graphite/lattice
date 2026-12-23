@@ -172,7 +172,8 @@ impl ServiceLog {
 
     fn write(&mut self, name: &str, bytes: &[u8], size: (usize, usize), cx: &mut Context<Self>) {
         if self.kept(name).screen.is_none() {
-            let screen = Terminal::replay(size, self.hub.read(cx).settings.terminal_font_size, cx);
+            let settings = self.hub.read(cx).settings.clone();
+            let screen = Terminal::replay(size, &settings, cx);
             let links = cx.subscribe(&screen, |this, _, event, cx| {
                 if let Some(open) = Open::from_terminal(event) {
                     this.hub.update(cx, |hub, cx| hub.open(open, cx));

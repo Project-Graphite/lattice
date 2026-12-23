@@ -4,6 +4,7 @@ mod keys;
 mod links;
 
 use crate::agents::launch::powershell_quoted;
+use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
@@ -27,8 +28,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-const SCROLLBACK: usize = 10_000;
 
 #[derive(Clone)]
 pub struct Launch {
@@ -153,26 +152,30 @@ struct Session {
     woken: Arc<AtomicBool>,
 }
 
-fn screen(listener: Listener, size: GridSize) -> Arc<FairMutex<Term<Listener>>> {
-    Arc::new(FairMutex::new(Term::new(
-        Config {
-            scrolling_history: SCROLLBACK,
-            osc52: Osc52::OnlyCopy,
-            ..Config::default()
-        },
-        &size,
-        listener,
-    )))
+fn config(settings: &Settings) -> Config {
+    Config {
+        scrolling_history: settings.terminal_history,
+        osc52: Osc52::OnlyCopy,
+        ..Config::default()
+    }
 }
 
-fn start(launch: &Launch, size: GridSize) -> std::io::Result<Session> {
+fn screen(
+    listener: Listener,
+    size: GridSize,
+    settings: &Settings,
+) -> Arc<FairMutex<Term<Listener>>> {
+    Arc::new(FairMutex::new(Term::new(config(settings), &size, listener)))
+}
+
+fn start(launch: &Launch, size: GridSize, settings: &Settings) -> std::io::Result<Session> {
     let events = Mailbox::new();
     let woken = Arc::<AtomicBool>::default();
     let listener = Listener {
         events: Some(events.clone()),
         woken: woken.clone(),
     };
-    let term = screen(listener.clone(), size);
+    let term = screen(listener.clone(), size, settings);
     let mut env = launch.env.clone();
     env.extend(
         [
@@ -233,16 +236,20 @@ fn quoted(path: &Path, program: &str) -> String {
 }
 
 impl Terminal {
-    pub fn open(launch: Launch, font_size: f32, cx: &mut App) -> std::io::Result<Entity<Self>> {
+    pub fn open(
+        launch: Launch,
+        settings: &Settings,
+        cx: &mut App,
+    ) -> std::io::Result<Entity<Self>> {
         if let Some(cwd) = launch.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
             return Err(std::io::Error::other(format!(
                 "{} no longer exists",
                 cwd.display()
             )));
         }
-        let session = start(&launch, FIRST_SIZE)?;
+        let session = start(&launch, FIRST_SIZE, settings)?;
         Ok(cx.new(|cx| {
-            let mut this = Self::new(session.term, launch, font_size, cx);
+            let mut this = Self::new(session.term, launch, settings, cx);
             this._events = Some(Self::listen(session.events, session.woken, cx));
             this.sender = Some(session.sender);
             this.pid = session.pid;
@@ -250,7 +257,11 @@ impl Terminal {
         }))
     }
 
-    pub fn replay((columns, lines): (usize, usize), font_size: f32, cx: &mut App) -> Entity<Self> {
+    pub fn replay(
+        (columns, lines): (usize, usize),
+        settings: &Settings,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx| {
             let listener = Listener {
                 events: None,
@@ -263,7 +274,12 @@ impl Terminal {
                 env: HashMap::new(),
                 image_paste: b"",
             };
-            let mut this = Self::new(screen(listener, FIRST_SIZE), nothing, font_size, cx);
+            let mut this = Self::new(
+                screen(listener, FIRST_SIZE, settings),
+                nothing,
+                settings,
+                cx,
+            );
             this.replay = Some(Replay {
                 parser: Processor::new(),
                 columns,
@@ -291,7 +307,7 @@ impl Terminal {
     fn new(
         term: Arc<FairMutex<Term<Listener>>>,
         launch: Launch,
-        font_size: f32,
+        settings: &Settings,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -315,7 +331,7 @@ impl Terminal {
             watching: None,
             hovered_link: None,
             looked_at: None,
-            font_size: px(font_size),
+            font_size: px(settings.terminal_font_size),
             _events: None,
             typed: false,
             finder: None,
@@ -423,8 +439,10 @@ impl Terminal {
         self.exit_code.is_none() && self.pid.is_some_and(has_children)
     }
 
-    pub fn set_font_size(&mut self, font_size: f32, cx: &mut Context<Self>) {
-        self.font_size = px(font_size);
+    pub fn follow(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        self.font_size = px(settings.terminal_font_size);
+        self.term.lock().set_options(config(settings));
+        self.find_again(cx);
         cx.notify();
     }
 
@@ -1061,7 +1079,13 @@ pub mod tests {
         };
         std::fs::create_dir_all(&folder).unwrap();
         let terminal = cx
-            .update(|cx| Terminal::open(command(ends, Some(folder.clone())), 13., cx))
+            .update(|cx| {
+                Terminal::open(
+                    command(ends, Some(folder.clone())),
+                    &Settings::default(),
+                    cx,
+                )
+            })
             .unwrap();
         wait_for(&terminal, cx, |terminal| terminal.exit_code() == Some(3));
         terminal.read_with(cx, |terminal, _| {
@@ -1083,7 +1107,7 @@ pub mod tests {
             (&["-c", "echo '>'; exec sh"], '>', "echo $((40+2))\r")
         };
         let terminal = cx
-            .update(|cx| Terminal::open(command(args, None), 13., cx))
+            .update(|cx| Terminal::open(command(args, None), &Settings::default(), cx))
             .unwrap();
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains(prompt)
@@ -1100,7 +1124,9 @@ pub mod tests {
     fn a_folder_that_is_gone_is_an_error(cx: &mut TestAppContext) {
         let gone = PathBuf::from(r"C:\lattice-no-such-folder");
         let error = cx
-            .update(|cx| Terminal::open(command(&["/c", "cd"], Some(gone)), 13., cx).err())
+            .update(|cx| {
+                Terminal::open(command(&["/c", "cd"], Some(gone)), &Settings::default(), cx).err()
+            })
             .unwrap();
         assert_eq!(
             error.to_string(),
@@ -1109,8 +1135,33 @@ pub mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_terminal_keeps_as_many_lines_as_settings_say_and_follows_a_change(
+        cx: &mut TestAppContext,
+    ) {
+        let keeping = |lines| Settings {
+            terminal_history: lines,
+            ..Settings::default()
+        };
+        let terminal = cx.update(|cx| Terminal::replay((40, 32), &keeping(100), cx));
+        let kept = |terminal: &mut Terminal, cx: &mut Context<Terminal>| {
+            for line in 0..200 {
+                terminal.feed(format!("line {line}\r\n").as_bytes(), cx);
+            }
+            terminal.term.lock().history_size()
+        };
+        terminal.update(cx, |terminal, cx| {
+            assert_eq!(kept(terminal, cx), 100);
+            terminal.follow(&keeping(20), cx);
+            assert_eq!(terminal.term.lock().history_size(), 20);
+            assert!(terminal.screen_text().contains("line 199"));
+            terminal.follow(&keeping(150), cx);
+            assert_eq!(kept(terminal, cx), 150);
+        });
+    }
+
+    #[gpui_kit::test]
     fn recorded_output_is_shown_without_a_program(cx: &mut TestAppContext) {
-        let terminal = cx.update(|cx| Terminal::replay((40, 5), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((40, 5), &Settings::default(), cx));
         terminal.update(cx, |terminal, cx| {
             terminal.feed(b"first\r\n\x1b[31msecond\x1b[0m", cx);
         });
@@ -1122,7 +1173,7 @@ pub mod tests {
 
     #[gpui_kit::test]
     fn an_address_that_wraps_opens_whole(cx: &mut TestAppContext) {
-        let terminal = cx.update(|cx| Terminal::replay((120, 32), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), &Settings::default(), cx));
         let address = format!("https://a.test/{}", "0123456789".repeat(20));
         let after = "\u{4f60}\u{597d} http://b.test/\u{4f60}\u{597d}/c next";
         terminal.update(cx, |terminal, cx| {
@@ -1149,7 +1200,7 @@ pub mod tests {
         let folder = std::env::temp_dir().join(format!("lattice-named-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("src")).unwrap();
         std::fs::write(folder.join("src").join("main.rs"), "").unwrap();
-        let terminal = cx.update(|cx| Terminal::replay((160, 32), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((160, 32), &Settings::default(), cx));
         terminal.update(cx, |terminal, cx| {
             let printed = format!(
                 "src/main.rs:1\r\nPS {}> cargo check\r\n --> src/main.rs:12:4\r\nsrc/gone.rs:1",
@@ -1176,7 +1227,7 @@ pub mod tests {
 
     #[gpui_kit::test]
     fn the_wheel_moves_the_lines_windows_asks_for_with_and_without_shift(cx: &mut TestAppContext) {
-        let terminal = cx.update(|cx| Terminal::replay((120, 32), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), &Settings::default(), cx));
         terminal.update(cx, |terminal, cx| {
             terminal.feed("line\r\n".repeat(100).as_bytes(), cx);
             for (delta, modifiers, seen) in [

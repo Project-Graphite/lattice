@@ -256,8 +256,8 @@ impl SuitePage {
             env: HashMap::from([("DEV_ENV_ACTIVITY_SOURCE".to_owned(), "lattice".to_owned())]),
             image_paste: b"",
         };
-        let size = self.hub.read(cx).settings.terminal_font_size;
-        match Terminal::open(launch, size, cx) {
+        let settings = self.hub.read(cx).settings.clone();
+        match Terminal::open(launch, &settings, cx) {
             Ok(terminal) => {
                 let events = cx.subscribe(&terminal, |this, _, event, cx| {
                     if let Some(open) = Open::from_terminal(event) {

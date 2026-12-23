@@ -94,6 +94,7 @@ impl Default for EditorSettings {
 pub struct Settings {
     pub appearance: Appearance,
     pub terminal_font_size: f32,
+    pub terminal_history: usize,
     pub shell: Option<String>,
     pub folders: Vec<PathBuf>,
     pub dev_suite: Option<PathBuf>,
@@ -142,6 +143,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             terminal_font_size: 13.,
+            terminal_history: 5_000,
             shell: None,
             folders: Vec::new(),
             dev_suite: None,

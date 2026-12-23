@@ -317,7 +317,36 @@ impl Preferences {
                                 },
                                 cx,
                             )),
-                        ),)
+                        )
+                .child(
+                    setting("Lines kept")
+                        .child(segments(
+                            &[
+                                ("1,000", 1_000),
+                                ("5,000", 5_000),
+                                ("10,000", 10_000),
+                                ("50,000", 50_000),
+                            ],
+                            settings.terminal_history,
+                            cx,
+                            {
+                                let hub = self.hub.clone();
+                                move |lines, cx| {
+                                    hub.update(cx, |hub, cx| {
+                                        hub.change_settings(|now| now.terminal_history = lines, cx);
+                                    });
+                                }
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(ink.muted)
+                                .child("What a terminal remembers after it scrolls away. More lines use more memory."),
+                        ),
+                ),)
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Div {

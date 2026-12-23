@@ -2630,12 +2630,12 @@ impl Workspace {
     }
 
     fn restyle(&mut self, cx: &mut Context<Self>) {
-        let size = self.hub.read(cx).settings.terminal_font_size;
+        let settings = self.hub.read(cx).settings.clone();
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) => {
                     if let Some(terminal) = view.read(cx).terminal.clone() {
-                        terminal.update(cx, |terminal, cx| terminal.set_font_size(size, cx));
+                        terminal.update(cx, |terminal, cx| terminal.follow(&settings, cx));
                     }
                 }
                 View::Web(view) | View::Strata(view) => {
