@@ -364,7 +364,7 @@ pub fn offered(
         }
     };
     if choices.is_empty() {
-        return Err(format!("{} did not name any", agent.name()));
+        return Err(format!("{} did not say what it offers", agent.name()));
     }
     Ok(choices)
 }

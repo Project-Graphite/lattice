@@ -950,10 +950,11 @@ impl Render for Asker {
                     .border_color(ink.outline)
                     .text_size(px(11.5))
                     .text_color(ink.muted)
-                    .child(if self.list.is_some() {
-                        "Up and Down move    Enter picks    Esc goes back"
-                    } else {
-                        "Tab changes who    @ names a file    Enter sends    Shift+Enter adds a line"
+                    .child(match &self.list {
+                        Some(list) if !list.items.is_empty() || list.of != Listing::Files => {
+                            "Up and Down move    Enter picks    Esc goes back"
+                        }
+                        _ => "Tab changes who    @ names a file    Enter sends    Shift+Enter adds a line",
                     }),
             )
     }

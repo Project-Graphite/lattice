@@ -50,7 +50,7 @@
 </p>
 <p align="center">
   <img src=".images/editor.png" width="440" alt="The editor beside search results, with a change since the last commit opened to show the old line and buttons to ask an agent, undo or stage it">
-  <img src=".images/ask.png" width="440" alt="Asking an agent about one line of a file: a question, quick choices and a list of new and running sessions to send it to">
+  <img src=".images/ask.png" width="440" alt="Asking an agent about one line of a file: a question, quick choices, a list of new and running sessions to send it to, and the model and permissions of a new one">
 </p>
 <p align="center">
   <img src=".images/table.png" width="440" alt="The round table: four agents as characters sitting together on one job, with idle ones at the bar below">
