@@ -1196,9 +1196,14 @@ impl Workspace {
                 let view = cx.new(|cx| SessionTab::program(hub, title, launch, window, cx));
                 self.session_view(view, window, cx)
             }
-            Open::Ask { agent, cwd, prompt } => {
+            Open::Ask {
+                agent,
+                cwd,
+                prompt,
+                picks,
+            } => {
                 let view = cx.new(|cx| {
-                    SessionTab::start(hub, agent, cwd, None, window, cx).prompted(prompt)
+                    SessionTab::start(hub, agent, cwd, None, window, cx).prompted(prompt, picks)
                 });
                 self.session_view(view, window, cx)
             }

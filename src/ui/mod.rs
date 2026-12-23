@@ -56,6 +56,7 @@ pub use workspace::Workspace;
 
 use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
+use crate::agents::options::Picks;
 use crate::agents::review::Kept;
 use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
@@ -147,6 +148,7 @@ pub enum Open {
         agent: Agent,
         cwd: PathBuf,
         prompt: String,
+        picks: Picks,
     },
     Diff {
         root: PathBuf,

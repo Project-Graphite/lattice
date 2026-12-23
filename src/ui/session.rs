@@ -7,6 +7,7 @@ use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{Hub, Open, agent_icon, background, context, empty, icon, state_mark, tool};
 use crate::agents::background::{self as jobs, Job};
+use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Entry, Transcript};
 use crate::agents::{Agent, launch, said};
 use crate::files;
@@ -40,6 +41,7 @@ pub struct SessionTab {
     pub cwd: Option<PathBuf>,
     account: Option<PathBuf>,
     prompt: Option<String>,
+    picks: Picks,
     name: Option<String>,
     program: Option<(String, Launch)>,
     script: Option<Script>,
@@ -106,6 +108,7 @@ impl SessionTab {
             cwd,
             account: None,
             prompt: None,
+            picks: Picks::default(),
             name: None,
             program: None,
             script: None,
@@ -321,8 +324,9 @@ impl SessionTab {
         });
     }
 
-    pub fn prompted(mut self, prompt: String) -> Self {
+    pub fn prompted(mut self, prompt: String, picks: Picks) -> Self {
         self.prompt = Some(prompt);
+        self.picks = picks;
         self
     }
 
@@ -506,7 +510,7 @@ impl SessionTab {
                 agent,
                 prompt,
                 self.cwd.clone().unwrap_or_else(|| home.clone()),
-                &hub.settings,
+                &self.picks.settings(agent, &hub.settings),
                 home,
             ),
             (Some(agent), None) => launch::start(

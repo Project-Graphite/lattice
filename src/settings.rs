@@ -1,4 +1,5 @@
 use crate::agents::limits::Window;
+use crate::agents::options::Picks;
 use crate::agents::review::Kept;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
@@ -321,6 +322,7 @@ pub struct State {
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
     pub kept: BTreeMap<String, Kept>,
     pub split_diffs: bool,
+    pub prompt_picks: BTreeMap<String, Picks>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

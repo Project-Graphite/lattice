@@ -117,7 +117,8 @@ impl Workspace {
         targets
             .into_iter()
             .map(|(_, cwd, agent, name, to)| Target {
-                detail: cwd.map(|cwd| hub.short(&cwd)).unwrap_or_default(),
+                detail: cwd.as_deref().map(|cwd| hub.short(cwd)).unwrap_or_default(),
+                cwd,
                 to,
                 agent,
                 name,

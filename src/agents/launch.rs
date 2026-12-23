@@ -101,15 +101,48 @@ fn launch(
     settings: &Settings,
     home: &Path,
 ) -> Result<Launch, String> {
-    let extra = settings.agent_args.get(agent.key()).into_iter().flatten();
+    let bundled = cwd.as_deref().and_then(wsl::split).is_none()
+        && binary(agent, home).is_some_and(|program| program.starts_with(home.join(EXTENSIONS)));
+    let args = first
+        .iter()
+        .copied()
+        .chain(bundled.then_some("--no-daemon"))
+        .map(str::to_owned)
+        .chain(
+            settings
+                .agent_args
+                .get(agent.key())
+                .into_iter()
+                .flatten()
+                .cloned(),
+        )
+        .collect();
+    let mut launch = call(agent, args, cwd, home)?;
+    launch.env = account
+        .map(|folder| {
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                folder.to_string_lossy().into_owned(),
+            )
+        })
+        .into_iter()
+        .collect();
+    Ok(launch)
+}
+
+pub fn call(
+    agent: Agent,
+    mut args: Vec<String>,
+    cwd: Option<PathBuf>,
+    home: &Path,
+) -> Result<Launch, String> {
     if let Some((distro, inside)) = cwd.as_deref().and_then(wsl::split) {
         let shell = ["--exec", "bash", "-lic", r#"exec "$@""#, "bash"];
         let args = wsl::args(&distro, &inside)
             .into_iter()
             .chain(shell.map(str::to_owned))
             .chain([command_name(agent).to_owned()])
-            .chain(first.iter().map(|&arg| arg.to_owned()))
-            .chain(extra.cloned())
+            .chain(args)
             .collect();
         return Ok(in_wsl(args, image_paste(agent)));
     }
@@ -119,14 +152,6 @@ fn launch(
             agent.name()
         )
     })?;
-    let bundled = program.starts_with(home.join(EXTENSIONS));
-    let mut args = first
-        .iter()
-        .copied()
-        .chain(bundled.then_some("--no-daemon"))
-        .map(str::to_owned)
-        .chain(extra.cloned())
-        .collect::<Vec<_>>();
     let script = program.extension().is_some_and(|end| end == "cmd");
     let program = program.to_string_lossy().into_owned();
     let program = if script {
@@ -139,15 +164,7 @@ fn launch(
         program,
         args,
         cwd,
-        env: account
-            .map(|folder| {
-                (
-                    "CLAUDE_CONFIG_DIR".to_owned(),
-                    folder.to_string_lossy().into_owned(),
-                )
-            })
-            .into_iter()
-            .collect(),
+        env: HashMap::new(),
         image_paste: image_paste(agent),
     })
 }

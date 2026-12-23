@@ -2,6 +2,7 @@ use super::customised::{ModPart, mod_icon};
 use super::workspace::ResetLayout;
 use super::{Hub, Open, heading, icon, segments, setting, tool};
 use crate::agents::Agent;
+use crate::agents::options::Picks;
 use crate::ask::{self, Level};
 use crate::custom::{
     self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, TERMINAL_SHORTCUTS,
@@ -1142,7 +1143,15 @@ impl Customise {
             this.update(cx, |this, cx| {
                 this.preparing = false;
                 this.hub.update(cx, |hub, cx| match prepared {
-                    Ok((cwd, prompt)) => hub.open(Open::Ask { agent, cwd, prompt }, cx),
+                    Ok((cwd, prompt)) => hub.open(
+                        Open::Ask {
+                            agent,
+                            cwd,
+                            prompt,
+                            picks: Picks::default(),
+                        },
+                        cx,
+                    ),
                     Err(problem) => hub.fail(problem, cx),
                 });
                 cx.notify();

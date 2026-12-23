@@ -6,6 +6,7 @@ pub mod edits;
 mod index;
 pub mod launch;
 pub mod limits;
+pub mod options;
 pub mod review;
 pub mod said;
 pub mod text;
