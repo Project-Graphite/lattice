@@ -105,17 +105,21 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
-        let base = code.history.base.clone();
-        let text = code.editor.read(cx).value();
-        let found = cx.background_spawn(async move {
-            base.map(|base| lines::hunks(&base, &text))
-                .unwrap_or_default()
-        });
+        let Some(base) = code.history.base.clone() else {
+            code.history.marking = None;
+            if !code.history.hunks.is_empty() {
+                self.paint_changes(Vec::new(), cx);
+            }
+            return;
+        };
+        let text = code.editor.read(cx).text().clone();
         code.history.marking = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;
-            let hunks = found.await;
+            let hunks = cx
+                .background_spawn(async move { lines::hunks(&base, &text.to_string()) })
+                .await;
             this.update(cx, |this, cx| this.paint_changes(hunks, cx))
                 .ok();
         }));

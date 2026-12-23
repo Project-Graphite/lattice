@@ -91,7 +91,7 @@ impl FileTab {
         let selections = editor.selections();
         let chosen: usize = selections
             .iter()
-            .map(|(range, _)| editor.text().slice(range.clone()).chars().count())
+            .map(|(range, _)| editor.text().slice(range.clone()).len_chars())
             .sum();
         if selections.len() > 1 {
             text = format!("{} cursors", selections.len());
