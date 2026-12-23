@@ -83,6 +83,18 @@ impl View {
                         subject,
                     },
                     What::Compare { left, right } => Open::Compare { left, right },
+                    What::Stash { hash, message } => Open::Stash {
+                        root,
+                        hash,
+                        message,
+                    },
+                })
+            }
+            Self::History(view) => {
+                let view = view.read(cx);
+                Parcel::Open(Open::History {
+                    path: view.path.clone(),
+                    lines: view.lines,
                 })
             }
             Self::Log(view) => Parcel::Open(Open::ServiceLog(view.read(cx).name.clone())),

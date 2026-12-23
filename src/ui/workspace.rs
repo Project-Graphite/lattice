@@ -9,6 +9,7 @@ mod layout;
 mod layouts;
 pub mod packing;
 mod rules;
+mod running;
 pub mod saved;
 mod spaces;
 mod switcher;
@@ -32,6 +33,7 @@ use super::customised::ModPart;
 use super::desk::{Desk, DeskEvent};
 use super::drag::{Dragged, Load};
 use super::explorer::{Explorer, ExplorerEvent};
+use super::file_history::HistoryTab;
 use super::groups::{GroupsEvent, GroupsPanel};
 use super::home::Home;
 use super::launcher::Launcher;
@@ -41,6 +43,7 @@ use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
+use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
 use super::service_log::ServiceLog;
 use super::services::ServicesPanel;
@@ -110,6 +113,7 @@ actions!(
         ShowSessions,
         ShowFiles,
         ShowGit,
+        ShowScripts,
         ShowServices,
         ShowSuite,
         ShowUsage,
@@ -223,6 +227,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::FolderTree, "Show files", Box::new(ShowFiles)),
         (IconName::GitBranch, "Show Git", Box::new(ShowGit)),
+        (IconName::Play, "Show scripts", Box::new(ShowScripts)),
         (
             IconName::ServerCog,
             "Show dev suite",
@@ -372,6 +377,7 @@ enum Panel {
     Sessions,
     Files,
     Git,
+    Scripts,
     Services,
     Groups,
     Mods,
@@ -380,10 +386,11 @@ enum Panel {
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 8] = [
+    const ALL: [(Self, &'static str); 9] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
+        (Self::Scripts, "scripts"),
         (Self::Services, "services"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
@@ -421,6 +428,7 @@ enum View {
     Web(Entity<WebTab>),
     Strata(Entity<WebTab>),
     Changes(Entity<ChangesTab>),
+    History(Entity<HistoryTab>),
     Log(Entity<ServiceLog>),
     Usage(Entity<UsageTab>),
     Table(Entity<TableTab>),
@@ -436,6 +444,7 @@ impl View {
             Self::File(view) => view.clone().into_any_element(),
             Self::Web(view) | Self::Strata(view) => view.clone().into_any_element(),
             Self::Changes(view) => view.clone().into_any_element(),
+            Self::History(view) => view.clone().into_any_element(),
             Self::Log(view) => view.clone().into_any_element(),
             Self::Usage(view) => view.clone().into_any_element(),
             Self::Table(view) => view.clone().into_any_element(),
@@ -455,6 +464,7 @@ impl View {
             Self::Web(_) => IconName::Globe,
             Self::Strata(_) => IconName::Layers,
             Self::Changes(_) => IconName::GitCommitHorizontal,
+            Self::History(_) => IconName::RotateCcwClock,
             Self::Log(_) => IconName::ScrollText,
             Self::Usage(_) => IconName::ChartColumn,
             Self::Table(_) => IconName::Users,
@@ -533,6 +543,7 @@ impl View {
             Self::Web(view) => view.read(cx).title(),
             Self::Strata(_) => "Strata".to_owned(),
             Self::Changes(view) => view.read(cx).title(),
+            Self::History(view) => view.read(cx).title(),
             Self::Log(view) => view.read(cx).name.clone(),
             Self::Usage(_) => "Usage".to_owned(),
             Self::Table(_) => "Round table".to_owned(),
@@ -568,7 +579,11 @@ impl View {
             Self::Usage(_) => Some(SavedTab::Usage),
             Self::Table(_) => Some(SavedTab::Table),
             Self::Suite(_) => Some(SavedTab::Suite),
-            Self::Changes(_) | Self::Log(_) | Self::Preferences(_) | Self::Customise(_) => None,
+            Self::Changes(_)
+            | Self::History(_)
+            | Self::Log(_)
+            | Self::Preferences(_)
+            | Self::Customise(_) => None,
         }
     }
 
@@ -583,6 +598,7 @@ impl View {
                 view.update(cx, |view, cx| view.show(shown, window, cx));
             }
             Self::File(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
+            Self::History(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Log(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
@@ -615,6 +631,10 @@ impl View {
                 let view = view.read(cx);
                 Subject::Diff(view.root.clone(), view.what.clone())
             }
+            Self::History(view) => {
+                let view = view.read(cx);
+                Subject::History(view.path.clone(), view.lines)
+            }
             Self::Log(_) => Subject::Log,
             Self::Usage(_) => Subject::Usage,
             Self::Table(_) => Subject::Table,
@@ -637,7 +657,7 @@ impl View {
             Self::File(_) => Sort::File,
             Self::Web(_) => Sort::Web,
             Self::Strata(_) => Sort::Strata,
-            Self::Changes(_) => Sort::Diff,
+            Self::Changes(_) | Self::History(_) => Sort::Diff,
             Self::Log(_) => Sort::Log,
             Self::Usage(_) => Sort::Usage,
             Self::Table(_) => Sort::Table,
@@ -685,6 +705,7 @@ pub struct Workspace {
     explorer: Entity<Explorer>,
     search: Entity<SearchPanel>,
     source: Entity<SourcePanel>,
+    scripts: Entity<ScriptsPanel>,
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
@@ -785,6 +806,7 @@ impl Workspace {
         let explorer = cx.new(|cx| Explorer::new(desk.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(desk.clone(), window, cx));
         let source = cx.new(|cx| SourcePanel::new(desk.clone(), window, cx));
+        let scripts = cx.new(|cx| ScriptsPanel::new(desk.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
         let home = cx.new(|cx| Home::new(desk.clone(), services.clone(), window, cx));
         let groups = cx.new(|cx| GroupsPanel::new(desk.clone(), cx));
@@ -921,6 +943,7 @@ impl Workspace {
             explorer,
             search,
             source,
+            scripts,
             services,
             notes,
             mod_panels: BTreeMap::new(),
@@ -1080,6 +1103,15 @@ impl Workspace {
                 let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
                 (View::Changes(view), None)
             }
+            Open::Stash {
+                root,
+                hash,
+                message,
+            } => {
+                let what = What::Stash { hash, message };
+                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
+                (View::Changes(view), None)
+            }
             Open::ServiceLog(name) => {
                 let services = self.services.clone();
                 let view = cx.new(|cx| ServiceLog::new(hub, services, name, cx));
@@ -1105,12 +1137,18 @@ impl Workspace {
                 self.session_view(view, window, cx)
             }
             Open::Kept(open) => self.make(*open, window, cx),
-            Open::Folder
+            Open::History { path, lines } => {
+                let view = cx.new(|cx| HistoryTab::new(hub, path, lines, window, cx));
+                (View::History(view), None)
+            }
+            Open::Restore { .. }
+            | Open::Folder
             | Open::Page(_)
             | Open::Member(_)
             | Open::Group(_)
             | Open::GroupHere { .. }
             | Open::Workspace(_)
+            | Open::Script(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
                 let root = right.parent().map(Path::to_owned).unwrap_or_default();
@@ -1310,6 +1348,11 @@ impl Workspace {
                 self.ask_about(about, window, cx);
                 None
             }
+            Open::Script(script) => {
+                self.run_script(*script, window, cx);
+                None
+            }
+            Open::Restore { path, text } => Some(self.restore_file(path, text, target, window, cx)),
             open => Some(self.fetch(open, target, window, cx)),
         }
     }
@@ -1397,14 +1440,31 @@ impl Workspace {
                 ),
                 Sort::Diff,
             ),
+            Open::Stash {
+                root,
+                hash,
+                message,
+            } => (
+                Subject::Diff(
+                    root.clone(),
+                    What::Stash {
+                        hash: hash.clone(),
+                        message: message.clone(),
+                    },
+                ),
+                Sort::Diff,
+            ),
             Open::ServiceLog(_) => (Subject::Log, Sort::Log),
-            Open::Kept(_)
+            Open::History { path, lines } => (Subject::History(path.clone(), *lines), Sort::Diff),
+            Open::Restore { .. }
+            | Open::Kept(_)
             | Open::Folder
             | Open::Page(_)
             | Open::Member(_)
             | Open::Group(_)
             | Open::GroupHere { .. }
             | Open::Workspace(_)
+            | Open::Script(_)
             | Open::About(_) => {
                 unreachable!()
             }
@@ -1479,10 +1539,28 @@ impl Workspace {
                 view.update(cx, |view, cx| view.switch(name, cx));
             }
             (View::Changes(view), _) if known => view.update(cx, |view, cx| view.refresh(cx)),
+            (View::History(view), _) if known => {
+                view.update(cx, |view, cx| view.refresh(window, cx));
+            }
             (View::File(view), Open::FileAt { line, column, .. }) => {
                 view.update(cx, |view, cx| view.go_to(line, column, window, cx));
             }
             _ => {}
+        }
+        id
+    }
+
+    fn restore_file(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        target: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.fetch(Open::Kept(Box::new(Open::File(path))), target, window, cx);
+        if let Some(View::File(view)) = self.view(id) {
+            view.update(cx, |view, cx| view.put_back(text, window, cx));
         }
         id
     }
@@ -1809,6 +1887,9 @@ impl Workspace {
         self.source.update(cx, |source, cx| {
             source.set_watching(awake && shows(Panel::Git), cx);
         });
+        self.scripts.update(cx, |scripts, cx| {
+            scripts.set_watching(awake && shows(Panel::Scripts), cx);
+        });
         self.watch_mod_panels(&panels, awake, cx);
         self.explorer.update(cx, |explorer, cx| {
             explorer.set_watching(awake && shows(Panel::Files), cx);
@@ -1825,6 +1906,10 @@ impl Workspace {
             Some(Some(View::File(view))) => {
                 self.release_pages(cx);
                 view.update(cx, |view, cx| view.focus(window, cx));
+            }
+            Some(Some(View::History(view))) => {
+                self.release_pages(cx);
+                window.focus(&view.focus_handle(cx), cx);
             }
             Some(_) => {
                 self.release_pages(cx);
@@ -2554,9 +2639,24 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
+        let scripts = self
+            .scripts
+            .read(cx)
+            .sources
+            .iter()
+            .flat_map(|source| source.scripts.iter().map(move |script| (source, script)))
+            .map(|(source, script)| Choice {
+                kind: Kind::Action,
+                glyph: Glyph::Named(IconName::Play),
+                text: format!("Run {}", script.name),
+                detail: source.place.clone(),
+                when: String::new(),
+                act: Act::Open(Open::Script(Box::new(script.clone()))),
+            });
         tabs.chain(spaces)
             .chain(editing)
             .chain(actions)
+            .chain(scripts)
             .chain(mods)
             .collect()
     }
@@ -3079,6 +3179,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowGit, window, cx| {
                 this.show_panel(Some(Panel::Git), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowScripts, window, cx| {
+                this.show_panel(Some(Panel::Scripts), window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowServices, window, cx| {
                 this.show_panel(Some(Panel::Services), window, cx);

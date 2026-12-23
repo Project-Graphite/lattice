@@ -30,7 +30,7 @@ pub fn binary(agent: Agent, home: &Path) -> Option<PathBuf> {
         })
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|folder| ["exe", "cmd"].map(|end| folder.join(name).with_extension(end)))
         .find(|candidate| candidate.is_file())

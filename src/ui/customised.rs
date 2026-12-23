@@ -388,6 +388,7 @@ impl Hub {
             item("files", IconName::FolderTree, "Files", "files"),
             item("search", IconName::Search, "Search", "files"),
             item("git", IconName::GitBranch, "Git", "git"),
+            item("scripts", IconName::Play, "Scripts", "scripts"),
             item("services", IconName::ServerCog, "Dev suite", "devsuite"),
             item("groups", IconName::Boxes, "Groups", "groups"),
         ];

@@ -111,6 +111,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowSessions", "Sessions", &["ctrl-shift-s"]),
     shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
     shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
+    shortcut("lattice::ShowScripts", "Scripts", &["ctrl-shift-r"]),
     shortcut("lattice::ShowServices", "Dev suite", &["ctrl-shift-d"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
@@ -317,6 +318,20 @@ pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
     shortcut("editor::FoldAll", "Fold all", &["ctrl-alt-["]),
     shortcut("editor::UnfoldAll", "Unfold all", &["ctrl-alt-]"]),
     shortcut("input::Redo", "Redo", &["ctrl-shift-z"]),
+];
+
+pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
+    shortcut("terminal::Find", "Find in the terminal", &["ctrl-f"]),
+    shortcut(
+        "terminal::PreviousCommand",
+        "Go to the command above",
+        &["ctrl-up"],
+    ),
+    shortcut(
+        "terminal::NextCommand",
+        "Go to the command below",
+        &["ctrl-down"],
+    ),
 ];
 
 pub const FIXED: [&str; 9] = [

@@ -68,6 +68,15 @@ pub const FEATURES: &[Feature] = &[
         actions: &["lattice::ShowGit"],
     },
     Feature {
+        id: "scripts",
+        name: "Scripts",
+        about: "Run the scripts and tests of the current folder, and ask an agent when one fails.",
+        icon: IconName::Play,
+        needs: "Nothing",
+        check: Check::Nothing,
+        actions: &["lattice::ShowScripts"],
+    },
+    Feature {
         id: "devsuite",
         name: "Dev suite",
         about: "Start, stop and follow the services of a local dev suite.",

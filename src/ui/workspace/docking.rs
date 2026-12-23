@@ -199,6 +199,7 @@ impl Workspace {
             Panel::Files => self.explorer.clone().into_any_element(),
             Panel::Search => self.search.clone().into_any_element(),
             Panel::Git => self.source.clone().into_any_element(),
+            Panel::Scripts => self.scripts.clone().into_any_element(),
             Panel::Services => self.services.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
             Panel::Mods => self.mod_panel(key, cx).into_any_element(),
@@ -1007,6 +1008,7 @@ fn spelled(keys: &str) -> String {
 mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
+    use crate::custom::Custom;
     use crate::settings::{Settings, State};
     use crate::theme;
     use crate::ui::{Hub, Paths};
@@ -1058,6 +1060,10 @@ mod tests {
     fn quiet() -> Settings {
         Settings {
             strata_url: "none".to_owned(),
+            custom: Custom {
+                off: ["scripts".to_owned()].into(),
+                ..Custom::default()
+            },
             ..Settings::default()
         }
     }

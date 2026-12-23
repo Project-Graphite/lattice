@@ -1,4 +1,5 @@
 mod element;
+mod find;
 mod keys;
 mod links;
 
@@ -19,7 +20,7 @@ use alacritty_terminal::tty::{self, Options, Shell};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use gpui_kit::*;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +114,7 @@ pub struct Terminal {
     focus: FocusHandle,
     title: Option<String>,
     exit_code: Option<i32>,
+    stopped: bool,
     pid: Option<u32>,
     marked: Option<String>,
     selecting: bool,
@@ -122,6 +124,8 @@ pub struct Terminal {
     font_size: Pixels,
     _events: Option<Task<()>>,
     pub typed: bool,
+    finder: Option<find::Finder>,
+    commands: VecDeque<String>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -200,6 +204,8 @@ const FIRST_SIZE: GridSize = GridSize {
     lines: 32,
     cell: gpui_kit::size(px(8.), px(16.)),
 };
+
+const LINES_READ: i32 = 600;
 
 fn end_if_it_stays(pid: u32) {
     let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) } as usize;
@@ -308,6 +314,7 @@ impl Terminal {
             focus: cx.focus_handle().tab_stop(true),
             title: None,
             exit_code: None,
+            stopped: false,
             pid: None,
             marked: None,
             selecting: false,
@@ -317,6 +324,8 @@ impl Terminal {
             font_size: px(font_size),
             _events: None,
             typed: false,
+            finder: None,
+            commands: VecDeque::new(),
         }
     }
 
@@ -329,6 +338,7 @@ impl Terminal {
                     for event in events {
                         this.handle(event, cx);
                     }
+                    this.find_in_new_output(cx);
                     cx.notify();
                 });
                 if handled.is_err() {
@@ -368,7 +378,7 @@ impl Terminal {
                 self.write(format(self.size.window_size()).into_bytes());
             }
             Event::Bell => cx.emit(TerminalEvent::Bell),
-            Event::ChildExit(status) => {
+            Event::ChildExit(status) if !self.stopped => {
                 self.exit_code = Some(status.code().unwrap_or_default());
                 cx.emit(TerminalEvent::Exited);
             }
@@ -386,6 +396,32 @@ impl Terminal {
 
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
+    }
+
+    pub fn was_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.exit_code.is_none() {
+            self.end();
+            self.stopped = true;
+            self.exit_code = Some(1);
+            cx.emit(TerminalEvent::Exited);
+            cx.notify();
+        }
+    }
+
+    pub fn last_lines(&self, most: usize) -> String {
+        let term = self.term.lock();
+        let last = term.bottommost_line();
+        let first = term.topmost_line().max(last - LINES_READ);
+        let text = term.bounds_to_string(
+            GridPoint::new(first, Column(0)),
+            GridPoint::new(last, term.last_column()),
+        );
+        let lines = text.trim_end().lines().collect::<Vec<_>>();
+        lines[lines.len().saturating_sub(most)..].join("\n")
     }
 
     pub fn is_busy(&self) -> bool {
@@ -501,6 +537,9 @@ impl Terminal {
             _ if self.exit_code.is_some() => false,
             _ => match keys::escape_sequence(keystroke, self.mode()) {
                 Some(bytes) => {
+                    if keystroke.key == "enter" && !self.in_full_screen() {
+                        self.note_command();
+                    }
                     self.type_text(bytes, cx);
                     true
                 }
@@ -717,14 +756,20 @@ impl Terminal {
     }
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
+impl Terminal {
+    fn end(&self) {
         if let Some(pid) = self.pid.filter(|_| self.exit_code.is_none()) {
             end_if_it_stays(pid);
         }
         if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Shutdown);
         }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -827,7 +872,7 @@ impl EntityInputHandler for Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let screen = div()
             .id("terminal")
             .key_context("Terminal")
             .track_focus(&self.focus)
@@ -847,7 +892,33 @@ impl Render for Terminal {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
             .on_drop(cx.listener(|this, paths, _, cx| this.drop_files(paths, cx)))
-            .child(TerminalElement::new(cx.entity()))
+            .child(TerminalElement::new(cx.entity()));
+        div()
+            .relative()
+            .size_full()
+            .on_action(cx.listener(|this, _: &find::Find, window, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.open_find(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::PreviousCommand, _, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.go_to_command(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::NextCommand, _, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.go_to_command(false, cx);
+                }
+            }))
+            .child(screen)
+            .children(self.find_bar(cx))
     }
 }
 

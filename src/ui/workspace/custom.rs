@@ -4,7 +4,9 @@ use super::{
     Workspace,
 };
 use crate::council::convening;
-use crate::custom::{self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS};
+use crate::custom::{
+    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut, TERMINAL_SHORTCUTS,
+};
 use crate::devsuite::ServiceState;
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
 use crate::features;
@@ -24,6 +26,7 @@ const NOT_TERMINAL: &str = "Workspace && !Terminal";
 const ANY: &str = "Workspace";
 const IN_FILE: &str = "FileTab";
 const IN_EDITOR: &str = "FileEditor > Input";
+const IN_TERMINAL: &str = "Terminal";
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -82,6 +85,10 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
             (keys, action, context)
         })
         .collect::<Vec<_>>();
+    let mut inside = TERMINAL_SHORTCUTS
+        .iter()
+        .map(|shortcut| (shortcut, IN_TERMINAL))
+        .collect::<Vec<(&Shortcut, &str)>>();
     if custom.on("files") {
         let file = FILE_SHORTCUTS
             .iter()
@@ -93,11 +100,12 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
             .iter()
             .filter(|shortcut| matches!(shortcut.action, "lattice::FocusUp" | "lattice::FocusDown"))
             .map(|shortcut| (shortcut, IN_EDITOR));
-        for (shortcut, context) in file.chain(editor).chain(panes) {
-            for keys in custom::keys_of(shortcut, custom) {
-                if let Ok(action) = cx.build_action(shortcut.action, None) {
-                    placed.push((keys, action, context));
-                }
+        inside.extend(file.chain(editor).chain(panes));
+    }
+    for (shortcut, context) in inside {
+        for keys in custom::keys_of(shortcut, custom) {
+            if let Ok(action) = cx.build_action(shortcut.action, None) {
+                placed.push((keys, action, context));
             }
         }
     }
@@ -142,6 +150,7 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::Web(_) => "web",
         View::Strata(_) => "strata",
         View::Changes(_) => "git",
+        View::History(_) => "files",
         View::Log(_) | View::Suite(_) => "devsuite",
         View::Usage(_) => "usage",
         View::Table(_) => "table",
@@ -164,10 +173,13 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
 impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
-            Open::File(_) | Open::FileAt { .. } => "files",
+            Open::File(_) | Open::FileAt { .. } | Open::History { .. } | Open::Restore { .. } => {
+                "files"
+            }
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
-            Open::Diff { .. } | Open::Commit { .. } => "git",
+            Open::Script(_) => "scripts",
+            Open::Diff { .. } | Open::Commit { .. } | Open::Stash { .. } => "git",
             Open::ServiceLog(_) | Open::Suite => "devsuite",
             Open::Usage => "usage",
             Open::Table => "table",

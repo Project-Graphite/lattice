@@ -1,3 +1,7 @@
+pub mod graph;
+pub mod history;
+pub mod manage;
+
 use crate::wsl;
 use std::io::Write as _;
 use std::os::windows::process::CommandExt;
@@ -44,6 +48,16 @@ pub struct Commit {
     pub subject: String,
     pub author: String,
     pub when: String,
+    pub parents: Vec<String>,
+    pub refs: Vec<String>,
+}
+
+impl Commit {
+    pub fn is_head(&self) -> bool {
+        self.refs
+            .iter()
+            .any(|name| name == "HEAD" || name.starts_with("HEAD -> "))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +77,8 @@ pub struct Repository {
     pub status: Status,
     pub commits: Vec<Commit>,
     pub branches: Vec<String>,
+    pub stashes: Vec<manage::Stash>,
+    pub worktrees: Vec<manage::Worktree>,
 }
 
 pub fn root(folder: &Path) -> Option<PathBuf> {
@@ -245,11 +261,19 @@ fn read_status(root: &Path, ignored: &str) -> Result<Status, String> {
 
 pub fn repository(root: &Path) -> Result<Repository, String> {
     let status = status(root)?;
-    let commits = run(
-        root,
-        &["log", "-n", LOG_LIMIT, "--format=%h%x1f%s%x1f%an%x1f%cr"],
-    )
-    .unwrap_or_default();
+    let mut log = vec![
+        "log",
+        "-n",
+        LOG_LIMIT,
+        "--topo-order",
+        "--decorate=short",
+        "--format=%h%x1f%s%x1f%an%x1f%cr%x1f%p%x1f%D",
+        "HEAD",
+    ];
+    if status.upstream.is_some() {
+        log.push("@{upstream}");
+    }
+    let commits = run(root, &log).unwrap_or_default();
     let branches = run(
         root,
         &[
@@ -270,10 +294,23 @@ pub fn repository(root: &Path) -> Result<Repository, String> {
                     subject: fields.next()?,
                     author: fields.next()?,
                     when: fields.next()?,
+                    parents: fields
+                        .next()?
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    refs: fields
+                        .next()?
+                        .split(", ")
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 })
             })
             .collect(),
         branches: branches.lines().map(str::to_owned).collect(),
+        stashes: manage::stashes(root).unwrap_or_default(),
+        worktrees: manage::worktrees(root).unwrap_or_default(),
     })
 }
 

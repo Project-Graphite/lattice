@@ -12,6 +12,7 @@ mod customised;
 mod desk;
 mod drag;
 mod explorer;
+mod file_history;
 mod groups;
 mod home;
 mod kinds;
@@ -26,6 +27,7 @@ mod pill;
 mod preferences;
 mod request_body;
 mod requests;
+mod scripts;
 mod search_panel;
 mod service_log;
 mod services;
@@ -61,6 +63,7 @@ use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
 use crate::scopes::Scope;
+use crate::scripts::Script;
 use crate::settings::{self, Settings, State};
 use crate::terminal::Launch;
 use crate::theme::{DISPLAY_FONT, ink};
@@ -72,7 +75,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -137,6 +140,11 @@ pub enum Open {
         hash: String,
         subject: String,
     },
+    Stash {
+        root: PathBuf,
+        hash: String,
+        message: String,
+    },
     ServiceLog(String),
     Kept(Box<Open>),
     Member(Member),
@@ -148,6 +156,7 @@ pub enum Open {
     Suite,
     Workspace(PathBuf),
     About(asker::About),
+    Script(Box<Script>),
     FileAt {
         path: PathBuf,
         line: u32,
@@ -156,6 +165,14 @@ pub enum Open {
     Compare {
         left: Option<PathBuf>,
         right: PathBuf,
+    },
+    History {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+    },
+    Restore {
+        path: PathBuf,
+        text: String,
     },
 }
 
@@ -201,6 +218,7 @@ pub struct Hub {
     _tasks: [Task<()>; 2],
     pub screens: windows::Screens,
     pub scopes: Vec<Scope>,
+    pub runs: HashMap<String, scripts::Run>,
     _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
 }
@@ -243,6 +261,7 @@ impl Hub {
         indexer.refresh();
         let mut this = Self {
             log: Log::load(&paths.data),
+            runs: HashMap::new(),
             history: Vec::new(),
             asked_for_limits_ms: 0,
             background,
