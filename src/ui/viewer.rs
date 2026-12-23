@@ -1170,15 +1170,19 @@ fn options_menu(
         }),
     );
     menu = menu.separator();
-    let sizes: [(&str, fn(&mut EditorSettings)); 3] = [
-        ("Bigger text", |editor| editor.text_size_by(1.)),
-        ("Smaller text", |editor| editor.text_size_by(-1.)),
-        ("Standard text size", |editor| {
-            editor.text_size = EditorSettings::default().text_size;
-        }),
-    ];
-    for (label, change) in sizes {
-        menu = menu.item(item(label, false, Box::new(change)));
+    for (label, step) in [
+        ("Bigger text", 1.),
+        ("Smaller text", -1.),
+        (
+            "Standard text size",
+            EditorSettings::default().text_size - settings.text_size,
+        ),
+    ] {
+        menu = menu.item(item(
+            label,
+            false,
+            Box::new(move |settings| settings.text_size_by(step)),
+        ));
     }
     menu
 }

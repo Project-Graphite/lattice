@@ -319,7 +319,7 @@ impl Preferences {
         v_flex()
             .gap_8()
             .child(
-                settings_section("Text", cx)
+                settings_section("Text in files", cx)
                     .child(setting("Size of the text").child(self.sizes(
                         "editor-text",
                         editor.text_size.to_string(),
@@ -821,7 +821,7 @@ mod tests {
         cx.simulate_input("wrap");
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert!(wanted::section("Text", cx) && wanted::setting("Word wrap", cx));
+            assert!(wanted::section("Text in files", cx) && wanted::setting("Word wrap", cx));
             assert!(!wanted::section("About", cx) && !wanted::setting("Whitespace", cx));
         });
         cx.simulate_keystrokes("escape");
