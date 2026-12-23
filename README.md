@@ -116,8 +116,8 @@ looks for a new version straight away and switches the automatic look off.
 
 ### Remove
 
-Choose **Disconnect** for each agent in **Settings > Beacon**, unless you keep the Beacon app, then
-uninstall Lattice in Windows' settings. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
+Uninstall Lattice in Windows' settings. That also disconnects your agents, unless the Beacon app is
+installed and still uses the connection. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
 that folder.
 
 ### Build it yourself

@@ -9,6 +9,7 @@ use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files::ops::{self, Done};
 use crate::files::{self, Item, clipboard};
 use crate::groups::Member;
+use crate::system::{BIN, REVEAL};
 use crate::theme::ink;
 use crate::watch;
 use gpui_kit::assets::IconName;
@@ -720,20 +721,21 @@ impl Explorer {
     fn confirm(
         &self,
         title: String,
-        detail: &'static str,
-        ok: &'static str,
+        detail: impl Into<SharedString>,
+        ok: impl Into<SharedString>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity();
         let run = std::rc::Rc::new(run);
+        let (detail, ok) = (detail.into(), ok.into());
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (this, run) = (this.clone(), run.clone());
             dialog
                 .title(title.clone())
-                .description(detail)
-                .ok_text(ok)
+                .description(detail.clone())
+                .ok_text(ok.clone())
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
@@ -754,8 +756,8 @@ impl Explorer {
         };
         self.confirm(
             title,
-            "It goes to the recycle bin, and Ctrl+Z here brings it back.",
-            "Move to recycle bin",
+            format!("It goes to the {BIN}, and Ctrl+Z here brings it back."),
+            format!("Move to {BIN}"),
             move |this, cx| {
                 let targets = targets.clone();
                 this.act(
@@ -1116,7 +1118,7 @@ impl Explorer {
                     )
                 })
                 .item(
-                    PopupMenuItem::new("Show in Explorer")
+                    PopupMenuItem::new(REVEAL)
                         .icon(icon(IconName::Folder, 14.))
                         .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                 )

@@ -1,5 +1,6 @@
-use crate::{autostart, browsers};
+use crate::{autostart, system};
 use beacon_cli::integrations::Integration;
+use beacon_cli::settings::HELPER_FILE_NAME;
 use beacon_cli::{accounts, installer};
 use beacon_core::accounts::Account;
 use beacon_core::focus::{self, Desktop, JumpResult};
@@ -13,13 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-use windows_sys::w;
 
-const HELPER: &str = "beacon-hook.exe";
-const APP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Beacon";
 const OTHERS: [Provider; 3] = [Provider::Codex, Provider::Antigravity, Provider::Copilot];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,19 +113,14 @@ impl Host {
 
 pub fn is_connected(home: &Path) -> bool {
     let bin = home.join("bin");
-    bin.join(HELPER).is_file()
+    bin.join(HELPER_FILE_NAME).is_file()
         || OTHERS
             .iter()
-            .any(|provider| bin.join(provider.key()).join(HELPER).is_file())
+            .any(|provider| bin.join(provider.key()).join(HELPER_FILE_NAME).is_file())
 }
 
 fn app_is_installed(home: &Path) -> bool {
-    autostart::other(home).is_some()
-        || browsers::value(HKEY_CURRENT_USER, APP, Some("InstallLocation")).is_some_and(|folder| {
-            Path::new(folder.trim_matches('"'))
-                .join("beacon-app.exe")
-                .is_file()
-        })
+    autostart::other(home).is_some() || system::beacon_is_installed()
 }
 
 fn recorded(home: &Path) -> Vec<PathBuf> {
@@ -172,23 +162,6 @@ fn disconnect(home: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(problems.join("\n"))
-    }
-}
-
-pub fn app_is_open() -> bool {
-    let separate = ["LATTICE_DATA", "BEACON_HOME"]
-        .iter()
-        .all(|name| std::env::var_os(name).is_some());
-    if separate {
-        return false;
-    }
-    unsafe {
-        let running = OpenMutexW(
-            SYNCHRONIZATION_SYNCHRONIZE,
-            0,
-            w!("com.project-graphite.beacon-sim"),
-        );
-        !running.is_null() && CloseHandle(running) != 0
     }
 }
 
@@ -263,7 +236,7 @@ mod tests {
         assert_eq!(host.source(), Source::Elsewhere);
         assert!(ask(&home, &Request::Snapshot).is_err());
 
-        fs::write(home.join("bin").join(HELPER), "").unwrap();
+        fs::write(home.join("bin").join(HELPER_FILE_NAME), "").unwrap();
         host.start().unwrap();
         assert_eq!(host.source(), Source::Here);
         let second = Host::new(home.clone(), true);

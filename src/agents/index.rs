@@ -11,9 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-};
 
 const WORKERS: usize = 4;
 const REPORT_EVERY: Duration = Duration::from_millis(250);
@@ -281,7 +278,7 @@ impl Library {
             for _ in 0..WORKERS.min(total) {
                 let (results, jobs, next) = (results.clone(), &jobs, &next);
                 scope.spawn(move || {
-                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                    crate::system::run_at_low_priority();
                     while let Some((offset, head, file)) =
                         jobs.get(next.fetch_add(1, Ordering::Relaxed))
                     {
@@ -338,9 +335,9 @@ impl Library {
     fn find_in(&self, home: &Path, found: &mut HashMap<PathBuf, Found>) {
         let gemini = home.join(".gemini");
         for (agent, root) in [
-            (Agent::Claude, home.join(r".claude\projects")),
-            (Agent::Codex, home.join(r".codex\sessions")),
-            (Agent::Codex, home.join(r".codex\archived_sessions")),
+            (Agent::Claude, home.join(".claude").join("projects")),
+            (Agent::Codex, home.join(".codex").join("sessions")),
+            (Agent::Codex, home.join(".codex").join("archived_sessions")),
         ] {
             if !self.left.out(agent) {
                 walk(&root, agent, found);
@@ -458,7 +455,7 @@ impl Library {
                     && path
                         .parent()
                         .and_then(Path::parent)
-                        .is_some_and(|projects| projects.ends_with(r".claude\projects"))
+                        .is_some_and(|projects| projects.ends_with(".claude/projects"))
             })
             .filter_map(|(path, file)| claude::record(path, file.modified, &file.head))
             .collect::<Vec<_>>();
@@ -479,7 +476,7 @@ impl Library {
                 .filter(|session| !self.left.out(session.agent))
                 .cloned(),
         );
-        let claude_settings = fs::read(self.home.join(r".claude\settings.json"))
+        let claude_settings = fs::read(self.home.join(".claude").join("settings.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
@@ -665,7 +662,7 @@ mod tests {
     #[test]
     fn replies_are_counted_once_and_new_lines_are_added_on_the_next_refresh() {
         let home = std::env::temp_dir().join(format!("lattice-index-{}", std::process::id()));
-        let project = home.join(r".claude\projects\C--work");
+        let project = home.join(".claude").join("projects").join("C--work");
         fs::create_dir_all(&project).unwrap();
         let session = project.join("one.jsonl");
         fs::write(
