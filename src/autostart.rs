@@ -1,78 +1,34 @@
-use crate::versions::is_installed;
+use crate::system::{start_at_sign_in, starts_at_sign_in};
+use crate::versions::{PROGRAM, is_installed, program};
 use beacon_core::{AUTOSTART_FILE, BACKGROUND_ARG};
 use std::fs;
-use std::io;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
-};
-use windows_sys::core::PCWSTR;
-use windows_sys::w;
-
-const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const NAME: PCWSTR = w!("Lattice");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Start {
     ByHand,
-    WithWindows,
+    AtSignIn,
     WithSession,
 }
 
 pub fn now(home: &Path) -> Start {
     if marked(home).is_some_and(|program| is_this(&program)) {
         Start::WithSession
-    } else if unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN,
-            NAME,
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } == ERROR_SUCCESS
-    {
-        Start::WithWindows
+    } else if starts_at_sign_in() {
+        Start::AtSignIn
     } else {
         Start::ByHand
     }
 }
 
 pub fn set(home: &Path, start: Start) -> Result<(), String> {
-    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let program = program().map_err(|error| error.to_string())?;
     if !is_installed() {
         return Err("Only an installed Lattice can start by itself".to_owned());
     }
     mark(home, start == Start::WithSession, &program)?;
-    let code = unsafe {
-        if start == Start::WithWindows {
-            let command = format!("\"{}\" {BACKGROUND_ARG}", program.display())
-                .encode_utf16()
-                .chain([0])
-                .collect::<Vec<_>>();
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN,
-                NAME,
-                REG_SZ,
-                command.as_ptr().cast(),
-                size_of_val(command.as_slice()) as u32,
-            )
-        } else {
-            match RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME) {
-                ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
-                code => code,
-            }
-        }
-    };
-    if code == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code as i32).to_string())
-    }
+    start_at_sign_in((start == Start::AtSignIn).then_some((&program, BACKGROUND_ARG)))
+        .map_err(|error| error.to_string())
 }
 
 fn marked(home: &Path) -> Option<String> {
@@ -83,7 +39,7 @@ fn marked(home: &Path) -> Option<String> {
 fn is_this(program: &str) -> bool {
     Path::new(program)
         .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("lattice.exe"))
+        .is_some_and(|name| name.eq_ignore_ascii_case(PROGRAM))
 }
 
 pub fn other(home: &Path) -> Option<String> {
@@ -117,7 +73,7 @@ mod tests {
     #[test]
     fn starting_with_a_session_never_takes_the_place_of_another_program() {
         let home = std::env::temp_dir().join(format!("lattice-start-{}", std::process::id()));
-        let lattice = home.join("Lattice").join("lattice.exe");
+        let lattice = home.join("Lattice").join(PROGRAM);
         mark(&home, true, &lattice).unwrap();
         assert_eq!(marked(&home).unwrap(), lattice.display().to_string());
         assert_eq!(now(&home), Start::WithSession);

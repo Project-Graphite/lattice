@@ -9,17 +9,24 @@ mod away;
 mod beacon;
 mod browsers;
 mod council;
+#[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;
 mod devsuite;
 mod docks;
+#[cfg_attr(target_os = "linux", path = "linux/engine.rs")]
+mod engine;
 mod features;
 mod files;
 mod finder;
+#[cfg_attr(target_os = "linux", path = "linux/frame.rs")]
 mod frame;
 mod gh;
 mod git;
 mod groups;
+#[cfg(target_os = "linux")]
+#[path = "linux/inotify.rs"]
+mod inotify;
 mod live;
 mod local_history;
 mod log_text;
@@ -28,28 +35,35 @@ mod mailbox;
 mod mods;
 mod office;
 mod panes;
+#[cfg_attr(target_os = "linux", path = "linux/pictures.rs")]
 mod pictures;
+#[cfg_attr(target_os = "linux", path = "linux/pipe.rs")]
+mod pipe;
 mod remote;
 mod risk;
 mod scopes;
 mod scripts;
 mod search;
 mod settings;
+#[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
 mod snippets;
 mod strata;
+#[cfg_attr(target_os = "linux", path = "linux/system.rs")]
+mod system;
 mod terminal;
 mod theme;
+#[cfg_attr(target_os = "linux", path = "linux/tray.rs")]
 mod tray;
 mod ui;
 mod updates;
 mod versions;
 mod vscode;
+#[cfg_attr(target_os = "linux", path = "linux/watch.rs")]
 mod watch;
 mod worktime;
 mod wsl;
 
-use frame::Frame;
 use gpui_kit::*;
 use settings::{Settings, State};
 use std::io::ErrorKind;
@@ -59,63 +73,25 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use ui::{Hub, Paths, Workspace};
 use versions::{Install, RESTART, Start};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
-use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-use windows_sys::w;
 
 pub const TITLE: &str = "Lattice";
 pub const IDENTITY: &str = "ProjectGraphite.Lattice";
 const PROVEN_AFTER: Duration = Duration::from_secs(3);
 
 fn paths() -> Result<Paths, String> {
-    let folder = |name: &str| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .ok_or_else(|| format!("Windows did not say where {name} is"))
-    };
-    let data = match std::env::var_os("LATTICE_DATA") {
-        Some(data) => PathBuf::from(data),
-        None => folder("LOCALAPPDATA")?.join(TITLE),
-    };
+    let missing = || format!("{} did not say where your user folder is", system::NAME);
+    let data = std::env::var_os("LATTICE_DATA")
+        .map(PathBuf::from)
+        .or_else(|| system::data(TITLE))
+        .ok_or_else(missing)?;
     std::fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     Ok(Paths {
-        home: folder("USERPROFILE")?,
-        beacon: beacon_core::home_dir().ok_or("Windows did not say where LOCALAPPDATA is")?,
+        home: system::home().ok_or_else(missing)?,
+        beacon: beacon_core::home_dir().ok_or_else(missing)?,
         settings: data.join("settings.json"),
         state: data.join("state.json"),
         data,
     })
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
-
-fn only_one(background: bool) -> Option<HANDLE> {
-    let name = wide(&format!("Local\\{}", frame::mark()));
-    unsafe {
-        let held = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-        if GetLastError() != ERROR_ALREADY_EXISTS {
-            return Some(held);
-        }
-        if !background && let Some(frame) = Frame::marked() {
-            frame.bring_forward();
-        }
-        None
-    }
-}
-
-fn tell(problem: &str) {
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            wide(problem).as_ptr(),
-            w!("Lattice"),
-            MB_OK | MB_ICONERROR,
-        )
-    };
 }
 
 fn forget_the_parent_session() {
@@ -159,7 +135,7 @@ fn self_check() -> Result<(), String> {
     settings.custom.switch("beacon", false);
     let opened = std::rc::Rc::new(std::cell::Cell::new(false));
     let shown = opened.clone();
-    gpui_kit::application()
+    frame::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -208,7 +184,7 @@ fn main() {
     }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()
-            .ok_or_else(|| "Windows did not say where LOCALAPPDATA is".to_owned())
+            .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))
             .and_then(|home| beacon::leave(&home));
         std::process::exit(match left {
             Ok(()) => 0,
@@ -227,52 +203,55 @@ fn main() {
             }
         });
     }
-    let plain = first == Some("--plain") || unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) } < 0;
+    let plain = first == Some("--plain") || system::shift_is_held();
     forget_the_parent_session();
     let paths = match paths() {
         Ok(paths) => paths,
-        Err(problem) => return tell(&problem),
+        Err(problem) => return system::tell(&problem),
     };
     let background = std::env::args().any(|arg| arg == beacon_core::BACKGROUND_ARG);
-    let Some(held) = only_one(background) else {
+    let Some(held) = frame::only_one(&paths.data, background) else {
         return;
     };
-    let install = std::env::current_exe().map(|exe| Install { exe });
+    let install = versions::program().map(|exe| Install { exe });
     let trying = match install.as_ref().map(Install::start) {
         Ok(Ok(Start::RolledBack)) => {
             if let Ok(install) = &install
                 && let Err(error) = Command::new(&install.exe).spawn()
             {
-                tell(&format!(
+                system::tell(&format!(
                     "The last version did not start and was undone: {error}"
                 ));
             }
             return;
         }
         Ok(Ok(start)) => start == Start::Trying,
-        Ok(Err(error)) => return tell(&format!("Lattice could not undo a version: {error}")),
+        Ok(Err(error)) => {
+            return system::tell(&format!("Lattice could not undo a version: {error}"));
+        }
         Err(_) => false,
     };
     let returned = install.as_ref().is_ok_and(Install::returned);
     let settings = match settings::begin(&paths.settings, &paths.state, returned) {
         Ok(settings) => settings,
-        Err(error) => return tell(&error.to_string()),
+        Err(error) => return system::tell(&error.to_string()),
     };
     let state = match settings::open::<State>(&paths.state, returned) {
         Err(error) if !trying && error.kind() == ErrorKind::InvalidData => {
             match settings::set_aside(&paths.state) {
-                Ok(aside) => tell(&format!(
+                Ok(aside) => system::tell(&format!(
                     "Lattice could not read its saved tabs and window, so it starts fresh. The old file is at {}",
                     aside.display()
                 )),
-                Err(error) => return tell(&error.to_string()),
+                Err(error) => return system::tell(&error.to_string()),
             }
             State::default()
         }
         Ok(state) => state,
-        Err(error) => return tell(&error.to_string()),
+        Err(error) => return system::tell(&error.to_string()),
     };
-    gpui_kit::application()
+    frame::prepare(settings.zoom);
+    frame::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -318,9 +297,11 @@ fn main() {
             .detach_and_log_err(cx);
         });
     if RESTART.load(Ordering::Relaxed) {
-        unsafe { CloseHandle(held) };
-        if let Err(error) = std::env::current_exe().and_then(|exe| Command::new(exe).spawn()) {
-            tell(&format!("Lattice could not start again: {error}"));
+        let started = frame::give_up(held)
+            .and_then(|()| versions::program())
+            .and_then(|program| Command::new(program).spawn());
+        if let Err(error) = started {
+            system::tell(&format!("Lattice could not start again: {error}"));
         }
     }
 }

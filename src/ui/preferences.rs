@@ -6,6 +6,7 @@ use super::notes::NotesPanel;
 use super::{Hub, Open, icon, segments, setting, settings_section, tool, updater};
 use crate::agents::{Agent, launch};
 use crate::settings::{Appearance, Settings};
+use crate::system;
 use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -101,7 +102,7 @@ impl Preferences {
                     .default_value(value)
             })
         };
-        let shell = field("PowerShell", settings.shell.unwrap_or_default());
+        let shell = field(system::USUAL_SHELL, settings.shell.unwrap_or_default());
         let home_page = field("https://", settings.home_page);
         let strata = field("https://", settings.strata_url);
         let args = Agent::ALL.map(|agent| {
@@ -248,7 +249,7 @@ impl Preferences {
                         .child(
                             setting("Appearance").child(segments(
                                 &[
-                                    ("Like Windows", Appearance::System),
+                                    (system::LIKE_IT, Appearance::System),
                                     ("Dark", Appearance::Dark),
                                     ("Light", Appearance::Light),
                                 ],

@@ -245,7 +245,7 @@ mod tests {
         .unwrap();
         assert_eq!(entry.usage.output, 7);
         assert_eq!(entry.at_ms, 86_400_000);
-        let record = record(Path::new(r"C:\p\abc.jsonl"), 9, &head).unwrap();
+        let record = record(Path::new("C:/p/abc.jsonl"), 9, &head).unwrap();
         assert_eq!(
             (record.id.as_str(), record.title.as_str(), record.origin),
             ("abc", "Repair login", Origin::Terminal)

@@ -190,7 +190,7 @@ impl SuitePage {
         let listing = cx.background_spawn(async move {
             (
                 devsuite::env_files(&folder),
-                folder.join(r"tests\run.ps1").is_file(),
+                folder.join("tests").join("run.ps1").is_file(),
             )
         });
         cx.spawn(async move |this, cx| {

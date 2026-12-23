@@ -1,6 +1,6 @@
 use crate::mods::{self, Run};
 use crate::settings;
-use crate::versions::Install;
+use crate::versions::{self, Install};
 use serde::Deserialize;
 use std::fs;
 use std::io::Read;
@@ -37,6 +37,14 @@ struct Asset {
     browser_download_url: String,
     size: u64,
     digest: Option<String>,
+}
+
+fn setup_name(version: &str) -> String {
+    if cfg!(windows) {
+        format!("Lattice-Setup-{version}.exe")
+    } else {
+        format!("lattice-{version}-linux-{}.tar.gz", std::env::consts::ARCH)
+    }
 }
 
 fn number(version: &str) -> Option<[u64; 3]> {
@@ -83,7 +91,7 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
     {
         return Ok(None);
     }
-    let name = format!("Lattice-Setup-{version}.exe");
+    let name = setup_name(&version);
     let (setup, sha256) = latest
         .assets
         .into_iter()
@@ -126,7 +134,7 @@ fn download(release: &Release, folder: &Path, received: &AtomicU64) -> Result<Pa
     if mods::sha256(&bytes) != release.sha256 {
         return Err("The download does not match what was released, so it was not used".to_owned());
     }
-    let setup = folder.join(format!("Lattice-Setup-{}.exe", release.version));
+    let setup = folder.join(setup_name(&release.version));
     fs::create_dir_all(folder)
         .and_then(|()| fs::write(&setup, bytes))
         .map_err(|error| format!("{}: {error}", setup.display()))?;
@@ -140,7 +148,7 @@ pub fn install(
     received: &AtomicU64,
 ) -> Result<(), String> {
     let install = Install {
-        exe: std::env::current_exe().map_err(|error| error.to_string())?,
+        exe: versions::program().map_err(|error| error.to_string())?,
     };
     let folder = data.join("updates");
     let setup = download(release, &folder, received)?;
@@ -159,15 +167,32 @@ pub fn install(
         settings::keep(file, false).map_err(|error| format!("{}: {error}", file.display()))?;
     }
     let updated = install.update(|| {
-        run(
-            &setup,
-            ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
-                .map(str::to_owned)
-                .into_iter()
-                .chain([format!("/DIR={}", home.display())])
-                .collect(),
-        )
-        .map_err(|problem| format!("The setup did not finish, so nothing changed. {problem}"))?;
+        let set_up = if cfg!(windows) {
+            run(
+                &setup,
+                ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain([format!("/DIR={}", home.display())])
+                    .collect(),
+            )
+        } else {
+            run(
+                Path::new("tar"),
+                ["-xzf", &setup.to_string_lossy(), "--strip-components=1"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            )
+            .and_then(|_| {
+                run(
+                    Path::new("sh"),
+                    vec!["install.sh".to_owned(), home.display().to_string()],
+                )
+            })
+        };
+        set_up.map_err(|problem| {
+            format!("The setup did not finish, so nothing changed. {problem}")
+        })?;
         run(&install.exe, vec!["--self-check".to_owned()])
             .map(drop)
             .map_err(|problem| {
@@ -216,7 +241,7 @@ mod tests {
     #[test]
     fn only_a_higher_version_with_a_checkable_setup_is_offered() {
         let asset = json!({
-            "name": "Lattice-Setup-0.10.0.exe",
+            "name": setup_name("0.10.0"),
             "browser_download_url": "https://example.com/setup.exe",
             "size": 9,
             "digest": "sha256:ab",

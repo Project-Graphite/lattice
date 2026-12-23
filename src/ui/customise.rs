@@ -12,8 +12,8 @@ use crate::features::{self, Check, FEATURES, Feature};
 use crate::mods::{self, Mod, Run};
 use crate::strata::{self, CREDENTIAL};
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
-use crate::versions::Install;
-use crate::{beacon, settings};
+use crate::versions::{self, Install};
+use crate::{beacon, settings, system};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -114,7 +114,7 @@ pub struct Customise {
 }
 
 fn install() -> Result<Install, String> {
-    std::env::current_exe()
+    versions::program()
         .map(|exe| Install { exe })
         .map_err(|error| error.to_string())
 }
@@ -130,7 +130,7 @@ fn has_newer_build(source: &Path) -> bool {
     let modified = |path: &Path| std::fs::metadata(path).and_then(|file| file.modified());
     modified(&ask::built(source))
         .ok()
-        .zip(std::env::current_exe().and_then(|exe| modified(&exe)).ok())
+        .zip(versions::program().and_then(|exe| modified(&exe)).ok())
         .is_some_and(|(built, running)| built > running)
 }
 
@@ -215,11 +215,8 @@ impl Customise {
         let looking = cx.background_spawn(async move {
             let found = Found {
                 git: mods::program("git", &home, std::env::var_os("PATH").as_deref()).is_file(),
-                slate: std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
-                    Path::new(&local)
-                        .join(r"Programs\Slate\Slate.exe")
-                        .is_file()
-                }),
+                slate: system::data("Programs")
+                    .is_some_and(|programs| programs.join(r"Slate\Slate.exe").is_file()),
                 beacon: beacon::is_connected(&beacon),
                 strata: strata::saved_token(CREDENTIAL, &strata).is_ok_and(|token| token.is_some()),
             };
@@ -345,7 +342,9 @@ impl Customise {
     fn rows(&self, mods: bool, cx: &mut Context<Self>) -> Div {
         let rows = FEATURES
             .iter()
-            .filter(|feature| feature.is_mod == mods)
+            .filter(|feature| {
+                feature.is_mod == mods && (system::RUNS_SLATE || feature.check != Check::Slate)
+            })
             .enumerate()
             .map(|(at, feature)| self.feature(at, feature, cx))
             .collect::<Vec<_>>();
@@ -1127,7 +1126,7 @@ impl Customise {
         self.preparing = true;
         cx.notify();
         let preparing = cx.background_spawn(async move {
-            let lattice = std::env::current_exe().map_err(|error| error.to_string())?;
+            let lattice = versions::program().map_err(|error| error.to_string())?;
             let (cwd, brief) = if level == Level::App {
                 ask::prepare_source(&source, ask::REPOSITORY)?;
                 let brief = ask::app_brief(&request, &source);

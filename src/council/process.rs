@@ -42,7 +42,9 @@ pub fn all() -> Vec<Process> {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
                 name: String::from_utf16_lossy(&entry.szExeFile[..length.unwrap_or(0)])
-                    .to_ascii_lowercase(),
+                    .to_ascii_lowercase()
+                    .trim_end_matches(".exe")
+                    .to_owned(),
             });
             more = Process32NextW(snapshot, &mut entry) != 0;
         }

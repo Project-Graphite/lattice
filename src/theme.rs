@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-pub const FONT: &str = "Segoe UI Variable Text";
-pub const DISPLAY_FONT: &str = "Segoe UI Variable Display";
-pub const MONO_FONT: &str = "Cascadia Mono";
+pub use crate::system::{DISPLAY_FONT, FONT, MONO_FONT};
 
 #[derive(Clone)]
 pub struct Ink {
@@ -195,7 +193,11 @@ pub fn paint(look: &Look, cx: &mut App) {
 }
 
 fn load(bundle: &ThemeSet, cx: &mut App) {
-    let mut themes = bundle.themes.iter().cloned().map(Rc::new);
+    let mut themes = bundle.themes.iter().cloned().map(|mut theme| {
+        theme.font_family = Some(FONT.into());
+        theme.mono_font_family = Some(MONO_FONT.into());
+        Rc::new(theme)
+    });
     let (dark, light) = (themes.next(), themes.next());
     Theme::update(cx, |theme| {
         theme.dark_theme = dark.expect("the bundled theme has a dark mode");

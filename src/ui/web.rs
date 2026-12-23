@@ -4,6 +4,7 @@ mod pages;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Open, empty, icon, tool};
 use crate::browsers::{Saved, encoded, host, is_local};
+use crate::engine;
 use crate::frame::Frame;
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
@@ -17,10 +18,7 @@ use gpui_webview::WebView;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use wry::{
-    MemoryUsageLevel, NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder,
-    WebViewBuilderExtWindows, WebViewExtWindows,
-};
+use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder};
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
 pub const KEYS: &str = include_str!("web_keys.js");
@@ -39,6 +37,7 @@ pub fn with_engine<T>(
 ) -> T {
     if !cx.has_global::<Engine>() {
         let folder = hub.read(cx).paths.data.join("web");
+        engine::begin();
         cx.set_global(Engine(WebContext::new(Some(folder))));
     }
     cx.update_global::<Engine, _>(|engine, cx| {
@@ -102,6 +101,14 @@ pub struct WebTab {
 }
 
 impl EventEmitter<WebEvent> for WebTab {}
+
+fn theme(cx: &App) -> wry::Theme {
+    if cx.theme().is_dark() {
+        wry::Theme::Dark
+    } else {
+        wry::Theme::Light
+    }
+}
 
 impl WebTab {
     pub fn new(
@@ -343,14 +350,9 @@ impl WebTab {
         if let Some(view) = &self.view {
             let view = view.read(cx);
             if view.visible() != shown {
-                let level = if shown {
-                    MemoryUsageLevel::Normal
-                } else {
-                    MemoryUsageLevel::Low
-                };
                 if let Err(error) = view
                     .set_visible(shown)
-                    .and_then(|()| view.raw().set_memory_usage_level(level))
+                    .and_then(|()| engine::rest(view.raw(), !shown))
                 {
                     self.problem = Some(error.to_string());
                 }
@@ -372,11 +374,7 @@ impl WebTab {
     }
 
     pub fn restyle(&mut self, cx: &mut Context<Self>) {
-        let theme = if cx.theme().is_dark() {
-            wry::Theme::Dark
-        } else {
-            wry::Theme::Light
-        };
+        let theme = theme(cx);
         self.with_view(cx, |view| {
             view.set_theme(theme).map_err(|error| error.to_string())
         });
@@ -384,6 +382,7 @@ impl WebTab {
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = cx.theme().is_dark();
+        let theme = theme(cx);
         let (titles, loads, windows, starts, downloads, keys) = (
             self.said.clone(),
             self.said.clone(),
@@ -401,14 +400,9 @@ impl WebTab {
         );
         let built = with_engine(&self.hub, cx, |builder, cx| {
             WebView::build(
-                builder
+                engine::prepared(builder, theme)
                     .with_url(url)
                     .with_incognito(private)
-                    .with_theme(if dark {
-                        wry::Theme::Dark
-                    } else {
-                        wry::Theme::Light
-                    })
                     .with_background_color(if dark {
                         (12, 12, 14, 255)
                     } else {
@@ -417,7 +411,6 @@ impl WebTab {
                     .with_hotkeys_zoom(true)
                     .with_devtools(true)
                     .with_focused(false)
-                    .with_browser_accelerator_keys(true)
                     .with_initialization_script(keys_here)
                     .with_initialization_script(MOVES)
                     .with_document_title_changed_handler(move |title| {
@@ -459,6 +452,9 @@ impl WebTab {
             Ok(view) => {
                 self.view = Some(cx.new(|_| view));
                 self.loading = true;
+                if cfg!(unix) {
+                    self.restyle(cx);
+                }
             }
             Err(error) => self.problem = Some(error.to_string()),
         }

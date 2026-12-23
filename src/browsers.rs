@@ -1,20 +1,17 @@
+#[cfg_attr(target_os = "linux", path = "linux/programs.rs")]
+mod programs;
+
+use programs::{programs, user_data};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
-};
 
-const CLIENTS: &str = r"SOFTWARE\Clients\StartMenuInternet";
 const HISTORY_READ: u32 = 3_000;
 const VISITS_KEPT: usize = 500;
 const SUGGESTED: usize = 8;
@@ -55,62 +52,8 @@ pub struct Saved {
     pub bookmark: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Family {
-    Edge,
-    Chrome,
-    Brave,
-}
-
-impl Family {
-    pub fn of(program: &Path) -> Option<Self> {
-        let file = program.file_name()?.to_str()?.to_ascii_lowercase();
-        match file.as_str() {
-            "msedge.exe" => Some(Self::Edge),
-            "chrome.exe" => Some(Self::Chrome),
-            "brave.exe" => Some(Self::Brave),
-            _ => None,
-        }
-    }
-
-    fn user_data(self, program: &Path, local: &Path) -> PathBuf {
-        let channel = program
-            .ancestors()
-            .nth(2)
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str());
-        local
-            .join(match self {
-                Self::Edge => PathBuf::from("Microsoft").join(
-                    channel
-                        .filter(|name| name.starts_with("Edge"))
-                        .unwrap_or("Edge"),
-                ),
-                Self::Chrome => PathBuf::from("Google").join(
-                    channel
-                        .filter(|name| name.starts_with("Chrome"))
-                        .unwrap_or("Chrome"),
-                ),
-                Self::Brave => PathBuf::from("BraveSoftware").join(
-                    channel
-                        .filter(|name| name.starts_with("Brave"))
-                        .unwrap_or("Brave-Browser"),
-                ),
-            })
-            .join("User Data")
-    }
-}
-
-fn local() -> Option<PathBuf> {
-    env::var_os("LOCALAPPDATA").map(PathBuf::from)
-}
-
 pub fn profile_folder(program: &Path, profile: &str) -> Option<PathBuf> {
-    Some(
-        Family::of(program)?
-            .user_data(program, &local()?)
-            .join(profile),
-    )
+    Some(user_data(program)?.join(profile))
 }
 
 fn profiles(state: &Value) -> Vec<Profile> {
@@ -128,106 +71,22 @@ fn profiles(state: &Value) -> Vec<Profile> {
 }
 
 fn profiles_of(program: &Path) -> Vec<Profile> {
-    Family::of(program)
-        .zip(local())
-        .and_then(|(family, local)| {
-            fs::read(family.user_data(program, &local).join("Local State")).ok()
-        })
+    user_data(program)
+        .and_then(|folder| fs::read(folder.join("Local State")).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .map(|state| profiles(&state))
         .unwrap_or_default()
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
-
-fn subkeys(root: HKEY, path: &str) -> Vec<String> {
-    let mut key: HKEY = std::ptr::null_mut();
-    let mut found = Vec::new();
-    unsafe {
-        if RegOpenKeyExW(root, wide(path).as_ptr(), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
-            return found;
-        }
-        for index in 0.. {
-            let mut name = [0u16; 256];
-            let mut length = name.len() as u32;
-            if RegEnumKeyExW(
-                key,
-                index,
-                name.as_mut_ptr(),
-                &mut length,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) != ERROR_SUCCESS
-            {
-                break;
-            }
-            found.push(String::from_utf16_lossy(&name[..length as usize]));
-        }
-        RegCloseKey(key);
-    }
-    found
-}
-
-pub fn value(root: HKEY, path: &str, name: Option<&str>) -> Option<String> {
-    let mut text = [0u16; 1024];
-    let mut size = size_of_val(&text) as u32;
-    let name = name.map(wide);
-    let read = unsafe {
-        RegGetValueW(
-            root,
-            wide(path).as_ptr(),
-            name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            text.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    (read == ERROR_SUCCESS).then(|| {
-        String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]).to_owned()
-    })
-}
-
-fn program_of(command: &str) -> PathBuf {
-    let command = command.trim();
-    PathBuf::from(match command.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next().unwrap_or(quoted),
-        None => match command.to_ascii_lowercase().find(".exe") {
-            Some(at) => &command[..at + 4],
-            None => command,
-        },
-    })
-}
-
 pub fn installed() -> Vec<Installed> {
-    let mut found: Vec<Installed> = Vec::new();
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        for key in subkeys(root, CLIENTS) {
-            let at = format!(r"{CLIENTS}\{key}");
-            let Some(command) = value(root, &format!(r"{at}\shell\open\command"), None) else {
-                continue;
-            };
-            let program = program_of(&command);
-            let known = found.iter().any(|browser| {
-                browser
-                    .program
-                    .as_os_str()
-                    .eq_ignore_ascii_case(program.as_os_str())
-            });
-            if known || !program.is_file() || key.eq_ignore_ascii_case("IEXPLORE.EXE") {
-                continue;
-            }
-            found.push(Installed {
-                name: value(root, &at, None).unwrap_or(key),
-                profiles: profiles_of(&program),
-                program,
-            });
-        }
-    }
+    let mut found = programs()
+        .into_iter()
+        .map(|(name, program)| Installed {
+            profiles: profiles_of(&program),
+            name,
+            program,
+        })
+        .collect::<Vec<_>>();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
 }
@@ -436,15 +295,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn browser_commands_and_profiles_are_read() {
-        assert_eq!(
-            program_of(r#""C:\Apps\Web\one.exe" -- "%1""#),
-            PathBuf::from(r"C:\Apps\Web\one.exe")
-        );
-        assert_eq!(
-            program_of(r"C:\Program Files\two.EXE -url %1"),
-            PathBuf::from(r"C:\Program Files\two.EXE")
-        );
+    fn browser_profiles_are_read() {
         let found = profiles(&json!({"profile": {"info_cache": {
             "Profile 1": {"name": "Aaa"}, "Default": {"name": "Me"}}}}));
         assert_eq!(found[0].folder, "Default");
@@ -462,12 +313,11 @@ mod tests {
             ["--profile-directory=Profile 2", "https://a.test"]
         );
         assert!(open_in(&choice, "--remote-debugging-port=1").is_err());
-        assert_eq!(Family::of(&choice.program), Some(Family::Edge));
     }
 
     #[test]
     fn bookmarks_and_history_are_read_without_touching_the_profile() {
-        let folder = env::temp_dir().join(format!("lattice-profile-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("lattice-profile-{}", std::process::id()));
         let scratch = folder.join("scratch");
         fs::create_dir_all(&scratch).unwrap();
         fs::write(

@@ -1,4 +1,5 @@
 use crate::agents::Agent;
+use crate::system;
 use gpui_kit::assets::IconName;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,7 +92,7 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::GitBranch,
         needs: "Git on this PC",
         check: Check::Git,
-        get: Some("https://git-scm.com/downloads/win"),
+        get: Some(system::GET_GIT),
         is_mod: false,
         actions: &["lattice::ShowGit"],
     },
@@ -168,7 +169,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Web tabs",
         about: "Web pages inside Lattice. When off, links open in your browser.",
         icon: IconName::Globe,
-        needs: "The WebView2 runtime of Windows",
+        needs: system::WEB_ENGINE,
         check: Check::Nothing,
         get: None,
         is_mod: false,

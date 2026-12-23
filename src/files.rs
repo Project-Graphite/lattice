@@ -1,11 +1,14 @@
+#[cfg_attr(target_os = "linux", path = "linux/clipboard.rs")]
 pub mod clipboard;
+#[cfg_attr(target_os = "linux", path = "linux/disk.rs")]
+mod disk;
 pub mod ops;
 mod write;
 
 use crate::wsl;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 pub use write::write;
 
 const HUBS: [&str; 2] = [".agents", ".archive"];
@@ -89,7 +92,7 @@ pub fn short(path: &Path, home: &Path) -> String {
         },
         |rest| match rest.as_os_str().is_empty() {
             true => "~".to_owned(),
-            false => format!(r"~\{}", rest.display()),
+            false => format!("~{MAIN_SEPARATOR}{}", rest.display()),
         },
     )
 }
@@ -110,12 +113,12 @@ mod tests {
     #[test]
     fn hubs_are_found_up_the_tree_whatever_their_case() {
         let root = std::env::temp_dir().join(format!("lattice-files-{}", std::process::id()));
-        let project = root.join(r"work\app");
+        let project = root.join("work").join("app");
         for folder in [
-            r"work\.agents",
-            r"work\.Archive",
-            r"work\app\.agents",
-            r"work\app\src",
+            "work/.agents",
+            "work/.Archive",
+            "work/app/.agents",
+            "work/app/src",
         ] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
@@ -126,7 +129,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             hubs,
-            [r"work\app\.agents", r"work\.agents", r"work\.Archive"].map(PathBuf::from)
+            ["work/app/.agents", "work/.agents", "work/.Archive"].map(PathBuf::from)
         );
         let names = list(&project)
             .unwrap()
@@ -139,9 +142,12 @@ mod tests {
 
     #[test]
     fn paths_under_home_are_shortened() {
-        let home = Path::new(r"C:\Users\me");
-        assert_eq!(short(Path::new(r"C:\Users\me\code"), home), r"~\code");
-        assert_eq!(short(Path::new(r"C:\Users\me"), home), "~");
+        let home = Path::new("C:/Users/me");
+        assert_eq!(
+            short(Path::new("C:/Users/me/code"), home),
+            format!("~{MAIN_SEPARATOR}code")
+        );
+        assert_eq!(short(Path::new("C:/Users/me"), home), "~");
         assert_eq!(short(Path::new(r"D:\code"), home), r"D:\code");
     }
 }

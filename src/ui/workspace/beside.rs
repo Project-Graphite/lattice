@@ -207,7 +207,7 @@ mod tests {
 
     fn started(rig: &Rig) -> State {
         State {
-            tabs: vec![rig.file(r"one\a.md")],
+            tabs: vec![rig.file("one/a.md")],
             active_tab: 1,
             folder: Some(rig.at("one")),
             ..State::default()
@@ -224,7 +224,7 @@ mod tests {
             this.move_out(this.spaces[0].id, window, cx);
             assert_eq!(this.spaces.len(), 1);
             this.open(Open::Workspace(rig.at("two")), window, cx);
-            this.open(Open::File(rig.at(r"two\b.md")), window, cx);
+            this.open(Open::File(rig.at("two/b.md")), window, cx);
         });
         let (_, terminal) = run(&workspace, &rig.at("two"), &mut window);
         window.simulate_keystrokes("ctrl-alt-m");
@@ -282,7 +282,7 @@ mod tests {
         let rig = Rig::new("beside-back", cx);
         let (workspace, mut window) = rig.open(started(&rig), cx);
         workspace.update_in(&mut window, |this, window, cx| {
-            for (folder, file) in [("two", r"two\b.md"), ("three", r"three\c.md")] {
+            for (folder, file) in [("two", "two/b.md"), ("three", "three/c.md")] {
                 this.open(Open::Workspace(rig.at(folder)), window, cx);
                 this.open(Open::File(rig.at(file)), window, cx);
                 this.move_out(this.spaces[1].id, window, cx);
