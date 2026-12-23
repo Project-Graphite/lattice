@@ -73,19 +73,19 @@ mod tests {
 
     #[test]
     fn a_folder_belongs_to_the_closest_workspace_and_to_the_shown_one_when_both_are() {
-        let folders = [r"C:\work", r"C:\work\app", r"C:\work\app"].map(|f| [PathBuf::from(f)]);
+        let folders = ["C:/work", "C:/work/app", "C:/work/app"].map(|f| [PathBuf::from(f)]);
         let folders = folders.iter().map(|f| f.as_slice()).collect::<Vec<_>>();
         let home = |shown, cwd: &str| home_of(&folders, shown, Path::new(cwd));
-        assert_eq!(home(0, r"C:\work\app\src"), Some(2));
-        assert_eq!(home(1, r"C:\work\app\src"), Some(1));
-        assert_eq!(home(1, r"C:\work\other"), Some(0));
-        assert_eq!(home(1, r"D:\elsewhere"), None);
-        assert_eq!(home(1, r"C:\workshop"), None);
+        assert_eq!(home(0, "C:/work/app/src"), Some(2));
+        assert_eq!(home(1, "C:/work/app/src"), Some(1));
+        assert_eq!(home(1, "C:/work/other"), Some(0));
+        assert_eq!(home(1, "D:/elsewhere"), None);
+        assert_eq!(home(1, "C:/workshop"), None);
     }
 
     #[test]
     fn a_workspace_is_named_after_its_first_folder_until_it_is_renamed() {
-        let folders = [r"C:\work\app", r"C:\work\api"].map(PathBuf::from);
+        let folders = ["C:/work/app", "C:/work/api"].map(PathBuf::from);
         assert_eq!(name(None, &folders), "app");
         assert_eq!(name(Some("Release"), &folders), "Release");
         assert_eq!(name(None, &[]), "Workspace");

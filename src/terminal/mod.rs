@@ -3,6 +3,8 @@ mod find;
 mod keys;
 mod links;
 
+use crate::agents::launch::powershell_quoted;
+use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
 
@@ -24,13 +26,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
-};
 
 const SCROLLBACK: usize = 10_000;
 
@@ -182,12 +177,16 @@ fn start(launch: &Launch, size: GridSize) -> std::io::Result<Session> {
             working_directory: launch.cwd.clone(),
             drain_on_exit: true,
             env,
+            #[cfg(windows)]
             escape_args: true,
         },
         size.window_size(),
         0,
     )?;
+    #[cfg(windows)]
     let pid = pty.child_watcher().pid().map(|pid| pid.get());
+    #[cfg(unix)]
+    let pid = Some(pty.child().id());
     let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
     let sender = event_loop.channel();
     event_loop.spawn();
@@ -200,8 +199,6 @@ fn start(launch: &Launch, size: GridSize) -> std::io::Result<Session> {
     })
 }
 
-const TIME_TO_END: u32 = 5_000;
-
 const FIRST_SIZE: GridSize = GridSize {
     columns: 120,
     lines: 32,
@@ -210,51 +207,15 @@ const FIRST_SIZE: GridSize = GridSize {
 
 const LINES_READ: i32 = 600;
 
-fn end_if_it_stays(pid: u32) {
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) } as usize;
-    if process == 0 {
-        return;
-    }
-    std::thread::spawn(move || {
-        let process = process as HANDLE;
-        unsafe {
-            if WaitForSingleObject(process, TIME_TO_END) == WAIT_TIMEOUT {
-                TerminateProcess(process, 1);
-            }
-            CloseHandle(process);
-        }
-    });
-}
-
-fn has_children(pid: u32) -> bool {
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return false;
-    }
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
-    let mut found = false;
-    while more != 0 && !found {
-        found = entry.th32ParentProcessID == pid;
-        more = unsafe { Process32NextW(snapshot, &mut entry) };
-    }
-    unsafe { CloseHandle(snapshot) };
-    found
-}
-
 fn quoted(path: &Path, program: &str) -> String {
     let shell = Path::new(program)
         .file_stem()
         .map(|name| name.to_string_lossy().to_lowercase());
     match shell.as_deref() {
         Some("wsl") => format!("'{}'", wsl::inside(path).replace('\'', r"'\''")),
-        Some("powershell" | "pwsh") => {
-            format!("'{}'", path.display().to_string().replace('\'', "''"))
-        }
-        _ => format!("\"{}\"", path.display()),
+        Some("powershell" | "pwsh") => powershell_quoted(&path.to_string_lossy()),
+        _ if cfg!(windows) => format!("\"{}\"", path.display()),
+        _ => system::quoted(&path.to_string_lossy()),
     }
 }
 
@@ -981,15 +942,17 @@ impl Render for Terminal {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use crate::system::SHELL_RUN;
     use gpui_kit::TestAppContext;
+    use std::path::Path;
     use std::prelude::v1::test;
     use std::time::{Duration, Instant};
 
     fn command(args: &[&str], cwd: Option<PathBuf>) -> Launch {
         Launch {
-            program: "cmd.exe".to_owned(),
+            program: SHELL_RUN[0].to_owned(),
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
             cwd,
             env: HashMap::new(),
@@ -1014,19 +977,27 @@ mod tests {
         }
     }
 
+    pub fn waiting(folder: &Path) -> Launch {
+        let args: &[&str] = if cfg!(windows) {
+            &["/k", "cd.>started"]
+        } else {
+            &["-c", "touch started; cat"]
+        };
+        command(args, Some(folder.to_owned()))
+    }
+
     #[gpui_kit::test]
     fn a_program_starts_in_its_folder_and_reports_how_it_ended(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let folder = std::env::temp_dir().join(format!("lattice-terminal-{}", std::process::id()));
+        let ends: &[&str] = if cfg!(windows) {
+            &["/c", "cd & exit 3"]
+        } else {
+            &["-c", "pwd; exit 3"]
+        };
         std::fs::create_dir_all(&folder).unwrap();
         let terminal = cx
-            .update(|cx| {
-                Terminal::open(
-                    command(&["/c", "cd & exit 3"], Some(folder.clone())),
-                    13.,
-                    cx,
-                )
-            })
+            .update(|cx| Terminal::open(command(ends, Some(folder.clone())), 13., cx))
             .unwrap();
         wait_for(&terminal, cx, |terminal| terminal.exit_code() == Some(3));
         terminal.read_with(cx, |terminal, _| {
@@ -1042,14 +1013,19 @@ mod tests {
     #[gpui_kit::test]
     fn typed_text_reaches_the_program(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
+        let (args, prompt, sum): (&[&str], _, _) = if cfg!(windows) {
+            (&["/q"], '>', "set /a 40+2\r")
+        } else {
+            (&["-c", "echo '>'; exec sh"], '>', "echo $((40+2))\r")
+        };
         let terminal = cx
-            .update(|cx| Terminal::open(command(&["/q"], None), 13., cx))
+            .update(|cx| Terminal::open(command(args, None), 13., cx))
             .unwrap();
         wait_for(&terminal, cx, |terminal| {
-            terminal.screen_text().contains('>')
+            terminal.screen_text().contains(prompt)
         });
         terminal.update(cx, |terminal, cx| {
-            terminal.paste_text("set /a 40+2\r", cx);
+            terminal.paste_text(sum, cx);
         });
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains("42")
@@ -1127,6 +1103,7 @@ mod tests {
         });
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_dropped_path_reaches_each_shell_as_it_is() {
         let path = Path::new(r"C:\it's $home\a b.txt");

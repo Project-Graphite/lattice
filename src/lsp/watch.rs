@@ -128,7 +128,7 @@ mod tests {
         std::fs::create_dir_all(root.join("target")).unwrap();
         let watch = folder(&root).unwrap();
         thread::sleep(Duration::from_millis(100));
-        std::fs::write(root.join(r"target\skipped"), "a").unwrap();
+        std::fs::write(root.join("target").join("skipped"), "a").unwrap();
         std::fs::write(root.join("made.rs"), "a").unwrap();
         let changes = watch.changes.clone();
         let mut receiving = pin!(changes.receive());
