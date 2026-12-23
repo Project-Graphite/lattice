@@ -1,5 +1,5 @@
 use super::{Hub, HubEvent, Open};
-use crate::agents::Agent;
+use crate::agents::{Agent, launch};
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
 use crate::docks::Area;
@@ -27,6 +27,43 @@ impl Hub {
 
     pub fn on(&self, feature: &str) -> bool {
         self.custom().on(feature)
+    }
+
+    pub fn agents(&self) -> impl Iterator<Item = Agent> {
+        self.installed
+            .iter()
+            .copied()
+            .filter(|agent| self.on(agent.key()))
+    }
+
+    pub fn lacks_an_agent(&self) -> bool {
+        Agent::ALL
+            .iter()
+            .any(|agent| self.on(agent.key()) && !self.installed.contains(agent))
+    }
+
+    pub fn is_installed(&self, agent: Agent) -> bool {
+        self.installed.contains(&agent)
+    }
+
+    pub fn look_for_agents(&mut self, cx: &mut Context<Self>) {
+        let home = self.paths.home.clone();
+        let looking = cx.background_spawn(async move { launch::installed(&home) });
+        cx.spawn(async move |this, cx| {
+            let installed = looking.await;
+            this.update(cx, |this, cx| {
+                if this.installed != installed {
+                    this.installed = installed;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn tablet(&self) -> Option<bool> {
+        self.remote.as_ref().map(Remote::watched)
     }
 
     pub fn mods_folder(&self) -> PathBuf {
@@ -60,11 +97,7 @@ impl Hub {
     pub fn switch_feature(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         self.change_settings(
             |settings| {
-                if on {
-                    settings.custom.off.remove(id);
-                } else {
-                    settings.custom.off.insert(id.to_owned());
-                }
+                settings.custom.switch(id, on);
                 if id == "beacon" {
                     settings.beacon_inside = on;
                 }

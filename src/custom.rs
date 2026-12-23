@@ -1,6 +1,6 @@
 use crate::docks::Area;
-use crate::mods;
 use crate::settings::{Appearance, Settings};
+use crate::{features, mods};
 use gpui_kit::{Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -11,15 +11,41 @@ use std::path::{Component, Path};
 #[serde(default)]
 pub struct Custom {
     pub off: BTreeSet<String>,
+    #[serde(default = "mods_that_were_on")]
+    pub built_in_mods: BTreeSet<String>,
     pub rail: Vec<String>,
     pub shortcuts: BTreeMap<String, String>,
     pub mods: BTreeMap<String, String>,
     pub areas: BTreeMap<String, Area>,
 }
 
+fn mods_that_were_on() -> BTreeSet<String> {
+    ["devsuite", "slate", "strata"].map(str::to_owned).into()
+}
+
 impl Custom {
+    pub fn before_mods() -> Self {
+        Self {
+            built_in_mods: mods_that_were_on(),
+            ..Self::default()
+        }
+    }
+
     pub fn on(&self, feature: &str) -> bool {
         !self.off.contains(feature)
+            && (!features::is_mod(feature) || self.built_in_mods.contains(feature))
+    }
+
+    pub fn switch(&mut self, feature: &str, on: bool) {
+        if on {
+            self.off.remove(feature);
+        }
+        match (features::is_mod(feature), on) {
+            (true, true) => self.built_in_mods.insert(feature.to_owned()),
+            (true, false) => self.built_in_mods.remove(feature),
+            (false, true) => false,
+            (false, false) => self.off.insert(feature.to_owned()),
+        };
     }
 
     pub fn area(&self, panel: &str) -> Area {

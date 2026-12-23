@@ -192,9 +192,11 @@ impl Home {
                 lattice(ink.outline_strong)
                     .flex()
                     .children(
-                        Agent::ALL
+                        self.hub
+                            .read(cx)
+                            .agents()
+                            .collect::<Vec<_>>()
                             .into_iter()
-                            .filter(|agent| self.hub.read(cx).on(agent.key()))
                             .map(|agent| {
                                 let folder = folder.clone();
                                 tile(agent.key(), icon(agent.icon(), 18.), agent.name()).on_click(
@@ -227,6 +229,13 @@ impl Home {
                         tile("web", icon(IconName::Globe, 18.), "Web page").on_click(
                             |_, window, cx| {
                                 window.dispatch_action(Box::new(workspace::NewWebTab), cx);
+                            },
+                        )
+                    }))
+                    .children(self.hub.read(cx).lacks_an_agent().then(|| {
+                        tile("add", icon(IconName::Plus, 18.), "Add an agent").on_click(
+                            |_, window, cx| {
+                                window.dispatch_action(Box::new(workspace::ShowCustomise), cx);
                             },
                         )
                     })),

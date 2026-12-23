@@ -7,6 +7,7 @@ pub enum Check {
     Git,
     DevSuite,
     Strata,
+    Slate,
     Beacon,
     Nothing,
 }
@@ -18,10 +19,18 @@ pub struct Feature {
     pub icon: IconName,
     pub needs: &'static str,
     pub check: Check,
+    pub get: Option<&'static str>,
+    pub is_mod: bool,
     pub actions: &'static [&'static str],
 }
 
-const fn sessions(agent: Agent, id: &'static str, name: &'static str, icon: IconName) -> Feature {
+const fn sessions(
+    agent: Agent,
+    id: &'static str,
+    name: &'static str,
+    icon: IconName,
+    get: &'static str,
+) -> Feature {
     Feature {
         id,
         name,
@@ -29,18 +38,33 @@ const fn sessions(agent: Agent, id: &'static str, name: &'static str, icon: Icon
         icon,
         needs: "The agent installed on this PC",
         check: Check::Agent(agent),
+        get: Some(get),
+        is_mod: false,
         actions: &[],
     }
 }
 
 pub const FEATURES: &[Feature] = &[
-    sessions(Agent::Claude, "claude", "Claude Code", IconName::Asterisk),
-    sessions(Agent::Codex, "codex", "Codex", IconName::Hexagon),
+    sessions(
+        Agent::Claude,
+        "claude",
+        "Claude Code",
+        IconName::Asterisk,
+        "https://code.claude.com/docs/en/setup",
+    ),
+    sessions(
+        Agent::Codex,
+        "codex",
+        "Codex",
+        IconName::Hexagon,
+        "https://developers.openai.com/codex/cli",
+    ),
     sessions(
         Agent::Antigravity,
         "antigravity",
         "Antigravity",
         IconName::Orbit,
+        "https://antigravity.google/download",
     ),
     Feature {
         id: "files",
@@ -49,6 +73,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::FolderTree,
         needs: "Nothing",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &[
             "lattice::ShowFiles",
             "lattice::Save",
@@ -65,6 +91,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::GitBranch,
         needs: "Git on this PC",
         check: Check::Git,
+        get: Some("https://git-scm.com/downloads/win"),
+        is_mod: false,
         actions: &["lattice::ShowGit"],
     },
     Feature {
@@ -74,6 +102,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::Play,
         needs: "Nothing",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &["lattice::ShowScripts"],
     },
     Feature {
@@ -83,6 +113,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::ServerCog,
         needs: "A folder with dev.ps1 and a console",
         check: Check::DevSuite,
+        get: None,
+        is_mod: true,
         actions: &["lattice::ShowServices", "lattice::ShowSuite"],
     },
     Feature {
@@ -92,6 +124,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::Columns2,
         needs: "Nothing",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &[
             "lattice::SplitRight",
             "lattice::SplitDown",
@@ -110,6 +144,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::Boxes,
         needs: "Nothing",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &[
             "lattice::ShowGroups",
             "lattice::NewGroup",
@@ -123,6 +159,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::Users,
         needs: "Nothing",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &["lattice::ShowTable"],
     },
     Feature {
@@ -132,6 +170,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::Globe,
         needs: "The WebView2 runtime of Windows",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &["lattice::NewWebTab"],
     },
     Feature {
@@ -139,8 +179,10 @@ pub const FEATURES: &[Feature] = &[
         name: "Strata and notes",
         about: "Strata in its own tab, with quick notes and to-dos in a side panel.",
         icon: IconName::NotebookPen,
-        needs: "A Strata account",
+        needs: "A Strata account, and an access token for the notes",
         check: Check::Strata,
+        get: None,
+        is_mod: true,
         actions: &[
             "lattice::ShowStrata",
             "lattice::ToggleNotes",
@@ -155,6 +197,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::ChartColumn,
         needs: "Nothing",
         check: Check::Nothing,
+        get: None,
+        is_mod: false,
         actions: &["lattice::ShowUsage"],
     },
     Feature {
@@ -164,15 +208,19 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::RadioTower,
         needs: "Agents connected in Settings",
         check: Check::Beacon,
+        get: None,
+        is_mod: false,
         actions: &[],
     },
     Feature {
         id: "slate",
         name: "Slate",
-        about: "A local pipe that lets the Slate tablet app see and open sessions.",
+        about: "See your sessions, usage and limits on a tablet, and open or start one from there.",
         icon: IconName::Tablet,
-        needs: "The Slate app",
-        check: Check::Nothing,
+        needs: "Slate on this PC, with its Lattice mod switched on",
+        check: Check::Slate,
+        get: Some("https://github.com/Project-Graphite/slate"),
+        is_mod: true,
         actions: &[],
     },
 ];
@@ -182,6 +230,12 @@ pub fn of_action(action: &str) -> Option<&'static str> {
         .iter()
         .find(|feature| feature.actions.contains(&action))
         .map(|feature| feature.id)
+}
+
+pub fn is_mod(id: &str) -> bool {
+    FEATURES
+        .iter()
+        .any(|feature| feature.id == id && feature.is_mod)
 }
 
 #[cfg(test)]

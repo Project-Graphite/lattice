@@ -25,15 +25,15 @@ enum What {
     Agent(Agent),
     Terminal,
     Web,
+    Add,
 }
 
 fn tiles(hub: &Hub) -> Vec<What> {
-    Agent::ALL
-        .into_iter()
-        .filter(|agent| hub.on(agent.key()))
+    hub.agents()
         .map(What::Agent)
         .chain([What::Terminal])
         .chain(hub.on("web").then_some(What::Web))
+        .chain(hub.lacks_an_agent().then_some(What::Add))
         .collect()
 }
 
@@ -43,6 +43,7 @@ impl What {
             Self::Agent(agent) => agent.icon(),
             Self::Terminal => IconName::SquareTerminal,
             Self::Web => IconName::Globe,
+            Self::Add => IconName::Plus,
         }
     }
 
@@ -51,6 +52,7 @@ impl What {
             Self::Agent(agent) => agent.key(),
             Self::Terminal => "terminal",
             Self::Web => "web",
+            Self::Add => "add",
         }
     }
 
@@ -59,6 +61,7 @@ impl What {
             Self::Agent(agent) => agent.name(),
             Self::Terminal => "Terminal",
             Self::Web => "Web page",
+            Self::Add => "Add an agent",
         }
     }
 }
@@ -164,6 +167,11 @@ impl Launcher {
 
     fn start(&mut self, tile: usize, cx: &mut Context<Self>) {
         let what = self.tiles[tile];
+        if what == What::Add {
+            return cx.emit(PaletteEvent::Chosen(Act::Dispatch(Box::new(
+                super::workspace::ShowCustomise,
+            ))));
+        }
         let name = Some(self.name.read(cx).value().trim().to_owned())
             .filter(|name| !name.is_empty() && what == What::Agent(Agent::Claude));
         self.hub.update(cx, |hub, cx| {

@@ -113,6 +113,7 @@ pub struct Settings {
     pub keep_running: bool,
     pub quit_unused_minutes: u64,
     pub reuse_preview_tabs: bool,
+    #[serde(default = "Custom::before_mods")]
     pub custom: Custom,
     pub links_in: LinksIn,
     pub suggest_from: BTreeSet<PathBuf>,
@@ -299,6 +300,17 @@ pub fn open<T: DeserializeOwned + Default>(path: &Path, returned: bool) -> io::R
     Err(error)
 }
 
+pub fn begin(path: &Path, state: &Path, returned: bool) -> io::Result<Settings> {
+    let mut settings = open::<Settings>(path, returned)?;
+    if !path.exists() {
+        if state.exists() {
+            settings.custom = Custom::before_mods();
+        }
+        save(path, &settings)?;
+    }
+    Ok(settings)
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let next = path.with_extension("json.next");
     fs::write(&next, serde_json::to_vec_pretty(value)?)?;
@@ -332,6 +344,28 @@ mod tests {
         fs::write(&path, "unreadable").unwrap();
         assert!(read(true).is_err());
         assert!(set_aside(&path).unwrap().is_file() && !path.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn mods_start_off_on_a_new_install_and_an_existing_one_keeps_what_it_had() {
+        let folder = std::env::temp_dir().join(format!("lattice-first-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        let on = || {
+            let custom = begin(&path, &state, false).unwrap().custom;
+            ["devsuite", "slate", "strata", "beacon", "git"].map(|feature| custom.on(feature))
+        };
+        assert_eq!(on(), [false, false, false, true, true]);
+        fs::write(&state, "{}").unwrap();
+        assert_eq!(on(), [false, false, false, true, true]);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(on(), [true; 5]);
+        assert_eq!(on(), [true; 5]);
+        fs::write(&path, r#"{"custom": {"off": ["strata", "git"]}}"#).unwrap();
+        assert_eq!(on(), [true, true, false, true, false]);
+        fs::write(&path, r#"{"zoom": 110}"#).unwrap();
+        assert_eq!(on(), [true; 5]);
         fs::remove_dir_all(folder).unwrap();
     }
 

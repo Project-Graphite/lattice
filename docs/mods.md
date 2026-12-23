@@ -5,7 +5,7 @@ A mod adds to Lattice without rebuilding it. It is a folder with one file, `mod.
 Scripts and other files the mod needs sit beside `mod.json`.
 
 Lattice reads the mods folder when it starts and again whenever something in it changes. A new mod is
-**off**. Nothing in it runs until you turn it on in **Customise > Mods**, where Lattice first lists
+**off**. Nothing in it runs until you turn it on under **Your own** in **Customise > Mods**, where Lattice first lists
 every program it may run and every address and path it may open. If a later change alters what it
 runs or opens, which title goes with which, or any file beside `mod.json`, it turns off and asks again.
 
