@@ -3,7 +3,7 @@
   const say = (key) => window.ipc.postMessage("lattice:" + key);
   const plain = { k: "palette", t: "web", w: "close", b: "panel", j: "notes", l: "address", i: "ask", "\\": "splitright", "`": "bottom" };
   const arrows = { arrowleft: "focusleft", arrowright: "focusright", arrowup: "focusup", arrowdown: "focusdown" };
-  const spaces = { n: "newspace", w: "closespace", pagedown: "nextspace", pageup: "previousspace" };
+  const spaces = { n: "newspace", l: "layouts", w: "closespace", pagedown: "nextspace", pageup: "previousspace" };
   addEventListener("pointerdown", () => say("focus"), true);
   addEventListener(
     "keydown",

@@ -171,7 +171,7 @@ impl Workspace {
             Open::ServiceLog(_) | Open::Suite => "devsuite",
             Open::Usage => "usage",
             Open::Table => "table",
-            Open::Member(_) | Open::Group { .. } => "groups",
+            Open::Member(_) | Open::Group(_) | Open::GroupHere { .. } => "groups",
             Open::NewSession { agent, .. } | Open::Ask { agent, .. } => agent.key(),
             _ => return false,
         };
@@ -497,7 +497,8 @@ impl Workspace {
                 }
             }))
             .w(px(RAIL))
-            .h_full()
+            .flex_1()
+            .min_h_0()
             .flex_shrink_0()
             .overflow_y_scroll()
             .bg(ink.surface)

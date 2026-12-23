@@ -1,3 +1,4 @@
+use super::layouts::{NewLayout, SwitchWorkspace};
 use super::saved::{self, SavedSpace, Spaces};
 use super::{BOTTOM, Pane, View, Workspace};
 use crate::docks::Docks;
@@ -66,6 +67,9 @@ pub(super) struct Space {
     pub folders: Vec<PathBuf>,
     folder: Option<PathBuf>,
     layout: Layout,
+    pub arranged: bool,
+    pub group: Option<u64>,
+    pub members: Vec<Member>,
 }
 
 impl Space {
@@ -173,6 +177,9 @@ impl Workspace {
             folders: saved.folders,
             folder: saved.folder,
             layout,
+            arranged: saved.arranged,
+            group: saved.group,
+            members: saved.members,
         }
     }
 
@@ -203,14 +210,21 @@ impl Workspace {
         done
     }
 
-    pub(super) fn tabs_of(&self, at: usize) -> Vec<u64> {
-        let (panes, bottom) = if at == self.shown {
-            (&self.panes, &self.bottom)
+    pub(super) fn panes_of(&self, at: usize) -> &Tree<Pane> {
+        if at == self.shown {
+            &self.panes
         } else {
-            let layout = &self.spaces[at].layout;
-            (&layout.panes, &layout.bottom)
+            &self.spaces[at].layout.panes
+        }
+    }
+
+    pub(super) fn tabs_of(&self, at: usize) -> Vec<u64> {
+        let bottom = if at == self.shown {
+            &self.bottom
+        } else {
+            &self.spaces[at].layout.bottom
         };
-        panes
+        self.panes_of(at)
             .leaves()
             .into_iter()
             .chain([bottom])
@@ -275,6 +289,9 @@ impl Workspace {
             panes: panes.filter_map(&mut |pane| Some(self.saved_pane(pane, cx))),
             docks: Some(docks.clone()),
             bottom: self.saved_pane(bottom, cx),
+            arranged: space.arranged,
+            group: space.group,
+            members: space.members.clone(),
         }
     }
 
@@ -343,7 +360,7 @@ impl Workspace {
         self.spaces.iter().position(|space| space.id == id)
     }
 
-    fn free_id(&self) -> u64 {
+    pub(super) fn free_id(&self) -> u64 {
         self.spaces
             .iter()
             .map(|space| space.id)
@@ -353,7 +370,12 @@ impl Workspace {
             + 1
     }
 
-    fn add_space(&mut self, saved: SavedSpace, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_space(
+        &mut self,
+        saved: SavedSpace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let space = self.build_space(saved, window, cx);
         self.spaces.push(space);
         self.show_space(self.spaces.len() - 1, window, cx);
@@ -365,16 +387,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(at) = self
-            .spaces
-            .iter()
-            .position(|space| space.folders.contains(&folder))
-        {
+        if let Some(at) = self.space_for(&folder) {
             self.show_space(at, window, cx);
         } else if let Some(id) = self
             .recent
             .iter()
-            .find(|space| space.folders.first() == Some(&folder))
+            .find(|space| !space.arranged && space.folders.first() == Some(&folder))
             .map(|space| space.id)
         {
             self.reopen_space(id, window, cx);
@@ -390,6 +408,12 @@ impl Workspace {
             };
             self.add_space(saved, window, cx);
         }
+    }
+
+    fn space_for(&self, folder: &PathBuf) -> Option<usize> {
+        self.spaces
+            .iter()
+            .position(|space| !space.arranged && space.folders.contains(folder))
     }
 
     pub(super) fn reopen_space(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -454,10 +478,13 @@ impl Workspace {
         if at < self.shown {
             self.shown -= 1;
         }
-        self.recent
-            .retain(|known| known.folders.first() != saved.folders.first());
-        self.recent.insert(0, saved);
-        self.recent.truncate(RECENT_KEPT);
+        if !saved.arranged || !gone.is_empty() {
+            self.recent.retain(|known| {
+                known.arranged || saved.arranged || known.folders.first() != saved.folders.first()
+            });
+            self.recent.insert(0, saved);
+            self.recent.truncate(RECENT_KEPT);
+        }
         self.remember(cx);
         cx.notify();
     }
@@ -492,7 +519,7 @@ impl Workspace {
         self.entry_mut(tab).preview = false;
         self.entry(tab).view.clone().show(false, window, cx);
         self.within(to, |this| {
-            let pane = this.pane_mut(this.focused);
+            let pane = this.pane_mut(this.vacancy().unwrap_or(this.focused));
             pane.tabs.push(tab);
             pane.active = Some(tab);
         });
@@ -565,6 +592,9 @@ impl Workspace {
             }
             _ => return,
         };
+        if self.spaces[self.shown].arranged {
+            return;
+        }
         if let Some(at) = cwd.and_then(|cwd| self.space_holding(&cwd)) {
             self.show_space(at, window, cx);
         }
@@ -574,7 +604,10 @@ impl Workspace {
         let folders = self
             .spaces
             .iter()
-            .map(|space| space.folders.as_slice())
+            .map(|space| match space.arranged {
+                true => &[],
+                false => space.folders.as_slice(),
+            })
             .collect::<Vec<_>>();
         saved::home_of(&folders, self.shown, cwd)
     }
@@ -588,11 +621,10 @@ impl Workspace {
 
     pub(super) fn work_in(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !self.spaces[self.shown].folders.contains(&folder) {
-            if let Some(at) = self
-                .spaces
-                .iter()
-                .position(|space| space.folders.contains(&folder))
-            {
+            let there = self
+                .space_for(&folder)
+                .filter(|_| !self.spaces[self.shown].arranged);
+            if let Some(at) = there {
                 return self.show_space(at, window, cx);
             }
             let folders = &mut self.spaces[self.shown].folders;
@@ -680,6 +712,7 @@ impl Workspace {
             return;
         };
         let now = self.spaces[at].name();
+        let grouped = self.spaces[at].group.is_some();
         let typed = cx.new(|cx| InputState::new(window, cx));
         typed.update(cx, |typed, cx| typed.set_value(now, window, cx));
         let this = cx.entity();
@@ -705,11 +738,11 @@ impl Workspace {
                         .gap_2()
                         .text_size(px(13.))
                         .child(Input::new(&field))
-                        .child(
-                            div()
-                                .text_color(ink(cx).muted)
-                                .child("Leave it empty to use the folder's name."),
-                        ),
+                        .child(div().text_color(ink(cx).muted).child(if grouped {
+                            "Its group gets the same name."
+                        } else {
+                            "Leave it empty to use the folder's name."
+                        })),
                 )
                 .footer(
                     h_flex()
@@ -739,6 +772,12 @@ impl Workspace {
         let Some(at) = self.space_at(id) else {
             return;
         };
+        if let Some(group) = self.spaces[at].group {
+            self.hub.update(cx, |hub, cx| {
+                hub.change_groups(|groups| groups.rename(group, &name), cx);
+            });
+            return;
+        }
         let space = &mut self.spaces[at];
         let standard = saved::name(None, &space.folders);
         space.name = Some(name).filter(|name| !name.is_empty() && *name != standard);
@@ -750,6 +789,12 @@ impl Workspace {
         element
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
                 this.show_palette(Mode::Open, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchWorkspace, window, cx| {
+                this.show_layouts(window, cx);
+            }))
+            .on_action(cx.listener(|this, new: &NewLayout, window, cx| {
+                this.new_layout(new.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextWorkspace, window, cx| {
                 this.step_space(1, window, cx);
@@ -793,6 +838,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::{Agent, Origin, SessionRecord};
     use crate::settings::{SavedTab, Settings};
     use crate::terminal::Launch;
     use crate::theme;
@@ -1120,6 +1166,198 @@ mod tests {
             workspace.read_with(&window, |this, _| assert!(this.palette.is_some()));
             window.simulate_keystrokes("escape");
         }
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    fn sessions(ids: &[&str]) -> Vec<Member> {
+        ids.iter()
+            .map(|&id| Member::Session {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                agent: None,
+            })
+            .collect()
+    }
+
+    fn swap_to(keys: &str, workspace: &Entity<Workspace>, window: &mut VisualTestContext) {
+        workspace.update(window, |this, cx| {
+            this.hub.update(cx, |hub, _| {
+                hub.index.sessions = ["one", "two", "three", "four", "five", "six"]
+                    .map(|id| SessionRecord {
+                        id: id.to_owned(),
+                        agent: Agent::Codex,
+                        title: id.to_owned(),
+                        cwd: None,
+                        branch: None,
+                        model: None,
+                        updated_ms: 0,
+                        origin: Origin::Terminal,
+                        archived: false,
+                        transcript: PathBuf::new(),
+                    })
+                    .to_vec();
+            });
+        });
+        window.simulate_keystrokes(keys);
+    }
+
+    fn held(this: &Workspace, at: usize, cx: &App) -> Vec<Vec<String>> {
+        this.panes_of(at)
+            .leaves()
+            .into_iter()
+            .map(|pane| {
+                pane.tabs
+                    .iter()
+                    .filter_map(|&id| match &this.entry(id).view {
+                        View::Session(view) => view.read(cx).id.clone(),
+                        view => Some(view.title(cx)),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn each_group_swaps_to_its_own_panes_and_takes_what_runs_along(cx: &mut TestAppContext) {
+        let rig = Rig::new("spaces-groups", cx);
+        let mut state = State {
+            tabs: vec![
+                SavedTab::Session {
+                    id: "one".to_owned(),
+                },
+                rig.file(r"one\a.md"),
+            ],
+            active_tab: 1,
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let first = state
+            .groups
+            .create(sessions(&["one", "two", "three", "four"]));
+        let second = state.groups.create(sessions(&["five", "six"]));
+        let (workspace, mut window) = rig.open(state, cx);
+        swap_to("ctrl-shift-1", &workspace, &mut window);
+        workspace.read_with(&window, |this, cx| {
+            assert_eq!(names(this), ["one", "Group 1"]);
+            assert_eq!(held(this, 0, cx), [["a.md"]]);
+            assert_eq!(held(this, 1, cx), [["one"], ["two"], ["three"], ["four"]]);
+            assert_eq!(this.active(), Some(this.tabs_of(1)[0]));
+            assert_eq!(this.hub.read(cx).grouping.shown, Some(first));
+        });
+        swap_to("ctrl-shift-2", &workspace, &mut window);
+        workspace.update_in(&mut window, |this, window, cx| {
+            assert_eq!(names(this), ["one", "Group 1", "Group 2"]);
+            assert_eq!(held(this, 2, cx), [["five"], ["six"]]);
+            let closed = this.tabs_of(2)[0];
+            this.drop_tab(closed, window, cx);
+            this.hub.update(cx, |hub, cx| {
+                hub.change_groups(
+                    |groups| {
+                        groups.rename(first, "Release");
+                        groups.add(second, sessions(&["two"]).remove(0), None);
+                    },
+                    cx,
+                );
+            });
+        });
+        swap_to("ctrl-shift-1", &workspace, &mut window);
+        swap_to("ctrl-shift-2", &workspace, &mut window);
+        workspace.update_in(&mut window, |this, window, cx| {
+            assert_eq!(names(this), ["one", "Release", "Group 2"]);
+            assert_eq!(held(this, 1, cx), [["one"], ["three"], ["four"]]);
+            assert_eq!(held(this, 2, cx), [["six", "two"]]);
+            let id = this.spaces[1].id;
+            this.drop_space(id, window, cx);
+            assert_eq!(names(this), ["one", "Group 2"]);
+        });
+        swap_to("ctrl-shift-1", &workspace, &mut window);
+        let saved = workspace.update_in(&mut window, |this, _, cx| {
+            assert_eq!(names(this), ["one", "Group 2", "Release"]);
+            assert_eq!(held(this, 2, cx), [["one"], ["three"], ["four"]]);
+            let id = this.spaces[2].id;
+            this.name_space(id, "Launch".to_owned(), cx);
+            assert_eq!(
+                this.hub.read(cx).state.groups.get(first).unwrap().name,
+                "Launch"
+            );
+            this.remember(cx);
+            this.hub.read(cx).state.clone()
+        });
+        drop(workspace);
+        shut(&mut window);
+        let (workspace, mut window) = rig.open(saved, cx);
+        swap_to("ctrl-shift-2", &workspace, &mut window);
+        let hub = workspace.read_with(&window, |this, cx| {
+            assert_eq!(names(this), ["one", "Group 2", "Launch"]);
+            assert_eq!(held(this, 1, cx), [["six", "two"]]);
+            this.hub.clone()
+        });
+        hub.update(&mut window, |hub, cx| hub.delete_group(second, cx));
+        window.run_until_parked();
+        workspace.read_with(&window, |this, _| {
+            assert_eq!(names(this), ["one", "Group 2", "Launch"]);
+            assert_eq!(this.spaces[1].group, None);
+        });
+        drop((workspace, hub));
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_new_layout_fills_its_empty_panes_and_stays_after_a_restart(cx: &mut TestAppContext) {
+        let rig = Rig::new("spaces-shape", cx);
+        let state = State {
+            tabs: vec![rig.file(r"one\a.md")],
+            active_tab: 1,
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.open(Open::Workspace(rig.at("two")), window, cx);
+            this.show_space(0, window, cx);
+        });
+        window.simulate_keystrokes("ctrl-alt-l");
+        workspace.read_with(&window, |this, _| assert!(this.palette.is_some()));
+        window.simulate_keystrokes("down up right right right right right right right enter");
+        workspace.update_in(&mut window, |this, window, cx| {
+            assert!(this.palette.is_none());
+            assert_eq!(names(this), ["one", "two", "one 2"]);
+            assert_eq!(this.order().len(), 4);
+            assert_eq!(this.hub.read(cx).state.folder, Some(rig.at("one")));
+            this.open(Open::File(rig.at(r"one\b.md")), window, cx);
+            this.open(Open::File(rig.at(r"two\c.md")), window, cx);
+            this.open(Open::Session("made-up".to_owned()), window, cx);
+            assert_eq!(this.shown, 2);
+        });
+        window.simulate_keystrokes("ctrl-alt-right");
+        let saved = workspace.update_in(&mut window, |this, window, cx| {
+            let filled = held(this, 2, cx);
+            assert_eq!(
+                filled,
+                [vec!["b.md"], vec!["c.md"], vec!["made-up"], vec![]]
+            );
+            assert!(this.is_vacant(this.focused));
+            this.remember(cx);
+            window.refresh();
+            this.hub.read(cx).state.clone()
+        });
+        window.run_until_parked();
+        drop(workspace);
+        shut(&mut window);
+        let (workspace, mut window) = rig.open(saved, cx);
+        workspace.read_with(&window, |this, cx| {
+            assert_eq!(this.order().len(), 4);
+            assert_eq!(held(this, 2, cx)[1], ["c.md"]);
+        });
+        window.simulate_keystrokes("ctrl-alt-up ctrl-alt-down ctrl-w");
+        workspace.update_in(&mut window, |this, window, cx| {
+            assert_eq!(this.order().len(), 3);
+            this.open(Open::Workspace(rig.at("one")), window, cx);
+            assert_eq!(this.shown, 0);
+        });
         drop(workspace);
         shut(&mut window);
         rig.remove();

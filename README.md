@@ -14,8 +14,9 @@
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
 - **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs.
+- **Layouts.** `Ctrl+Alt+L` shows every workspace as a small picture of its panes and swaps the whole window to the one you pick: tabs, panes and side panels together. Start a new one there with one to four panes, and each empty pane offers a new tab, a terminal or a recent session.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
-- **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together, then open them all at once or side by side from the Groups panel, the overview or search. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
+- **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together. Each group has a workspace of its own, so opening one from the Groups panel, the overview, search or `Ctrl+Shift+1` to `9` swaps the window to its panes, and swapping back finds everything where you left it. What already runs elsewhere moves along without stopping. You can also add a group's tabs to the workspace you are in, or make a group of the tabs you have open. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
 - **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice. You can answer Claude Code's permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. Codex and Antigravity show their progress here and ask their questions in their own terminal. If the Beacon app is open, Lattice joins it instead.
 - **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
@@ -23,12 +24,13 @@
 - **Files.** Create, rename, duplicate, move, copy and paste, also to and from Windows Explorer, delete to the recycle bin and undo, with Git colours on changed, new, ignored and conflicted files. Jump to the `.agents` and `.archive` folders that apply to the current folder.
 - **Find anything.** `Ctrl+P` opens a file by name; add `:line:column` to land there, or start with `>` to run a command. `Ctrl+Shift+F` searches inside files with case, whole word and regular expression options and include and exclude patterns, and replaces with a preview and undo.
 - **Editor.** Multiple cursors, find and replace, folding, sticky headers and the usual VS Code line shortcuts. The gutter shows what changed since the last commit; click a mark to see the old lines, undo them, stage them or ask an agent about them. Unsaved text is kept through closing, crashes and updates. Changes made on disk, by you or an agent, appear in place, and if you have unsaved edits too, both versions are shown side by side. Images, Markdown, CSV and notebooks have their own views, very large files open read-only and binary files open as hex.
+- **Office files.** Word documents, PowerPoint slides and Excel workbooks open in a tab, without Office. Documents show their pages, numbering, tables, notes, comments and tracked changes, which you can view as made, accepted or rejected. Slides show their layouts, charts and speaker notes. Workbooks show number formats, conditional colours, charts, frozen rows and the formula behind a cell, and only load the rows you look at. Search them, select text to ask an agent about it, or open the file in its own app. They are read only, a change on disk appears in place, and nothing in them can run or load from the web. The older `.doc`, `.xls` and `.ppt` types and files with a password need their own app.
 - **Code help.** Completions, hover, go to definition, references, rename with a preview, quick fixes, formatting, problems and symbols, from the language server already on your PC. Lattice downloads nothing: when it finds no server, a button in the file's status bar copies the command that installs one. A server can run code from your project, so Lattice asks once per folder whether you trust it. It starts with the first file that needs it and stops a few minutes after the last one closes.
 - **Git.** Stage, commit, switch branch, push, pull and read diffs.
 - **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
 - **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
 - **Dev suite.** Run a local dev suite from here, found on your PC by its layout: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
-- **Usage.** Tokens per day, agent and model, how much of each plan limit is left, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
+- **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **Customise.** Turn features and integrations on or off, reorder the side rail, change shortcuts, and add [mods](docs/mods.md): pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 
@@ -36,6 +38,9 @@
 
 <p align="center">
   <img src=".images/panes.png" width="900" alt="A Claude Code conversation waiting for permission to push a branch, next to the diff of the file it changed, with a Markdown preview in the bottom area">
+</p>
+<p align="center">
+  <img src=".images/layouts.png" width="900" alt="The layout picker: small pictures of three open workspaces, six arrangements of panes to start a new one with, and a folder to open">
 </p>
 <p align="center">
   <img src=".images/editor.png" width="440" alt="The editor beside search results, with a change since the last commit opened to show the old line and buttons to ask an agent, undo or stage it">
@@ -147,11 +152,12 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+\`, `Ctrl+Alt+\` | Split right |
 | `Ctrl+Shift+\` | Split down |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
+| `Ctrl+Alt+L` | See every workspace, swap to one or start a new layout |
 | `Ctrl+Alt+N` | Open a workspace. `Ctrl+Enter` on a folder in search does the same |
 | `Ctrl+Alt+PageDown`, `Ctrl+Alt+PageUp`, `Ctrl+Alt+1` to `Ctrl+Alt+9` | Move between workspaces |
 | `Ctrl+Alt+W` | Close the workspace |
 | `Ctrl+Shift+U` | Groups |
-| `Ctrl+Shift+1` to `Ctrl+Shift+9` | Open a group |
+| `Ctrl+Shift+1` to `Ctrl+Shift+9` | Swap to a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the left side |
 | `Ctrl+Alt+B` | Show or hide the right side |
 | ``Ctrl+` `` | Show or hide the bottom area |
@@ -213,6 +219,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
 | `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
+| `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
 | `src/lsp/` | Finds language servers, starts them and talks to them |
 | `src/files/`, `src/finder.rs`, `src/search.rs` | File operations and safe writing, finding files by name, searching inside them |
 | `src/spaces.rs`, `src/docks.rs` | What a workspace keeps, and which panel sits where |

@@ -6,6 +6,7 @@ mod history;
 pub mod language;
 mod lines;
 mod media;
+mod office;
 mod paged;
 mod preview;
 mod safety;
@@ -15,6 +16,7 @@ mod text;
 use super::asker::About;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::files;
+use crate::office::{Office, is_office};
 use crate::settings::{Autosave, EditorSettings};
 use crate::theme::ink;
 pub use commands::palette_commands;
@@ -35,6 +37,7 @@ use safety::{Draft, Drafts, Stamp};
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use text::Code;
 
@@ -68,6 +71,7 @@ enum Read {
     Text(Box<Loaded>),
     Picture,
     Paged { bytes: bool },
+    Office(Result<Arc<Office>, String>, Stamp),
 }
 
 enum Body {
@@ -75,6 +79,7 @@ enum Body {
     Text(Box<Code>),
     Picture(Entity<Picture>),
     Paged(Entity<Paged>),
+    Office(Entity<office::Page>, #[expect(dead_code)] Subscription),
     Other(&'static str, String),
 }
 
@@ -105,6 +110,7 @@ pub struct FileTab {
 
 pub enum FileEvent {
     Changed,
+    Key(String),
 }
 
 impl EventEmitter<FileEvent> for FileTab {}
@@ -140,6 +146,12 @@ fn read(path: &Path, drafts: &Drafts) -> io::Result<Read> {
     };
     if PICTURES.contains(&extension(path).as_str()) {
         return Ok(Read::Picture);
+    }
+    if is_office(path) {
+        return Ok(Read::Office(
+            Office::open(path).map(Arc::new),
+            Stamp::of(&metadata),
+        ));
     }
     if metadata.len() > EDIT_LIMIT {
         let mut head = [0; 8192];
@@ -238,7 +250,27 @@ impl FileTab {
         self.code().map(|code| code.help.clone())
     }
 
+    fn page(&self) -> Option<&Entity<office::Page>> {
+        match &self.body {
+            Body::Office(page, _) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub fn is_page(&self) -> bool {
+        self.page().is_some()
+    }
+
+    pub fn release(&self, cx: &App) {
+        if let Some(page) = self.page() {
+            page.read(cx).release(cx);
+        }
+    }
+
     pub fn selection(&self, cx: &App) -> Option<String> {
+        if let Some(page) = self.page() {
+            return page.read(cx).selection();
+        }
         let editor = self.editor()?;
         let editor = editor.read(cx);
         Some(editor.selected_text().to_string())
@@ -272,6 +304,11 @@ impl FileTab {
     }
 
     pub fn about(&self, cx: &App) -> About {
+        if let Some(page) = self.page() {
+            let mut about = About::file(&self.path, None);
+            about.text += &page.read(cx).told();
+            return about;
+        }
         let Some(editor) = self.editor() else {
             return About::file(&self.path, None);
         };
@@ -318,6 +355,12 @@ impl FileTab {
                         let path = this.path.clone();
                         Body::Paged(cx.new(|cx| Paged::new(path, bytes, cx)))
                     }
+                    Ok(Read::Office(Ok(office), stamp)) => {
+                        this.open_office(office, stamp, window, cx)
+                    }
+                    Ok(Read::Office(Err(problem), _)) => {
+                        Body::Other("This document could not be opened", problem)
+                    }
                     Err(error) => Body::Other("This file could not be read", error.to_string()),
                 };
                 if this.focus.is_focused(window) {
@@ -329,6 +372,25 @@ impl FileTab {
             })
             .ok();
         }));
+    }
+
+    fn open_office(
+        &self,
+        office: Arc<Office>,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Body {
+        let (hub, path, shown) = (self.hub.clone(), self.path.clone(), !self.hidden);
+        let page = cx.new(|cx| {
+            let mut page = office::Page::new(hub, path, office, stamp, window, cx);
+            page.show(shown, window, cx);
+            page
+        });
+        let keys = cx.subscribe(&page, |_, _, office::KeyPressed(key), cx| {
+            cx.emit(FileEvent::Key(key.clone()));
+        });
+        Body::Office(page, keys)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,6 +439,9 @@ impl FileTab {
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if shown == self.hidden {
             self.hidden = !shown;
+            if let Some(page) = self.page().cloned() {
+                page.update(cx, |page, cx| page.show(shown, window, cx));
+            }
             if shown {
                 self.watch(window, cx);
                 self.load_history(window, cx);
@@ -394,7 +459,7 @@ impl FileTab {
     }
 
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.code().is_none() || self.hidden {
+        if (self.code().is_none() && self.page().is_none()) || self.hidden {
             return;
         }
         let path = self.path.clone();
@@ -420,6 +485,9 @@ impl FileTab {
     }
 
     fn seen(&mut self, found: Stamp, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.page().cloned() {
+            page.update(cx, |page, cx| page.seen(found, cx));
+        }
         let Some(code) = self.code() else {
             return;
         };
@@ -849,6 +917,12 @@ impl FileTab {
                 tool("ask", IconName::BotMessageSquare, "Ask an agent")
                     .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
             )
+            .children(
+                self.page()
+                    .cloned()
+                    .map(|page| page.update(cx, |page, cx| page.tools(cx)))
+                    .unwrap_or_default(),
+            )
             .when_some(rich, |this, rich| {
                 this.children(rich.views().iter().map(|&(shown, name, symbol)| {
                     tool(name, symbol, name)
@@ -1037,6 +1111,7 @@ impl Render for FileTab {
             Body::Waiting => div().flex_1(),
             Body::Picture(picture) => div().flex_1().min_h_0().child(picture.clone()),
             Body::Paged(paged) => div().flex_1().min_h_0().child(paged.clone()),
+            Body::Office(page, _) => div().flex_1().min_h_0().child(page.clone()),
             Body::Other(title, detail) => {
                 div()
                     .flex_1()

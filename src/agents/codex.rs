@@ -96,6 +96,7 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>) -> Option<UsageEntry> 
                 minutes: window.window_minutes.unwrap_or_default(),
                 used_percent: window.used_percent,
                 resets_ms: window.resets_at.map(|seconds| seconds * 1_000),
+                scope: None,
             })
             .collect::<Vec<_>>();
         if !windows.is_empty() && limits.as_ref().is_none_or(|known| known.at_ms <= at_ms) {

@@ -5,6 +5,7 @@ mod docking;
 mod file_tests;
 mod grouped;
 mod layout;
+mod layouts;
 mod rules;
 mod saved;
 mod spaces;
@@ -12,6 +13,7 @@ mod switcher;
 mod tabs;
 
 use custom::{RunMod, bind_shortcuts, saved_feature};
+pub use layouts::SwitchWorkspace;
 use saved::{SavedSpace, Spaces};
 use spaces::Space;
 pub use spaces::{
@@ -78,6 +80,7 @@ const RAIL_BUTTON: f32 = 34.;
 const RAIL_STEP: f32 = 38.;
 const RAIL_EDGE: f32 = 8.;
 const BOTTOM: u64 = 0;
+const LIMITS_EVERY_MS: u64 = 15 * 60_000;
 
 actions!(
     lattice,
@@ -256,6 +259,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Boxes, "Show groups", Box::new(ShowGroups)),
         (IconName::Plus, "New group", Box::new(NewGroup)),
         (
+            IconName::LayoutGrid,
+            "Switch or arrange workspaces",
+            Box::new(SwitchWorkspace),
+        ),
+        (
             IconName::AppWindow,
             "Open a workspace",
             Box::new(NewWorkspace),
@@ -405,7 +413,7 @@ impl View {
                 Some(agent) => return Glyph::Agent(agent),
                 None => IconName::SquareTerminal,
             },
-            Self::File(_) => IconName::File,
+            Self::File(view) => super::kinds::file_icon(&files::name(&view.read(cx).path)),
             Self::Web(_) => IconName::Globe,
             Self::Strata(_) => IconName::Layers,
             Self::Changes(_) => IconName::GitCommitHorizontal,
@@ -446,6 +454,14 @@ impl View {
                 })
             }
             _ => None,
+        }
+    }
+
+    fn is_page(&self, cx: &App) -> bool {
+        match self {
+            Self::Web(_) | Self::Strata(_) => true,
+            Self::File(view) => view.read(cx).is_page(),
+            _ => false,
         }
     }
 
@@ -844,8 +860,8 @@ impl Workspace {
         for (pane, saved) in ids.into_iter().zip(saved.leaves()) {
             self.restore(pane, saved, window, cx);
         }
-        for pane in self.order() {
-            if self.pane(pane).tabs.is_empty() {
+        for (pane, saved) in self.order().into_iter().zip(saved.leaves()) {
+            if self.pane(pane).tabs.is_empty() && !saved.tabs.is_empty() {
                 self.prune(pane);
             }
         }
@@ -962,7 +978,8 @@ impl Workspace {
             Open::Folder
             | Open::Page(_)
             | Open::Member(_)
-            | Open::Group { .. }
+            | Open::Group(_)
+            | Open::GroupHere { .. }
             | Open::Workspace(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
@@ -1009,12 +1026,22 @@ impl Workspace {
     ) -> (View, Option<Subscription>) {
         let hub = self.hub.clone();
         let view = cx.new(|cx| FileTab::new(hub, path, window, cx));
-        let subscription = cx.subscribe(&view, |this, _, FileEvent::Changed, cx| {
-            this.latch(cx);
-            this.remember(cx);
-            this.source.update(cx, |source, cx| source.refresh(cx));
-            cx.notify();
-        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
+                FileEvent::Changed => {
+                    this.latch(cx);
+                    this.remember(cx);
+                    this.source.update(cx, |source, cx| source.refresh(cx));
+                    cx.notify();
+                }
+                FileEvent::Key(key) => {
+                    let id = this.tabs.iter().find_map(|tab| match &tab.view {
+                        View::File(known) if known == view => Some(tab.id),
+                        _ => None,
+                    });
+                    this.press_in(id, key, window, cx);
+                }
+            });
         (View::File(view), Some(subscription))
     }
 
@@ -1036,16 +1063,11 @@ impl Workspace {
                     cx.notify();
                 }
                 WebEvent::Key(key) => {
-                    let pane = this.tabs.iter().find_map(|tab| match &tab.view {
-                        View::Web(known) | View::Strata(known) if known == view => {
-                            this.holder(tab.id)
-                        }
+                    let id = this.tabs.iter().find_map(|tab| match &tab.view {
+                        View::Web(known) | View::Strata(known) if known == view => Some(tab.id),
                         _ => None,
                     });
-                    if let Some(pane) = pane {
-                        this.focus_pane(pane, cx);
-                    }
-                    this.press(key, window, cx);
+                    this.press_in(id, key, window, cx);
                 }
             });
         (
@@ -1060,6 +1082,19 @@ impl Workspace {
 
     fn strata_url(&self, page: &str, cx: &App) -> String {
         format!("{}{page}", self.hub.read(cx).settings.strata_url)
+    }
+
+    fn press_in(
+        &mut self,
+        id: Option<u64>,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = id.and_then(|id| self.holder(id)) {
+            self.focus_pane(pane, cx);
+        }
+        self.press(key, window, cx);
     }
 
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1082,6 +1117,7 @@ impl Workspace {
             "focusup" => self.focus_side(Side::Top, window, cx),
             "focusdown" => self.focus_side(Side::Bottom, window, cx),
             "newspace" => self.show_palette(Mode::Open, window, cx),
+            "layouts" => self.show_layouts(window, cx),
             "nextspace" => self.step_space(1, window, cx),
             "previousspace" => self.step_space(-1, window, cx),
             "closespace" => window.dispatch_action(Box::new(CloseWorkspace), cx),
@@ -1119,7 +1155,11 @@ impl Workspace {
             }
             Open::Page(url) => Some(self.page_tab(url, target, window, cx)),
             Open::Member(member) => self.member_tab(member, target, window, cx),
-            Open::Group { id, split } => {
+            Open::Group(id) => {
+                self.show_group(id, window, cx);
+                None
+            }
+            Open::GroupHere { id, split } => {
                 self.open_group(id, split, window, cx);
                 None
             }
@@ -1163,6 +1203,7 @@ impl Workspace {
             self.show_space(at, window, cx);
             target = None;
         }
+        target = target.or_else(|| self.vacancy());
         self.latch(cx);
         let (subject, sort) = match &open {
             Open::Session(id) => (Subject::Session(id.clone()), Sort::Conversation),
@@ -1222,7 +1263,8 @@ impl Workspace {
             | Open::Folder
             | Open::Page(_)
             | Open::Member(_)
-            | Open::Group { .. }
+            | Open::Group(_)
+            | Open::GroupHere { .. }
             | Open::Workspace(_)
             | Open::About(_) => {
                 unreachable!()
@@ -1597,8 +1639,7 @@ impl Workspace {
         self.covered = self.covers(window, cx);
         let shown = self.shown_tabs(cx);
         for tab in &self.tabs {
-            let web = matches!(tab.view, View::Web(_) | View::Strata(_));
-            let shown = shown.contains(&tab.id) && !(web && self.covered);
+            let shown = shown.contains(&tab.id) && !(self.covered && tab.view.is_page(cx));
             tab.view.show(shown, window, cx);
         }
         self.watch(window, cx);
@@ -1642,12 +1683,16 @@ impl Workspace {
                 self.release_pages(cx);
                 view.update(cx, |view, cx| view.focus(window, cx));
             }
-            Some(Some(View::Web(_) | View::Strata(_))) => window.focus(&self.focus, cx),
+            Some(Some(view)) if view.is_page(cx) => window.focus(&self.focus, cx),
             Some(Some(View::File(view))) => {
                 self.release_pages(cx);
                 view.update(cx, |view, cx| view.focus(window, cx));
             }
             Some(_) => {
+                self.release_pages(cx);
+                window.focus(&self.focus, cx);
+            }
+            None if self.is_vacant(self.focused) => {
                 self.release_pages(cx);
                 window.focus(&self.focus, cx);
             }
@@ -1660,8 +1705,12 @@ impl Workspace {
 
     fn release_pages(&mut self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
-            if let View::Web(view) | View::Strata(view) = &tab.view {
-                view.update(cx, |view, cx| view.release(cx));
+            match &tab.view {
+                View::Web(view) | View::Strata(view) => {
+                    view.update(cx, |view, cx| view.release(cx));
+                }
+                View::File(view) => view.read(cx).release(cx),
+                _ => {}
             }
         }
     }
@@ -1669,6 +1718,8 @@ impl Workspace {
     fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active() {
             self.close(id, window, cx);
+        } else if self.is_vacant(self.focused) {
+            self.close_vacant(self.focused, window, cx);
         }
     }
 
@@ -2007,6 +2058,11 @@ impl Workspace {
             self.source.update(cx, |source, cx| source.refresh(cx));
         }
         self.services.update(cx, |services, cx| services.find(cx));
+        self.follow_groups(cx);
+        if window.is_window_active() {
+            self.hub
+                .update(cx, |hub, cx| hub.ask_for_limits(LIMITS_EVERY_MS, cx));
+        }
         cx.notify();
     }
 
@@ -2477,12 +2533,12 @@ impl Workspace {
                 item("status-workspace")
                     .child(icon(IconName::AppWindow, 12.))
                     .tooltip(|window, cx| {
-                        Tooltip::new("Open a workspace")
-                            .action(&NewWorkspace, Some("Workspace"))
+                        Tooltip::new("Switch or open a workspace")
+                            .action(&SwitchWorkspace, Some("Workspace"))
                             .build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_palette(Mode::Open, window, cx);
+                        this.show_layouts(window, cx);
                     })),
             )
             .child(
@@ -2591,7 +2647,7 @@ impl Workspace {
                 item("status-beacon")
                     .cursor_default()
                     .child(icon(
-                        if beacon { IconName::Orbit } else { IconName::Unplug },
+                        if beacon { IconName::RadioTower } else { IconName::Unplug },
                         12.,
                     ))
                     .tooltip(move |window, cx| {
@@ -2661,7 +2717,7 @@ impl Render for Workspace {
         if !cx.has_active_drag() && self.carrying.take() == Some(docking::Carrying::Edge) {
             cx.defer_in(window, Self::rearranged);
         }
-        let title_bar = self.title_bar(window, cx);
+        let switcher = (self.spaces.len() > 1).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
         Self::space_actions(v_flex(), cx)
             .key_context("Workspace")
@@ -2840,7 +2896,7 @@ impl Render for Workspace {
                     view.update(cx, |view, cx| view.save(cx));
                 }
             }))
-            .child(title_bar)
+            .children(switcher)
             .child(body)
             .children(updater::bar(&self.hub, cx))
             .when(

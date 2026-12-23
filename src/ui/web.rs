@@ -23,7 +23,7 @@ use wry::{
 };
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
-const KEYS: &str = include_str!("web_keys.js");
+pub const KEYS: &str = include_str!("web_keys.js");
 const MOVES: &str = "window.navigation?.addEventListener('currententrychange', () => window.ipc.postMessage('lattice:moved'))";
 const ICON: &str = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || new URL('/favicon.ico', location.href).href";
 pub const START: &str = "about:blank";
@@ -31,6 +31,20 @@ pub const START: &str = "about:blank";
 struct Engine(WebContext);
 
 impl Global for Engine {}
+
+pub fn with_engine<T>(
+    hub: &Entity<Hub>,
+    cx: &mut App,
+    build: impl FnOnce(WebViewBuilder, &mut App) -> T,
+) -> T {
+    if !cx.has_global::<Engine>() {
+        let folder = hub.read(cx).paths.data.join("web");
+        cx.set_global(Engine(WebContext::new(Some(folder))));
+    }
+    cx.update_global::<Engine, _>(|engine, cx| {
+        build(WebViewBuilder::new_with_web_context(&mut engine.0), cx)
+    })
+}
 
 enum Said {
     Title(String),
@@ -369,10 +383,6 @@ impl WebTab {
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !cx.has_global::<Engine>() {
-            let folder = self.hub.read(cx).paths.data.join("web");
-            cx.set_global(Engine(WebContext::new(Some(folder))));
-        }
         let dark = cx.theme().is_dark();
         let (titles, loads, windows, starts, downloads, keys) = (
             self.said.clone(),
@@ -389,9 +399,9 @@ impl WebTab {
             "PAGE_KEEPS",
             &serde_json::Value::String(strata.trim_end_matches('/').to_lowercase()).to_string(),
         );
-        let built = cx.update_global::<Engine, _>(|engine, cx| {
+        let built = with_engine(&self.hub, cx, |builder, cx| {
             WebView::build(
-                WebViewBuilder::new_with_web_context(&mut engine.0)
+                builder
                     .with_url(url)
                     .with_incognito(private)
                     .with_theme(if dark {
@@ -634,7 +644,7 @@ impl Render for WebTab {
     }
 }
 
-fn page(view: &Entity<WebView>, cx: &App) -> Div {
+pub fn page(view: &Entity<WebView>, cx: &App) -> Div {
     let (placed, left) = (view.clone(), view.clone());
     div()
         .track_focus(&view.focus_handle(cx))

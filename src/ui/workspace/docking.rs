@@ -629,6 +629,17 @@ impl Workspace {
             .bg(ink.surface)
             .children(headings)
             .child(div().flex_1().min_h_0().children(body))
+            .when(area == Area::Left && self.spaces.len() < 2, |this| {
+                this.relative().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(width * 0.3))
+                        .h(px(HEADING))
+                        .window_control_area(WindowControlArea::Drag),
+                )
+            })
     }
 
     fn below(
@@ -810,7 +821,22 @@ impl Workspace {
                 - left.unwrap_or_default()
                 - right.unwrap_or_default()
         };
-        let rail = self.rail(window, cx);
+        let beside = f32::from(window.viewport_size().width)
+            - RAIL
+            - left.map_or(if has_left { CLOSED_EDGE } else { 0. }, |left| left + 1.);
+        let title_bar = self.title_bar(beside, window, cx);
+        let rail = v_flex()
+            .h_full()
+            .w(px(RAIL))
+            .flex_shrink_0()
+            .bg(ink(cx).surface)
+            .child(
+                div()
+                    .border_r_1()
+                    .border_color(ink(cx).outline)
+                    .child(self.overview_button(cx)),
+            )
+            .child(self.rail(window, cx));
         let left = left.map(|width| self.side(Area::Left, width, cx));
         let content = self.content(window, cx);
         let bottom = bottom.map(|height| self.below(height, width, window, cx));
@@ -878,19 +904,27 @@ impl Workspace {
             .when_some(left, |this, left| {
                 this.child(left).child(self.divider(Area::Left, true, cx))
             })
-            .child(center)
-            .children(
-                right
-                    .is_none()
-                    .then_some(())
-                    .filter(|_| has_right)
-                    .map(|_| self.divider(Area::Right, false, cx)),
+            .child(
+                v_flex().flex_1().min_w_0().h_full().child(title_bar).child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .child(center)
+                        .children(
+                            right
+                                .is_none()
+                                .then_some(())
+                                .filter(|_| has_right)
+                                .map(|_| self.divider(Area::Right, false, cx)),
+                        )
+                        .when_some(right, |this, right| {
+                            this.child(self.divider(Area::Right, true, cx)).child(right)
+                        }),
+                ),
             )
-            .when_some(right, |this, right| {
-                this.child(self.divider(Area::Right, true, cx)).child(right)
-            })
             .children(left_zone.map(|zone| zone.top_1().bottom_1().w(px(44.))))
-            .children(right_zone.map(|zone| zone.top_1().bottom_1().w(px(44.))))
+            .children(right_zone.map(|zone| zone.top(px(HEADING + 4.)).bottom_1().w(px(44.))))
     }
 
     pub(super) fn area_buttons(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -923,9 +957,23 @@ impl Workspace {
                 tip("lattice::ToggleRight", "Show or hide the right side"),
             ),
         ];
+        let layouts = tip(
+            "lattice::SwitchWorkspace",
+            "Switch every tab and pane at once",
+        );
         h_flex()
             .h_full()
             .occlude()
+            .child(
+                div().w(px(26.)).flex().justify_center().child(
+                    tool("layouts-button", IconName::LayoutGrid, "")
+                        .tooltip(layouts.clone())
+                        .accessibility_label(layouts)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_layouts(window, cx);
+                        })),
+                ),
+            )
             .children(buttons.into_iter().map(|(area, glyph, tip)| {
                 let at = Area::SHOWN.iter().position(|&known| known == area);
                 let open = at.is_some_and(|at| sizes[at].is_some());

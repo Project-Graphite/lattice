@@ -16,11 +16,13 @@ pub fn file_icon(name: &str) -> IconName {
         | "c" | "h" | "cpp" | "hpp" | "rb" | "php" | "swift" | "lua" | "sql" | "html" | "htm"
         | "css" | "scss" | "vue" | "svelte" => IconName::FileCode,
         "json" | "jsonc" | "yaml" | "yml" | "toml" | "xml" => IconName::FileBraces,
-        "md" | "mdx" | "markdown" | "txt" | "log" | "pdf" | "docx" => IconName::FileText,
+        "md" | "mdx" | "markdown" | "txt" | "log" | "pdf" | "docx" | "docm" | "dotx" | "dotm"
+        | "doc" => IconName::FileText,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => IconName::FileImage,
         "zip" | "7z" | "rar" | "tar" | "gz" => IconName::FileArchive,
         "ps1" | "sh" | "bat" | "cmd" => IconName::FileTerminal,
-        "csv" | "tsv" | "xlsx" | "xls" => IconName::FileSpreadsheet,
+        "csv" | "tsv" | "xlsx" | "xlsm" | "xltx" | "xltm" | "xls" => IconName::FileSpreadsheet,
+        "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" | "ppt" => IconName::Presentation,
         "mp4" | "mov" | "webm" | "mkv" => IconName::FileVideoCamera,
         "mp3" | "wav" | "flac" | "ogg" => IconName::FileMusic,
         "pem" | "key" | "pfx" | "crt" => IconName::FileKey,

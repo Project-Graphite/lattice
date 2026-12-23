@@ -242,10 +242,7 @@ impl Palette {
                             .collect::<Vec<_>>()
                             .join(", "),
                         when: hub.group_state(group, cx).1,
-                        act: Act::Open(Open::Group {
-                            id: group.id,
-                            split: false,
-                        }),
+                        act: Act::Open(Open::Group(group.id)),
                     }
                 }));
             let sessions = hub

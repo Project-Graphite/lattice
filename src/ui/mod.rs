@@ -43,7 +43,7 @@ mod workspace;
 
 pub use workspace::Workspace;
 
-use crate::agents::limits::Limits;
+use crate::agents::limits::{self, Limits};
 use crate::agents::{Agent, Index, Indexer, Left, SessionRecord};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
@@ -132,7 +132,8 @@ pub enum Open {
     ServiceLog(String),
     Kept(Box<Open>),
     Member(Member),
-    Group {
+    Group(u64),
+    GroupHere {
         id: u64,
         split: bool,
     },
@@ -175,6 +176,7 @@ pub struct Hub {
     pub background: bool,
     pub log: Log,
     pub history: Vec<HistoryEntry>,
+    asked_for_limits_ms: u64,
     pub shortcut_paused: bool,
     pub shortcut_problem: Option<String>,
     pub grouping: groups::Grouping,
@@ -230,6 +232,7 @@ impl Hub {
         let mut this = Self {
             log: Log::load(&paths.data),
             history: Vec::new(),
+            asked_for_limits_ms: 0,
             background,
             shortcut_paused: false,
             shortcut_problem: None,
@@ -374,6 +377,34 @@ impl Hub {
     pub fn tell_beacon(&mut self, request: Request, cx: &mut Context<Self>) {
         let home = self.paths.beacon.clone();
         self.in_background(move || beacon::ask(&home, &request).map(drop), cx);
+    }
+
+    pub fn ask_for_limits(&mut self, older_than_ms: u64, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let known = self.state.antigravity_limits.as_ref();
+        let last = known.map_or(0, |(at, _)| *at).max(self.asked_for_limits_ms);
+        let used = |session: &SessionRecord| session.agent == Agent::Antigravity;
+        if now.saturating_sub(last) < older_than_ms
+            || !self.on("usage")
+            || !self.on(Agent::Antigravity.key())
+            || !self.index.sessions.iter().any(used)
+        {
+            return;
+        }
+        self.asked_for_limits_ms = now;
+        let home = self.paths.home.clone();
+        let asking = cx.background_spawn(async move { limits::antigravity(&home, now_ms()) });
+        cx.spawn(async move |this, cx| {
+            if let Some(limits) = asking.await {
+                this.update(cx, |this, cx| {
+                    this.state.antigravity_limits = Some((limits.at_ms, limits.windows));
+                    this.save_state(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     pub fn read_history(&mut self, cx: &mut Context<Self>) {
@@ -558,9 +589,28 @@ impl Hub {
                 .find(|known| known.agent == fresh.agent && known.account.is_none())
             {
                 Some(known) if known.at_ms >= fresh.at_ms => {}
-                Some(known) => *known = fresh.clone(),
+                Some(known) => {
+                    let of_one_model = known
+                        .windows
+                        .iter()
+                        .filter(|window| window.scope.is_some())
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    *known = fresh.clone();
+                    known.windows.extend(of_one_model);
+                }
                 None => limits.insert(0, fresh.clone()),
             }
+        }
+        if let Some((at_ms, windows)) = &self.state.antigravity_limits
+            && self.on(Agent::Antigravity.key())
+        {
+            limits.push(Limits {
+                agent: Agent::Antigravity,
+                account: None,
+                at_ms: *at_ms,
+                windows: windows.clone(),
+            });
         }
         limits
     }
@@ -762,12 +812,7 @@ pub fn setting(name: &'static str) -> Div {
 }
 
 pub fn settings_section(title: &'static str, cx: &App) -> Div {
-    v_flex()
-        .gap_3()
-        .pt_6()
-        .border_t_1()
-        .border_color(ink(cx).outline)
-        .child(heading(title, cx))
+    v_flex().gap_3().child(heading(title, cx))
 }
 
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {

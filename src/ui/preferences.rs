@@ -1,6 +1,7 @@
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
+use super::motion::{fade, glide};
 use super::notes::NotesPanel;
 use super::{Hub, Open, icon, segments, setting, settings_section, tool, updater};
 use crate::agents::{Agent, launch};
@@ -10,11 +11,67 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+const PAGE: f32 = 34.;
+const NARROW: f32 = 640.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    General,
+    Agents,
+    Beacon,
+    Alerts,
+    Browser,
+    Strata,
+    Folders,
+    Customise,
+    About,
+}
+
+impl Page {
+    const ALL: [Self; 9] = [
+        Self::General,
+        Self::Agents,
+        Self::Beacon,
+        Self::Alerts,
+        Self::Browser,
+        Self::Strata,
+        Self::Folders,
+        Self::Customise,
+        Self::About,
+    ];
+
+    fn shown(self) -> (&'static str, IconName) {
+        match self {
+            Self::General => ("General", IconName::Settings),
+            Self::Agents => ("Agents", IconName::Bot),
+            Self::Beacon => ("Beacon", IconName::RadioTower),
+            Self::Alerts => ("Alerts", IconName::Bell),
+            Self::Browser => ("Browser", IconName::Globe),
+            Self::Strata => ("Strata", IconName::Layers),
+            Self::Folders => ("Folders", IconName::Folder),
+            Self::Customise => ("Customise", IconName::Blocks),
+            Self::About => ("About", IconName::Info),
+        }
+    }
+
+    fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::Beacon | Self::Alerts => Some("beacon"),
+            Self::Browser => Some("web"),
+            Self::Strata => Some("strata"),
+            _ => None,
+        }
+    }
+}
+
 pub struct Preferences {
+    page: Page,
+    width: f32,
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
     beacon: Entity<BeaconSettings>,
@@ -69,6 +126,8 @@ impl Preferences {
             }));
         }
         Self {
+            page: Page::General,
+            width: 0.,
             beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
             alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
             browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
@@ -174,29 +233,18 @@ impl Preferences {
     }
 }
 
-impl Render for Preferences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Preferences {
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
+    }
+
+    fn general(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
-        let connected = self.notes.read(cx).connected();
-        let hub = self.hub.read(cx);
-        let [beacon, strata, web] = ["beacon", "strata", "web"].map(|feature| hub.on(feature));
-        let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
-        div().id("preferences").size_full().overflow_y_scroll().child(
-            v_flex()
-                .max_w(px(760.))
-                .mx_auto()
-                .p_8()
-                .gap_6()
-                .child(
-                    div()
-                        .font_family(DISPLAY_FONT)
-                        .font_semibold()
-                        .text_size(px(22.))
-                        .child("Settings"),
-                )
-                .child(
-                    settings_section("Look", cx)
+        v_flex()
+            .gap_8()
+            .child(settings_section("Look", cx)
                         .child(
                             setting("Appearance").child(segments(
                                 &[
@@ -227,21 +275,8 @@ impl Render for Preferences {
                                 Settings::zoom_by,
                                 cx,
                             )),
-                        )
-                        .child(
-                            setting("Terminal text size").child(self.sizes(
-                                "terminal-text",
-                                settings.terminal_font_size.to_string(),
-                                |now, by| {
-                                    now.terminal_font_size =
-                                        (now.terminal_font_size + by as f32).clamp(8., 28.);
-                                },
-                                cx,
-                            )),
-                        ),
-                )
-                .child(
-                    settings_section("Tabs", cx).child(
+                        ))
+            .child(settings_section("Tabs", cx).child(
                         setting("Reuse preview tabs")
                             .child(
                                 Switch::new("reuse-previews")
@@ -265,65 +300,85 @@ impl Render for Preferences {
                                     .text_color(ink.muted)
                                     .child("Files, diffs, past sessions and links you only look at share a tab."),
                             ),
-                    ),
+                    ),)
+            .child(settings_section("Terminal", cx)
+                .child(
+                    setting("Program")
+                        .child(div().flex_1().child(Input::new(&self.shell).small())),
                 )
                 .child(
-                    settings_section("Agents", cx).children(Agent::ALL.iter().enumerate().filter(|(at, _)| agents[*at]).map(
-                        |(at, agent)| {
-                            setting(agent.name())
-                                .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(ink.muted)
-                                        .child(
-                                            self.found[at]
-                                                .clone()
-                                                .unwrap_or_else(|| "Not installed".to_owned()),
-                                        ),
-                                )
-                        },
-                    )),
-                )
-                .when(beacon, |this| {
-                    this.child(self.beacon.clone())
-                        .child(self.alerts.clone())
-                })
-                .when(web, |this| this.child(self.browser.clone()))
-                .child(
-                    settings_section("Programs and addresses", cx)
+                            setting("Text size").child(self.sizes(
+                                "terminal-text",
+                                settings.terminal_font_size.to_string(),
+                                |now, by| {
+                                    now.terminal_font_size =
+                                        (now.terminal_font_size + by as f32).clamp(8., 28.);
+                                },
+                                cx,
+                            )),
+                        ),)
+    }
+
+    fn agents(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
+        settings_section("Agents", cx).children(
+            Agent::ALL
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| agents[*at])
+                .map(|(at, agent)| {
+                    setting(agent.name())
+                        .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
                         .child(
-                            setting("Terminal program")
-                                .child(div().flex_1().child(Input::new(&self.shell).small())),
-                        )
-                        .child(
-                            setting("Home page")
-                                .child(div().flex_1().child(Input::new(&self.home_page).small())),
-                        )
-                        .children(strata.then(|| {
-                            setting("Strata address")
-                                .child(div().flex_1().child(Input::new(&self.strata).small()))
-                        }))
-                        .children(strata.then(|| setting("Strata notes").child(if connected {
-                            Button::new("disconnect")
-                                .small()
-                                .label("Disconnect")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.notes.update(cx, |notes, cx| notes.disconnect(cx));
-                                }))
-                                .into_any_element()
-                        } else {
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
                                 .text_color(ink.muted)
-                                .child("Not connected. Open notes with Ctrl+J to connect.")
-                                .into_any_element()
-                        }))),
-                )
-                .child(
-                    settings_section("Folders", cx)
+                                .child(
+                                    self.found[at]
+                                        .clone()
+                                        .unwrap_or_else(|| "Not installed".to_owned()),
+                                ),
+                        )
+                }),
+        )
+    }
+
+    fn home_page(&self, cx: &mut Context<Self>) -> Div {
+        settings_section("Web tabs", cx).child(
+            setting("Home page").child(div().flex_1().child(Input::new(&self.home_page).small())),
+        )
+    }
+
+    fn strata(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let connected = self.notes.read(cx).connected();
+        settings_section("Strata", cx)
+            .child(setting("Address").child(div().flex_1().child(Input::new(&self.strata).small())))
+            .child(setting("Notes").child(if connected {
+                Button::new("disconnect")
+                    .small()
+                    .label("Disconnect")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notes.update(cx, |notes, cx| notes.disconnect(cx));
+                    }))
+                    .into_any_element()
+            } else {
+                div()
+                    .text_color(ink.muted)
+                    .child("Not connected. Open notes with Ctrl+J to connect.")
+                    .into_any_element()
+            }))
+    }
+
+    fn folders(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let settings = self.hub.read(cx).settings.clone();
+        settings_section("Folders", cx)
                         .children(settings.folders.iter().enumerate().map(|(at, folder)| {
                             h_flex()
                                 .h(px(28.))
@@ -363,10 +418,12 @@ impl Render for Preferences {
                                     .label("Add a folder")
                                     .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                             ),
-                        ),
-                )
-                .child(
-                    settings_section("Customise", cx)
+                        )
+    }
+
+    fn customise(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        settings_section("Customise", cx)
                         .child(
                             div()
                                 .text_size(px(12.5))
@@ -383,9 +440,148 @@ impl Render for Preferences {
                                             .update(cx, |hub, cx| hub.open(Open::Customise, cx));
                                     })),
                             ),
-                        ),
+                        )
+    }
+
+    fn side(&self, pages: &[Page], window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let narrow = self.is_narrow();
+        let at = pages
+            .iter()
+            .position(|page| *page == self.page)
+            .unwrap_or(0);
+        v_flex()
+            .h_full()
+            .flex_shrink_0()
+            .w(px(if narrow { 52. } else { 196. }))
+            .border_r_1()
+            .border_color(ink.outline)
+            .p_2()
+            .when(!narrow, |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .pb_3()
+                        .font_family(DISPLAY_FONT)
+                        .font_semibold()
+                        .text_size(px(18.))
+                        .child("Settings"),
                 )
-                .child(updater::about(&self.hub, cx)),
-        )
+            })
+            .child(
+                div()
+                    .relative()
+                    .h(px(PAGE * pages.len() as f32))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .h(px(PAGE - 2.))
+                            .top(glide("page", at as f32 * PAGE, true, window, cx))
+                            .rounded(px(7.))
+                            .bg(ink.overlay),
+                    )
+                    .children(pages.iter().enumerate().map(|(at, &page)| {
+                        let (name, glyph) = page.shown();
+                        let on = page == self.page;
+                        h_flex()
+                            .id(name)
+                            .absolute()
+                            .top(px(at as f32 * PAGE))
+                            .left_0()
+                            .right_0()
+                            .h(px(PAGE - 2.))
+                            .px_2p5()
+                            .gap_2p5()
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(if on { ink.text } else { ink.muted })
+                            .hover(|style| style.text_color(ink.text))
+                            .child(icon(glyph, 14.))
+                            .map(|this| {
+                                if narrow {
+                                    this.tooltip(move |window, cx| {
+                                        Tooltip::new(name).build(window, cx)
+                                    })
+                                } else {
+                                    this.child(name)
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+                    })),
+            )
+    }
+
+    fn is_narrow(&self) -> bool {
+        self.width > 0. && self.width < NARROW
+    }
+}
+
+impl Render for Preferences {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hub = self.hub.read(cx);
+        let pages = Page::ALL
+            .into_iter()
+            .filter(|page| page.feature().is_none_or(|feature| hub.on(feature)))
+            .collect::<Vec<_>>();
+        if !pages.contains(&self.page) {
+            self.page = Page::General;
+        }
+        let body = match self.page {
+            Page::General => self.general(cx),
+            Page::Agents => self.agents(cx),
+            Page::Beacon => div().child(self.beacon.clone()),
+            Page::Alerts => div().child(self.alerts.clone()),
+            Page::Browser => v_flex()
+                .gap_8()
+                .child(self.browser.clone())
+                .child(self.home_page(cx)),
+            Page::Strata => self.strata(cx),
+            Page::Folders => self.folders(cx),
+            Page::Customise => self.customise(cx),
+            Page::About => updater::about(&self.hub, cx),
+        };
+        let this = cx.weak_entity();
+        let known = self.width;
+        h_flex()
+            .relative()
+            .size_full()
+            .items_start()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let width = f32::from(bounds.size.width);
+                        if width != known {
+                            let this = this.clone();
+                            window.defer(cx, move |_, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.width = width;
+                                    cx.notify();
+                                })
+                                .ok();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(self.side(&pages, window, cx))
+            .child(
+                div()
+                    .id(("preferences", self.page as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(fade(
+                        ("page-in", self.page as usize),
+                        div().max_w(px(760.)).p_8().child(body),
+                    )),
+            )
     }
 }

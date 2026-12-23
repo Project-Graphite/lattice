@@ -15,9 +15,8 @@ use gpui_kit::*;
 
 const ROW: f32 = 36.;
 const PILL: f32 = 28.;
-const MARK: f32 = 44.;
 const WINDOW_BUTTONS: f32 = 102.;
-const AREA_BUTTONS: f32 = 78.;
+const AREA_BUTTONS: f32 = 104.;
 const PLUS: f32 = 34.;
 const GRIP: f32 = 40.;
 const WIDEST: f32 = 208.;
@@ -35,7 +34,7 @@ struct Strip {
 
 impl Strip {
     fn fit(count: usize, window: f32) -> Self {
-        Self::within(count, window, MARK, WINDOW_BUTTONS + AREA_BUTTONS + GRIP)
+        Self::within(count, window, EDGE, WINDOW_BUTTONS + AREA_BUTTONS + GRIP)
     }
 
     fn within(count: usize, width: f32, lead: f32, trail: f32) -> Self {
@@ -61,20 +60,11 @@ impl Strip {
         }
     }
 
-    fn of(count: usize, width: f32, mark: bool, buttons: bool, single: bool) -> Self {
-        if single && buttons {
+    fn of(count: usize, width: f32, buttons: bool) -> Self {
+        if buttons {
             Self::fit(count, width)
         } else {
-            Self::within(
-                count,
-                width,
-                if mark { MARK } else { EDGE },
-                if buttons {
-                    WINDOW_BUTTONS + AREA_BUTTONS + GRIP
-                } else {
-                    0.
-                },
-            )
+            Self::within(count, width, EDGE, 0.)
         }
     }
 
@@ -399,7 +389,6 @@ impl Workspace {
         &mut self,
         pane: u64,
         width: f32,
-        mark: bool,
         buttons: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -407,7 +396,7 @@ impl Workspace {
         let ink = ink(cx);
         let single = self.order().len() == 1;
         let count = self.pane(pane).tabs.len();
-        let strip = Strip::of(count, width, mark, buttons, single);
+        let strip = Strip::of(count, width, buttons);
         let below = pane == BOTTOM;
         let covered = below && !self.tabs_shown_below(cx);
         let moves = self.pane(pane).drawn == width;
@@ -415,18 +404,14 @@ impl Workspace {
         let height = strip.rows as f32 * ROW;
         let known = self.pane(pane);
         let focused = self.focused == pane;
-        let pill = match known
+        let pill = known
             .active
             .filter(|_| !covered)
             .and_then(|active| known.tabs.iter().position(|&id| id == active))
-        {
-            Some(at) => {
+            .map(|at| {
                 let (row, x) = strip.place(at);
-                Some((x + 2., row as f32 * ROW + (ROW - PILL) / 2., strip.tab - 4.))
-            }
-            None => mark.then_some((5., (height - PILL) / 2., 34.)),
-        };
-        let home = known.active.is_none();
+                (x + 2., row as f32 * ROW + (ROW - PILL) / 2., strip.tab - 4.)
+            });
         let caret = match self.aim {
             Some(Aim::Strip { pane: aimed, at }) if aimed == pane && cx.has_active_drag() => {
                 Some(strip.place(at.min(count)))
@@ -464,32 +449,6 @@ impl Workspace {
                         }
                     })
             }))
-            .when(mark, |this| {
-                this.child(
-                    Self::lands(div(), cx)
-                        .id("overview")
-                        .absolute()
-                        .occlude()
-                        .left_0()
-                        .top_0()
-                        .w(px(MARK))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(
-                            svg()
-                                .path("lattice/mark.svg")
-                                .size(px(16.))
-                                .text_color(if home { ink.text } else { ink.muted }),
-                        )
-                        .tooltip(|window, cx| Tooltip::new("Overview").build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.activate(None, window, cx);
-                        })),
-                )
-            })
             .children(tabs)
             .child(
                 Self::lands(div(), cx)
@@ -604,7 +563,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let strip = self.strip(pane, width, false, false, window, cx);
+        let strip = self.strip(pane, width, false, window, cx);
         div()
             .flex_shrink_0()
             .bg(cx.theme().title_bar)
@@ -613,13 +572,87 @@ impl Workspace {
             .child(strip)
     }
 
+    pub(super) fn switcher_row(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let room =
+            f32::from(window.viewport_size().width) - WINDOW_BUTTONS - AREA_BUTTONS - GRIP - PLUS;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .h(px(ROW))
+            .bg(cx.theme().title_bar)
+            .border_b_1()
+            .border_color(ink(cx).outline)
+            .child(window_controls())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(room + PLUS))
+                    .h_full()
+                    .child(self.switcher(room, cx)),
+            )
+            .child(self.placed_area_buttons(window, cx))
+    }
+
+    fn placed_area_buttons(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .right(px(WINDOW_BUTTONS))
+            .h(px(ROW))
+            .child(self.area_buttons(window, cx))
+    }
+
+    pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ink = ink(cx);
+        let home = self.active().is_none();
+        Self::lands(div(), cx)
+            .id("overview")
+            .w_full()
+            .h(px(ROW))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .w(px(34.))
+                    .h(px(PILL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .map(|this| {
+                        if home {
+                            this.bg(ink.overlay).border_color(ink.outline_strong)
+                        } else {
+                            this.hover(|style| style.bg(ink.soft))
+                        }
+                    })
+                    .child(
+                        svg()
+                            .path("lattice/mark.svg")
+                            .size(px(16.))
+                            .text_color(if home { ink.text } else { ink.muted }),
+                    ),
+            )
+            .tooltip(|window, cx| Tooltip::new("Overview").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.activate(None, window, cx);
+            }))
+    }
+
     pub(super) fn title_bar(
         &mut self,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let ink = ink(cx);
-        let width = f32::from(window.viewport_size().width);
         let order = self.order();
         let spans = if order.len() == 1 {
             vec![(order[0], 0., width)]
@@ -642,32 +675,30 @@ impl Workspace {
                     let from = if rect.x <= left + 1. {
                         0.
                     } else {
-                        rect.x - GAP / 2.
+                        rect.x - left - GAP / 2.
                     };
                     let to = if rect.x + rect.w >= right - 1. {
                         width
                     } else {
-                        rect.x + rect.w + GAP / 2.
+                        rect.x - left + rect.w + GAP / 2.
                     };
                     (pane, from, to - from)
                 })
                 .collect()
         };
-        let above = if self.spaces.len() > 1 { ROW } else { 0. };
-        let mut height = above + ROW;
+        let topmost = self.spaces.len() < 2;
+        let mut height = ROW;
         let strips = spans
             .into_iter()
             .map(|(pane, x, wide)| {
                 let count = self.pane(pane).tabs.len();
-                let mark = pane == order[0];
-                let buttons = above == 0. && x + wide >= width - 1.;
-                let strip = self.strip(pane, wide, mark, buttons, window, cx);
-                let rows = Strip::of(count, wide, mark, buttons, order.len() == 1).rows;
-                height = height.max(above + rows as f32 * ROW);
+                let buttons = topmost && x + wide >= width - 1.;
+                let strip = self.strip(pane, wide, buttons, window, cx);
+                height = height.max(Strip::of(count, wide, buttons).rows as f32 * ROW);
                 div()
                     .absolute()
                     .left(px(x))
-                    .top(px(above))
+                    .top_0()
                     .w(px(wide))
                     .when(x > 0., |this| this.border_l_1().border_color(ink.outline))
                     .child(strip)
@@ -681,14 +712,8 @@ impl Workspace {
             .bg(cx.theme().title_bar)
             .border_b_1()
             .border_color(ink.outline)
-            .child(
-                TitleBar::new()
-                    .pl_0()
-                    .h(px(ROW))
-                    .border_b_0()
-                    .bg(transparent_black()),
-            )
-            .when(height > ROW, |this| {
+            .when(topmost, |this| this.child(window_controls()))
+            .when(height > ROW || !topmost, |this| {
                 this.child(
                     div()
                         .h(px(ROW))
@@ -696,36 +721,18 @@ impl Workspace {
                 )
             })
             .children(strips)
-            .when(above > 0., |this| {
-                let room = width - WINDOW_BUTTONS - AREA_BUTTONS - GRIP - PLUS;
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(ROW - 1.))
-                        .h(px(1.))
-                        .bg(ink.outline),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(px(room + PLUS))
-                        .h(px(ROW))
-                        .child(self.switcher(room, cx)),
-                )
+            .when(topmost, |this| {
+                this.child(self.placed_area_buttons(window, cx))
             })
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right(px(WINDOW_BUTTONS))
-                    .h(px(ROW))
-                    .child(self.area_buttons(window, cx)),
-            )
     }
+}
+
+fn window_controls() -> TitleBar {
+    TitleBar::new()
+        .pl_0()
+        .h(px(ROW))
+        .border_b_0()
+        .bg(transparent_black())
 }
 
 #[cfg(test)]
@@ -756,7 +763,7 @@ mod tests {
                 let (row, plus) = strip.place(count);
                 let room = [window - WINDOW_BUTTONS - GRIP, window][row] - PLUS;
                 assert!(plus <= room + 0.1, "{count} tabs in {window}: {strip:?}");
-                let last_on_top = MARK + strip.first as f32 * strip.tab;
+                let last_on_top = EDGE + strip.first as f32 * strip.tab;
                 assert!(last_on_top <= window - WINDOW_BUTTONS - GRIP - PLUS + 0.1);
                 assert!(strip.tab <= WIDEST);
             }
@@ -769,7 +776,7 @@ mod tests {
         assert_eq!((full.rows, full.first), (1, 8));
         let over = Strip::fit(9, 1_360.);
         assert_eq!((over.rows, over.first), (2, 8));
-        assert_eq!(over.place(8), (1, MARK));
+        assert_eq!(over.place(8), (1, EDGE));
         assert_eq!(full.tab, over.tab);
     }
 

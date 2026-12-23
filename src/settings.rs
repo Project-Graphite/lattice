@@ -1,3 +1,4 @@
+use crate::agents::limits::Window;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
 use crate::docks::Docks;
@@ -243,6 +244,7 @@ pub struct State {
     pub own_order: bool,
     pub recent_files: Vec<PathBuf>,
     pub reveal_off: bool,
+    pub antigravity_limits: Option<(u64, Vec<Window>)>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

@@ -572,7 +572,7 @@ impl Render for BeaconSettings {
                         .gap_2()
                         .child(icon(
                             if running {
-                                IconName::Orbit
+                                IconName::RadioTower
                             } else {
                                 IconName::Unplug
                             },

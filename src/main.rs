@@ -24,6 +24,7 @@ mod log_text;
 mod lsp;
 mod mailbox;
 mod mods;
+mod office;
 mod panes;
 mod pictures;
 mod remote;

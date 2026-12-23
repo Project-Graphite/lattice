@@ -1,4 +1,4 @@
-use super::spaces::NewWorkspace;
+use super::layouts::outline;
 use super::{Dragged, Load, Workspace};
 use crate::theme::ink;
 use crate::ui::drag::chip;
@@ -34,13 +34,12 @@ impl Workspace {
             .pl(px(6.))
             .gap(px(2.))
             .children((0..self.spaces.len()).map(|at| self.space_entry(at, each < NARROW, cx)))
-            .child(div().flex_shrink_0().occlude().pl_1().child(
-                tool("new-workspace", IconName::Plus, "Open a workspace").on_click(cx.listener(
-                    |_, _, window, cx| {
-                        window.dispatch_action(Box::new(NewWorkspace), cx);
-                    },
-                )),
-            ))
+            .child(
+                div().flex_shrink_0().occlude().pl_1().child(
+                    tool("new-workspace", IconName::Plus, "New workspace")
+                        .on_click(cx.listener(|this, _, window, cx| this.show_layouts(window, cx))),
+                ),
+            )
     }
 
     fn space_entry(&self, at: usize, tight: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -62,6 +61,15 @@ impl Workspace {
         let marked = state.is_some();
         let said = state.as_ref().map(|(_, text)| text.clone());
         let mark = state.map(|(activity, _)| state_mark(activity, cx));
+        let color = if shown { ink.text } else { ink.faint };
+        let group = space
+            .group
+            .and_then(|id| hub.state.groups.get(id))
+            .map(|group| icon(group.mark.icon(), 12.));
+        let picture = match group {
+            Some(mark) => mark.into_any_element(),
+            None => outline(self.panes_of(at), color, ink).into_any_element(),
+        };
         h_flex()
             .id(("space", id as usize))
             .group("space")
@@ -90,6 +98,7 @@ impl Workspace {
                         .hover(|style| style.bg(ink.raised).text_color(ink.text))
                 }
             })
+            .when(!tight, |this| this.child(picture))
             .children(mark)
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
             .when(!tight || (shown && !marked), |this| {

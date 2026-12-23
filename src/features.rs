@@ -152,7 +152,7 @@ pub const FEATURES: &[Feature] = &[
         id: "beacon",
         name: "Beacon",
         about: "Answer requests, get alerts, and keep the floating pill and tray icon.",
-        icon: IconName::Orbit,
+        icon: IconName::RadioTower,
         needs: "Agents connected in Settings",
         check: Check::Beacon,
         actions: &[],

@@ -24,6 +24,7 @@ const CARD: f32 = 232.;
 #[derive(Default)]
 pub struct Grouping {
     pub opened: Vec<Opened>,
+    pub shown: Option<u64>,
     undo: Option<Groups>,
     missing: HashSet<PathBuf>,
     _looking: Option<Task<()>>,
@@ -478,11 +479,17 @@ impl GroupsPanel {
         }
     }
 
-    pub fn create(&mut self, members: Vec<Member>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn create(
+        &mut self,
+        members: Vec<Member>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = self
             .hub
             .update(cx, |hub, cx| hub.add_to_group(None, members, None, cx));
         self.edit(Edit::Name(id), window, cx);
+        id
     }
 
     fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
@@ -725,16 +732,23 @@ impl GroupsPanel {
                         panel.update(cx, |this, cx| this.edit(edit, window, cx));
                     })
             };
-            let open = |label: &'static str, name, split| {
-                act(&hub, label, name, move |hub, cx| {
-                    hub.open(Open::Group { id, split }, cx);
-                })
+            let open = |label: &'static str, name, open: Open| {
+                act(&hub, label, name, move |hub, cx| hub.open(open.clone(), cx))
             };
             let marks = hub.clone();
             let copied = hub.clone();
             menu.min_w(px(200.))
-                .item(open("Open all", IconName::Play, false))
-                .item(open("Open side by side", IconName::Columns2, true))
+                .item(open("Switch to it", IconName::Play, Open::Group(id)))
+                .item(open(
+                    "Add its tabs here",
+                    IconName::ListPlus,
+                    Open::GroupHere { id, split: false },
+                ))
+                .item(open(
+                    "Add them side by side here",
+                    IconName::Columns2,
+                    Open::GroupHere { id, split: true },
+                ))
                 .when(listening > 0, |menu| {
                     menu.item(own("Message everyone…", IconName::Send, Edit::Message(id)))
                 })
@@ -958,6 +972,7 @@ impl GroupsPanel {
         let (strongest, state) = self.hub.read(cx).group_state(group, cx);
         let id = group.id;
         let folded = group.folded;
+        let on_screen = self.hub.read(cx).grouping.shown == Some(id);
         let name = group.name.clone();
         let naming = self.field(Edit::Name(id));
         let renaming = naming.is_some();
@@ -971,24 +986,28 @@ impl GroupsPanel {
             .group_hover("group", |style| style.visible())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                tool(("open-group", id), IconName::Play, "Open all").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.hub.update(cx, |hub, cx| {
-                            hub.open(Open::Group { id, split: false }, cx);
-                        });
-                    },
-                )),
+                tool(
+                    ("open-group", id),
+                    IconName::Play,
+                    "Switch to this group's own tabs and panes",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.hub.update(cx, |hub, cx| hub.open(Open::Group(id), cx));
+                })),
             )
             .child(
-                tool(("split-group", id), IconName::Columns2, "Open side by side").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.hub.update(cx, |hub, cx| {
-                            hub.open(Open::Group { id, split: true }, cx);
-                        });
-                    }),
-                ),
+                tool(
+                    ("split-group", id),
+                    IconName::Columns2,
+                    "Add its tabs side by side here",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.hub.update(cx, |hub, cx| {
+                        hub.open(Open::GroupHere { id, split: true }, cx);
+                    });
+                })),
             )
             .child(
                 tool(("add-to", id), IconName::Plus, "Add to this group").on_click(cx.listener(
@@ -1019,6 +1038,7 @@ impl GroupsPanel {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
+            .when(on_screen, |this| this.bg(ink.overlay))
             .hover(|style| style.bg(ink.raised))
             .child(
                 icon(
@@ -1177,7 +1197,9 @@ impl Render for GroupsPanel {
             .hover(|style| style.text_color(ink.text))
             .child(icon(IconName::Plus, 13.))
             .child("New group")
-            .on_click(cx.listener(|this, _, window, cx| this.create(Vec::new(), window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.create(Vec::new(), window, cx);
+            }));
         v_flex()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -1198,7 +1220,9 @@ impl Render for GroupsPanel {
                     )
                     .child(
                         tool("new-group", IconName::Plus, "New group").on_click(cx.listener(
-                            |this, _, window, cx| this.create(Vec::new(), window, cx),
+                            |this, _, window, cx| {
+                                this.create(Vec::new(), window, cx);
+                            },
                         )),
                     ),
                 cx,
@@ -1307,9 +1331,7 @@ pub fn cards(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                                 }),
                         )
                         .on_click(move |_, _, cx| {
-                            opening.update(cx, |hub, cx| {
-                                hub.open(Open::Group { id, split: false }, cx);
-                            });
+                            opening.update(cx, |hub, cx| hub.open(Open::Group(id), cx));
                         });
                     takes(card, hub, Some(id), None, cx)
                 })),

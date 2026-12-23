@@ -1,5 +1,6 @@
 use crate::docks::Docks;
 use crate::files;
+use crate::groups::Member;
 use crate::panes::Tree;
 use crate::settings::SavedPane;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,9 @@ pub struct SavedSpace {
     pub focused_pane: usize,
     pub docks: Option<Docks>,
     pub bottom: SavedPane,
+    pub arranged: bool,
+    pub group: Option<u64>,
+    pub members: Vec<Member>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

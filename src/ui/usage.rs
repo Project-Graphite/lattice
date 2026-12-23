@@ -20,6 +20,7 @@ const RANGES: [(i64, &str); 4] = [
     (365, "Year"),
 ];
 const CHART: f32 = 180.;
+const FRESH_MS: u64 = 2 * 60_000;
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -98,7 +99,10 @@ fn shade(at: usize, ink: &Ink) -> Hsla {
 
 impl UsageTab {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        hub.update(cx, |hub, cx| hub.read_history(cx));
+        hub.update(cx, |hub, cx| {
+            hub.read_history(cx);
+            hub.ask_for_limits(FRESH_MS, cx);
+        });
         Self {
             _observation: cx.observe(&hub, |this, hub, cx| {
                 let running = hub.read(cx).live.sessions.len();
@@ -313,6 +317,7 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
     limits
         .into_iter()
         .map(|limits| {
+            let scoped = limits.windows.iter().any(|window| window.scope.is_some());
             v_flex()
                 .id(SharedString::from(format!(
                     "{} {}",
@@ -345,7 +350,7 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
                         .text_size(px(12.))
                         .child(
                             div()
-                                .w(px(62.))
+                                .w(px(if scoped { 142. } else { 62. }))
                                 .flex_shrink_0()
                                 .text_color(ink.muted)
                                 .child(window.label()),

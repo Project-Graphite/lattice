@@ -241,3 +241,48 @@ fn apply(system: WindowAppearance, cx: &mut App) {
 pub fn dark() -> &'static Ink {
     &DARK
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    fn brightness(colour: &str) -> f64 {
+        let part = |at: usize| {
+            let part = f64::from(u8::from_str_radix(&colour[at..at + 2], 16).unwrap()) / 255.;
+            if part <= 0.039_28 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5)
+    }
+
+    #[test]
+    fn code_is_coloured_and_readable_on_everything_it_sits_on() {
+        let file = serde_json::from_str::<Value>(include_str!("../assets/graphite.json")).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let highlight = &theme["highlight"];
+            let behind = [
+                &highlight["editor.background"],
+                &highlight["editor.active_line.background"],
+                &theme["colors"]["muted.background"],
+            ]
+            .map(|colour| brightness(colour.as_str().unwrap()));
+            let mut colours = BTreeSet::new();
+            for (name, style) in highlight["syntax"].as_object().unwrap() {
+                let Some(colour) = style["color"].as_str() else {
+                    continue;
+                };
+                colours.insert(colour);
+                for behind in behind {
+                    let (a, b) = (brightness(colour), behind);
+                    let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(contrast >= 4.5, "{} {name}: {contrast:.1}", theme["name"]);
+                }
+            }
+            assert!(colours.len() >= 10);
+        }
+    }
+}

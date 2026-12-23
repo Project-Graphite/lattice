@@ -153,6 +153,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ZoomReset", "Normal size", &["ctrl-0"]),
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
+    shortcut(
+        "lattice::SwitchWorkspace",
+        "Switch or arrange workspaces",
+        &["ctrl-alt-l"],
+    ),
     shortcut("lattice::NewWorkspace", "Open a workspace", &["ctrl-alt-n"]),
     shortcut(
         "lattice::NextWorkspace",

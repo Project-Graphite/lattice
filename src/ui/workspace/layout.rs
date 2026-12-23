@@ -226,6 +226,10 @@ impl Workspace {
         self.release_pages(cx);
         match self.pane(pane).active {
             Some(id) => self.activate(Some(id), window, cx),
+            None if self.is_vacant(pane) => {
+                self.focus_pane(pane, cx);
+                self.focus_active(window, cx);
+            }
             None => self.activate(None, window, cx),
         }
     }
@@ -376,7 +380,7 @@ impl Workspace {
     pub(super) fn body(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let known = self.pane(pane);
         let view = match known.active.and_then(|id| self.view(id)) {
-            Some(view @ (View::Web(_) | View::Strata(_))) => view.element(),
+            Some(view) if view.is_page(cx) => view.element(),
             Some(view) => slide_in(
                 ("view", known.active.unwrap_or_default()),
                 known.enters_from,
@@ -384,6 +388,7 @@ impl Workspace {
             )
             .into_any_element(),
             None if pane == BOTTOM => self.no_terminal(cx).into_any_element(),
+            None if self.is_vacant(pane) => self.vacant(pane, window, cx).into_any_element(),
             None => self.home.clone().into_any_element(),
         };
         let preview = self.preview(pane, window, cx);

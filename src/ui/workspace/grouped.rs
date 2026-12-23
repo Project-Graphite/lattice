@@ -235,7 +235,7 @@ impl Workspace {
             .get(at - 1)
             .map(|group| group.id)
         {
-            self.open_group(id, false, window, cx);
+            self.show_group(id, window, cx);
         }
     }
 
@@ -244,10 +244,10 @@ impl Workspace {
         members: Vec<Member>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> u64 {
         self.show_panel(Some(Panel::Groups), window, cx);
         self.groups
-            .update(cx, |groups, cx| groups.create(members, window, cx));
+            .update(cx, |groups, cx| groups.create(members, window, cx))
     }
 
     pub(super) fn group_open_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -262,7 +262,12 @@ impl Workspace {
                 .update(cx, |hub, cx| hub.say("Nothing open can go in a group", cx));
             return;
         }
-        self.new_group(members, window, cx);
+        let id = self.new_group(members.clone(), window, cx);
+        let space = &mut self.spaces[self.shown];
+        if space.group.is_none() {
+            space.group = Some(id);
+            space.members = members;
+        }
     }
 
     pub(super) fn groups_button(
