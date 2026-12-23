@@ -2,6 +2,7 @@ use super::{FOLDERS_KEPT, Hub};
 use crate::groups::Group;
 use crate::scopes::Sight;
 use crate::theme::ink;
+use crate::wsl;
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -82,7 +83,7 @@ impl Desk {
             .folder
             .iter()
             .chain(&self.folders)
-            .filter(|folder| folder.is_dir())
+            .filter(|folder| wsl::is_dir(folder))
             .cloned()
             .collect::<Vec<_>>();
         folders.extend(self.hub.read(cx).folders());

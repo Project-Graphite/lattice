@@ -1,5 +1,6 @@
 use super::index::{Usage, UsageEntry};
 use super::{Agent, Origin, SessionRecord, Tally, text};
+use crate::wsl;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -22,7 +23,10 @@ pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
         if !database.is_file() {
             continue;
         }
-        let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = Connection::open_with_flags(
+            wsl::readable(&database),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
         let mut statement = connection.prepare(
             "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, \
              app_data_dir FROM conversation_summaries WHERE parent_conversation_id = ''",
@@ -78,7 +82,8 @@ pub fn context(transcript: &Path) -> Option<(u64, u64)> {
         .join(conversation.file_name()?)
         .with_extension("db");
     let connection =
-        Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        Connection::open_with_flags(wsl::readable(&database), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
     let data: Vec<u8> = connection
         .query_row(
             "SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1",

@@ -1,3 +1,4 @@
+use crate::wsl;
 use std::io::Write as _;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -91,14 +92,24 @@ pub fn without_launcher(root: &Path) -> Command {
 }
 
 fn prepared(git: &Path, root: &Path) -> Command {
-    let mut command = Command::new(git);
+    let mut command = match wsl::split(root) {
+        Some((distro, inside)) => {
+            let mut command = wsl::command(&distro, &inside);
+            command
+                .arg("git")
+                .env("WSLENV", "GIT_OPTIONAL_LOCKS:GIT_TERMINAL_PROMPT");
+            command
+        }
+        None => {
+            let mut command = Command::new(git);
+            command.arg("-C").arg(root).creation_flags(CREATE_NO_WINDOW);
+            command
+        }
+    };
     command
-        .arg("-C")
-        .arg(root)
         .args(["-c", "core.quotepath=false"])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .creation_flags(CREATE_NO_WINDOW);
+        .env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
@@ -120,14 +131,8 @@ pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn fed(folder: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["-c", "core.quotepath=false"])
+    let mut child = command(folder)
         .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

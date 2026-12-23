@@ -1,21 +1,23 @@
 use crate::mailbox::Mailbox;
+use crate::wsl;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
     FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification, FindFirstChangeNotificationW,
     FindNextChangeNotification,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 const SETTLE: Duration = Duration::from_millis(300);
+const SHARE_LOOK: u32 = 2_000;
 
 pub struct Watch {
     pub changes: Mailbox<()>,
@@ -40,9 +42,21 @@ pub fn folder(folder: &Path) -> Watch {
         OwnedHandle::from_raw_handle(CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()))
     });
     let stopped = stop.clone();
+    let folder = folder.to_owned();
     let watching = thread::Builder::new()
         .name("watch".to_owned())
         .spawn(move || unsafe {
+            let mut seen = wsl::generation(&folder);
+            if seen.is_some() {
+                while WaitForSingleObject(stopped.as_raw_handle(), SHARE_LOOK) == WAIT_TIMEOUT {
+                    let generation = wsl::generation(&folder);
+                    if generation != seen {
+                        seen = generation;
+                        outbox.replace(());
+                    }
+                }
+                return;
+            }
             let handle = FindFirstChangeNotificationW(
                 wide.as_ptr(),
                 1,

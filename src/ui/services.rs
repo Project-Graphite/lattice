@@ -2,6 +2,7 @@ use super::browser_links::open_in_menu;
 use super::{Hub, Open, empty, heading, icon, panel_header, row, tool};
 use crate::devsuite::{self, Action, Service, ServiceState, Suite};
 use crate::theme::{Ink, ink};
+use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::ContextMenuExt;
@@ -79,7 +80,8 @@ impl ServicesPanel {
         if self.looked || !self.hub.read(cx).on("devsuite") {
             return;
         }
-        let folders = self.hub.read(cx).folders();
+        let mut folders = self.hub.read(cx).folders();
+        folders.retain(|folder| wsl::split(folder).is_none());
         if folders.is_empty() {
             return;
         }

@@ -20,6 +20,7 @@ use crate::files;
 use crate::office::{Office, is_office};
 use crate::settings::{Autosave, EditorSettings};
 use crate::theme::ink;
+use crate::wsl;
 pub use commands::palette_commands;
 use find::Bar;
 use format::{Encoding, Rules, Shape};
@@ -483,7 +484,14 @@ impl FileTab {
         }
         let path = self.path.clone();
         self._watching = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut seen = None;
             loop {
+                let share = wsl::generation(&path);
+                if share.is_some() && share == seen {
+                    cx.background_executor().timer(LOOK_EVERY).await;
+                    continue;
+                }
+                seen = share;
                 let looked = path.clone();
                 let found = cx
                     .background_spawn(async move {

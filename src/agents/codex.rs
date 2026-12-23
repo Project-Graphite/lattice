@@ -1,6 +1,7 @@
 use super::index::{Usage, UsageEntry};
 use super::limits::{Limits, Window};
 use super::{Agent, Origin, SessionRecord, Tally, text};
+use crate::wsl;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,8 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
     if !database.is_file() {
         return Ok(Vec::new());
     }
-    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection =
+        Connection::open_with_flags(wsl::readable(&database), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut statement = connection.prepare(
         "SELECT id, rollout_path, updated_at, source, cwd, title, git_branch, archived, model, \
          first_user_message FROM threads",

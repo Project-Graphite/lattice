@@ -7,6 +7,7 @@ use crate::ask;
 use crate::files;
 use crate::live::InBeacon;
 use crate::theme::{DISPLAY_FONT, ink};
+use crate::wsl;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
@@ -52,7 +53,7 @@ impl About {
         };
         Self {
             label: format!("{}{place}", files::name(path)),
-            text: format!("This is about {}{place}.", path.display()),
+            text: format!("This is about {}{place}.", wsl::shown(path)),
             folder: None,
         }
     }
@@ -64,7 +65,7 @@ impl About {
         Self::list(
             format!("{} files and folders", paths.len()),
             "This is about these files and folders:",
-            paths.iter().map(|path| path.display().to_string()),
+            paths.iter().map(|path| wsl::shown(path)),
         )
     }
 
@@ -274,7 +275,11 @@ impl Asker {
         let name = Some(self.name.read(cx).value().trim().to_owned())
             .filter(|name| !name.is_empty() && agent == Agent::Claude);
         let background = self.background && agent == Agent::Claude;
-        match ask::for_agent(agent, &hub.paths.home, &hub.paths.data, text) {
+        let prompt = match wsl::split(&cwd) {
+            Some(_) => Ok(text.to_owned()),
+            None => ask::for_agent(agent, &hub.paths.home, &hub.paths.data, text),
+        };
+        match prompt {
             Ok(prompt) => {
                 self.hub.update(cx, |hub, cx| {
                     hub.state.last_started = Some(agent.key().to_owned());

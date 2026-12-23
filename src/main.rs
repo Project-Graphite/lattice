@@ -42,6 +42,7 @@ mod updates;
 mod versions;
 mod watch;
 mod worktime;
+mod wsl;
 
 use frame::Frame;
 use gpui_kit::*;

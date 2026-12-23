@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod ops;
 mod write;
 
+use crate::wsl;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,9 @@ pub fn hubs(folder: &Path) -> Vec<PathBuf> {
 }
 
 pub fn short(path: &Path, home: &Path) -> String {
+    if let Some(label) = wsl::label(path) {
+        return label;
+    }
     path.strip_prefix(home).map_or_else(
         |_| {
             let mut text = path.display().to_string();
@@ -91,10 +95,12 @@ pub fn short(path: &Path, home: &Path) -> String {
 }
 
 pub fn name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    wsl::title(path).unwrap_or_else(|| {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 
 #[cfg(test)]

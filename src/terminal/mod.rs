@@ -2,6 +2,7 @@ mod element;
 mod keys;
 mod links;
 
+use crate::wsl;
 pub use element::TerminalElement;
 
 use crate::mailbox::Mailbox;
@@ -697,7 +698,10 @@ impl Terminal {
         let text = paths
             .paths()
             .iter()
-            .map(|path| format!("\"{}\"", path.display()))
+            .map(|path| match self.launch.program.as_str() {
+                "wsl.exe" => format!("'{}'", wsl::inside(path).replace('\'', r"'\''")),
+                _ => format!("\"{}\"", path.display()),
+            })
             .collect::<Vec<_>>()
             .join(" ");
         self.paste_text(&text, cx);

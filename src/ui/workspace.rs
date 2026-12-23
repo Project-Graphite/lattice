@@ -14,6 +14,7 @@ mod spaces;
 mod switcher;
 mod tabs;
 
+use crate::wsl;
 use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything};
 use custom::{RunMod, bind_shortcuts, saved_feature};
 pub use layouts::SwitchWorkspace;
@@ -1721,7 +1722,7 @@ impl Workspace {
                     sessions.selected = id;
                     cx.notify();
                 });
-                if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
+                if let Some(cwd) = cwd.filter(|cwd| wsl::is_dir(cwd)) {
                     let folder = git::root(&cwd).unwrap_or(cwd);
                     self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
                 }
@@ -2247,7 +2248,12 @@ impl Workspace {
         self.follow_groups(cx);
         if self.desk.read(cx).folder.is_none()
             && self.spaces[self.shown].folders.is_empty()
-            && let Some(folder) = self.hub.read(cx).folders().into_iter().next()
+            && let Some(folder) = self
+                .hub
+                .read(cx)
+                .folders()
+                .into_iter()
+                .find(|folder| wsl::split(folder).is_none())
         {
             self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
         }
@@ -2261,6 +2267,9 @@ impl Workspace {
     fn woke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_place(window, cx);
         let awake = window.is_window_active();
+        if awake {
+            wsl::nudge();
+        }
         let handle = self.window;
         let active = cx.active_window();
         self.hub.update(cx, |hub, cx| {

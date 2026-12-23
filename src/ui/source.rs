@@ -2,6 +2,7 @@ use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository};
 use crate::theme::{MONO_FONT, ink};
+use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -108,7 +109,18 @@ impl SourcePanel {
         }
         self._watching = watching.then(|| {
             cx.spawn(async move |this, cx| {
-                while this.update(cx, |this, cx| this.refresh(cx)).is_ok() {
+                let mut seen = None;
+                while this
+                    .update(cx, |this, cx| {
+                        let share = this.root.as_deref().and_then(wsl::generation);
+                        let now = share.map(|share| (this.root.clone(), share));
+                        if now.is_none() || now != seen {
+                            seen = now;
+                            this.refresh(cx);
+                        }
+                    })
+                    .is_ok()
+                {
                     cx.background_executor().timer(EVERY).await;
                 }
             })

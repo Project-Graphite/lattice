@@ -13,6 +13,7 @@ use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::settings::State;
 use crate::theme::ink;
+use crate::wsl;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
@@ -392,6 +393,11 @@ impl SessionsPanel {
                 };
                 let detail = [
                     session.cwd.as_deref().map(files::name),
+                    session
+                        .cwd
+                        .as_deref()
+                        .and_then(wsl::split)
+                        .map(|(distro, _)| distro),
                     session.branch.clone(),
                 ]
                 .into_iter()
@@ -577,10 +583,10 @@ impl SessionsPanel {
                     Box::new(move |hub, cx| hub.open_in_windows_terminal(&wt, &record, cx)),
                 ));
             }
-            if let Some(record) = record
-                .clone()
-                .filter(|record| idle && record.agent == Agent::Claude)
-            {
+            if let Some(record) = record.clone().filter(|record| {
+                idle && record.agent == Agent::Claude
+                    && record.cwd.as_deref().and_then(wsl::split).is_none()
+            }) {
                 menu = menu.item(item("Continue in the background", IconName::Layers, {
                     let desk = desk.clone();
                     Box::new(move |hub, cx| hub.continue_in_background(&record, desk.clone(), cx))
@@ -607,7 +613,7 @@ impl SessionsPanel {
             if let Some(cwd) = record
                 .as_ref()
                 .and_then(|record| record.cwd.clone())
-                .filter(|cwd| cwd.is_dir())
+                .filter(|cwd| wsl::is_dir(cwd))
             {
                 let shell = cwd.clone();
                 menu = menu

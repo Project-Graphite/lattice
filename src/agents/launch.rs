@@ -1,6 +1,7 @@
 use super::{Agent, Origin, SessionRecord};
 use crate::settings::Settings;
 use crate::terminal::Launch;
+use crate::wsl;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,31 @@ fn codex_from_editor(home: &Path) -> Option<PathBuf> {
         .map(|(_, binary)| binary)
 }
 
+fn command_name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Antigravity => "agy",
+    }
+}
+
+fn image_paste(agent: Agent) -> &'static [u8] {
+    match agent {
+        Agent::Claude => b"\x1bv",
+        Agent::Codex | Agent::Antigravity => b"\x16",
+    }
+}
+
+fn in_wsl(args: Vec<String>, image_paste: &'static [u8]) -> Launch {
+    Launch {
+        program: "wsl.exe".to_owned(),
+        args,
+        cwd: None,
+        env: HashMap::new(),
+        image_paste,
+    }
+}
+
 fn launch(
     agent: Agent,
     first: &[&str],
@@ -61,6 +87,18 @@ fn launch(
     settings: &Settings,
     home: &Path,
 ) -> Result<Launch, String> {
+    let extra = settings.agent_args.get(agent.key()).into_iter().flatten();
+    if let Some((distro, inside)) = cwd.as_deref().and_then(wsl::split) {
+        let shell = ["--exec", "bash", "-lic", r#"exec "$@""#, "bash"];
+        let args = wsl::args(&distro, &inside)
+            .into_iter()
+            .chain(shell.map(str::to_owned))
+            .chain([command_name(agent).to_owned()])
+            .chain(first.iter().map(|&arg| arg.to_owned()))
+            .chain(extra.cloned())
+            .collect();
+        return Ok(in_wsl(args, image_paste(agent)));
+    }
     let program = binary(agent, home).ok_or_else(|| {
         format!(
             "{} is not installed where Lattice looks for it",
@@ -73,14 +111,7 @@ fn launch(
         .copied()
         .chain(bundled.then_some("--no-daemon"))
         .map(str::to_owned)
-        .chain(
-            settings
-                .agent_args
-                .get(agent.key())
-                .into_iter()
-                .flatten()
-                .cloned(),
-        )
+        .chain(extra.cloned())
         .collect::<Vec<_>>();
     let script = program.extension().is_some_and(|end| end == "cmd");
     let program = program.to_string_lossy().into_owned();
@@ -103,10 +134,7 @@ fn launch(
             })
             .into_iter()
             .collect(),
-        image_paste: match agent {
-            Agent::Claude => b"\x1bv",
-            Agent::Codex | Agent::Antigravity => b"\x16",
-        },
+        image_paste: image_paste(agent),
     })
 }
 
@@ -144,12 +172,12 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
 }
 
 pub fn resume_command(session: &SessionRecord) -> String {
-    let program = match session.agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
-        Agent::Antigravity => "agy",
-    };
+    let program = command_name(session.agent);
     let command = format!("{program} {}", resume_args(session).join(" "));
+    if let Some((distro, inside)) = session.cwd.as_deref().and_then(wsl::split) {
+        let inside = inside.replace('\'', "''");
+        return format!("wsl -d {distro} --cd '{inside}' -- bash -lic '{command}'");
+    }
     match &session.cwd {
         Some(cwd) => format!(
             "cd '{}'; {command}",
@@ -204,6 +232,9 @@ pub fn resume(session: &SessionRecord, settings: &Settings, home: &Path) -> Resu
 }
 
 pub fn shell(cwd: Option<PathBuf>, settings: &Settings) -> Launch {
+    if let Some((distro, inside)) = cwd.as_deref().and_then(wsl::split) {
+        return in_wsl(wsl::args(&distro, &inside), b"\x16");
+    }
     let program = settings.shell.clone().unwrap_or_else(|| {
         on_path("pwsh").map_or_else(
             || "powershell.exe".to_owned(),
@@ -251,6 +282,41 @@ mod tests {
         let mut record = session(Agent::Codex, Origin::Terminal);
         record.cwd = Some(PathBuf::from(r"C:\it's"));
         assert_eq!(resume_command(&record), r"cd 'C:\it''s'; codex resume abc");
+    }
+
+    #[test]
+    fn a_session_in_wsl_starts_inside_its_distribution() {
+        let mut record = session(Agent::Claude, Origin::Terminal);
+        record.cwd = Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\my app"));
+        let home = Path::new(r"C:\nobody");
+        let launch = resume(&record, &Settings::default(), home).unwrap();
+        assert_eq!(launch.program, "wsl.exe");
+        assert_eq!(launch.cwd, None);
+        assert_eq!(
+            launch.args,
+            [
+                "-d",
+                "Ubuntu",
+                "--cd",
+                "/home/me/my app",
+                "--exec",
+                "bash",
+                "-lic",
+                r#"exec "$@""#,
+                "bash",
+                "claude",
+                "--resume",
+                "abc"
+            ]
+        );
+        assert_eq!(
+            shell(record.cwd.clone(), &Settings::default()).args,
+            ["-d", "Ubuntu", "--cd", "/home/me/my app"]
+        );
+        assert_eq!(
+            resume_command(&record),
+            "wsl -d Ubuntu --cd '/home/me/my app' -- bash -lic 'claude --resume abc'"
+        );
     }
 
     #[test]

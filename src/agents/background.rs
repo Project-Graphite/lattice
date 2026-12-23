@@ -3,6 +3,7 @@ use crate::live::{Activity, is_running};
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
 use crate::terminal::Launch;
+use crate::wsl;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -287,6 +288,9 @@ fn started(said: &str) -> Option<&str> {
 }
 
 pub fn start(home: &Path, start: &Start, settings: &Settings) -> Result<String, String> {
+    if wsl::split(&start.cwd).is_some() {
+        return Err("Background sessions cannot be started inside WSL yet".to_owned());
+    }
     let mut args = start.args();
     args.extend(
         settings

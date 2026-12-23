@@ -45,6 +45,7 @@ mod windows;
 mod work;
 mod workspace;
 
+use crate::wsl;
 pub use windows::options as window_options;
 pub use workspace::Workspace;
 
@@ -215,7 +216,7 @@ impl Hub {
         plain: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        state.folder = state.folder.filter(|folder| folder.is_dir());
+        state.folder = state.folder.filter(|folder| wsl::is_dir(folder));
         let custom = if plain {
             Custom::default()
         } else {
@@ -325,7 +326,25 @@ impl Hub {
         this.watch_mods(cx);
         this.watch_releases(cx);
         this.follow_jobs(cx);
+        this.follow_wsl(cx);
         this
+    }
+
+    fn follow_wsl(&mut self, cx: &mut Context<Self>) {
+        let changes = wsl::watch();
+        cx.spawn(async move |this, cx| {
+            loop {
+                changes.receive().await;
+                let applied = this.update(cx, |this, cx| {
+                    this.indexer.refresh();
+                    cx.notify();
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn publish(&self) {
@@ -604,12 +623,13 @@ impl Hub {
     }
 
     pub fn folders(&self) -> Vec<PathBuf> {
+        let shares = wsl::folders();
         let mut folders: Vec<PathBuf> = Vec::new();
         for folder in (self
             .state
             .folders_used
             .iter()
-            .filter(|folder| folder.is_dir()))
+            .filter(|folder| wsl::is_dir(folder)))
         .chain(&self.state.folder)
         .chain(&self.settings.folders)
         {
@@ -624,18 +644,26 @@ impl Hub {
             .filter_map(|session| session.cwd.as_ref())
             .take(400);
         for cwd in recent {
-            let folder = crate::git::root(cwd).unwrap_or_else(|| cwd.clone());
+            let found = Some(cwd).filter(|cwd| wsl::split(cwd).is_none());
+            let folder = found
+                .and_then(|cwd| crate::git::root(cwd))
+                .unwrap_or_else(|| cwd.clone());
             if !folders.contains(&folder)
                 && folder.parent().is_some()
                 && folder != self.paths.home
-                && folder.is_dir()
+                && wsl::is_dir(&folder)
             {
                 folders.push(folder);
             }
-            if folders.len() >= FOLDERS_KEPT {
+            if folders.len() + shares.len() >= FOLDERS_KEPT {
                 break;
             }
         }
+        let new = shares
+            .into_iter()
+            .filter(|share| !folders.contains(share))
+            .collect::<Vec<_>>();
+        folders.extend(new);
         folders
     }
 

@@ -1,6 +1,7 @@
 use super::limits::{self, Limits};
 use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
+use crate::wsl;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -135,8 +136,15 @@ struct Scanned {
     limits: Option<Limits>,
 }
 
+#[derive(Default)]
+struct Share {
+    generation: u64,
+    sessions: Vec<SessionRecord>,
+}
+
 struct Library {
     home: PathBuf,
+    shares: HashMap<String, Share>,
     connection: Connection,
     files: HashMap<PathBuf, FileState>,
     codex_limits: Option<Limits>,
@@ -201,6 +209,7 @@ impl Library {
             });
         Ok(Self {
             home,
+            shares: HashMap::new(),
             connection,
             files,
             codex_limits,
@@ -209,9 +218,35 @@ impl Library {
     }
 
     fn refresh(&mut self, outbox: &Mailbox<Index>) -> rusqlite::Result<Index> {
-        let found = self.find();
-        self.files
-            .retain(|path, file| self.left.out(file.agent) || found.contains_key(path));
+        let due = wsl::distros()
+            .into_iter()
+            .filter(|distro| {
+                let known = self.shares.get(&distro.name);
+                distro.running && known.map_or(0, |share| share.generation) != distro.generation
+            })
+            .filter_map(|distro| {
+                let home = wsl::unc(&distro.name, &distro.home?);
+                Some((distro.name, home, distro.generation))
+            })
+            .collect::<Vec<_>>();
+        let found = self.find(&due);
+        self.files.retain(|path, file| {
+            self.left.out(file.agent)
+                || found.contains_key(path)
+                || wsl::split(path).is_some_and(|(name, _)| {
+                    !wsl::gone(&name) && !due.iter().any(|(read, ..)| *read == name)
+                })
+        });
+        for (name, home, generation) in due {
+            let sessions = self.shared(&name, &home);
+            self.shares.insert(
+                name,
+                Share {
+                    generation,
+                    sessions,
+                },
+            );
+        }
         let mut changed = found
             .into_values()
             .filter(|file| {
@@ -274,16 +309,41 @@ impl Library {
         self.index(None)
     }
 
-    fn find(&self) -> HashMap<PathBuf, Found> {
+    fn shared(&self, distro: &str, home: &Path) -> Vec<SessionRecord> {
+        let codex = (!self.left.out(Agent::Codex)).then(|| codex::sessions(&home.join(".codex")));
+        let antigravity = (!self.left.out(Agent::Antigravity))
+            .then(|| antigravity::sessions(&home.join(".gemini")));
+        let mut sessions = [codex, antigravity]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .collect::<Vec<_>>();
+        for session in &mut sessions {
+            if wsl::split(&session.transcript).is_none() {
+                session.transcript = wsl::unc(distro, &session.transcript.to_string_lossy());
+            }
+        }
+        sessions
+    }
+
+    fn find(&self, due: &[(String, PathBuf, u64)]) -> HashMap<PathBuf, Found> {
         let mut found = HashMap::new();
-        let gemini = self.home.join(".gemini");
+        for home in std::iter::once(&self.home).chain(due.iter().map(|(_, home, _)| home)) {
+            self.find_in(home, &mut found);
+        }
+        found
+    }
+
+    fn find_in(&self, home: &Path, found: &mut HashMap<PathBuf, Found>) {
+        let gemini = home.join(".gemini");
         for (agent, root) in [
-            (Agent::Claude, self.home.join(r".claude\projects")),
-            (Agent::Codex, self.home.join(r".codex\sessions")),
-            (Agent::Codex, self.home.join(r".codex\archived_sessions")),
+            (Agent::Claude, home.join(r".claude\projects")),
+            (Agent::Codex, home.join(r".codex\sessions")),
+            (Agent::Codex, home.join(r".codex\archived_sessions")),
         ] {
             if !self.left.out(agent) {
-                walk(&root, agent, &mut found);
+                walk(&root, agent, found);
             }
         }
         let brains: &[&str] = if self.left.out(Agent::Antigravity) {
@@ -300,12 +360,11 @@ impl Library {
                 if let Some(id) = entry.file_name().to_str() {
                     let path = antigravity::transcript(&gemini, folder, id);
                     if let Ok(metadata) = fs::metadata(&path) {
-                        add(path, &metadata, Agent::Antigravity, &mut found);
+                        add(path, &metadata, Agent::Antigravity, found);
                     }
                 }
             }
         }
-        found
     }
 
     fn store(&mut self, batch: Vec<Scanned>) -> rusqlite::Result<()> {
@@ -359,6 +418,7 @@ impl Library {
                     serde_json::to_string(&scanned.head).expect("a session head is plain data")
                 ])?;
                 if let Some(limits) = scanned.limits
+                    && wsl::split(&scanned.found.path).is_none()
                     && self
                         .codex_limits
                         .as_ref()
@@ -389,14 +449,16 @@ impl Library {
     }
 
     fn index(&self, reading: Option<(usize, usize)>) -> rusqlite::Result<Index> {
-        let projects = self.home.join(r".claude\projects");
         let mut sessions = self
             .files
             .iter()
             .filter(|(path, file)| {
                 file.agent == Agent::Claude
                     && !self.left.out(Agent::Claude)
-                    && path.parent().and_then(Path::parent) == Some(projects.as_path())
+                    && path
+                        .parent()
+                        .and_then(Path::parent)
+                        .is_some_and(|projects| projects.ends_with(r".claude\projects"))
             })
             .filter_map(|(path, file)| claude::record(path, file.modified, &file.head))
             .collect::<Vec<_>>();
@@ -411,11 +473,23 @@ impl Library {
                 Err(error) => problem = Some(error.to_string()),
             }
         }
+        let shared = self.shares.values().flat_map(|share| &share.sessions);
+        sessions.extend(
+            shared
+                .filter(|session| !self.left.out(session.agent))
+                .cloned(),
+        );
         let claude_settings = fs::read(self.home.join(r".claude\settings.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         for session in &mut sessions {
+            if let Some((distro, _)) = wsl::split(&session.transcript)
+                && let Some(cwd) = &session.cwd
+                && wsl::split(cwd).is_none()
+            {
+                session.cwd = Some(wsl::unc(&distro, &cwd.to_string_lossy()));
+            }
             if session.agent == Agent::Claude {
                 session.tally.window =
                     session.model.as_deref().zip(session.tally.tokens).and_then(
