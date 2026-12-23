@@ -111,6 +111,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowSessions", "Sessions", &["ctrl-shift-s"]),
     shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
     shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
+    shortcut("lattice::ShowScripts", "Scripts", &["ctrl-shift-r"]),
     shortcut("lattice::ShowServices", "Dev suite", &["ctrl-shift-d"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(

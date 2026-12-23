@@ -9,6 +9,7 @@ mod layout;
 mod layouts;
 pub mod packing;
 mod rules;
+mod running;
 pub mod saved;
 mod spaces;
 mod switcher;
@@ -40,6 +41,7 @@ use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
+use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
 use super::service_log::ServiceLog;
 use super::services::ServicesPanel;
@@ -109,6 +111,7 @@ actions!(
         ShowSessions,
         ShowFiles,
         ShowGit,
+        ShowScripts,
         ShowServices,
         ShowSuite,
         ShowUsage,
@@ -222,6 +225,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::FolderTree, "Show files", Box::new(ShowFiles)),
         (IconName::GitBranch, "Show Git", Box::new(ShowGit)),
+        (IconName::Play, "Show scripts", Box::new(ShowScripts)),
         (
             IconName::ServerCog,
             "Show dev suite",
@@ -371,6 +375,7 @@ enum Panel {
     Sessions,
     Files,
     Git,
+    Scripts,
     Services,
     Groups,
     Mods,
@@ -379,10 +384,11 @@ enum Panel {
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 8] = [
+    const ALL: [(Self, &'static str); 9] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
+        (Self::Scripts, "scripts"),
         (Self::Services, "services"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
@@ -684,6 +690,7 @@ pub struct Workspace {
     explorer: Entity<Explorer>,
     search: Entity<SearchPanel>,
     source: Entity<SourcePanel>,
+    scripts: Entity<ScriptsPanel>,
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
@@ -784,6 +791,7 @@ impl Workspace {
         let explorer = cx.new(|cx| Explorer::new(desk.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(desk.clone(), window, cx));
         let source = cx.new(|cx| SourcePanel::new(desk.clone(), window, cx));
+        let scripts = cx.new(|cx| ScriptsPanel::new(desk.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
         let home = cx.new(|cx| Home::new(desk.clone(), services.clone(), window, cx));
         let groups = cx.new(|cx| GroupsPanel::new(desk.clone(), cx));
@@ -917,6 +925,7 @@ impl Workspace {
             explorer,
             search,
             source,
+            scripts,
             services,
             notes,
             mod_panels: BTreeMap::new(),
@@ -1107,6 +1116,7 @@ impl Workspace {
             | Open::Group(_)
             | Open::GroupHere { .. }
             | Open::Workspace(_)
+            | Open::Script(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
                 let root = right.parent().map(Path::to_owned).unwrap_or_default();
@@ -1306,6 +1316,10 @@ impl Workspace {
                 self.ask_about(about, window, cx);
                 None
             }
+            Open::Script(script) => {
+                self.run_script(*script, window, cx);
+                None
+            }
             open => Some(self.fetch(open, target, window, cx)),
         }
     }
@@ -1401,6 +1415,7 @@ impl Workspace {
             | Open::Group(_)
             | Open::GroupHere { .. }
             | Open::Workspace(_)
+            | Open::Script(_)
             | Open::About(_) => {
                 unreachable!()
             }
@@ -1804,6 +1819,9 @@ impl Workspace {
         });
         self.source.update(cx, |source, cx| {
             source.set_watching(awake && shows(Panel::Git), cx);
+        });
+        self.scripts.update(cx, |scripts, cx| {
+            scripts.set_watching(awake && shows(Panel::Scripts), cx);
         });
         self.watch_mod_panels(&panels, awake, cx);
         self.explorer.update(cx, |explorer, cx| {
@@ -2535,9 +2553,24 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
+        let scripts = self
+            .scripts
+            .read(cx)
+            .sources
+            .iter()
+            .flat_map(|source| source.scripts.iter().map(move |script| (source, script)))
+            .map(|(source, script)| Choice {
+                kind: Kind::Action,
+                glyph: Glyph::Named(IconName::Play),
+                text: format!("Run {}", script.name),
+                detail: source.place.clone(),
+                when: String::new(),
+                act: Act::Open(Open::Script(Box::new(script.clone()))),
+            });
         tabs.chain(spaces)
             .chain(editing)
             .chain(actions)
+            .chain(scripts)
             .chain(mods)
             .collect()
     }
@@ -3059,6 +3092,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowGit, window, cx| {
                 this.show_panel(Some(Panel::Git), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowScripts, window, cx| {
+                this.show_panel(Some(Panel::Scripts), window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowServices, window, cx| {
                 this.show_panel(Some(Panel::Services), window, cx);

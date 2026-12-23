@@ -113,6 +113,7 @@ pub struct Terminal {
     focus: FocusHandle,
     title: Option<String>,
     exit_code: Option<i32>,
+    stopped: bool,
     pid: Option<u32>,
     marked: Option<String>,
     selecting: bool,
@@ -202,6 +203,8 @@ const FIRST_SIZE: GridSize = GridSize {
     lines: 32,
     cell: gpui_kit::size(px(8.), px(16.)),
 };
+
+const LINES_READ: i32 = 600;
 
 fn end_if_it_stays(pid: u32) {
     let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) } as usize;
@@ -310,6 +313,7 @@ impl Terminal {
             focus: cx.focus_handle().tab_stop(true),
             title: None,
             exit_code: None,
+            stopped: false,
             pid: None,
             marked: None,
             selecting: false,
@@ -373,7 +377,7 @@ impl Terminal {
                 self.write(format(self.size.window_size()).into_bytes());
             }
             Event::Bell => cx.emit(TerminalEvent::Bell),
-            Event::ChildExit(status) => {
+            Event::ChildExit(status) if !self.stopped => {
                 self.exit_code = Some(status.code().unwrap_or_default());
                 cx.emit(TerminalEvent::Exited);
             }
@@ -391,6 +395,32 @@ impl Terminal {
 
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
+    }
+
+    pub fn was_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.exit_code.is_none() {
+            self.end();
+            self.stopped = true;
+            self.exit_code = Some(1);
+            cx.emit(TerminalEvent::Exited);
+            cx.notify();
+        }
+    }
+
+    pub fn last_lines(&self, most: usize) -> String {
+        let term = self.term.lock();
+        let last = term.bottommost_line();
+        let first = term.topmost_line().max(last - LINES_READ);
+        let text = term.bounds_to_string(
+            GridPoint::new(first, Column(0)),
+            GridPoint::new(last, term.last_column()),
+        );
+        let lines = text.trim_end().lines().collect::<Vec<_>>();
+        lines[lines.len().saturating_sub(most)..].join("\n")
     }
 
     pub fn is_busy(&self) -> bool {
@@ -722,14 +752,20 @@ impl Terminal {
     }
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
+impl Terminal {
+    fn end(&self) {
         if let Some(pid) = self.pid.filter(|_| self.exit_code.is_none()) {
             end_if_it_stays(pid);
         }
         if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Shutdown);
         }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 

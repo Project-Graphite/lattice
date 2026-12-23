@@ -1,10 +1,13 @@
+use super::asker::About;
 use super::requests::{RequestCard, press, sync};
+use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{Hub, Open, agent_icon, empty, icon, state_mark, tokens, tool};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, launch};
 use crate::files;
 use crate::live::{Activity, InBeacon};
+use crate::scripts::Script;
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{MONO_FONT, ink};
 use beacon_core::Request;
@@ -18,6 +21,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const LINES_SENT: usize = 120;
 
 pub struct SessionTab {
     hub: Entity<Hub>,
@@ -27,6 +33,8 @@ pub struct SessionTab {
     account: Option<PathBuf>,
     prompt: Option<String>,
     program: Option<(String, Launch)>,
+    script: Option<Script>,
+    _released: Option<Subscription>,
     known: HashSet<String>,
     started: bool,
     pub terminal: Option<Entity<Terminal>>,
@@ -83,6 +91,8 @@ impl SessionTab {
             account: None,
             prompt: None,
             program: None,
+            script: None,
+            _released: None,
             known: HashSet::new(),
             started: false,
             terminal: None,
@@ -181,6 +191,108 @@ impl SessionTab {
         let mut this = Self::new(hub, None, launch.cwd.clone(), window, cx);
         this.program = Some((title, launch));
         this
+    }
+
+    pub fn script(
+        hub: Entity<Hub>,
+        script: Script,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let launch = script.launch(&launch::shell(None, &hub.read(cx).settings));
+        let mut this = Self::program(hub, script.name.clone(), launch, window, cx);
+        this.script = Some(script);
+        this._released = Some(cx.on_release(|this, cx| {
+            if let Some(key) = this.script.as_ref().map(Script::key) {
+                this.hub.update(cx, |hub, cx| {
+                    hub.runs
+                        .retain(|known, run| *known != key || run.tab.upgrade().is_some());
+                    cx.notify();
+                });
+            }
+        }));
+        this
+    }
+
+    pub fn runs(&self, script: &Script) -> bool {
+        self.script.as_ref() == Some(script)
+    }
+
+    pub fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal = None;
+        self.launch(window, cx);
+        self.focus(window, cx);
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(terminal) = &self.terminal {
+            terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        }
+    }
+
+    pub fn ask_why(&mut self, cx: &mut Context<Self>) {
+        let (Some((title, launch)), Some(terminal)) = (&self.program, &self.terminal) else {
+            return;
+        };
+        let terminal = terminal.read(cx);
+        let command = self.script.as_ref().map_or_else(
+            || format!("{} {}", launch.program, launch.args.join(" ")),
+            |script| script.line.clone(),
+        );
+        let about = About {
+            label: format!("{title} failed"),
+            text: format!(
+                "This is about a command that failed with code {}: {command}\n\nThe end of what it printed:\n\n{}",
+                terminal.exit_code().unwrap_or_default(),
+                terminal.last_lines(LINES_SENT)
+            ),
+            folder: launch.cwd.clone(),
+        };
+        self.hub
+            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+    }
+
+    fn note_run(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(script) = &self.script else {
+            return;
+        };
+        let (key, tab) = (script.key(), cx.weak_entity());
+        let ended = self.terminal.as_ref().and_then(|terminal| {
+            let terminal = terminal.read(cx);
+            Some(match terminal.exit_code()? {
+                _ if terminal.was_stopped() => Ending::Stopped,
+                0 => Ending::Passed,
+                code => Ending::Failed(code),
+            })
+        });
+        let unseen = !self.shown || !window.is_window_active();
+        let name = script.name.clone();
+        self.hub.update(cx, |hub, cx| {
+            let since = hub
+                .runs
+                .get(&key)
+                .filter(|_| ended.is_some())
+                .map_or_else(Instant::now, |run| run.since);
+            let took = since.elapsed();
+            match ended.filter(|_| unseen) {
+                Some(Ending::Passed) => {
+                    hub.say(format!("{name} finished in {}", lasted(took)), cx);
+                }
+                Some(Ending::Failed(code)) => {
+                    hub.fail(format!("{name} failed with code {code}"), cx);
+                }
+                _ => {}
+            }
+            hub.runs.insert(
+                key,
+                Run {
+                    tab,
+                    since,
+                    ended: ended.map(|ending| (took, ending)),
+                },
+            );
+            cx.notify();
+        });
     }
 
     pub fn prompted(mut self, prompt: String) -> Self {
@@ -360,6 +472,7 @@ impl SessionTab {
                 self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
                 self.terminal = Some(terminal);
                 self.problem = None;
+                self.note_run(window, cx);
             }
             Err(problem) => self.problem = Some(problem),
         }
@@ -382,6 +495,7 @@ impl SessionTab {
                 }
             }
             TerminalEvent::Exited => {
+                self.note_run(window, cx);
                 self.hub.read(cx).indexer.refresh();
                 let clean = self
                     .terminal
@@ -829,6 +943,12 @@ impl SessionTab {
         let ink = ink(cx);
         let terminal = self.terminal.as_ref()?;
         let code = terminal.read(cx).exit_code()?;
+        let stopped = terminal.read(cx).was_stopped();
+        let what = if self.program.is_some() {
+            "This"
+        } else {
+            "This session"
+        };
         Some(
             h_flex()
                 .h(px(40.))
@@ -839,11 +959,23 @@ impl SessionTab {
                 .border_color(ink.outline)
                 .bg(ink.surface)
                 .text_size(px(12.5))
-                .child(div().flex_1().text_color(ink.muted).child(if code == 0 {
-                    "This session has ended".to_owned()
+                .child(div().flex_1().text_color(ink.muted).child(if stopped {
+                    "You stopped this".to_owned()
+                } else if code == 0 {
+                    format!("{what} has ended")
                 } else {
-                    format!("This session ended with code {code}")
+                    format!("{what} ended with code {code}")
                 }))
+                .when(self.program.is_some() && code != 0 && !stopped, |this| {
+                    this.child(
+                        Button::new("why")
+                            .primary()
+                            .small()
+                            .icon(icon(IconName::BotMessageSquare, 13.))
+                            .label("Ask an agent")
+                            .on_click(cx.listener(|this, _, _, cx| this.ask_why(cx))),
+                    )
+                })
                 .child(
                     Button::new("again")
                         .small()
@@ -852,11 +984,7 @@ impl SessionTab {
                         } else {
                             "Start again"
                         })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.terminal = None;
-                            this.launch(window, cx);
-                            this.focus(window, cx);
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.again(window, cx))),
                 )
                 .child(
                     Button::new("close")

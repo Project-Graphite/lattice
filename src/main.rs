@@ -30,6 +30,7 @@ mod pictures;
 mod remote;
 mod risk;
 mod scopes;
+mod scripts;
 mod search;
 mod settings;
 mod shortcut;
