@@ -17,6 +17,7 @@ mod features;
 mod files;
 mod finder;
 mod frame;
+mod gh;
 mod git;
 mod groups;
 mod live;

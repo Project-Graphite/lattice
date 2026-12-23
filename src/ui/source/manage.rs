@@ -52,7 +52,7 @@ impl SourcePanel {
             Section::Staged => ("unstage-all", IconName::Minus, "Unstage all"),
             Section::Changes => ("stage-all", IconName::Plus, "Stage all"),
             Section::Worktrees => ("new-worktree", IconName::Plus, "New worktree for an agent"),
-            Section::Stashes | Section::Commits => return None,
+            Section::Stashes | Section::Commits | Section::Pull | Section::Open => return None,
         };
         Some(
             tool(id, glyph, tip)
@@ -107,13 +107,16 @@ impl SourcePanel {
         let shown = line.clone();
         let show = move |label: &'static str| {
             let shown = shown.clone();
-            entry(&this, label, move |this, _, cx| {
-                this.activate(shown.clone(), cx);
+            entry(&this, label, move |this, window, cx| {
+                this.activate(shown.clone(), window, cx);
             })
         };
         let this = cx.entity();
         Some(match line {
-            Line::Header(..) => return None,
+            Line::Header(..) | Line::NewPull | Line::PullNote => return None,
+            Line::Pull | Line::Review | Line::Check(_) | Line::Listed(_) => {
+                return self.pull_menu(line, window, cx);
+            }
             Line::File(file, staged) => {
                 let path = root.join(file.path.replace('/', "\\"));
                 PopupMenu::build(window, cx, move |menu, _, _| {
@@ -600,7 +603,7 @@ impl SourcePanel {
         );
     }
 
-    fn head_subject(&self) -> Option<String> {
+    pub(super) fn head_subject(&self) -> Option<String> {
         self.repository
             .as_ref()?
             .commits

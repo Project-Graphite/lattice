@@ -1,6 +1,7 @@
 mod dialogs;
 mod graph;
 mod manage;
+mod pulls;
 
 use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
@@ -28,8 +29,10 @@ const DETACHED: &str = "(detached)";
 enum Section {
     Staged,
     Changes,
+    Pull,
     Stashes,
     Worktrees,
+    Open,
     Commits,
 }
 
@@ -38,6 +41,8 @@ impl Section {
         match self {
             Self::Staged => "Staged",
             Self::Changes => "Changes",
+            Self::Pull => "Pull request",
+            Self::Open => "Open pull requests",
             Self::Stashes => "Stashes",
             Self::Worktrees => "Worktrees",
             Self::Commits => "Recent commits",
@@ -52,6 +57,12 @@ enum Line {
     Stash(usize),
     Worktree(usize),
     Commit(usize),
+    Pull,
+    Review,
+    Check(usize),
+    NewPull,
+    PullNote,
+    Listed(usize),
 }
 
 pub struct SourcePanel {
@@ -70,6 +81,7 @@ pub struct SourcePanel {
     scroll: UniformListScrollHandle,
     list_at: Rc<Cell<Point<Pixels>>>,
     under_branch: Rc<Cell<Point<Pixels>>>,
+    pulls: pulls::Pulls,
     busy: Option<&'static str>,
     _reading: Option<Task<()>>,
     _working: Option<Task<()>>,
@@ -118,6 +130,7 @@ impl SourcePanel {
             scroll: UniformListScrollHandle::new(),
             list_at: Rc::default(),
             under_branch: Rc::default(),
+            pulls: pulls::Pulls::default(),
             busy: None,
             _reading: None,
             _working: None,
@@ -143,6 +156,7 @@ impl SourcePanel {
         self.repository = None;
         self.selected = None;
         self._reading = None;
+        self.pulls = pulls::Pulls::default();
         self.lines.clear();
         self.refresh(cx);
     }
@@ -176,6 +190,9 @@ impl SourcePanel {
                         cx.notify();
                     }
                     this.problem = None;
+                    if this._watching.is_some() {
+                        this.read_pulls(false, cx);
+                    }
                 }
                 Err(problem) => {
                     this.problem = Some(problem);
@@ -210,6 +227,8 @@ impl SourcePanel {
                 }
             }
         }
+        let [current, open] = self.pull_lines(repository);
+        self.section(Section::Pull, current);
         let worktrees = if repository.commits.is_empty() {
             0
         } else {
@@ -223,20 +242,29 @@ impl SourcePanel {
                 Line::Stash as Make,
             ),
             (Section::Worktrees, worktrees, Line::Worktree as Make),
-            (
-                Section::Commits,
-                repository.commits.len(),
-                Line::Commit as Make,
-            ),
         ] {
-            if count > 0 {
-                self.lines.push(Line::Header(section, count));
-                if !self.folded.contains(&section) {
-                    self.lines.extend((0..count).map(make));
-                }
-            }
+            self.section(section, (0..count).map(make).collect());
         }
+        self.section(Section::Open, open);
+        self.section(
+            Section::Commits,
+            (0..repository.commits.len()).map(Line::Commit).collect(),
+        );
         self.selected = chosen.and_then(|chosen| self.lines.iter().position(|l| *l == chosen));
+    }
+
+    fn section(&mut self, section: Section, lines: Vec<Line>) {
+        if lines.is_empty() {
+            return;
+        }
+        let count = match section {
+            Section::Pull | Section::Open => self.pull_count(section, &lines),
+            _ => lines.len(),
+        };
+        self.lines.push(Line::Header(section, count));
+        if !self.folded.contains(&section) {
+            self.lines.extend(lines);
+        }
     }
 
     fn fold(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -449,12 +477,18 @@ impl SourcePanel {
         });
     }
 
-    fn activate(&mut self, line: Line, cx: &mut Context<Self>) {
+    fn activate(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(repository)) = (self.root.clone(), &self.repository) else {
             return;
         };
         let open = match line {
             Line::Header(section, _) => return self.fold(section, cx),
+            Line::Pull
+            | Line::Review
+            | Line::Check(_)
+            | Line::NewPull
+            | Line::PullNote
+            | Line::Listed(_) => return self.activate_pull(&line, window, cx),
             Line::File(file, staged) => Some(Open::Diff { root, file, staged }),
             Line::Stash(at) => repository.stashes.get(at).map(|stash| Open::Stash {
                 root,
@@ -511,7 +545,7 @@ impl SourcePanel {
             "escape" if chosen.is_some() => self.selected = None,
             "enter" => {
                 if let Some(line) = chosen.and_then(|at| self.lines.get(at).cloned()) {
-                    self.activate(line, cx);
+                    self.activate(line, window, cx);
                 }
             }
             _ if menu => {
@@ -538,7 +572,7 @@ impl SourcePanel {
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _, window, cx| {
             this.pick(index, window, cx);
-            this.activate(line.clone(), cx);
+            this.activate(line.clone(), window, cx);
         })
     }
 
@@ -550,6 +584,14 @@ impl SourcePanel {
         });
         match self.lines.get(index).cloned() {
             None => div().into_any_element(),
+            Some(
+                line @ (Line::Pull
+                | Line::Review
+                | Line::Check(_)
+                | Line::NewPull
+                | Line::PullNote
+                | Line::Listed(_)),
+            ) => self.pull_line(index, line, cx),
             Some(Line::Header(section, count)) => {
                 let folded = self.folded.contains(&section);
                 row(("section", index), selected, cx)
@@ -964,6 +1006,7 @@ impl Render for SourcePanel {
                 h_flex().child(
                     tool("fetch", IconName::RefreshCw, "Fetch and refresh").on_click(cx.listener(
                         |this, _, _, cx| {
+                            this.read_pulls(true, cx);
                             this.work("Fetching", "Fetched", |root| git::fetch(&root), cx);
                         },
                     )),
