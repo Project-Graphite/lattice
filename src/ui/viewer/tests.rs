@@ -3,7 +3,10 @@ use crate::settings::Autosave;
 use crate::ui::desk::Desk;
 use crate::ui::{Hub, Paths};
 use gpui_kit::component::input::Position;
-use gpui_kit::{AppContext as _, Context, Entity, KeyBinding, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Context, Entity, KeyBinding, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, point, px,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -86,6 +89,41 @@ fn a_file_opens_at_a_line_and_column(cx: &mut TestAppContext) {
         let editor = file.code().unwrap().editor.read(cx);
         assert_eq!(editor.cursor_position(), Position::new(301, 2));
     });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn the_minimap_scrolls_the_text_once_it_is_turned_on(cx: &mut TestAppContext) {
+    let opened = open(cx, "minimap.txt", &"one\ntwo\nthree\n".repeat(400));
+    let (file, cx) = (opened.file.clone(), &mut *opened.cx);
+    let scrolled = |cx: &mut VisualTestContext| {
+        file.read_with(cx, |file, cx| {
+            -file.code().unwrap().editor.read(cx).scroll_y_f64()
+        })
+    };
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let view = cx.update(|window, _| window.viewport_size());
+    let at = point(view.width - px(50.), view.height / 2.);
+    cx.simulate_click(at, none);
+    assert_eq!(scrolled(cx), 0.);
+    file.update(cx, |file, cx| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.editor.minimap = true, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.simulate_mouse_down(at, left, none);
+    let pressed = scrolled(cx);
+    assert!(pressed > 0.);
+    let below = at + point(px(0.), px(60.));
+    cx.simulate_mouse_move(below, left, none);
+    let dragged = scrolled(cx);
+    assert!(dragged > pressed);
+    cx.simulate_mouse_up(below, left, none);
+    cx.simulate_mouse_move(at, None, none);
+    assert_eq!(scrolled(cx), dragged);
     opened.done();
 }
 

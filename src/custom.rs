@@ -288,6 +288,7 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("editor::FormatJson", "Format file", &["shift-alt-f"]),
     shortcut("lattice::Definition", "Go to definition", &["f12"]),
+    shortcut("lattice::PeekDefinition", "Peek definition", &["alt-f12"]),
     shortcut("lattice::TypeDefinition", "Go to type definition", &[]),
     shortcut(
         "lattice::Implementation",
@@ -295,6 +296,7 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         &["ctrl-f12"],
     ),
     shortcut("lattice::References", "Find references", &["shift-f12"]),
+    shortcut("lattice::PeekReferences", "Peek references", &[]),
     shortcut("lattice::Rename", "Rename symbol", &["f2"]),
     shortcut("lattice::QuickFix", "Quick fix", &["ctrl-."]),
     shortcut(

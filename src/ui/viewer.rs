@@ -10,6 +10,7 @@ mod history;
 pub mod language;
 mod lines;
 mod media;
+mod minimap;
 mod office;
 mod paged;
 mod preview;
@@ -688,6 +689,7 @@ impl FileTab {
         self.mark_changes(window, cx);
         self.update_preview(cx);
         self.colour_brackets(cx);
+        self.draw_minimap(cx);
         let Some(code) = self.code_mut() else {
             return;
         };
@@ -976,6 +978,7 @@ impl FileTab {
         self.show_breakpoints(cx);
         cx.notify();
         self.colour_brackets(cx);
+        self.draw_minimap(cx);
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {

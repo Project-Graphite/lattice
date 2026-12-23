@@ -349,14 +349,29 @@ impl Preferences {
                         language.format_on_save,
                         |now, on| now.language.format_on_save = on,
                         cx,
+                    ))
+                    .child(self.switch(
+                        "Organise imports on save",
+                        language.organise_on_save,
+                        |now, on| now.language.organise_on_save = on,
+                        cx,
                     )),
             )
-            .child(settings_section("Code help", cx).child(self.switch(
-                "Types and names in the code",
-                language.inlay_hints,
-                |now, on| now.language.inlay_hints = on,
-                cx,
-            )))
+            .child(
+                settings_section("Code help", cx)
+                    .child(self.switch(
+                        "Types and names in the code",
+                        language.inlay_hints,
+                        |now, on| now.language.inlay_hints = on,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "Code lens",
+                        language.code_lens,
+                        |now, on| now.language.code_lens = on,
+                        cx,
+                    )),
+            )
     }
 
     fn general(&self, cx: &mut Context<Self>) -> Div {

@@ -34,6 +34,10 @@ fn answer_as_a_server(
                 json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                     "params": { "uri": uri, "diagnostics": found } })
             };
+            let used = json!([
+                { "uri": uri, "range": at(1, 8, 11) },
+                { "uri": text::uri(&other), "range": at(0, 0, 3) },
+            ]);
             match message["method"].as_str() {
                 Some("initialize") => server.answer(
                     &message,
@@ -43,6 +47,9 @@ fn answer_as_a_server(
                         "documentFormattingProvider": true,
                     "documentHighlightProvider": true,
                     "implementationProvider": true,
+                    "definitionProvider": true,
+                    "referencesProvider": true,
+                    "codeLensProvider": { "resolveProvider": true },
                     "codeActionProvider": { "codeActionKinds": ["source.organizeImports"] },
                     } }),
                 ),
@@ -72,6 +79,23 @@ fn answer_as_a_server(
                 Some("textDocument/implementation") => {
                     server.answer(&message, json!([{ "uri": uri, "range": at(1, 8, 11) }]))
                 }
+                Some("textDocument/definition") => server.answer(&message, used[1].clone()),
+                Some("textDocument/references") => server.answer(&message, used),
+                Some("textDocument/codeLens") => server.answer(
+                    &message,
+                    json!([
+                        { "range": at(0, 3, 4), "data": 1 },
+                        { "range": at(0, 3, 4), "command": { "title": "Run", "command": "made.up" } },
+                    ]),
+                ),
+                Some("codeLens/resolve") => server.answer(
+                    &message,
+                    json!({ "range": at(0, 3, 4), "command": {
+                        "title": "2 references",
+                        "command": "made.showReferences",
+                        "arguments": [uri, { "line": 0, "character": 3 }, used],
+                    } }),
+                ),
                 Some("textDocument/codeAction") => server.answer(
                     &message,
                     json!([{ "title": "Organise", "edit": { "changes": {
@@ -354,6 +378,16 @@ impl Desktop<'_> {
         (text, opened, closed)
     }
 
+    fn show(&mut self, file: &Entity<FileTab>) -> Entity<Language> {
+        let shown = file.clone();
+        self.cx.update(|window, cx| {
+            window.replace_root(cx, |window, cx| Root::new(shown, window, cx));
+            file.update(cx, |file, cx| file.focus(window, cx));
+        });
+        self.cx.run_until_parked();
+        self.cx.read(|cx| file.read(cx).help().unwrap())
+    }
+
     fn preview(&mut self, file: &Entity<FileTab>) -> Entity<Language> {
         let language = self.cx.read(|cx| file.read(cx).help().unwrap());
         self.cx.update(|window, cx| {
@@ -631,6 +665,94 @@ fn the_same_name_is_marked_and_its_only_implementation_opens(cx: &mut TestAppCon
         language.update(cx, |language, cx| language.implementation(window, cx));
     });
     until(desktop.cx, |_| *opened.borrow() == [(2, 8)]);
+    desktop.done();
+}
+
+fn peeked(
+    language: &Entity<Language>,
+    cx: &mut VisualTestContext,
+) -> Option<(usize, usize, SharedString, usize)> {
+    cx.read(|cx| {
+        let (peek, _) = language.read(cx).peek.as_ref()?;
+        Some(peek.read(cx).shown(cx))
+    })
+}
+
+#[gpui_kit::test]
+fn peeking_shows_every_place_and_opens_the_chosen_one(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "peek", b"old();\n");
+    let (file, editor) = desktop.open();
+    let language = desktop.show(&file);
+    editor.update(desktop.cx, |editor, cx| {
+        editor.set_selected_range(20..20, cx)
+    });
+    desktop.cx.dispatch_action(PeekReferences);
+    let main = SharedString::from("fn a() {}\n/* 😀 */old();\n");
+    until(desktop.cx, |cx| {
+        peeked(&language, cx) == Some((0, 2, main.clone(), 20))
+    });
+    desktop.cx.simulate_keystrokes("down");
+    assert_eq!(
+        peeked(&language, desktop.cx),
+        Some((1, 2, "old();\n".into(), 0))
+    );
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let hub = desktop.cx.read(|cx| desktop.desk.read(cx).hub.clone());
+    let _listening = desktop.cx.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Open(open) = event
+                && let Open::FileAt { path, line, .. } = open
+            {
+                opened.borrow_mut().push((path.clone(), *line));
+            }
+        })
+    });
+    desktop.cx.simulate_keystrokes("enter");
+    assert_eq!(*opened.borrow(), [(desktop.other.clone(), 1)]);
+    assert_eq!(peeked(&language, desktop.cx), None);
+    desktop.cx.simulate_keystrokes("alt-f12");
+    until(desktop.cx, |cx| {
+        peeked(&language, cx) == Some((0, 1, "old();\n".into(), 0))
+    });
+    desktop.cx.simulate_keystrokes("escape x");
+    assert_eq!(peeked(&language, desktop.cx), None);
+    desktop.cx.read(|cx| {
+        assert_eq!(editor.read(cx).value(), "fn a() {}\n/* 😀 */xold();\n");
+    });
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn a_code_lens_stays_with_its_line_and_peeks_at_the_references(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "lens", b"old();\n");
+    let (file, editor) = desktop.open();
+    let language = desktop.show(&file);
+    let titles = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let lenses = language.read(cx).lenses();
+            lenses
+                .map(|(_, line, title)| (line, title.to_owned()))
+                .collect::<Vec<_>>()
+        })
+    };
+    desktop.cx.executor().advance_clock(Duration::from_secs(2));
+    desktop.told();
+    let asked = |heard: &Value| heard["method"] == "textDocument/codeLens";
+    assert!(!desktop.heard.lock().unwrap().iter().any(asked));
+    desktop.cx.dispatch_action(ToggleCodeLens);
+    until(desktop.cx, |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        titles(cx) == [(0, "2 references".to_owned())]
+    });
+    desktop.write(&editor, 0, "// typed\n");
+    assert_eq!(titles(desktop.cx), [(1, "2 references".to_owned())]);
+    desktop.cx.update(|window, cx| {
+        language.update(cx, |language, cx| language.follow_lens(0, window, cx));
+    });
+    until(desktop.cx, |cx| {
+        peeked(&language, cx).is_some_and(|(at, places, ..)| (at, places) == (0, 2))
+    });
     desktop.done();
 }
 

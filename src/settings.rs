@@ -81,12 +81,13 @@ pub struct EditorSettings {
     pub autosave: Autosave,
     pub blame: bool,
     pub brackets: bool,
+    pub minimap: bool,
 }
 
 type EditorFlag = fn(&mut EditorSettings) -> &mut bool;
 
 impl EditorSettings {
-    pub const FLAGS: [(&str, EditorFlag); 8] = [
+    pub const FLAGS: [(&str, EditorFlag); 9] = [
         ("Word wrap", |editor| &mut editor.word_wrap),
         ("Whitespace", |editor| &mut editor.whitespace),
         ("Indent guides", |editor| &mut editor.indent_guides),
@@ -95,6 +96,7 @@ impl EditorSettings {
         ("Close brackets and quotes", |editor| &mut editor.auto_close),
         ("Coloured brackets", |editor| &mut editor.brackets),
         ("Who changed the line", |editor| &mut editor.blame),
+        ("Minimap", |editor| &mut editor.minimap),
     ];
 
     pub fn text_size_by(&mut self, step: f32) {
@@ -115,6 +117,7 @@ impl Default for EditorSettings {
             autosave: Autosave::Off,
             blame: false,
             brackets: true,
+            minimap: false,
         }
     }
 }

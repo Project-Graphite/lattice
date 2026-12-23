@@ -864,7 +864,9 @@ fn initialize_params(root: &Value) -> Value {
                 "executeCommand": {},
                 "semanticTokens": { "refreshSupport": true },
                 "inlayHint": { "refreshSupport": true },
+                "codeLens": { "refreshSupport": true },
             },
+            "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } },
             "textDocument": {
                 "synchronization": { "didSave": true },
                 "completion": {
@@ -910,6 +912,7 @@ fn initialize_params(root: &Value) -> Value {
                     "formats": ["relative"],
                 },
                 "inlayHint": {},
+                "codeLens": {},
             },
         },
     })

@@ -1,4 +1,4 @@
-use super::answers::{self, Texts};
+use super::answers::{self, Place, Texts};
 use super::list::{Kind, Row};
 use super::pool::{Link, within};
 use super::{ANSWER, LONG_ANSWER, Language, inside};
@@ -15,6 +15,8 @@ const IMPORTS: &str = "source.organizeImports";
 const MARKED_AFTER: Duration = Duration::from_millis(250);
 const MARKED: usize = 1_000;
 const LARGEST: usize = 2 * 1024 * 1024;
+
+type Found = Task<Result<(Vec<Place>, Texts), String>>;
 
 fn organises(link: &Link) -> bool {
     link.capabilities["codeActionProvider"]["codeActionKinds"]
@@ -56,6 +58,73 @@ impl Language {
         );
     }
 
+    pub(super) fn peek_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek_places("definitionProvider", "textDocument/definition", window, cx);
+    }
+
+    pub(super) fn peek_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek_places("referencesProvider", "textDocument/references", window, cx);
+    }
+
+    fn peek_places(
+        &mut self,
+        provider: &str,
+        method: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.editor.read(cx).cursor_position().line as usize;
+        if let Some(found) = self.found(provider, method, cx) {
+            self.peek_when(line, found, window, cx);
+        }
+    }
+
+    pub(super) fn peek_when(
+        &mut self,
+        line: usize,
+        found: Found,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            this.update_in(cx, |this, window, cx| match found {
+                Ok((places, texts)) => this.peek(line, places, texts, window, cx),
+                Err(problem) => this.fail(problem, cx),
+            })
+            .ok();
+        }));
+    }
+
+    fn found(&mut self, provider: &str, method: &str, cx: &mut Context<Self>) -> Option<Found> {
+        self.tell_servers(cx);
+        let position = text::position(
+            &self.provide.document.borrow().text,
+            self.editor.read(cx).cursor(),
+        );
+        let (link, reply) = self
+            .provide
+            .ask(provider, method, |uri| {
+                let mut params = json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                });
+                if provider == "referencesProvider" {
+                    params["context"] = json!({ "includeDeclaration": true });
+                }
+                params
+            })
+            .into_iter()
+            .next()?;
+        let mut texts = link.texts();
+        let executor = cx.background_executor().clone();
+        Some(cx.background_spawn(async move {
+            let result = within(reply.receive(), LONG_ANSWER, executor).await?;
+            let places = answers::places(&result, &mut texts);
+            Ok((places, texts))
+        }))
+    }
+
     fn places(
         &mut self,
         kind: Kind,
@@ -64,35 +133,13 @@ impl Language {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tell_servers(cx);
-        let position = text::position(
-            &self.provide.document.borrow().text,
-            self.editor.read(cx).cursor(),
-        );
-        let asked = self
-            .provide
-            .ask(provider, method, |uri| {
-                let mut params = json!({
-                    "textDocument": { "uri": uri },
-                    "position": position,
-                });
-                if kind == Kind::References {
-                    params["context"] = json!({ "includeDeclaration": true });
-                }
-                params
-            })
-            .into_iter()
-            .next();
-        let Some((_, reply)) = asked else {
+        let Some(found) = self.found(provider, method, cx) else {
             return;
         };
-        let (path, text) = (self.path(), self.provide.document.borrow().text.clone());
         let folder = self.folder.clone().unwrap_or_default();
-        let executor = cx.background_executor().clone();
-        let found = cx.background_spawn(async move {
-            let result = within(reply.receive(), LONG_ANSWER, executor).await?;
-            Ok::<_, String>(
-                answers::places(&result, &mut Texts::with(&path, &text))
+        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = found.await.map(|(places, _)| {
+                places
                     .into_iter()
                     .map(|place| Row {
                         label: format!("{}:{}", inside(&place.spot.path, &folder), place.spot.line),
@@ -100,11 +147,8 @@ impl Language {
                         depth: 0,
                         spot: Some(place.spot),
                     })
-                    .collect::<Vec<_>>(),
-            )
-        });
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = found.await;
+                    .collect::<Vec<_>>()
+            });
             this.update_in(cx, |this, window, cx| match found {
                 Ok(rows) => match rows.as_slice() {
                     [

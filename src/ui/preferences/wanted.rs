@@ -119,6 +119,12 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::Editor,
+        "Text in files",
+        "Minimap",
+        "overview scroll small",
+    ),
+    known(
+        Page::Editor,
         "Saving",
         "Save files",
         "autosave automatic by hand after a pause leaving",
@@ -131,9 +137,21 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::Editor,
+        "Saving",
+        "Organise imports on save",
+        "sort unused language server",
+    ),
+    known(
+        Page::Editor,
         "Code help",
         "Types and names in the code",
         "inlay hints parameters language server",
+    ),
+    known(
+        Page::Editor,
+        "Code help",
+        "Code lens",
+        "references uses count language server",
     ),
     known(
         Page::Agents,
