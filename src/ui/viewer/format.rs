@@ -383,6 +383,7 @@ pub fn language(path: &Path, text: &str) -> &'static str {
         "cs" | "csx" => "csharp",
         "go" => "go",
         "java" => "java",
+        "kt" | "kts" => "kotlin",
         "lua" => "lua",
         "php" | "phtml" => "php",
         "rb" | "rake" | "gemspec" => "ruby",
@@ -476,6 +477,7 @@ mod tests {
             ("Dockerfile", "", "dockerfile"),
             ("tool", "#!/usr/bin/env python3\n", "python"),
             ("A.RS", "", "rust"),
+            ("build.gradle.kts", "", "kotlin"),
             ("notes", "", "text"),
         ] {
             assert_eq!(language(Path::new(name), text), language_name, "{name}");
