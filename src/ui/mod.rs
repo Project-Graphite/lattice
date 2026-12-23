@@ -83,6 +83,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const FOLDERS_KEPT: usize = 40;
 const FILES_KEPT: usize = 50;
+const COMMANDS_KEPT: usize = 20;
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
@@ -572,6 +573,14 @@ impl Hub {
             used.truncate(FILES_KEPT);
             self.save_state(cx);
         }
+    }
+
+    pub fn used_command(&mut self, name: String, cx: &mut Context<Self>) {
+        let used = &mut self.state.recent_commands;
+        used.retain(|known| *known != name);
+        used.insert(0, name);
+        used.truncate(COMMANDS_KEPT);
+        self.save_state(cx);
     }
 
     pub fn used_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {

@@ -5,6 +5,7 @@ mod links;
 
 use crate::wsl;
 pub use element::TerminalElement;
+pub use find::palette_commands;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
