@@ -180,6 +180,14 @@ fn job(id: String, bytes: &[u8], running: bool, account: Option<PathBuf>) -> Opt
     })
 }
 
+pub fn same_states(before: &[Job], after: &[Job]) -> bool {
+    let state = |job: &Job| (job.session_id.clone(), job.state, job.running);
+    before.len() == after.len()
+        && after
+            .iter()
+            .all(|job| before.iter().any(|old| state(old) == state(job)))
+}
+
 pub fn watch(home: PathBuf) -> Mailbox<Vec<Job>> {
     let updates = Mailbox::new();
     let outbox = updates.clone();

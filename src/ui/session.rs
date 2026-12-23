@@ -44,6 +44,8 @@ pub struct SessionTab {
     entries: Vec<Entry>,
     truncated: bool,
     read_ms: Option<u64>,
+    read_to: Option<(PathBuf, u64)>,
+    heading: Option<String>,
     list: ListState,
     expanded: HashSet<usize>,
     cards: Vec<Entity<RequestCard>>,
@@ -103,6 +105,8 @@ impl SessionTab {
             entries: Vec::new(),
             truncated: false,
             read_ms: None,
+            read_to: None,
+            heading: None,
             list,
             expanded: HashSet::new(),
             cards: Vec::new(),
@@ -346,10 +350,8 @@ impl SessionTab {
             .unwrap_or_else(|| match self.agent {
                 Some(agent) => format!("New {} session", agent.name()),
                 None => self
-                    .terminal
-                    .as_ref()
-                    .and_then(|terminal| running(terminal.read(cx).title()?))
-                    .map(str::to_owned)
+                    .heading
+                    .clone()
                     .or_else(folder)
                     .unwrap_or_else(|| "Terminal".to_owned()),
             })
@@ -505,6 +507,7 @@ impl SessionTab {
             Ok(terminal) => {
                 self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
                 self.terminal = Some(terminal);
+                self.heading = None;
                 self.problem = None;
                 self.note_run(window, cx);
             }
@@ -515,13 +518,24 @@ impl SessionTab {
 
     fn heard(
         &mut self,
-        _: &Entity<Terminal>,
+        terminal: &Entity<Terminal>,
         event: &TerminalEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            TerminalEvent::TitleChanged => cx.emit(SessionEvent::Changed),
+            TerminalEvent::TitleChanged => {
+                let heading = terminal
+                    .read(cx)
+                    .title()
+                    .and_then(running)
+                    .map(str::to_owned);
+                if self.agent.is_some() || heading == self.heading {
+                    return;
+                }
+                self.heading = heading;
+                cx.emit(SessionEvent::Changed);
+            }
             TerminalEvent::Bell => {
                 if !self.shown || !window.is_window_active() {
                     self.rang = true;
@@ -644,27 +658,29 @@ impl SessionTab {
             return;
         }
         self.read_ms = Some(updated_ms);
-        let reading = cx.background_spawn(async move { transcript::read(agent, &path) });
+        let from = self
+            .read_to
+            .as_ref()
+            .filter(|(known, _)| *known == path)
+            .map_or(0, |(_, to)| *to);
+        let reading =
+            cx.background_spawn(async move { (transcript::read(agent, &path, from), path) });
         self._reading = Some(cx.spawn(async move |this, cx| {
-            let read = reading.await;
+            let (read, path) = reading.await;
             this.update(cx, |this, cx| {
                 match read {
                     Ok(transcript) => {
-                        let added = transcript
-                            .entries
-                            .starts_with(&this.entries)
-                            .then_some(this.entries.len());
-                        match added {
-                            Some(from) if from > 0 => this
-                                .list
-                                .splice(from..from, transcript.entries.len() - from),
-                            _ => {
-                                this.expanded.clear();
-                                this.list.reset(transcript.entries.len());
-                            }
+                        if transcript.from_the_start {
+                            this.expanded.clear();
+                            this.list.reset(transcript.entries.len());
+                            this.entries = transcript.entries;
+                            this.truncated = transcript.truncated;
+                        } else {
+                            let last = this.entries.len();
+                            this.list.splice(last..last, transcript.entries.len());
+                            this.entries.extend(transcript.entries);
                         }
-                        this.entries = transcript.entries;
-                        this.truncated = transcript.truncated;
+                        this.read_to = Some((path, transcript.read_to));
                     }
                     Err(error) => {
                         this.problem = Some(format!("Its history could not be read: {error}"));

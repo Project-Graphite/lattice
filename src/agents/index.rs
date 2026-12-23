@@ -3,7 +3,7 @@ use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
 use crate::wsl;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
 
+pub const FOLDERS_KEPT: usize = 40;
 const WORKERS: usize = 4;
 const REPORT_EVERY: Duration = Duration::from_millis(250);
 const READ_BUFFER: usize = 1 << 20;
@@ -61,6 +62,7 @@ pub struct UsageRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Index {
     pub sessions: Vec<SessionRecord>,
+    pub folders: Vec<PathBuf>,
     pub usage: Vec<UsageRow>,
     pub today: i64,
     pub limits: Vec<Limits>,
@@ -540,6 +542,7 @@ impl Library {
                 .filter(|_| !self.left.out(Agent::Codex)),
         );
         Ok(Index {
+            folders: folders(&sessions, &self.home),
             sessions,
             usage,
             today: self.connection.query_row(
@@ -552,6 +555,33 @@ impl Library {
             problem,
         })
     }
+}
+
+fn folders(sessions: &[SessionRecord], home: &Path) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut folders = Vec::new();
+    for cwd in sessions
+        .iter()
+        .filter_map(|session| session.cwd.as_ref())
+        .take(400)
+        .filter(|cwd| seen.insert(*cwd))
+    {
+        let folder = Some(cwd)
+            .filter(|cwd| wsl::split(cwd).is_none())
+            .and_then(|cwd| crate::git::root(cwd))
+            .unwrap_or_else(|| cwd.clone());
+        if !folders.contains(&folder)
+            && folder.parent().is_some()
+            && folder != home
+            && wsl::is_dir(&folder)
+        {
+            folders.push(folder);
+        }
+        if folders.len() >= FOLDERS_KEPT {
+            break;
+        }
+    }
+    folders
 }
 
 fn walk(folder: &Path, agent: Agent, found: &mut HashMap<PathBuf, Found>) {
