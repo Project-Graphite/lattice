@@ -86,11 +86,19 @@ impl Dimensions for GridSize {
     }
 }
 
+#[derive(Clone)]
 pub enum TerminalEvent {
     TitleChanged,
     Bell,
     Exited,
     OpenUrl(String),
+    OpenFile(PathBuf, Option<(u32, u32)>),
+}
+
+#[derive(Clone, PartialEq)]
+enum Target {
+    Url(String),
+    File(PathBuf, Option<(u32, u32)>),
 }
 
 struct Replay {
@@ -118,7 +126,8 @@ pub struct Terminal {
     pointed: Option<GridPoint>,
     in_front: bool,
     watching: Option<(AnyWindowHandle, [Subscription; 3])>,
-    hovered_link: Option<(GridPoint, GridPoint, String)>,
+    hovered_link: Option<(GridPoint, GridPoint, Target)>,
+    looked_at: Option<(links::Names, Task<()>)>,
     font_size: Pixels,
     _events: Option<Task<()>>,
     pub typed: bool,
@@ -301,6 +310,7 @@ impl Terminal {
             in_front: false,
             watching: None,
             hovered_link: None,
+            looked_at: None,
             font_size: px(font_size),
             _events: None,
             typed: false,
@@ -631,9 +641,12 @@ impl Terminal {
             MouseButton::Navigate(_) => return,
         };
         if event.modifiers.control
-            && let Some((_, _, url)) = &self.hovered_link
+            && let Some((_, _, target)) = self.hovered_link.clone()
         {
-            cx.emit(TerminalEvent::OpenUrl(url.clone()));
+            cx.emit(match target {
+                Target::Url(url) => TerminalEvent::OpenUrl(url),
+                Target::File(path, position) => TerminalEvent::OpenFile(path, position),
+            });
             return;
         }
         if self.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
@@ -698,17 +711,55 @@ impl Terminal {
         {
             self.report_mouse(code, true, event.position, event.modifiers);
         }
-        let link = if event.modifiers.control {
+        let (link, names) = if event.modifiers.control {
             let term = self.term.lock();
             let (point, _) = self.grid_point(event.position, term.grid().display_offset());
-            links::link_at(&term, point)
+            match links::link_at(&term, point) {
+                Some((start, end, url)) => (Some((start, end, Target::Url(url))), None),
+                None => (
+                    None,
+                    links::names_at(&term, point, self.launch.cwd.as_deref()),
+                ),
+            }
         } else {
-            None
+            (None, None)
         };
+        match names {
+            Some(names) => self.look_for_file(names, cx),
+            None => {
+                self.looked_at = None;
+                self.hover(link, cx);
+            }
+        }
+    }
+
+    fn hover(&mut self, link: Option<(GridPoint, GridPoint, Target)>, cx: &mut Context<Self>) {
         if link != self.hovered_link {
             self.hovered_link = link;
             cx.notify();
         }
+    }
+
+    fn look_for_file(&mut self, names: links::Names, cx: &mut Context<Self>) {
+        if self
+            .looked_at
+            .as_ref()
+            .is_some_and(|(known, _)| *known == names)
+        {
+            return;
+        }
+        let looked = names.clone();
+        let looking = cx.background_spawn(async move { looked.file() });
+        let telling = cx.spawn(async move |this, cx| {
+            let found = looking.await;
+            this.update(cx, |this, cx| {
+                let link = found
+                    .map(|(start, end, path, position)| (start, end, Target::File(path, position)));
+                this.hover(link, cx);
+            })
+            .ok();
+        });
+        self.looked_at = Some((names, telling));
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -1078,6 +1129,36 @@ pub mod tests {
             assert_eq!(link(2, 20).unwrap().2, "http://b.test/\u{4f60}\u{597d}/c");
             assert_eq!(link(2, 2), None);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_file_name_opens_from_the_folder_the_prompt_shows(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-named-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src").join("main.rs"), "").unwrap();
+        let terminal = cx.update(|cx| Terminal::replay((160, 32), 13., cx));
+        terminal.update(cx, |terminal, cx| {
+            let printed = format!(
+                "src/main.rs:1\r\nPS {}> cargo check\r\n --> src/main.rs:12:4\r\nsrc/gone.rs:1",
+                folder.display()
+            );
+            terminal.feed(printed.as_bytes(), cx);
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let term = terminal.term.lock();
+            let file = |line: i32, cwd: Option<&Path>| {
+                let point = GridPoint::new(Line(line), Column(8));
+                links::names_at(&term, point, cwd)?.file()
+            };
+            let (start, end, path, position) = file(2, None).unwrap();
+            assert_eq!(path, folder.join("src/main.rs"));
+            assert_eq!(position, Some((12, 4)));
+            assert_eq!((start.column, end.column), (Column(5), Column(20)));
+            assert_eq!(file(0, None), None);
+            assert_eq!(file(0, Some(&folder)).unwrap().3, Some((1, 1)));
+            assert_eq!(file(3, Some(&folder)), None);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui_kit::test]
