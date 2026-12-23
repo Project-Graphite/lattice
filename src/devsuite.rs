@@ -469,10 +469,10 @@ pub fn read(suite: &Path, cache: &Path) -> Suite {
         let state = session.get::<ConsoleState>("api/state");
         match state {
             Ok(state) => {
-                let _ = fs::write(
-                    cache,
-                    serde_json::to_vec(&state.services).unwrap_or_default(),
-                );
+                let services = serde_json::to_vec(&state.services).unwrap_or_default();
+                if fs::read(cache).ok().as_ref() != Some(&services) {
+                    let _ = fs::write(cache, services);
+                }
                 return Suite {
                     console: Some(session.url),
                     services: state.services,

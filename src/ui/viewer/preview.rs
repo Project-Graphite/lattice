@@ -1,6 +1,7 @@
 use super::Shown;
 use super::media::Picture;
-use crate::ui::{Hub, Open};
+use crate::ui::Hub;
+use crate::ui::links::open_link;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
@@ -149,22 +150,7 @@ impl Preview {
                             .selectable(true)
                             .scrollable(true)
                             .on_link_click(move |link, _, _, cx| {
-                                let (name, part) = link.split_once('#').unwrap_or((link, ""));
-                                let beside = folder.join(name);
-                                let line = part
-                                    .strip_prefix('L')
-                                    .and_then(|line| line.split('-').next()?.parse().ok());
-                                let open = if link.contains("://") || !beside.is_file() {
-                                    Open::Web(link.to_string())
-                                } else if let Some(line) = line {
-                                    Open::FileAt {
-                                        path: beside,
-                                        line,
-                                        column: 1,
-                                    }
-                                } else {
-                                    Open::File(beside)
-                                };
+                                let open = open_link(link, Some(&folder));
                                 hub.update(cx, |hub, cx| hub.open(open, cx));
                             })
                             .px_8()

@@ -26,7 +26,7 @@ use crate::settings::{Autosave, EditorSettings};
 use crate::system::REVEAL;
 use crate::theme::ink;
 use crate::wsl;
-pub use commands::palette_commands;
+pub use commands::{GoToLine, palette_commands};
 use find::Bar;
 use format::{Encoding, Rules};
 pub use format::{Shape, language as language_of};
@@ -58,6 +58,13 @@ enum Shown {
     Source,
     Preview,
     Both,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Hand,
+    Pause,
+    Leaving,
 }
 
 struct Outgoing {
@@ -106,6 +113,7 @@ pub struct FileTab {
     drafts: Drafts,
     body: Body,
     pub unsaved: bool,
+    gone: bool,
     shown: Shown,
     conflict: Option<Conflict>,
     putting_back: Option<String>,
@@ -218,6 +226,7 @@ impl FileTab {
             drafts,
             body: Body::Waiting,
             unsaved: false,
+            gone: false,
             shown: match Rich::of(&path) {
                 Some(_) => Shown::Preview,
                 None => Shown::Source,
@@ -367,6 +376,7 @@ impl FileTab {
                 this.conflict = None;
                 this.bar = None;
                 this.unsaved = false;
+                this.gone = false;
                 this.body = match read {
                     Ok(Read::Text(loaded)) => this.open_text(*loaded, window, cx),
                     Ok(Read::Picture) => {
@@ -492,7 +502,7 @@ impl FileTab {
 
     fn leave(&mut self, cx: &mut Context<Self>) {
         if self.settings(cx).autosave == Autosave::OnLeave {
-            self.write(false, cx);
+            self.write(By::Leaving, cx);
         }
     }
 
@@ -503,9 +513,10 @@ impl FileTab {
         let path = self.path.clone();
         self._watching = Some(cx.spawn_in(window, async move |this, cx| {
             let mut seen = None;
+            let mut misses = 0;
             loop {
                 let share = wsl::generation(&path);
-                if share.is_some() && share == seen {
+                if share.is_some() && share == seen && misses != 1 {
                     cx.background_executor().timer(LOOK_EVERY).await;
                     continue;
                 }
@@ -517,8 +528,14 @@ impl FileTab {
                     })
                     .await;
                 let alive = this.update_in(cx, |this, window, cx| {
+                    misses = match &found {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => misses + 1,
+                        _ => 0,
+                    };
                     if let Ok(found) = found {
                         this.seen(found, window, cx);
+                    } else if misses > 1 {
+                        this.set_gone(true, cx);
                     }
                 });
                 if alive.is_err() {
@@ -529,7 +546,17 @@ impl FileTab {
         }));
     }
 
+    fn set_gone(&mut self, gone: bool, cx: &mut Context<Self>) {
+        let writing = self.code().is_none_or(|code| code.writing);
+        if gone != self.gone && !writing {
+            self.gone = gone;
+            cx.emit(FileEvent::Changed);
+            cx.notify();
+        }
+    }
+
     fn seen(&mut self, found: Stamp, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_gone(false, cx);
         if let Some(page) = self.page().cloned() {
             page.update(cx, |page, cx| page.seen(found, cx));
         }
@@ -578,7 +605,11 @@ impl FileTab {
             return;
         };
         let mine = code.editor.read(cx).value();
-        if !unsaved || mine.as_ref() == theirs {
+        let untouched = code.saved == theirs.as_str();
+        if unsaved && untouched && (code.converted || code.shape == shape) {
+            code.stamp = stamp;
+            self.conflict = None;
+        } else if !unsaved || mine.as_ref() == theirs {
             code.stamp = stamp;
             code.shape = shape;
             code.converted = false;
@@ -652,6 +683,7 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
+        code.tidied = None;
         code.drafting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
@@ -662,7 +694,7 @@ impl FileTab {
                 .await;
             this.update(cx, |this, cx| {
                 if this.settings(cx).autosave == Autosave::AfterPause {
-                    this.write(false, cx);
+                    this.write(By::Pause, cx);
                 }
             })
             .ok();
@@ -702,17 +734,16 @@ impl FileTab {
     }
 
     pub fn loses_text(&self, cx: &App) -> bool {
-        self.unsaved && (self.conflict.is_some() || self.settings(cx).autosave == Autosave::Off)
+        self.unsaved
+            && (self.gone || self.conflict.is_some() || self.settings(cx).autosave == Autosave::Off)
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if !self.unsaved {
+        let autosaved = self.unsaved && !self.loses_text(cx);
+        let Some(code) = self.code_mut() else {
             return;
-        }
-        let autosaved = !self.loses_text(cx);
-        if let Some(code) = self.code_mut() {
-            code.drafting = None;
-        }
+        };
+        code.drafting = None;
         if autosaved && let Err(problem) = self.write_now(cx) {
             self.keep_draft_now(cx);
             let name = files::name(&self.path);
@@ -726,9 +757,18 @@ impl FileTab {
         }
     }
 
-    fn outgoing(&self, code: &Code, cx: &App) -> Result<Outgoing, String> {
-        let before = code.editor.read(cx).value();
-        let tidied = code.rules.tidy(&before);
+    fn outgoing(&self, code: &Code, by: By, cx: &App) -> Result<Outgoing, String> {
+        let editor = code.editor.read(cx);
+        let before = editor.value();
+        let tidied = if by == By::Pause {
+            let row = |(range, _): (std::ops::Range<usize>, bool)| {
+                editor.text().offset_to_position(range.end).line as usize
+            };
+            let being_typed = editor.selections().into_iter().map(row).collect::<Vec<_>>();
+            code.rules.tidy_around(&before, &being_typed)
+        } else {
+            code.rules.tidy(&before)
+        };
         let mut shape = code.shape;
         shape.encoding = code.rules.encoding.unwrap_or(shape.encoding);
         shape.windows_lines = code.rules.windows_lines.unwrap_or(shape.windows_lines);
@@ -745,7 +785,7 @@ impl FileTab {
         let Some(code) = self.code() else {
             return Ok(());
         };
-        let outgoing = self.outgoing(code, cx)?;
+        let outgoing = self.outgoing(code, By::Leaving, cx)?;
         safety::save(&code.disk, &self.path, &outgoing.bytes, code.stamp, true)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "the file changed on disk".to_owned())?;
@@ -755,26 +795,36 @@ impl FileTab {
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
         match self
-            .help()
+            .code()
             .filter(|_| self.unsaved && self.conflict.is_none())
-            .and_then(|help| help.update(cx, |help, cx| help.format_on_save(cx)))
+            .map(|code| (code.help.clone(), code.indent))
+            .and_then(|(help, indent)| help.update(cx, |help, cx| help.format_on_save(indent, cx)))
         {
             Some(formatting) => {
                 self._formatting = Some(cx.spawn(async move |this, cx| {
                     formatting.await;
-                    this.update(cx, |this, cx| this.write(true, cx)).ok();
+                    this.update(cx, |this, cx| this.write(By::Hand, cx)).ok();
                 }));
             }
-            None => self.write(true, cx),
+            None => self.write(By::Hand, cx),
         }
     }
 
-    fn write(&mut self, by_hand: bool, cx: &mut Context<Self>) {
-        if !self.unsaved || self.conflict.is_some() {
+    fn write(&mut self, by: By, cx: &mut Context<Self>) {
+        let wanted = if self.gone {
+            by == By::Hand
+        } else {
+            self.unsaved
+        };
+        if !wanted || self.conflict.is_some() {
             return;
         }
         let path = self.path.clone();
-        let Some(code) = self.code().filter(|code| !code.writing) else {
+        if let Some(code) = self.code_mut().filter(|code| code.writing) {
+            code.save_again |= by == By::Hand;
+            return;
+        }
+        let Some(code) = self.code() else {
             return;
         };
         let Outgoing {
@@ -782,7 +832,7 @@ impl FileTab {
             tidied,
             shape,
             bytes,
-        } = match self.outgoing(code, cx) {
+        } = match self.outgoing(code, by, cx) {
             Ok(outgoing) => outgoing,
             Err(problem) => {
                 self.hub
@@ -813,6 +863,7 @@ impl FileTab {
                     return;
                 };
                 code.writing = false;
+                let again = std::mem::take(&mut code.save_again);
                 match written {
                     Ok(Some(stamp)) => {
                         code.stamp = stamp;
@@ -823,19 +874,26 @@ impl FileTab {
                         if tidied != before.as_ref() && code.editor.read(cx).value() == before {
                             code.tidied = Some(tidied);
                         }
+                        this.gone = false;
                         this.settle(cx);
                         this.keep_draft(cx);
-                        if by_hand {
+                        if by == By::Hand {
                             this.hub
                                 .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
                         }
                         cx.emit(FileEvent::Changed);
                     }
+                    Ok(None) if by == By::Hand && !again => this.hub.update(cx, |hub, cx| {
+                        hub.fail(format!("Not saved: something else changed {name}"), cx);
+                    }),
                     Ok(None) => {}
                     Err(error) => {
                         this.hub
                             .update(cx, |hub, cx| hub.fail(format!("Not saved: {error}"), cx));
                     }
+                }
+                if again {
+                    this.write(By::Hand, cx);
                 }
                 cx.notify();
             })
@@ -957,8 +1015,13 @@ impl FileTab {
             .border_color(ink.outline)
             .text_size(px(12.))
             .child(self.crumbs(cx))
-            .when(self.unsaved, |this| {
-                this.child(div().text_color(ink.warning).child("Not saved"))
+            .when(self.unsaved || self.gone, |this| {
+                let state = if self.gone {
+                    "Deleted from the disk"
+                } else {
+                    "Not saved"
+                };
+                this.child(div().text_color(ink.warning).child(state))
                     .child(
                         Button::new("save-file")
                             .xsmall()

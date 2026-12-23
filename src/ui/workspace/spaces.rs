@@ -1030,6 +1030,7 @@ pub(super) mod tests {
             cx.executor().allow_parking();
             let folder =
                 std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+            std::fs::remove_dir_all(&folder).ok();
             for project in ["one", "two", "three"] {
                 std::fs::create_dir_all(folder.join(project)).unwrap();
                 for file in ["a.md", "b.md", "c.md"] {

@@ -111,6 +111,7 @@ pub struct SessionsPanel {
     agent: Option<Agent>,
     unfolded: HashSet<&'static str>,
     alerts_open: bool,
+    stale: bool,
     lines: Vec<Line>,
     sizes: Rc<Vec<Size<Pixels>>>,
     scroll: VirtualListScrollHandle,
@@ -128,13 +129,13 @@ impl SessionsPanel {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
-        let mut this = Self {
+        Self {
             _subscriptions: [
-                cx.observe(&hub, |this, _, cx| this.arrange(cx)),
-                cx.observe(&desk, |this, _, cx| this.arrange(cx)),
+                cx.observe(&hub, |this, _, cx| this.changed(cx)),
+                cx.observe(&desk, |this, _, cx| this.changed(cx)),
                 cx.subscribe(&search, |this, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.arrange(cx);
+                        this.changed(cx);
                     }
                 }),
             ],
@@ -146,16 +147,20 @@ impl SessionsPanel {
             agent: None,
             unfolded: HashSet::new(),
             alerts_open: false,
+            stale: true,
             lines: Vec::new(),
             sizes: Rc::default(),
             scroll: VirtualListScrollHandle::new(),
             selected: None,
-        };
-        this.arrange(cx);
-        this
+        }
     }
 
-    fn arrange(&mut self, cx: &mut Context<Self>) {
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        cx.notify();
+    }
+
+    fn arrange(&mut self, cx: &App) {
         let hub = self.hub.read(cx);
         self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
@@ -296,7 +301,6 @@ impl SessionsPanel {
                 })
                 .collect(),
         );
-        cx.notify();
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -332,7 +336,7 @@ impl SessionsPanel {
                             if !this.unfolded.remove(name) {
                                 this.unfolded.insert(name);
                             }
-                            this.arrange(cx);
+                            this.changed(cx);
                         }))
                 })
                 .into_any_element(),
@@ -928,6 +932,9 @@ impl SessionsPanel {
 
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.stale) {
+            self.arrange(cx);
+        }
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let sight = self.desk.read(cx).sight(hub);
@@ -1015,7 +1022,7 @@ impl Render for SessionsPanel {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.agent = (this.agent != Some(agent)).then_some(agent);
-                                    this.arrange(cx);
+                                    this.changed(cx);
                                 }))
                         }))
                         .child(div().flex_1())
@@ -1064,7 +1071,7 @@ impl Render for SessionsPanel {
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.headless = !this.headless;
-                                    this.arrange(cx);
+                                    this.changed(cx);
                                 })),
                         ),
                 )

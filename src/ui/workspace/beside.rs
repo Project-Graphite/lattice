@@ -193,12 +193,13 @@ mod tests {
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::handed;
     use crate::settings::State;
+    use crate::ui::HubEvent;
     use crate::ui::windows::Screen;
     use crate::ui::workspace::saved::Spaces;
     use gpui_kit::component::WindowExt;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn screens(workspace: &Entity<Workspace>, cx: &TestAppContext) -> Vec<Screen> {
         workspace.read_with(cx, |this, cx| this.hub.read(cx).screens.all().to_vec())
@@ -320,6 +321,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_renamed_or_deleted_file_is_followed_in_every_window(cx: &mut TestAppContext) {
+        let rig = Rig::new("beside-renamed", cx);
+        let (workspace, mut window) = rig.open(started(&rig), cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.open(Open::Workspace(rig.at("two")), window, cx);
+            this.open(Open::File(rig.at("two/b.md")), window, cx);
+            this.move_out(this.spaces[1].id, window, cx);
+        });
+        window.run_until_parked();
+        let (other, mut beside) = enter(&screens(&workspace, cx)[1], cx);
+        let (from, to) = (rig.at("two/b.md"), rig.at("two/new.md"));
+        std::fs::rename(&from, &to).unwrap();
+        let tell = |event: HubEvent, cx: &mut VisualTestContext| {
+            workspace.update(cx, |this, cx| {
+                this.hub.update(cx, |_, cx| cx.emit(event));
+            });
+            cx.run_until_parked();
+        };
+        tell(HubEvent::FilesMoved(vec![(from, to.clone())]), &mut window);
+        other.read_with(cx, |this, cx| assert_eq!(files(this, 0, cx), ["new.md"]));
+        tell(HubEvent::FilesRemoved(vec![to]), &mut window);
+        other.read_with(cx, |this, _| assert!(this.tabs.is_empty()));
+        workspace.read_with(cx, |this, cx| assert_eq!(files(this, 0, cx), ["a.md"]));
+        drop((workspace, other));
+        shut(&mut beside);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
     fn every_window_comes_back_and_one_that_was_closed_waits_in_recent(cx: &mut TestAppContext) {
         let rig = Rig::new("beside-back", cx);
         let (workspace, mut window) = rig.open(started(&rig), cx);
@@ -396,6 +427,12 @@ mod tests {
     fn a_session_shows_and_opens_only_in_the_workspace_it_belongs_to(cx: &mut TestAppContext) {
         let rig = Rig::new("beside-own", cx);
         let (workspace, mut window) = rig.open(started(&rig), cx);
+        let began = Instant::now();
+        while workspace.read_with(&window, |this, cx| this.hub.read(cx).index.today == 0) {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+            window.run_until_parked();
+        }
         workspace.update_in(&mut window, |this, window, cx| {
             this.hub.update(cx, |hub, _| {
                 hub.index.sessions = ["one", "two", "three"]

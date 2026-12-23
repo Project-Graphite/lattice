@@ -265,9 +265,17 @@ impl Rules {
     }
 
     pub fn tidy(&self, text: &str) -> String {
+        self.tidy_around(text, &[])
+    }
+
+    pub fn tidy_around(&self, text: &str, being_typed: &[usize]) -> String {
         let mut text = if self.trim == Some(true) {
             text.split('\n')
-                .map(|line| {
+                .enumerate()
+                .map(|(row, line)| {
+                    if being_typed.contains(&row) {
+                        return line.to_owned();
+                    }
                     let ending = if line.ends_with('\r') { "\r" } else { "" };
                     format!("{}{ending}", line.trim_end())
                 })
@@ -314,6 +322,9 @@ fn covers(pattern: &str, name: &str) -> bool {
 fn glob(pattern: &[u8], text: &[u8]) -> bool {
     match pattern {
         [] => text.is_empty(),
+        [b'*', b'*', b'/', rest @ ..] => {
+            (0..=text.len()).any(|at| (at == 0 || text[at - 1] == b'/') && glob(rest, &text[at..]))
+        }
         [b'*', b'*', rest @ ..] => (0..=text.len()).any(|at| glob(rest, &text[at..])),
         [b'*', rest @ ..] => (0..=text.len())
             .take_while(|&at| at == 0 || text[at - 1] != b'/')
@@ -450,6 +461,9 @@ mod tests {
         );
         assert_eq!((rules.tabs, rules.width), (Some(false), Some(4)));
         assert_eq!(rules.tidy("a  \r\nb "), "a\r\nb\n");
+        assert_eq!(rules.tidy_around("a \nb \n", &[1]), "a\nb \n");
+        assert!(covers("**/*.ts", "a.ts") && covers("**/*.ts", "a/b/c.ts"));
+        assert!(covers("src/**/*.ts", "src/a.ts") && !covers("src/**/*.ts", "a.ts"));
         assert!(covers("*.md", "a/b/c.md") && !covers("lib/*.js", "lib/a/b.js"));
         assert!(covers("file[0-9]", "file0") || covers("file[09]", "file0"));
     }
