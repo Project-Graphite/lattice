@@ -137,7 +137,10 @@ The Strata tab uses its own sign-in. The notes panel needs an access token:
 
 1. Open the notes panel with `Ctrl+J` and choose **Create a token**.
 2. Give it `items:read`, `items:write`, `spaces:read` and `account:read`.
-3. Paste it into the panel. Windows Credential Manager keeps it.
+3. Paste it into the panel. Windows Credential Manager keeps it for that address only.
+
+Your own copy of Strata works too: change the address in **Settings > Strata**. It has to start with
+`https://`, unless it runs on this PC.
 
 Strata gives and takes only plain text here. Pages and notes written elsewhere therefore open read only;
 choose **Edit as text** to change one, which drops its formatting, images and tables.

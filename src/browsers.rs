@@ -172,14 +172,15 @@ fn subkeys(root: HKEY, path: &str) -> Vec<String> {
     found
 }
 
-fn value(root: HKEY, path: &str) -> Option<String> {
+pub fn value(root: HKEY, path: &str, name: Option<&str>) -> Option<String> {
     let mut text = [0u16; 1024];
     let mut size = size_of_val(&text) as u32;
+    let name = name.map(wide);
     let read = unsafe {
         RegGetValueW(
             root,
             wide(path).as_ptr(),
-            std::ptr::null(),
+            name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
             text.as_mut_ptr().cast(),
@@ -207,7 +208,7 @@ pub fn installed() -> Vec<Installed> {
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for key in subkeys(root, CLIENTS) {
             let at = format!(r"{CLIENTS}\{key}");
-            let Some(command) = value(root, &format!(r"{at}\shell\open\command")) else {
+            let Some(command) = value(root, &format!(r"{at}\shell\open\command"), None) else {
                 continue;
             };
             let program = program_of(&command);
@@ -221,7 +222,7 @@ pub fn installed() -> Vec<Installed> {
                 continue;
             }
             found.push(Installed {
-                name: value(root, &at).unwrap_or(key),
+                name: value(root, &at, None).unwrap_or(key),
                 profiles: profiles_of(&program),
                 program,
             });

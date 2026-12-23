@@ -56,8 +56,9 @@ not add to it.
 | Windows Credential Manager | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |
 
-To remove all of it, choose **Disconnect** for each agent, uninstall Lattice in Windows' settings, and
-delete the two folders and the `Lattice/Strata` entry in Credential Manager.
+To remove all of it, uninstall Lattice in Windows' settings, which also disconnects your agents, then
+delete the two folders and the `Lattice/Strata` entry in Credential Manager. When the Beacon app is
+installed too, it keeps using the connection and its folder, so they stay.
 
 Web tabs run on Microsoft Edge WebView2, part of Windows, which has
 [its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy). Private tabs keep nothing once closed.

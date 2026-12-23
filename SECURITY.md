@@ -23,7 +23,9 @@ aim to confirm that we got it, keep you informed and, if you like, credit you in
   if the new one doesn't start.
 - **Slate's pipe.** It is open to your Windows account only and asks for a token that changes at every
   start.
-- **Strata's token.** Windows Credential Manager keeps it. It is never written to a file or a log.
+- **Strata's token.** Windows Credential Manager keeps it with the address that accepted it, and
+  Lattice sends it nowhere else. It is never written to a file or a log. Outside this PC the address has
+  to use HTTPS.
 
 ## Not covered
 

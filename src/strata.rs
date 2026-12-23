@@ -1,8 +1,10 @@
 use crate::browsers::encoded;
+use crate::credentials;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -11,6 +13,7 @@ use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTim
 const DAY: u64 = 24 * 60 * 60 * 10_000_000;
 
 pub const CREDENTIAL: &str = "Lattice/Strata";
+const UNBOUND: &str = "Lattice";
 pub const TOKEN_PREFIX: &str = "strata_pat_";
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -178,6 +181,29 @@ pub fn split_due(text: &str, date_in: impl Fn(u64) -> String) -> (String, Option
     }
 }
 
+pub fn keeps_token_private(url: &str) -> bool {
+    url.parse::<ureq::http::Uri>()
+        .is_ok_and(|uri| match uri.scheme_str() {
+            Some("https") => true,
+            Some("http") => matches!(uri.host(), Some("localhost" | "127.0.0.1" | "[::1]")),
+            _ => false,
+        })
+}
+
+pub fn saved_token(target: &str, url: &str) -> io::Result<Option<String>> {
+    if !keeps_token_private(url) {
+        return Ok(None);
+    }
+    let Some((address, token)) = credentials::read(target)? else {
+        return Ok(None);
+    };
+    if address == UNBOUND {
+        credentials::write(target, url, &token)?;
+        return Ok(Some(token));
+    }
+    Ok(address.eq_ignore_ascii_case(url).then_some(token))
+}
+
 pub fn path_in<'a>(url: &'a str, base: &str) -> Option<&'a str> {
     let rest = url.strip_prefix(base.trim_end_matches('/'))?;
     match rest.chars().next() {
@@ -213,6 +239,10 @@ pub struct Client {
     token: String,
 }
 
+fn base(url: &str) -> String {
+    format!("{}/api/v1", url.trim_end_matches('/'))
+}
+
 impl Client {
     pub fn new(url: &str, token: &str) -> Self {
         Self {
@@ -221,9 +251,13 @@ impl Client {
                 .http_status_as_error(false)
                 .build()
                 .into(),
-            base: format!("{}/api/v1", url.trim_end_matches('/')),
+            base: base(url),
             token: token.to_owned(),
         }
+    }
+
+    pub fn is_for(&self, url: &str) -> bool {
+        self.base == base(url)
     }
 
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer<Value> {
@@ -634,6 +668,52 @@ mod tests {
         );
         assert_eq!(path_in("https://notes.example", base), Some("/"));
         assert_eq!(path_in("https://notes.example.other/x", base), None);
+    }
+
+    #[test]
+    fn a_token_goes_only_to_the_address_that_accepted_it() {
+        let target = format!("Lattice token test {}", std::process::id());
+        let (first, second) = ("https://notes.example", "https://other.example");
+        assert_eq!(saved_token(&target, first).unwrap(), None);
+        credentials::write(&target, first, "secret").unwrap();
+        assert_eq!(saved_token(&target, second).unwrap(), None);
+        assert_eq!(
+            saved_token(&target, "https://Notes.example")
+                .unwrap()
+                .as_deref(),
+            Some("secret")
+        );
+        credentials::write(&target, "Lattice", "older").unwrap();
+        for unusable in ["none", "http://notes.example"] {
+            assert_eq!(saved_token(&target, unusable).unwrap(), None);
+        }
+        assert_eq!(
+            saved_token(&target, first).unwrap().as_deref(),
+            Some("older")
+        );
+        assert_eq!(saved_token(&target, second).unwrap(), None);
+        credentials::delete(&target).unwrap();
+    }
+
+    #[test]
+    fn a_token_is_sent_without_encryption_only_inside_this_pc() {
+        for url in [
+            "https://notes.example",
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+        ] {
+            assert!(keeps_token_private(url), "{url}");
+        }
+        for url in [
+            "http://notes.example",
+            "http://192.168.1.5:3000",
+            "http://localhost@notes.example",
+            "http://localhost.notes.example",
+            "none",
+        ] {
+            assert!(!keeps_token_private(url), "{url}");
+        }
     }
 
     #[test]

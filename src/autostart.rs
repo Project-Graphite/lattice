@@ -86,9 +86,16 @@ fn is_this(program: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("lattice.exe"))
 }
 
+pub fn other(home: &Path) -> Option<String> {
+    marked(home).filter(|program| !is_this(program) && Path::new(program).is_file())
+}
+
+pub fn forget(home: &Path) -> Result<(), String> {
+    mark(home, false, Path::new(""))
+}
+
 fn mark(home: &Path, wanted: bool, program: &Path) -> Result<(), String> {
-    let other = marked(home).filter(|program| !is_this(program) && Path::new(program).is_file());
-    let changed = match (wanted, other) {
+    let changed = match (wanted, other(home)) {
         (true, Some(_)) => {
             return Err(
                 "The Beacon app already starts with your sessions. Turn that off in its settings first"
