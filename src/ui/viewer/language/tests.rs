@@ -195,6 +195,309 @@ fn problems_renames_and_formatting_reach_the_editor_and_the_disk(cx: &mut TestAp
     fs::remove_dir_all(&folder).ok();
 }
 
+struct Desktop<'a> {
+    folder: PathBuf,
+    main: PathBuf,
+    other: PathBuf,
+    heard: Arc<Mutex<Vec<Value>>>,
+    pool: Entity<Pool>,
+    desk: Entity<Desk>,
+    cx: &'a mut VisualTestContext,
+}
+
+fn desktop<'a>(cx: &'a mut TestAppContext, name: &str, other: &[u8]) -> Desktop<'a> {
+    cx.executor().allow_parking();
+    let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let (main, beside) = (folder.join("main.rs"), folder.join("other.rs"));
+    fs::write(&main, "fn a() {}\n/* 😀 */old();\n").unwrap();
+    fs::write(&beside, other).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(Default::default(), cx);
+        bind_keys(cx);
+    });
+    let paths = Paths {
+        home: folder.clone(),
+        beacon: folder.join("beacon"),
+        data: folder.join("data"),
+        settings: folder.join("settings.json"),
+        state: folder.join("state.json"),
+    };
+    let mut settings = Settings {
+        strata_url: "none".to_owned(),
+        ..Settings::default()
+    };
+    settings.language.trusted.insert(folder.clone(), true);
+    let state = State {
+        folder: Some(folder.clone()),
+        ..State::default()
+    };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let (connection, server, events) = connected();
+    answer_as_a_server(server, main.clone(), beside.clone(), heard.clone());
+    let hub = cx.update(|cx| cx.new(|cx| Hub::new(paths, settings, state, false, false, cx)));
+    let pool = cx.update(|cx| Pool::of(&hub, cx));
+    let wanted = servers::wanted(&main, &folder, &Default::default()).remove(0);
+    pool.update(cx, |pool, cx| {
+        pool.adopt(wanted, folder.clone(), connection, events, cx);
+    });
+    let mut desk = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Desk::new(hub.clone()));
+        view.update(cx, |desk, cx| desk.set_folder(folder.clone(), cx));
+        desk = Some(view.clone());
+        Root::new(cx.new(|_| Empty), window, cx)
+    });
+    Desktop {
+        folder,
+        main,
+        other: beside,
+        heard,
+        pool,
+        desk: desk.unwrap(),
+        cx,
+    }
+}
+
+impl Desktop<'_> {
+    fn open(&mut self) -> (Entity<FileTab>, Entity<EditorState>) {
+        let (desk, main) = (self.desk.clone(), self.main.clone());
+        let file = self
+            .cx
+            .update(|window, cx| cx.new(|cx| FileTab::new(desk, main, window, cx)));
+        let known = file.clone();
+        until(self.cx, move |cx| {
+            cx.read(|cx| {
+                known
+                    .read(cx)
+                    .help()
+                    .is_some_and(|help| !help.read(cx).provide.document.borrow().links.is_empty())
+            })
+        });
+        let editor = self.cx.read(|cx| file.read(cx).editor().unwrap());
+        (file, editor)
+    }
+
+    fn write(&mut self, editor: &Entity<EditorState>, at: usize, text: &str) {
+        let (editor, text) = (editor.clone(), text.to_owned());
+        self.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_selected_range(at..at, cx);
+                editor.replace(text, window, cx);
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn told(&mut self) -> (String, usize, usize) {
+        let marker = json!(Instant::now().elapsed().as_nanos() as u64);
+        let link = self
+            .cx
+            .read(|cx| self.pool.read(cx).links_in(&self.folder).remove(0).1);
+        link.connection.notify("made/up", marker);
+        let before = self
+            .heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message["method"] == "made/up")
+            .count();
+        let heard = self.heard.clone();
+        until(self.cx, move |_| {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|message| message["method"] == "made/up")
+                .count()
+                > before
+        });
+        let (mut text, mut version, mut opened, mut closed) = (String::new(), 0, 0, 0);
+        for message in self.heard.lock().unwrap().iter() {
+            let params = &message["params"];
+            match message["method"].as_str() {
+                Some("textDocument/didOpen") => {
+                    opened += 1;
+                    version = params["textDocument"]["version"].as_i64().unwrap();
+                    text = params["textDocument"]["text"].as_str().unwrap().to_owned();
+                }
+                Some("textDocument/didChange") => {
+                    version += 1;
+                    assert_eq!(params["textDocument"]["version"], version);
+                    let change = &params["contentChanges"][0];
+                    let edit = TextEdit::new(
+                        answers::range(&change["range"]),
+                        change["text"].as_str().unwrap().to_owned(),
+                    );
+                    text = text::apply(&text, &[edit]);
+                }
+                Some("textDocument/didClose") => closed += 1,
+                _ => {}
+            }
+        }
+        (text, opened, closed)
+    }
+
+    fn preview(&mut self, file: &Entity<FileTab>) -> Entity<Language> {
+        let language = self.cx.read(|cx| file.read(cx).help().unwrap());
+        self.cx.update(|window, cx| {
+            language.update(cx, |language, cx| {
+                language.preview_rename("new".to_owned(), window, cx);
+            });
+        });
+        let previewed = language.clone();
+        until(self.cx, move |cx| {
+            cx.read(|cx| previewed.read(cx).list.is_some())
+        });
+        language
+    }
+
+    fn apply(&mut self, language: &Entity<Language>) -> Result<(), String> {
+        let applying = self.cx.update(|_, cx| {
+            let (files, texts) =
+                language.update(cx, |language, _| std::mem::take(&mut language.renamed));
+            self.pool
+                .update(cx, |pool, cx| pool.apply(files, texts, cx))
+        });
+        let done = Rc::new(RefCell::new(None));
+        let answered = done.clone();
+        self.cx
+            .foreground_executor()
+            .spawn(async move { *answered.borrow_mut() = Some(applying.await) })
+            .detach();
+        let finished = done.clone();
+        until(self.cx, move |_| finished.borrow().is_some());
+        done.take().unwrap()
+    }
+
+    fn done(self) {
+        self.cx.update(|window, _| window.remove_window());
+        self.cx.run_until_parked();
+        fs::remove_dir_all(&self.folder).ok();
+    }
+}
+
+#[gpui_kit::test]
+fn a_file_open_twice_has_one_copy_at_the_server(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "twice", b"old();\n");
+    let (first, one) = desktop.open();
+    let (second, two) = desktop.open();
+    desktop.write(&one, 0, "first ");
+    assert_eq!(desktop.told().0, "first fn a() {}\n/* 😀 */old();\n");
+    desktop.write(&two, 3, "second ");
+    assert_eq!(desktop.told().0, "fn second a() {}\n/* 😀 */old();\n");
+    desktop.write(&one, 6, "again ");
+    assert_eq!(
+        desktop.told(),
+        ("first again fn a() {}\n/* 😀 */old();\n".to_owned(), 1, 0)
+    );
+    drop((first, one));
+    desktop.cx.update(|_, _| {});
+    desktop.cx.run_until_parked();
+    assert_eq!(
+        desktop.told(),
+        ("fn second a() {}\n/* 😀 */old();\n".to_owned(), 1, 0)
+    );
+    drop((second, two));
+    desktop.cx.update(|_, _| {});
+    desktop.cx.run_until_parked();
+    assert_eq!(desktop.told().2, 1);
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn a_rename_never_lands_on_text_that_changed_after_its_preview(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "stale", b"old();\n");
+    let (file, editor) = desktop.open();
+    let language = desktop.preview(&file);
+    fs::write(&desktop.other, "// an agent was here\nold();\n").unwrap();
+    assert_eq!(
+        desktop.apply(&language),
+        Err("other.rs changed in the meantime, so nothing was edited".to_owned())
+    );
+    language.update(desktop.cx, |language, _| language.list = None);
+    let language = desktop.preview(&file);
+    desktop.write(&editor, 0, "// typed\n");
+    assert_eq!(
+        desktop.apply(&language),
+        Err("main.rs changed in the meantime, so nothing was edited".to_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(&desktop.other).unwrap(),
+        "// an agent was here\nold();\n"
+    );
+    desktop.cx.read(|cx| {
+        assert_eq!(
+            editor.read(cx).value(),
+            "// typed\nfn a() {}\n/* 😀 */old();\n"
+        );
+    });
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn a_rename_keeps_a_closed_file_in_its_own_encoding_and_history(cx: &mut TestAppContext) {
+    let before = b"old(); // caf\xE9\r\nkept();\r\n";
+    let mut desktop = desktop(cx, "encoding", before);
+    let (file, _) = desktop.open();
+    let language = desktop.preview(&file);
+    assert_eq!(desktop.apply(&language), Ok(()));
+    assert_eq!(
+        fs::read(&desktop.other).unwrap(),
+        b"new(); // caf\xE9\r\nkept();\r\n"
+    );
+    let kept = crate::local_history::versions(&desktop.folder.join("data"), &desktop.other);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].why, crate::local_history::Why::Replaced);
+    assert_eq!(
+        crate::local_history::contents(&kept[0].file).unwrap(),
+        before
+    );
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn formatting_uses_the_files_indentation_and_leaves_the_cursor_on_its_line(
+    cx: &mut TestAppContext,
+) {
+    let mut desktop = desktop(cx, "format", b"old();\n");
+    let (file, editor) = desktop.open();
+    desktop.cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| editor.set_selected_range(3..4, cx));
+        let language = file.read(cx).help().unwrap();
+        language.update(cx, |language, cx| {
+            language.format_now(
+                Indent {
+                    tabs: true,
+                    width: 3,
+                },
+                cx,
+            );
+        });
+    });
+    let formatted = editor.clone();
+    until(desktop.cx, move |cx| {
+        cx.read(|cx| formatted.read(cx).value().starts_with("// tidy\nfn a()"))
+    });
+    desktop.cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert_eq!(&editor.value()[editor.selected_range()], "a");
+        assert_eq!(editor.selected_range(), 11..12);
+    });
+    let options = desktop
+        .heard
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|message| message["method"] == "textDocument/formatting")
+        .map(|message| message["params"]["options"].clone())
+        .unwrap();
+    assert_eq!(options["tabSize"], 3);
+    assert_eq!(options["insertSpaces"], false);
+    desktop.done();
+}
+
 #[gpui_kit::test]
 fn a_server_needs_trust_and_one_that_keeps_stopping_stays_off(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

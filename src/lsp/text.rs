@@ -27,12 +27,6 @@ pub fn offset(text: &str, position: Position) -> usize {
     })
 }
 
-pub fn chars_offset(text: &str, position: Position) -> usize {
-    line_at(text, position.line).map_or(text.len(), |(start, line)| {
-        start + column(line, position.character, |_| 1)
-    })
-}
-
 fn place(text: &str, offset: usize, width: fn(char) -> usize) -> Position {
     let before = &text[..text.floor_char_boundary(offset)];
     let start = before.rfind('\n').map_or(0, |at| at + 1);
@@ -202,7 +196,6 @@ mod tests {
         assert_eq!(position(text, x), Position::new(1, 5));
         assert_eq!(chars_position(text, x), Position::new(1, 4));
         assert_eq!(offset(text, Position::new(1, 5)), x);
-        assert_eq!(chars_offset(text, Position::new(1, 4)), x);
         assert_eq!(offset(text, Position::new(1, 99)), text.len() - 1);
         assert_eq!(offset(text, Position::new(9, 0)), text.len());
         assert_eq!(

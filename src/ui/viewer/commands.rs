@@ -158,11 +158,29 @@ impl FileTab {
         let Some((value, mut selections)) = self.selections(cx) else {
             return;
         };
-        if let Some(next) = edit::next_occurrence(&value, &selections) {
+        let from_a_word = selections[0].0.is_empty()
+            || self.code().is_some_and(|code| {
+                let mut ranges = selections.iter().map(|(range, _)| range);
+                code.picked.len() == selections.len()
+                    && ranges.all(|range| code.picked.contains(range))
+            });
+        let next = if from_a_word {
+            edit::next_word(&value, &selections)
+        } else {
+            edit::next_occurrence(&value, &selections)
+        };
+        if let Some(next) = next {
             if selections[0].0.is_empty() {
                 selections = vec![(next, false)];
             } else {
                 selections.insert(0, (next, false));
+            }
+            if let Some(code) = self.code_mut() {
+                code.picked = if from_a_word {
+                    selections.iter().map(|(range, _)| range.clone()).collect()
+                } else {
+                    Vec::new()
+                };
             }
             self.select(selections, cx);
             if let (Some(editor), Some((_, selections))) = (self.editor(), self.selections(cx)) {
@@ -249,10 +267,13 @@ impl FileTab {
     }
 
     fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(help) = self.help()
-            && help.read(cx).offered().format
+        if let Some(code) = self.code()
+            && code.help.read(cx).offered().format
         {
-            help.update(cx, |help, cx| help.format_now(cx));
+            let indent = code.indent;
+            code.help
+                .clone()
+                .update(cx, |help, cx| help.format_now(indent, cx));
         } else {
             self.format_json(window, cx);
         }

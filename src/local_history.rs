@@ -36,16 +36,18 @@ pub enum Why {
     Opened,
     Saved,
     Outside,
+    Replaced,
 }
 
 impl Why {
-    const ALL: [Self; 3] = [Self::Opened, Self::Saved, Self::Outside];
+    const ALL: [Self; 4] = [Self::Opened, Self::Saved, Self::Outside, Self::Replaced];
 
     fn name(self) -> &'static str {
         match self {
             Self::Opened => "opened",
             Self::Saved => "saved",
             Self::Outside => "outside",
+            Self::Replaced => "replaced",
         }
     }
 
@@ -54,6 +56,7 @@ impl Why {
             Self::Opened => "As it was opened",
             Self::Saved => "Saved in Lattice",
             Self::Outside => "Changed outside Lattice",
+            Self::Replaced => "Before a change in several files",
         }
     }
 }
