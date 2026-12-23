@@ -268,7 +268,7 @@ impl ChangesTab {
                         .label(chosen)
                         .dropdown_caret(true)
                         .tooltip("Show what changed since one of your messages")
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                             let whole = (0, "Whole session".to_owned());
                             let menu = menu.max_w(px(420.)).max_h(px(420.)).scrollable(true);
                             std::iter::once(whole)
@@ -376,8 +376,7 @@ impl ChangesTab {
             };
             let (undo, keep) = (this.clone(), this.clone());
             h_flex()
-                .px_3()
-                .py_1()
+                .my(px(-8.))
                 .gap_1()
                 .child(
                     Button::new("undo-change")
