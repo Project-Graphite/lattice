@@ -22,6 +22,7 @@ pub struct PackedPane {
     pub tabs: Vec<Parcel>,
     pub active: usize,
     pub preview: Vec<usize>,
+    pub pinned: Vec<usize>,
 }
 
 pub struct Packed {
@@ -36,6 +37,7 @@ impl From<SavedPane> for PackedPane {
             tabs: saved.tabs.into_iter().map(Parcel::Saved).collect(),
             active: saved.active,
             preview: saved.preview,
+            pinned: saved.pinned,
         }
     }
 }
@@ -129,6 +131,9 @@ impl Workspace {
                 }
                 if tab.preview {
                     packed.preview.push(packed.tabs.len() - 1);
+                }
+                if tab.pinned {
+                    packed.pinned.push(packed.tabs.len() - 1);
                 }
             }
         }

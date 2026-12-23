@@ -118,6 +118,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("lattice::NextTab", "Next tab", &["ctrl-pagedown"]),
     shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-pageup"]),
+    shortcut("lattice::GoBack", "Go back", &["alt-left"]),
+    shortcut("lattice::GoForward", "Go forward", &["alt-right"]),
     shortcut(
         "lattice::TogglePanel",
         "Show or hide the left side",
@@ -171,6 +173,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::FocusDown", "Pane below", &["ctrl-alt-down"]),
     shortcut("lattice::MoveAcross", "Move the tab to the other side", &[]),
     shortcut("lattice::EvenPanes", "Even out the panes", &[]),
+    shortcut("lattice::PinTab", "Pin or unpin the tab", &[]),
     shortcut("lattice::CloseOthers", "Close other tabs", &[]),
     shortcut("lattice::CloseRight", "Close tabs to the right", &[]),
     shortcut("lattice::CloseAll", "Close every tab in the pane", &[]),
@@ -305,8 +308,6 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         "Go to symbol in project",
         &["ctrl-alt-o"],
     ),
-    shortcut("lattice::GoBack", "Go back", &["alt-left"]),
-    shortcut("lattice::GoForward", "Go forward", &["alt-right"]),
 ];
 
 pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
@@ -428,7 +429,7 @@ pub fn valid_keys(keys: &str) -> bool {
 }
 
 pub fn reaches_the_terminal(keys: &str) -> bool {
-    matches!(keys, "f4" | "shift-f4")
+    matches!(keys, "f4" | "shift-f4" | "alt-left" | "alt-right")
         || keys.strip_prefix("ctrl-").is_some_and(|key| {
             key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic() || c == '\\')
         })
@@ -616,6 +617,15 @@ mod tests {
         assert!(!valid_keys("u") && !valid_keys("shift-u") && !valid_keys("ctrl-a ctrl-b"));
         for keys in ["ctrl-shift-k", "ctrl-tab", "ctrl-1", "alt-k", "f5"] {
             assert!(!reaches_the_terminal(keys), "{keys}");
+        }
+    }
+
+    #[test]
+    fn going_back_and_forward_leaves_its_keys_to_a_terminal() {
+        for action in ["lattice::GoBack", "lattice::GoForward"] {
+            let shortcut = SHORTCUTS.iter().find(|known| known.action == action);
+            let keys = keys_of(shortcut.unwrap(), &Custom::default());
+            assert!(keys.iter().all(|keys| reaches_the_terminal(keys)));
         }
     }
 

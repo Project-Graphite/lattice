@@ -22,10 +22,12 @@ const GRIP: f32 = 40.;
 const WIDEST: f32 = 208.;
 const ROOMY: f32 = 132.;
 const LABELLED: f32 = 56.;
+const PINNED: f32 = 36.;
 const EDGE: f32 = 6.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Strip {
+    pinned: usize,
     tab: f32,
     first: usize,
     rows: usize,
@@ -33,8 +35,9 @@ struct Strip {
 }
 
 impl Strip {
+    #[cfg(test)]
     fn fit(count: usize, window: f32) -> Self {
-        Self::within(count, window, EDGE, WINDOW_BUTTONS + AREA_BUTTONS + GRIP)
+        Self::of(count, 0, window, true)
     }
 
     fn within(count: usize, width: f32, lead: f32, trail: f32) -> Self {
@@ -43,6 +46,7 @@ impl Strip {
         let roomy = (top / ROOMY) as usize;
         if count <= roomy {
             return Self {
+                pinned: 0,
                 tab: (top / count.max(1) as f32).min(WIDEST),
                 first: count,
                 rows: 1,
@@ -53,6 +57,7 @@ impl Strip {
             .find(|first| first + (bottom * *first as f32 / top) as usize >= count)
             .unwrap_or(count);
         Self {
+            pinned: 0,
             tab: top / first as f32,
             first,
             rows: 2,
@@ -60,15 +65,30 @@ impl Strip {
         }
     }
 
-    fn of(count: usize, width: f32, buttons: bool) -> Self {
-        if buttons {
-            Self::fit(count, width)
+    fn of(count: usize, pinned: usize, width: f32, buttons: bool) -> Self {
+        let trail = if buttons {
+            WINDOW_BUTTONS + AREA_BUTTONS + GRIP
         } else {
-            Self::within(count, width, EDGE, 0.)
+            0.
+        };
+        let small = pinned as f32 * PINNED;
+        if EDGE + small + LABELLED + PLUS + trail > width {
+            return Self::within(count, width, EDGE, trail);
+        }
+        Self {
+            pinned,
+            ..Self::within(count - pinned, width, EDGE + small, trail)
         }
     }
 
+    fn wide(self, at: usize) -> f32 {
+        if at < self.pinned { PINNED } else { self.tab }
+    }
+
     fn place(self, at: usize) -> (usize, f32) {
+        let Some(at) = at.checked_sub(self.pinned) else {
+            return (0, self.lead - (self.pinned - at) as f32 * PINNED);
+        };
         let (row, column) = if self.rows == 1 || at < self.first {
             (0, at)
         } else {
@@ -78,17 +98,62 @@ impl Strip {
     }
 
     fn at(self, x: f32, y: f32) -> usize {
-        let column = ((x - self.lead).max(0.) / self.tab) as usize;
-        match self.rows {
-            1 => column.min(self.first),
-            _ if y >= ROW => self.first + column,
-            _ => column.min(self.first.saturating_sub(1)),
+        if y < ROW && x < self.lead {
+            let start = self.lead - self.pinned as f32 * PINNED;
+            return ((x - start).max(0.) / PINNED) as usize;
         }
+        let column = ((x - self.lead).max(0.) / self.tab) as usize;
+        self.pinned
+            + match self.rows {
+                1 => column.min(self.first),
+                _ if y >= ROW => self.first + column,
+                _ => column.min(self.first.saturating_sub(1)),
+            }
     }
 }
 
 impl Workspace {
+    pub(super) fn line_up(&mut self) {
+        let pinned = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.pinned)
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>();
+        for pane in self
+            .panes
+            .leaves_mut()
+            .into_iter()
+            .chain(std::iter::once(&mut self.bottom))
+        {
+            pane.tabs.sort_by_key(|id| !pinned.contains(id));
+        }
+    }
+
+    pub(super) fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        let tab = self.entry_mut(id);
+        tab.pinned = !tab.pinned;
+        self.line_up();
+        self.keep(id, cx);
+    }
+
+    fn pinned_in(&self, pane: u64, besides: Option<u64>) -> usize {
+        let tabs = self.pane(pane).tabs.iter();
+        tabs.filter(|&&id| Some(id) != besides && self.entry(id).pinned)
+            .count()
+    }
+
+    fn lands_at(&self, pane: u64, id: Option<u64>, at: usize) -> usize {
+        let pinned = self.pinned_in(pane, id);
+        if id.is_some_and(|id| self.entry(id).pinned) {
+            at.min(pinned)
+        } else {
+            at.max(pinned)
+        }
+    }
+
     fn reorder(&mut self, pane: u64, id: u64, to: usize, cx: &mut Context<Self>) {
+        let to = self.lands_at(pane, Some(id), to);
         let tabs = &mut self.pane_mut(pane).tabs;
         let to = to.min(tabs.len().saturating_sub(1));
         if let Some(from) = tabs.iter().position(|&tab| tab == id)
@@ -108,12 +173,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
         let this = cx.weak_entity();
-        let preview = self.entry(id).preview;
+        let tab = self.entry(id);
+        let (preview, pinned) = (tab.preview, tab.pinned);
         let alone = self
             .holder(id)
             .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
         let hub = self.hub.clone();
-        let last = self.row_of(id).last() == Some(&id);
+        let unpinned = self.unpinned_beside(id);
+        let last = unpinned.last() == Some(&id);
+        let closes_others = unpinned.iter().any(|&tab| tab != id);
         let (address, relative, place) = match &self.entry(id).view {
             View::File(view) => {
                 let path = view.read(cx).path.clone();
@@ -154,12 +222,18 @@ impl Workspace {
             };
             let mut menu = menu.min_w(px(190.));
             if preview {
-                menu = menu
-                    .item(item("Keep open", IconName::Pin, |this, id, _, cx| {
-                        this.keep(id, cx)
-                    }))
-                    .separator();
+                menu = menu.item(item("Keep open", IconName::Check, |this, id, _, cx| {
+                    this.keep(id, cx)
+                }));
             }
+            let (label, glyph) = if pinned {
+                ("Unpin tab", IconName::PinOff)
+            } else {
+                ("Pin tab", IconName::Pin)
+            };
+            menu = menu
+                .item(item(label, glyph, |this, id, _, cx| this.pin(id, cx)))
+                .separator();
             menu = if below {
                 menu.item(item(
                     "Move up with the tabs",
@@ -255,7 +329,7 @@ impl Workspace {
             .item(item("Close", IconName::Close, |this, id, window, cx| {
                 this.close(id, window, cx)
             }))
-            .when(!alone, |menu| {
+            .when(closes_others, |menu| {
                 menu.item(item(
                     "Close others",
                     IconName::Close,
@@ -297,6 +371,7 @@ impl Workspace {
         let id = known.tabs[at];
         let tab = self.entry(id);
         let preview = tab.preview;
+        let pinned = tab.pinned;
         let focused = self.focused == pane;
         let active = known.active == Some(id) && (pane != BOTTOM || self.tabs_shown_below(cx));
         let held = self.held == Some(id) && cx.has_active_drag();
@@ -328,7 +403,7 @@ impl Workspace {
                 this.group_hover("tab", |style| style.bg(ink.raised).text_color(ink.text))
             })
             .map(|this| {
-                if strip.tab < LABELLED {
+                if pinned || strip.tab < LABELLED {
                     return this
                         .justify_center()
                         .child(mark.unwrap_or_else(|| tab.view.icon(cx).into_any_element()));
@@ -385,14 +460,14 @@ impl Workspace {
             });
         fade(
             ("tab-in", cell),
-            Self::lands(div(), cx)
+            Self::side_buttons(Self::lands(div(), cx), cx)
                 .id(("tab", id))
                 .group("tab")
                 .absolute()
                 .occlude()
                 .left(glide(("tab-x", cell), x, moves, window, cx))
                 .top(px(row as f32 * ROW))
-                .w(glide(("tab-w", cell), strip.tab, moves, window, cx))
+                .w(glide(("tab-w", cell), strip.wide(at), moves, window, cx))
                 .h(px(ROW))
                 .px(px(2.))
                 .py(px((ROW - PILL) / 2.))
@@ -433,10 +508,12 @@ impl Workspace {
                     }
                     this.activate(Some(id), window, cx);
                 }))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
-                )
+                .when(!pinned, |this| {
+                    this.on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
+                    )
+                })
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -462,7 +539,7 @@ impl Workspace {
         let ink = ink(cx);
         let single = self.order().len() == 1;
         let count = self.pane(pane).tabs.len();
-        let strip = Strip::of(count, width, buttons);
+        let strip = Strip::of(count, self.pinned_in(pane, None), width, buttons);
         let below = pane == BOTTOM;
         let covered = below && !self.tabs_shown_below(cx);
         let moves = self.pane(pane).drawn == width;
@@ -476,7 +553,8 @@ impl Workspace {
             .and_then(|active| known.tabs.iter().position(|&id| id == active))
             .map(|at| {
                 let (row, x) = strip.place(at);
-                (x + 2., row as f32 * ROW + (ROW - PILL) / 2., strip.tab - 4.)
+                let y = row as f32 * ROW + (ROW - PILL) / 2.;
+                (x + 2., y, strip.wide(at) - 4.)
             });
         let caret = match self.aim {
             Some(Aim::Strip { pane: aimed, at }) if aimed == pane && cx.has_active_drag() => {
@@ -592,7 +670,10 @@ impl Workspace {
                             this.aim = None;
                             this.reorder(pane, id, at, cx);
                         }
-                        _ if inside => this.aim_at(pane, Some(Aim::Strip { pane, at }), cx),
+                        _ if inside => {
+                            let at = this.lands_at(pane, dragged, at);
+                            this.aim_at(pane, Some(Aim::Strip { pane, at }), cx);
+                        }
                         _ if matches!(this.aim, Some(Aim::Strip { .. })) => {
                             this.aim_at(pane, None, cx);
                         }
@@ -758,9 +839,10 @@ impl Workspace {
             .into_iter()
             .map(|(pane, x, wide)| {
                 let count = self.pane(pane).tabs.len();
+                let pinned = self.pinned_in(pane, None);
                 let buttons = topmost && x + wide >= width - 1.;
                 let strip = self.strip(pane, wide, buttons, window, cx);
-                height = height.max(Strip::of(count, wide, buttons).rows as f32 * ROW);
+                height = height.max(Strip::of(count, pinned, wide, buttons).rows as f32 * ROW);
                 div()
                     .absolute()
                     .left(px(x))
@@ -803,8 +885,79 @@ fn window_controls() -> TitleBar {
 
 #[cfg(test)]
 mod tests {
+    use super::super::spaces::tests::{Rig, files, shut};
+    use super::super::{CloseAll, CloseOthers, PinTab};
     use super::*;
+    use crate::docks::RAIL;
+    use crate::settings::State;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn pinned_tabs_stay_in_front_stay_open_and_come_back(cx: &mut TestAppContext) {
+        let rig = Rig::new("pinned", cx);
+        let state = State {
+            tabs: ["one/a.md", "one/b.md", "one/c.md"]
+                .map(|path| rig.file(path))
+                .to_vec(),
+            active_tab: 3,
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let row = |this: &Workspace, cx: &App| {
+            let pinned = this.pinned_in(this.focused, None);
+            (files(this, 0, cx).join(" "), pinned)
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        window.simulate_keystrokes("ctrl-3");
+        window.dispatch_action(PinTab);
+        let saved = workspace.update(&mut window, |this, cx| {
+            assert_eq!(row(this, cx), ("c.md a.md b.md".to_owned(), 1));
+            let (pane, tabs) = (this.focused, this.tabs_of(0));
+            this.reorder(pane, tabs[0], 2, cx);
+            this.reorder(pane, tabs[2], 0, cx);
+            assert_eq!(row(this, cx), ("c.md b.md a.md".to_owned(), 1));
+            this.remember(cx);
+            this.hub.read(cx).state.clone()
+        });
+        drop(workspace);
+        shut(&mut window);
+
+        let (workspace, mut window) = rig.open(saved, cx);
+        let shows = |row_shown: &str, pinned: usize, window: &mut VisualTestContext| {
+            window.run_until_parked();
+            workspace.read_with(window, |this, cx| {
+                assert_eq!(row(this, cx), (row_shown.to_owned(), pinned));
+            });
+        };
+        shows("c.md b.md a.md", 1, &mut window);
+        for (x, left) in [(PINNED / 2., "c.md b.md a.md"), (PINNED * 2., "c.md a.md")] {
+            window.simulate_mouse_down(
+                point(px(RAIL + EDGE + x), px(ROW / 2.)),
+                MouseButton::Middle,
+                Modifiers::none(),
+            );
+            shows(left, 1, &mut window);
+        }
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.open(Open::Workspace(rig.at("two")), window, cx);
+            this.show_space(0, window, cx);
+        });
+        shows("c.md a.md", 1, &mut window);
+        window.simulate_keystrokes("ctrl-2");
+        window.dispatch_action(CloseOthers);
+        shows("c.md a.md", 1, &mut window);
+        window.dispatch_action(CloseAll);
+        shows("c.md", 1, &mut window);
+        window.simulate_keystrokes("ctrl-1");
+        window.dispatch_action(PinTab);
+        shows("c.md", 0, &mut window);
+        window.dispatch_action(CloseAll);
+        shows("", 0, &mut window);
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
 
     #[test]
     fn a_narrow_pane_keeps_its_tabs_inside_it() {
@@ -844,6 +997,32 @@ mod tests {
         assert_eq!((over.rows, over.first), (2, 8));
         assert_eq!(over.place(8), (1, EDGE));
         assert_eq!(full.tab, over.tab);
+    }
+
+    #[test]
+    fn pinned_tabs_stay_small_at_the_start_and_leave_the_rest_as_it_was() {
+        for (width, buttons) in [(240., false), (760., true), (1_360., true)] {
+            for pinned in 0..=30 {
+                for count in pinned..=60 {
+                    let strip = Strip::of(count, pinned, width, buttons);
+                    let row_ends = |row| match (row, buttons) {
+                        (0, true) => width - WINDOW_BUTTONS - AREA_BUTTONS - GRIP,
+                        _ => width,
+                    };
+                    for at in 0..count {
+                        let (row, x) = strip.place(at);
+                        let (next_row, next) = strip.place(at + 1);
+                        let wide = strip.wide(at);
+                        assert!(next_row > row || (next - x - wide).abs() < 0.1);
+                        assert!(x + wide <= row_ends(row) - PLUS + 0.1);
+                        assert_eq!(strip.at(x + wide / 2., row as f32 * ROW + 1.), at);
+                    }
+                }
+            }
+        }
+        let strip = Strip::of(5, 2, 1_360., true);
+        assert_eq!([0, 1, 2].map(|at| strip.wide(at)), [PINNED, PINNED, WIDEST]);
+        assert_eq!(strip.at(0., 60.), 2);
     }
 
     #[test]

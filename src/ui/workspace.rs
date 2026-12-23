@@ -14,6 +14,7 @@ pub mod saved;
 mod spaces;
 mod switcher;
 mod tabs;
+mod trail;
 
 use crate::wsl;
 use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything};
@@ -112,6 +113,8 @@ actions!(
         PreviousTab,
         RecentTab,
         EarlierTab,
+        GoBack,
+        GoForward,
         RunCommand,
         ShowOverview,
         ShowSessions,
@@ -132,6 +135,7 @@ actions!(
         SplitRight,
         SplitDown,
         MoveAcross,
+        PinTab,
         CloseOthers,
         CloseRight,
         CloseAll,
@@ -262,6 +266,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Move to other side",
             Box::new(MoveAcross),
         ),
+        (IconName::Pin, "Pin or unpin the tab", Box::new(PinTab)),
         (IconName::Close, "Close the tab", Box::new(CloseTab)),
         (IconName::Close, "Close other tabs", Box::new(CloseOthers)),
         (
@@ -276,6 +281,8 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::ArrowRight, "Next tab", Box::new(NextTab)),
         (IconName::ArrowLeft, "Previous tab", Box::new(PreviousTab)),
+        (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
+        (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
         (IconName::Save, "Save the open file", Box::new(Save)),
         (IconName::Columns2, "Even out panes", Box::new(EvenPanes)),
         (
@@ -707,6 +714,7 @@ struct Tab {
     id: u64,
     view: View,
     preview: bool,
+    pinned: bool,
     _subscription: Option<Subscription>,
 }
 
@@ -768,6 +776,7 @@ pub struct Workspace {
     palette: Option<(AnyView, Subscription)>,
     searching: Option<Mode>,
     switching: Option<Switching>,
+    trail: trail::Trail,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
     messages: usize,
@@ -1009,6 +1018,7 @@ impl Workspace {
             palette: None,
             searching: None,
             switching: None,
+            trail: trail::Trail::default(),
             menu: None,
             message: None,
             messages: 0,
@@ -1082,7 +1092,9 @@ impl Workspace {
             if let Some(known) = known {
                 self.hub.update(cx, |hub, _| hub.tab_moved(known, id));
             }
-            self.entry_mut(id).preview = packed.preview.contains(&at);
+            let tab = self.entry_mut(id);
+            tab.preview = packed.preview.contains(&at);
+            tab.pinned = packed.pinned.contains(&at);
             if packed.active == at + 1 {
                 self.pane_mut(pane).active = Some(id);
             }
@@ -1253,6 +1265,7 @@ impl Workspace {
                     this.source.update(cx, |source, cx| source.refresh(cx));
                     cx.notify();
                 }
+                FileEvent::Moved => this.note_visit(cx),
                 FileEvent::Key(key) => {
                     let id = this.tabs.iter().find_map(|tab| match &tab.view {
                         View::File(known) if known == view => Some(tab.id),
@@ -1327,7 +1340,7 @@ impl Workspace {
             "previous" => self.step(-1, window, cx),
             "recent" => self.step_recent(1, window, cx),
             "earlier" => self.step_recent(-1, window, cx),
-            "released" => self.end_switching(),
+            "released" => self.end_switching(cx),
             "panel" => self.toggle_area(Area::Left, window, cx),
             "rightside" => self.toggle_area(Area::Right, window, cx),
             "bottom" => self.toggle_area(Area::Bottom, window, cx),
@@ -1619,6 +1632,7 @@ impl Workspace {
             }
             (View::File(view), Open::FileAt { line, column, .. }) => {
                 view.update(cx, |view, cx| view.go_to(line, column, window, cx));
+                self.note_jump(id, cx);
             }
             _ => {}
         }
@@ -1773,6 +1787,7 @@ impl Workspace {
             id,
             view,
             preview: false,
+            pinned: false,
             _subscription: subscription,
         });
         let pane = self.pane_mut(pane);
@@ -1862,6 +1877,7 @@ impl Workspace {
         if self.focused != pane {
             self.visit(pane);
             self.follow_focus(cx);
+            self.arrived(cx);
             self.remember(cx);
             cx.notify();
         }
@@ -1891,7 +1907,7 @@ impl Workspace {
     }
 
     fn activate(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_switching();
+        self.end_switching(cx);
         if let Some(at) = id.and_then(|id| self.space_of(id)) {
             self.show_space(at, window, cx);
         }
@@ -1928,12 +1944,14 @@ impl Workspace {
     }
 
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.line_up();
         self.covered = self.covers(window, cx);
         let shown = self.shown_tabs(cx);
         for tab in &self.tabs {
             let shown = shown.contains(&tab.id) && !(self.covered && tab.view.is_page(cx));
             tab.view.show(shown, window, cx);
         }
+        self.arrived(cx);
         self.watch(window, cx);
     }
 
@@ -2067,21 +2085,24 @@ impl Workspace {
         }
     }
 
-    fn row_of(&self, id: u64) -> Vec<u64> {
+    fn unpinned_beside(&self, id: u64) -> Vec<u64> {
         self.holder(id)
-            .map(|pane| self.pane(pane).tabs.clone())
+            .map(|pane| self.pane(pane).tabs.iter())
             .unwrap_or_default()
+            .copied()
+            .filter(|&id| !self.entry(id).pinned)
+            .collect()
     }
 
     fn close_others(&mut self, kept: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let mut others = self.row_of(kept);
+        let mut others = self.unpinned_beside(kept);
         others.retain(|&id| id != kept);
         self.activate(Some(kept), window, cx);
         self.close_several(others, window, cx);
     }
 
     fn close_right(&mut self, of: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let mut right = self.row_of(of);
+        let mut right = self.unpinned_beside(of);
         let at = right.iter().position(|&id| id == of);
         right.drain(..at.map_or(0, |at| at + 1));
         if self.active().is_some_and(|id| right.contains(&id)) {
@@ -2091,7 +2112,7 @@ impl Workspace {
     }
 
     fn close_all(&mut self, beside: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let mut all = self.row_of(beside);
+        let mut all = self.unpinned_beside(beside);
         all.sort_by_key(|&id| Some(id) == self.active());
         self.close_several(all, window, cx);
     }
@@ -2223,7 +2244,7 @@ impl Workspace {
         self.switching = Some(Switching { pane, order, at });
     }
 
-    fn end_switching(&mut self) {
+    fn end_switching(&mut self, cx: &App) {
         let Some(Switching {
             pane,
             mut order,
@@ -2237,6 +2258,7 @@ impl Workspace {
             order.reverse();
             self.pane_mut(pane).used = order;
         }
+        self.note_visit(cx);
     }
 
     fn go_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2323,6 +2345,9 @@ impl Workspace {
                 }
                 if tab.preview {
                     saved.preview.push(saved.tabs.len() - 1);
+                }
+                if tab.pinned {
+                    saved.pinned.push(saved.tabs.len() - 1);
                 }
             }
         }
@@ -3214,7 +3239,7 @@ impl Render for Workspace {
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
         let element = Self::beside_actions(v_flex(), cx);
-        Self::space_actions(element, cx)
+        Self::side_buttons(Self::space_actions(element, cx), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
             .size_full()
@@ -3276,10 +3301,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &EarlierTab, window, cx| {
                 this.step_recent(-1, window, cx);
             }))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 if !event.modifiers.control {
-                    this.end_switching();
+                    this.end_switching(cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                this.travel(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                this.travel(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RunCommand, window, cx| {
                 this.show_palette(Mode::Commands, window, cx);
@@ -3296,6 +3327,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &MoveAcross, window, cx| {
                 if let Some(id) = this.active() {
                     this.move_across(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PinTab, _, cx| {
+                if let Some(id) = this.active() {
+                    this.pin(id, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseRight, window, cx| {

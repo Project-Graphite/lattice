@@ -243,6 +243,7 @@ pub struct SavedPane {
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     pub preview: Vec<usize>,
+    pub pinned: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

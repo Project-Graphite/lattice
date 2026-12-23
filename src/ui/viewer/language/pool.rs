@@ -285,8 +285,6 @@ pub struct Pool {
     servers: BTreeMap<Key, Server>,
     pub problems: Vec<Problem>,
     pub reached: HashMap<PathBuf, Key>,
-    pub back: Vec<super::answers::Spot>,
-    pub forward: Vec<super::answers::Spot>,
     _quit: Subscription,
 }
 
@@ -305,8 +303,6 @@ impl Pool {
             servers: BTreeMap::new(),
             problems: Vec::new(),
             reached: HashMap::new(),
-            back: Vec::new(),
-            forward: Vec::new(),
             _quit: cx.on_app_quit(|this: &mut Self, _| {
                 this.servers.clear();
                 async {}

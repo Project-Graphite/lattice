@@ -377,3 +377,97 @@ fn results_are_stepped_through_replaced_and_put_back(cx: &mut TestAppContext) {
     );
     close(root, workspace, cx);
 }
+
+#[gpui_kit::test]
+fn back_and_forward_go_through_every_file_and_place(cx: &mut TestAppContext) {
+    let root = project("trail");
+    let (alpha, beta) = (root.join("src").join("alpha.rs"), root.join("beta.txt"));
+    let long = root.join("long.txt");
+    fs::write(&long, "line\n".repeat(100)).unwrap();
+    let (workspace, cx) = open(&root, cx);
+    let go = |open: Open, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| this.open(open, window, cx));
+    };
+    let line = |line: u32| {
+        let path = long.clone();
+        Open::Kept(Box::new(Open::FileAt {
+            path,
+            line,
+            column: 1,
+        }))
+    };
+    let arrives = |path: &Path, line: u32, cx: &mut VisualTestContext| {
+        until(cx, |cx| {
+            workspace.read_with(cx, |this, cx| {
+                match this.active().and_then(|id| this.view(id)) {
+                    Some(View::File(view)) => {
+                        let view = view.read(cx);
+                        view.path == path && view.cursor(cx) == Some((line, 1))
+                    }
+                    _ => false,
+                }
+            })
+        });
+    };
+    let on_overview =
+        |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.active().is_none());
+    go(Open::File(beta.clone()), cx);
+    arrives(&beta, 1, cx);
+    go(Open::File(alpha.clone()), cx);
+    arrives(&alpha, 1, cx);
+    workspace.read_with(cx, |this, _| assert_eq!(this.tabs.len(), 1));
+    go(line(60), cx);
+    arrives(&long, 60, cx);
+    go(line(63), cx);
+    arrives(&long, 63, cx);
+
+    cx.simulate_keystrokes("alt-left");
+    arrives(&long, 60, cx);
+    cx.simulate_keystrokes("alt-left");
+    arrives(&alpha, 1, cx);
+    cx.simulate_keystrokes("alt-left");
+    arrives(&beta, 1, cx);
+    cx.simulate_keystrokes("alt-left");
+    assert!(on_overview(cx));
+    cx.simulate_keystrokes("alt-left");
+    assert!(on_overview(cx));
+    for (path, line) in [(&beta, 1), (&alpha, 1), (&long, 60), (&long, 63)] {
+        cx.simulate_keystrokes("alt-right");
+        arrives(path, line, cx);
+    }
+    cx.simulate_keystrokes("ctrl-home");
+    arrives(&long, 1, cx);
+    let press = |direction: NavigationDirection, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(
+            point(px(900.), px(400.)),
+            MouseButton::Navigate(direction),
+            Modifiers::none(),
+        );
+    };
+    press(NavigationDirection::Back, cx);
+    arrives(&long, 63, cx);
+    press(NavigationDirection::Forward, cx);
+    arrives(&long, 1, cx);
+
+    let launch = crate::terminal::tests::waiting(&root);
+    let title = "Program".to_owned();
+    go(Open::Run { title, launch }, cx);
+    until(cx, |_| root.join("started").is_file());
+    cx.simulate_keystrokes("alt-left");
+    let program = workspace.read_with(cx, |this, _| {
+        assert!(matches!(
+            this.active().and_then(|id| this.view(id)),
+            Some(View::Session(_))
+        ));
+        this.active().unwrap()
+    });
+    press(NavigationDirection::Back, cx);
+    arrives(&long, 1, cx);
+    workspace.update_in(cx, |this, window, cx| this.drop_tab(program, window, cx));
+    cx.simulate_keystrokes("alt-right");
+    arrives(&long, 1, cx);
+    fs::remove_file(&beta).unwrap();
+    cx.simulate_keystrokes("alt-left alt-left alt-left alt-left");
+    until(cx, |cx| on_overview(cx));
+    close(root, workspace, cx);
+}
