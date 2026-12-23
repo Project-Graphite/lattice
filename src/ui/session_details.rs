@@ -1,6 +1,6 @@
 use super::context::{self, Fill};
-use super::{Hub, ago, empty, heading, icon, tokens};
-use crate::agents::Agent;
+use super::{Hub, Open, ago, empty, heading, icon, tokens};
+use crate::agents::{Agent, Tally};
 use crate::beacon;
 use crate::theme::ink;
 use crate::worktime::{Spent, dollars, length, of_session};
@@ -171,6 +171,41 @@ impl SessionDetails {
             )
     }
 
+    fn changes(&self, tally: &Tally, cx: &App) -> Option<Div> {
+        let ink = ink(cx);
+        let mut rows = Vec::new();
+        if let Some((added, removed)) = tally.lines {
+            rows.push(("Lines added", added.to_string()));
+            rows.push(("Lines removed", removed.to_string()));
+        }
+        if rows.is_empty() && tally.pull_request.is_none() {
+            return None;
+        }
+        Some(self.numbers("Changes", rows, cx).when_some(
+            tally.pull_request.clone(),
+            |this, (number, url)| {
+                let hub = self.hub.clone();
+                this.child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_color(ink.muted).child("Pull request"))
+                        .child(
+                            div()
+                                .id("pull-request")
+                                .cursor_pointer()
+                                .underline()
+                                .child(format!("#{number}"))
+                                .on_click(move |_, _, cx| {
+                                    hub.update(cx, |hub, cx| {
+                                        hub.open(Open::Web(url.clone()), cx);
+                                    });
+                                }),
+                        ),
+                )
+            },
+        ))
+    }
+
     fn numbers(&self, title: &'static str, rows: Vec<(&'static str, String)>, cx: &App) -> Div {
         v_flex()
             .gap_1p5()
@@ -206,6 +241,10 @@ impl Render for SessionDetails {
             .and_then(|live| live.beacon.as_ref()?.usage.as_ref());
         let mut parts = Vec::new();
         parts.extend(hub.fill(&self.id).map(|fill| self.context(fill, cx)));
+        parts.extend(
+            hub.session(&self.id)
+                .and_then(|record| self.changes(&record.tally, cx)),
+        );
         if let Some(detail) = &self.detail {
             parts.extend(self.plan(detail, cx));
             if !detail.steps.is_empty() {

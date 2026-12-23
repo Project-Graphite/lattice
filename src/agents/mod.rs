@@ -14,6 +14,8 @@ pub use index::{Index, Indexer, Usage, UsageRow};
 pub struct Tally {
     pub tokens: Option<u64>,
     pub window: Option<u64>,
+    pub lines: Option<(u64, u64)>,
+    pub pull_request: Option<(u64, String)>,
 }
 
 use beacon_core::Provider;

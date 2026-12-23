@@ -28,6 +28,10 @@ struct Line {
     is_meta: Option<bool>,
     is_sidechain: Option<bool>,
     compact_metadata: Option<Compacted>,
+    total_lines_added: Option<u64>,
+    total_lines_removed: Option<u64>,
+    pr_number: Option<u64>,
+    pr_url: Option<String>,
     ai_title: Option<String>,
     custom_title: Option<String>,
     message: Option<Message>,
@@ -65,6 +69,8 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         || line.contains(r#""type":"ai-title""#)
         || line.contains(r#""type":"custom-title""#)
         || line.contains(r#""subtype":"compact_boundary""#)
+        || line.contains(r#""type":"cost-state""#)
+        || line.contains(r#""type":"pr-link""#)
         || (head.prompt.is_none() && line.contains(r#""type":"user""#));
     if !wanted {
         return None;
@@ -75,6 +81,12 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         "custom-title" => {
             head.named = true;
             head.title = line.custom_title;
+        }
+        "cost-state" => {
+            head.tally.lines = line.total_lines_added.zip(line.total_lines_removed);
+        }
+        "pr-link" => {
+            head.tally.pull_request = line.pr_number.zip(line.pr_url);
         }
         "user" | "assistant" => {
             head.cwd = line.cwd.or(head.cwd.take());
@@ -257,6 +269,23 @@ mod tests {
             &mut head,
         );
         assert_eq!(head.tally.tokens, Some(40));
+    }
+
+    #[test]
+    fn changed_lines_and_the_pull_request_are_the_last_ones_written() {
+        let mut head = Head::default();
+        for line in [
+            r#"{"type":"cost-state","totalLinesAdded":3,"totalLinesRemoved":1}"#,
+            r#"{"type":"cost-state","totalLinesAdded":12,"totalLinesRemoved":4}"#,
+            r#"{"type":"pr-link","prNumber":7,"prUrl":"https://example.com/pull/7"}"#,
+        ] {
+            read_line(line, &mut head);
+        }
+        assert_eq!(head.tally.lines, Some((12, 4)));
+        assert_eq!(
+            head.tally.pull_request,
+            Some((7, "https://example.com/pull/7".to_owned()))
+        );
     }
 
     #[test]

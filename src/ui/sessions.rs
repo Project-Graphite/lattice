@@ -5,7 +5,7 @@ use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
     until,
 };
-use crate::agents::launch::can_resume;
+use crate::agents::launch::{self, can_resume, resume_command, windows_terminal};
 use crate::agents::{Agent, Origin, SessionRecord};
 use crate::custom;
 use crate::files;
@@ -47,6 +47,19 @@ fn list_of(state: &State, session: &SessionRecord) -> Option<List> {
 }
 
 impl Hub {
+    fn open_in_windows_terminal(
+        &mut self,
+        wt: &Path,
+        record: &SessionRecord,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = launch::resume(record, &self.settings, &self.paths.home)
+            .and_then(|launch| launch::open_in_windows_terminal(wt, launch));
+        if let Err(problem) = opened {
+            self.fail(problem, cx);
+        }
+    }
+
     pub(super) fn arrange_session(&mut self, id: &str, onto: &str, cx: &mut Context<Self>) {
         let list = self
             .session(onto)
@@ -528,6 +541,15 @@ impl SessionsPanel {
                     Box::new(move |hub, cx| hub.open(Open::Resume(id.clone()), cx)),
                 ));
             }
+            if let Some(record) = record.clone().filter(|record| idle && can_resume(record))
+                && let Some(wt) = windows_terminal()
+            {
+                menu = menu.item(item(
+                    "Open in Windows Terminal",
+                    IconName::SquareTerminal,
+                    Box::new(move |hub, cx| hub.open_in_windows_terminal(&wt, &record, cx)),
+                ));
+            }
             if let Some(record) = record
                 .clone()
                 .filter(|record| idle && record.agent == Agent::Claude)
@@ -647,6 +669,10 @@ impl SessionsPanel {
                 menu = add_menu(menu.separator(), &hub, member, window, cx);
             }
             let (pin, archive, copied) = (id.clone(), id.clone(), id);
+            let command = record
+                .as_ref()
+                .filter(|record| can_resume(record) && !job.as_ref().is_some_and(|job| job.running))
+                .map(resume_command);
             menu.separator()
                 .item(item(
                     if pinned { "Unpin" } else { "Pin" },
@@ -677,6 +703,15 @@ impl SessionsPanel {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     }),
                 ))
+                .when_some(command, |menu, command| {
+                    menu.item(item(
+                        "Copy resume command",
+                        IconName::Copy,
+                        Box::new(move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                        }),
+                    ))
+                })
         })
     }
 }

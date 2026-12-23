@@ -4,6 +4,7 @@ use crate::terminal::Launch;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const EXTENSIONS: &str = r".vscode\extensions";
 
@@ -133,6 +134,55 @@ pub fn ask(
     launch(agent, first, Some(cwd), None, settings, home)
 }
 
+fn resume_args(session: &SessionRecord) -> [&str; 2] {
+    let flag = match session.agent {
+        Agent::Claude => "--resume",
+        Agent::Codex => "resume",
+        Agent::Antigravity => "--conversation",
+    };
+    [flag, &session.id]
+}
+
+pub fn resume_command(session: &SessionRecord) -> String {
+    let program = match session.agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Antigravity => "agy",
+    };
+    let command = format!("{program} {}", resume_args(session).join(" "));
+    match &session.cwd {
+        Some(cwd) => format!(
+            "cd '{}'; {command}",
+            cwd.to_string_lossy().replace('\'', "''")
+        ),
+        None => command,
+    }
+}
+
+pub fn windows_terminal() -> Option<PathBuf> {
+    on_path("wt")
+}
+
+fn terminal_args(launch: Launch) -> Vec<String> {
+    launch
+        .cwd
+        .into_iter()
+        .flat_map(|cwd| ["-d".to_owned(), cwd.to_string_lossy().into_owned()])
+        .chain([launch.program])
+        .chain(launch.args)
+        .map(|arg| arg.replace(';', r"\;"))
+        .collect()
+}
+
+pub fn open_in_windows_terminal(wt: &Path, launch: Launch) -> Result<(), String> {
+    Command::new(wt)
+        .envs(launch.env.clone())
+        .args(terminal_args(launch))
+        .spawn()
+        .map(drop)
+        .map_err(|error| format!("Windows Terminal did not open: {error}"))
+}
+
 pub fn can_resume(session: &SessionRecord) -> bool {
     !(session.agent == Agent::Antigravity && session.origin == Origin::App)
 }
@@ -143,14 +193,9 @@ pub fn resume(session: &SessionRecord, settings: &Settings, home: &Path) -> Resu
             "This session belongs to the Antigravity app and can only continue there".into(),
         );
     }
-    let first: [&str; 2] = match session.agent {
-        Agent::Claude => ["--resume", &session.id],
-        Agent::Codex => ["resume", &session.id],
-        Agent::Antigravity => ["--conversation", &session.id],
-    };
     launch(
         session.agent,
-        &first,
+        &resume_args(session),
         session.cwd.clone(),
         None,
         settings,
@@ -199,6 +244,25 @@ mod tests {
             transcript: PathBuf::new(),
             tally: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_resume_command_starts_in_the_sessions_folder() {
+        let mut record = session(Agent::Codex, Origin::Terminal);
+        record.cwd = Some(PathBuf::from(r"C:\it's"));
+        assert_eq!(resume_command(&record), r"cd 'C:\it''s'; codex resume abc");
+    }
+
+    #[test]
+    fn windows_terminal_does_not_split_on_a_semicolon() {
+        let launch = Launch {
+            program: "claude".to_owned(),
+            args: vec!["a;b".to_owned()],
+            cwd: Some(PathBuf::from(r"C:\work")),
+            env: HashMap::new(),
+            image_paste: b"",
+        };
+        assert_eq!(terminal_args(launch), ["-d", r"C:\work", "claude", r"a\;b"]);
     }
 
     #[test]
