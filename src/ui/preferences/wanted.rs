@@ -61,6 +61,13 @@ const KNOWN: &[Known] = &[
         "Lines kept",
         "scrollback history memory",
     ),
+    #[cfg(windows)]
+    known(
+        Page::General,
+        "Windows Explorer",
+        "Open with Lattice",
+        "right click context menu files folders",
+    ),
     known(
         Page::Editor,
         "Text in files",

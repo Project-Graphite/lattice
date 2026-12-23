@@ -416,6 +416,10 @@ pub fn start_at_sign_in(command: Option<(&Path, &str)>) -> io::Result<()> {
             }
         }
     };
+    answer(code)
+}
+
+pub fn answer(code: u32) -> io::Result<()> {
     if code == ERROR_SUCCESS {
         Ok(())
     } else {

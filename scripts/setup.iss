@@ -34,6 +34,9 @@ Name: "{autoprograms}\Lattice"; Filename: "{app}\lattice.exe"; WorkingDir: "{%US
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Lattice"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\*\shell\Lattice"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\Lattice"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Lattice"; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\lattice.exe"; WorkingDir: "{%USERPROFILE}"; Description: "Open Lattice"; Flags: nowait postinstall skipifsilent
