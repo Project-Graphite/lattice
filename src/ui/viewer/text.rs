@@ -128,7 +128,6 @@ pub fn apply_change(
         editor.replace(change.text, window, cx);
         editor.set_selections(change.selections, cx);
         editor.end_undo_group();
-        cx.emit(InputEvent::Change);
     });
 }
 

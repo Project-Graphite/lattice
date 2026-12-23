@@ -799,31 +799,33 @@ impl Language {
     fn mark(&mut self, cx: &mut Context<Self>) {
         let ink = ink(cx);
         let path = self.path();
-        let text = self.provide.document.borrow().text.clone();
-        let found = self
+        let text = self.editor.read(cx).text().clone();
+        let mut found = self
             .pool
             .read(cx)
             .problems
             .iter()
             .filter(|problem| same(&problem.path, &path))
             .map(|problem| {
-                let range = text::chars_range(&text, problem.range());
+                let range = problem.range();
+                let start = text::offset_in(&text, range.start);
+                let end = text::offset_in(&text, range.end).max(start);
                 let severity = match problem.severity() {
                     1 => DiagnosticSeverity::Error,
                     2 => DiagnosticSeverity::Warning,
                     3 => DiagnosticSeverity::Info,
                     _ => DiagnosticSeverity::Hint,
                 };
-                let mut diagnostic =
-                    Diagnostic::new(range.start..range.end, problem.message().to_owned())
-                        .with_severity(severity);
+                let mut diagnostic = Diagnostic::new(
+                    text.offset_to_position(start)..text.offset_to_position(end),
+                    problem.message().to_owned(),
+                )
+                .with_severity(severity);
                 if let Some(source) = problem.raw["source"].as_str() {
                     diagnostic = diagnostic.with_source(source.to_owned());
                 }
                 let mark = (problem.severity() < 3).then(|| {
-                    let start = text::offset(&text, problem.range().start);
-                    let end = text::offset(&text, problem.range().end);
-                    OverviewRulerDecoration::new(start..end.max(start)).with_color(
+                    OverviewRulerDecoration::new(start..end).with_color(
                         if problem.severity() == 1 {
                             ink.danger
                         } else {
@@ -834,11 +836,11 @@ impl Language {
                 (diagnostic, mark)
             })
             .collect::<Vec<_>>();
+        found.sort_by_key(|(diagnostic, _)| (diagnostic.range.start, diagnostic.range.end));
         let (diagnostics, marks): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         self.editor.update(cx, |editor, cx| {
-            let rope = editor.text().clone();
             if let Some(set) = editor.diagnostics_mut() {
-                set.reset(&rope);
+                set.reset(&text);
                 set.extend(diagnostics);
                 cx.notify();
             }
@@ -1499,7 +1501,7 @@ impl Language {
 
     fn here_problem(&self, cx: &App) -> Option<String> {
         let path = self.path();
-        let document = self.provide.document.borrow();
+        let cursor = text::position_in(self.editor.read(cx).text(), self.cursor);
         self.pool
             .read(cx)
             .problems
@@ -1507,9 +1509,7 @@ impl Language {
             .filter(|problem| same(&problem.path, &path))
             .find(|problem| {
                 let range = problem.range();
-                let start = text::offset(&document.text, range.start);
-                let end = text::offset(&document.text, range.end);
-                (start..=end).contains(&self.cursor)
+                (range.start..=range.end).contains(&cursor)
             })
             .map(|problem| problem.message().replace('\n', " "))
     }
@@ -1555,8 +1555,8 @@ impl Render for Language {
             .signature
             .clone()
             .filter(|(line, _)| {
-                let text = self.editor.read(cx).value();
-                text::position(&text, self.cursor).line == *line
+                let text = self.editor.read(cx).text();
+                text.offset_to_point(self.cursor).row == *line as usize
             })
             .and_then(|(_, label)| {
                 self.popup(

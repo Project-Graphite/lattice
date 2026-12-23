@@ -1,3 +1,4 @@
+use gpui_kit::component::input::{Rope, RopeExt};
 use lsp_types::{Position, Range, TextEdit};
 use serde_json::Value;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
@@ -48,6 +49,21 @@ pub fn chars_range(text: &str, range: Range) -> Range {
     Range::new(
         chars_position(text, offset(text, range.start)),
         chars_position(text, offset(text, range.end)),
+    )
+}
+
+pub fn offset_in(rope: &Rope, position: Position) -> usize {
+    let row = position.line as usize;
+    let line = rope.slice_line(row);
+    rope.line_start_offset(row)
+        + line.utf16_to_byte_idx((position.character as usize).min(line.len_utf16()))
+}
+
+pub fn position_in(rope: &Rope, offset: usize) -> Position {
+    let place = rope.offset_to_point(offset);
+    Position::new(
+        place.row as u32,
+        rope.slice_line(place.row).byte_to_utf16_idx(place.column) as u32,
     )
 }
 
