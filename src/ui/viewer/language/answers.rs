@@ -1,4 +1,6 @@
+use super::pool::same;
 use crate::lsp::text;
+use crate::ui::viewer::format::Shape;
 use lsp_types::{
     CompletionItem, CompletionTextEdit, Documentation, InsertTextFormat, Position, Range,
     SemanticToken, TextEdit,
@@ -7,6 +9,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const LISTED: usize = 500;
 
@@ -41,23 +44,34 @@ pub fn range(value: &Value) -> Range {
     Range::new(position(&value["start"]), position(&value["end"]))
 }
 
-#[derive(Default)]
-pub struct Texts(HashMap<PathBuf, String>);
+#[derive(Clone, Default)]
+pub struct Texts(pub HashMap<PathBuf, Arc<str>>);
 
 impl Texts {
     pub fn with(path: &Path, text: &str) -> Self {
-        Self(HashMap::from([(path.to_owned(), text.to_owned())]))
+        Self(HashMap::from([(path.to_owned(), text.into())]))
     }
 
     fn get(&mut self, path: &Path) -> &str {
+        self.0.entry(path.to_owned()).or_insert_with(|| {
+            fs::read(path)
+                .ok()
+                .and_then(|bytes| Shape::read(&bytes))
+                .map(|(text, _)| text)
+                .unwrap_or_default()
+                .into()
+        })
+    }
+
+    pub fn agree(&self, path: &Path, text: &str) -> bool {
         self.0
-            .entry(path.to_owned())
-            .or_insert_with(|| fs::read_to_string(path).unwrap_or_default())
+            .iter()
+            .filter(|(known, _)| same(known, path))
+            .all(|(_, known)| **known == *text)
     }
 
     pub fn place(&mut self, path: PathBuf, range: Range) -> Place {
         let text = self.get(&path);
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let start = text::offset(text, range.start);
         let from = text::chars_position(text, start);
         let preview = text[..start].rfind('\n').map_or(0, |at| at + 1);

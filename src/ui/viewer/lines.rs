@@ -1,5 +1,6 @@
-use similar::{Algorithm, DiffTag, capture_diff_slices};
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::ops::Range;
+use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hunk {
@@ -12,7 +13,11 @@ pub fn split(text: &str) -> Vec<&str> {
 }
 
 pub fn hunks(old: &str, new: &str) -> Vec<Hunk> {
-    capture_diff_slices(Algorithm::Myers, &split(old), &split(new))
+    hunks_until(old, new, None)
+}
+
+pub fn hunks_until(old: &str, new: &str, deadline: Option<Instant>) -> Vec<Hunk> {
+    capture_diff_slices_deadline(Algorithm::Myers, &split(old), &split(new), deadline)
         .into_iter()
         .filter(|op| op.tag() != DiffTag::Equal)
         .map(|op| Hunk {
@@ -20,6 +25,16 @@ pub fn hunks(old: &str, new: &str) -> Vec<Hunk> {
             new: op.new_range(),
         })
         .collect()
+}
+
+pub fn moved(hunks: &[Hunk], line: usize) -> usize {
+    match hunks.iter().rev().find(|hunk| hunk.old.start <= line) {
+        Some(hunk) if line < hunk.old.end => {
+            hunk.new.start + (line - hunk.old.start).min(hunk.new.len().saturating_sub(1))
+        }
+        Some(hunk) => line - hunk.old.end + hunk.new.end,
+        None => line,
+    }
 }
 
 pub fn patch(name: &str, old: &str, new: &str) -> String {
@@ -86,6 +101,13 @@ mod tests {
         );
         assert_eq!(hunks("", "a\n"), [hunk(0..0, 0..1)]);
         assert_eq!(hunks("a\n", ""), [hunk(0..1, 0..0)]);
+    }
+
+    #[test]
+    fn a_line_is_followed_through_every_change_around_it() {
+        let found = hunks("a\nb\nc\nd\ne\n", "new\na\nB\nc\ne\n");
+        let places = [0, 1, 2, 3, 4, 5].map(|line| moved(&found, line));
+        assert_eq!(places, [1, 2, 3, 4, 4, 5]);
     }
 
     #[test]

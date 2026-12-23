@@ -52,8 +52,9 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut(
         "lattice::Search",
         "Search everything",
-        &["ctrl-k", "ctrl-shift-k", "ctrl-shift-p"],
+        &["ctrl-k", "ctrl-shift-k"],
     ),
+    shortcut("lattice::RunCommand", "Run a command", &["ctrl-shift-p"]),
     shortcut(
         "lattice::NewSession",
         "New tab",
@@ -79,8 +80,18 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Close the tab",
         &["ctrl-w", "ctrl-shift-w"],
     ),
-    shortcut("lattice::NextTab", "Next tab", &["ctrl-tab"]),
-    shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-shift-tab"]),
+    shortcut(
+        "lattice::RecentTab",
+        "Tab used before this one",
+        &["ctrl-tab"],
+    ),
+    shortcut(
+        "lattice::EarlierTab",
+        "Back through the tabs used before",
+        &["ctrl-shift-tab"],
+    ),
+    shortcut("lattice::NextTab", "Next tab", &["ctrl-pagedown"]),
+    shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-pageup"]),
     shortcut(
         "lattice::TogglePanel",
         "Show or hide the left side",
