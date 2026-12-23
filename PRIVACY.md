@@ -18,6 +18,7 @@ Lattice goes on the internet only for the things listed below.
 | GitHub | Shortly after Lattice starts and every 12 hours, to look for a new version. Switch it off in **Settings > About**. | A plain request for the newest release. Like every web request it shows your IP address. It holds no name, id or usage. |
 | GitHub | When you choose **Update** | A request for the setup file |
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
+| GitHub, through the GitHub CLI | Only if `gh` is installed and signed in: at most once a minute while the Git panel shows a GitHub repository, and when you press a pull request button | `gh` asks for that repository's pull requests with its own sign-in, and sends what you type when you create one. Lattice doesn't see the sign-in. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
 | The service you choose for alerts on your phone | Only if you turn this on in **Settings > Beacon** | The session's title and project, what it waits for and the start of the request |
@@ -46,7 +47,7 @@ not add to it.
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, and the web tabs' cookies and history |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, the web tabs' cookies and history, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |

@@ -989,6 +989,7 @@ impl Explorer {
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let menu = menu
                 .min_w(px(220.))
+                .max_h(window.viewport_size().height * 0.8)
                 .item(entry(
                     &this,
                     "Ask an agent",
@@ -1031,6 +1032,7 @@ impl Explorer {
                 hub.clone(),
             );
             let committed = path.clone();
+            let (past, past_hub) = (path.clone(), hub.clone());
             let menu = menu
                 .item(
                     PopupMenuItem::new("Terminal here")
@@ -1077,6 +1079,19 @@ impl Explorer {
                                     right: pair[1].clone(),
                                 };
                                 hubs.2.update(cx, |hub, cx| hub.open(open, cx));
+                            }),
+                    )
+                })
+                .when(!folder, |menu| {
+                    menu.item(
+                        PopupMenuItem::new("File history")
+                            .icon(icon(IconName::RotateCcwClock, 14.))
+                            .on_click(move |_, _, cx| {
+                                let open = Open::History {
+                                    path: past.clone(),
+                                    lines: None,
+                                };
+                                past_hub.update(cx, |hub, cx| hub.open(open, cx));
                             }),
                     )
                 })

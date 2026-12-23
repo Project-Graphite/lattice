@@ -9,6 +9,9 @@ impl View {
         if let Self::File(view) = self {
             return view.read(cx).about(cx);
         }
+        if let Self::History(view) = self {
+            return view.read(cx).about();
+        }
         if let Some(text) = self.selection(cx) {
             return About::text(&self.title(cx), &text);
         }
@@ -32,6 +35,9 @@ impl View {
                             file.path
                         ),
                         What::Commit { hash, .. } => format!("This is about commit {hash}."),
+                        What::Stash { hash, message } => format!(
+                            "This is about the stashed changes \"{message}\", kept by Git as {hash}."
+                        ),
                         What::Compare { left: None, right } => format!(
                             "This is about what changed in {} since the last commit.",
                             right.display()

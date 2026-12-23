@@ -36,6 +36,8 @@ actions!(
         PreviousChange,
         CompareWithCommit,
         FormatJson,
+        FileHistory,
+        LinesHistory,
     ]
 );
 
@@ -69,6 +71,16 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             Box::new(PreviousChange),
         ),
         (IconName::Braces, "Format file", Box::new(FormatJson)),
+        (
+            IconName::RotateCcwClock,
+            "File history",
+            Box::new(FileHistory),
+        ),
+        (
+            IconName::RotateCcwClock,
+            "History of these lines",
+            Box::new(LinesHistory),
+        ),
     ];
     commands.extend(language::commands());
     commands
@@ -346,6 +358,10 @@ impl FileTab {
             this.compare(window, cx)
         });
         let root = on!(root, FormatJson, |this, window, cx| this.format(window, cx));
+        let root = on!(root, FileHistory, |this, _window, cx| this.show_history(cx));
+        let root = on!(root, LinesHistory, |this, _window, cx| {
+            this.show_line_history(cx)
+        });
         match self.help() {
             Some(help) => language::bind(&help, root),
             None => root,

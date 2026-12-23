@@ -10,6 +10,7 @@ mod customised;
 mod desk;
 mod drag;
 mod explorer;
+mod file_history;
 mod groups;
 mod home;
 mod kinds;
@@ -135,6 +136,11 @@ pub enum Open {
         hash: String,
         subject: String,
     },
+    Stash {
+        root: PathBuf,
+        hash: String,
+        message: String,
+    },
     ServiceLog(String),
     Kept(Box<Open>),
     Member(Member),
@@ -155,6 +161,14 @@ pub enum Open {
     Compare {
         left: Option<PathBuf>,
         right: PathBuf,
+    },
+    History {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+    },
+    Restore {
+        path: PathBuf,
+        text: String,
     },
 }
 
