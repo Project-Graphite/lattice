@@ -187,6 +187,7 @@ pub enum HubEvent {
     SettingsChanged,
     Undoable(SharedString),
     Customised,
+    Staged,
     Restart,
 }
 
