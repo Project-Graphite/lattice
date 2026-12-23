@@ -1,3 +1,4 @@
+use super::preferences::wanted;
 use super::{Hub, HubEvent, Open, icon, setting, settings_section};
 use crate::theme::ink;
 use crate::updates::{self, RUNNING, Release};
@@ -380,33 +381,36 @@ pub fn about(hub: &Entity<Hub>, cx: &App) -> Div {
                         .to_owned(),
                 )),
         )
-        .child(
-            h_flex()
-                .gap_2()
-                .children(DOCUMENTS.map(|(id, label, file)| {
-                    Button::new(id)
-                        .small()
-                        .label(label)
-                        .on_click(act(hub, move |hub, cx| {
-                            match versions::program() {
-                                Ok(exe) => hub.open(Open::File(exe.with_file_name(file)), cx),
-                                Err(error) => hub.fail(error.to_string(), cx),
-                            }
-                        }))
-                }))
+        .when(wanted::setting("Licence", cx), |section| {
+            section
                 .child(
-                    Button::new("source-code")
-                        .small()
-                        .label("Source code")
-                        .on_click(act(hub, |hub, cx| {
-                            hub.open(Open::Web(crate::ask::REPOSITORY.to_owned()), cx);
-                        })),
-                ),
-        )
-        .child(note(
-            "Lattice is free, open-source software from Project Graphite, under the MIT licence and without a warranty. It is independent: Anthropic, OpenAI, Google and Microsoft did not make it and do not endorse it. Their product names belong to them."
-                .to_owned(),
-        ))
+                    h_flex()
+                        .gap_2()
+                        .children(DOCUMENTS.map(|(id, label, file)| {
+                            Button::new(id)
+                                .small()
+                                .label(label)
+                                .on_click(act(hub, move |hub, cx| {
+                                    match versions::program() {
+                                        Ok(exe) => hub.open(Open::File(exe.with_file_name(file)), cx),
+                                        Err(error) => hub.fail(error.to_string(), cx),
+                                    }
+                                }))
+                        }))
+                        .child(
+                            Button::new("source-code")
+                                .small()
+                                .label("Source code")
+                                .on_click(act(hub, |hub, cx| {
+                                    hub.open(Open::Web(crate::ask::REPOSITORY.to_owned()), cx);
+                                })),
+                        ),
+                )
+                .child(note(
+                    "Lattice is free, open-source software from Project Graphite, under the MIT licence and without a warranty. It is independent: Anthropic, OpenAI, Google and Microsoft did not make it and do not endorse it. Their product names belong to them."
+                        .to_owned(),
+                ))
+        })
 }
 
 #[cfg(test)]
