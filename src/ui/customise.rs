@@ -373,16 +373,12 @@ impl Customise {
             return;
         }
         self.hub.update(cx, |hub, cx| {
-            if group == 0 {
-                let area = hub.custom().area(&dragged.key);
-                hub.arrange_panel(&dragged.key, area, Some(onto), cx);
-            } else {
-                hub.arrange_rail(&dragged.key, Some(onto), cx);
-            }
+            let area = hub.custom().area(&dragged.key);
+            hub.arrange(&dragged.key, group == 0, area, Some(onto), cx);
         });
     }
 
-    fn area_picker(&self, key: SharedString, cx: &App) -> impl IntoElement + use<> {
+    fn area_picker(&self, key: SharedString, panel: bool, cx: &App) -> impl IntoElement + use<> {
         let area = self.hub.read(cx).custom().area(&key);
         let hub = self.hub.clone();
         Button::new(SharedString::from(format!("area-{key}")))
@@ -396,7 +392,9 @@ impl Customise {
                         PopupMenuItem::new(known.name())
                             .checked(known == area)
                             .on_click(move |_, _, cx| {
-                                hub.update(cx, |hub, cx| hub.arrange_panel(&key, known, None, cx));
+                                hub.update(cx, |hub, cx| {
+                                    hub.arrange(&key, panel, known, Some(&key), cx);
+                                });
                             }),
                     );
                 }
@@ -407,13 +405,9 @@ impl Customise {
     fn layout(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let [_, tools] = hub.rail();
-        let groups = [hub.panels(), tools];
+        let groups = [hub.panels(), hub.tools()];
         let rail = groups.into_iter().enumerate().map(|(group, items)| {
-            let name = [
-                "Panels, and where each one sits",
-                "Pages and tools, at the bottom",
-            ][group];
+            let name = ["Panels, and where each one sits", "Pages and tools"][group];
             v_flex()
                 .flex_1()
                 .gap_1()
@@ -426,7 +420,8 @@ impl Customise {
                         title: item.title.clone(),
                     };
                     let onto = item.key.clone();
-                    let picker = (group == 0).then(|| self.area_picker(item.key.clone(), cx));
+                    let picker = (group == 0 || item.key != "notes")
+                        .then(|| self.area_picker(item.key.clone(), group == 0, cx));
                     h_flex()
                         .id(item.key.clone())
                         .h(px(34.))
@@ -466,7 +461,7 @@ impl Customise {
                     .gap_3()
                     .child(title_block(
                         "Side rail",
-                        "Drag to change the order. Customise and Settings stay at the bottom.",
+                        "Drag to change the order, and choose where each one sits. You can also right-click or drag the icons themselves.",
                         cx,
                     ))
                     .child(
