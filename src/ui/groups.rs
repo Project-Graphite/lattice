@@ -689,7 +689,7 @@ impl GroupsPanel {
             folder.unwrap_or_else(|| hub.paths.home.clone())
         };
         let panel = cx.entity();
-        PopupMenu::build(window, cx, move |menu, _, _| {
+        PopupMenu::build(window, cx, move |menu, _, cx| {
             let add = |label: String, name, member: Member| {
                 act(&hub, label, name, move |hub, cx| {
                     hub.add_to_group(Some(id), vec![member.clone()], None, cx);
@@ -715,8 +715,8 @@ impl GroupsPanel {
                     command: None,
                 },
             ));
-            Agent::ALL
-                .into_iter()
+            hub.read(cx)
+                .agents()
                 .fold(menu, |menu, agent| {
                     menu.item(add(
                         format!("New {} session", agent.name()),
