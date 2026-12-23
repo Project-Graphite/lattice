@@ -222,7 +222,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
 | `src/lsp/` | Finds language servers, starts them and talks to them |
 | `src/files/`, `src/finder.rs`, `src/search.rs` | File operations and safe writing, finding files by name, searching inside them |
-| `src/spaces.rs`, `src/docks.rs` | What a workspace keeps, and which panel sits where |
+| `src/ui/workspace/`, `src/docks.rs` | What a workspace keeps, and which panel sits where |
 | `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
 | `src/council.rs` | Which agents sit together: delegated jobs, subagents and shared rules |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |

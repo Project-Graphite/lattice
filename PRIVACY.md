@@ -1,6 +1,6 @@
 # Lattice privacy policy
 
-Last updated: 22 December 2026
+Last updated: 23 December 2026
 
 This policy covers Lattice for Windows, published by Project Graphite at
 <https://github.com/Project-Graphite/lattice>.
@@ -19,6 +19,7 @@ Lattice goes on the internet only for the things listed below.
 | GitHub | When you choose **Update** | A request for the setup file |
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
+| Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
 | The service you choose for alerts on your phone | Only if you turn this on in **Settings > Beacon** | The session's title and project, what it waits for and the start of the request |
 | Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
 
