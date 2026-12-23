@@ -222,10 +222,19 @@ struct Desktop<'a> {
 }
 
 fn desktop<'a>(cx: &'a mut TestAppContext, name: &str, other: &[u8]) -> Desktop<'a> {
+    desktop_with(cx, name, "main.rs", other)
+}
+
+fn desktop_with<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+    main: &str,
+    other: &[u8],
+) -> Desktop<'a> {
     cx.executor().allow_parking();
     let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    let (main, beside) = (folder.join("main.rs"), folder.join("other.rs"));
+    let (main, beside) = (folder.join(main), folder.join("other.rs"));
     fs::write(&main, "fn a() {}\n/* 😀 */old();\n").unwrap();
     fs::write(&beside, other).unwrap();
     cx.update(|cx| {
@@ -501,6 +510,82 @@ fn formatting_uses_the_files_indentation_and_leaves_the_cursor_on_its_line(
         .unwrap();
     assert_eq!(options["tabSize"], 3);
     assert_eq!(options["insertSpaces"], false);
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn the_projects_prettier_formats_instead_of_the_language_server(cx: &mut TestAppContext) {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let mut desktop = desktop_with(cx, "prettier", "main.ts", b"");
+    let package = desktop.folder.join("node_modules").join("prettier");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("index.js"),
+        r#"
+            exports.clearConfigCache = () => {};
+            exports.resolveConfigFile = () => null;
+            exports.resolveConfig = () => ({ parser: "made-up" });
+            exports.getFileInfo = () => ({ ignored: false });
+            exports.format = (text, { parser }) => {
+                if (text.includes("broken")) throw new Error("Unexpected token (1:4)\nframe");
+                return `// ${parser}\n${text}`;
+            };
+        "#,
+    )
+    .unwrap();
+    fs::write(desktop.folder.join(".prettierrc"), "").unwrap();
+    let (file, editor) = desktop.open();
+    let language = desktop.cx.read(|cx| file.read(cx).help().unwrap());
+    until(desktop.cx, |cx| {
+        cx.read(|cx| language.read(cx).provide.document.borrow().links.len() == 2)
+    });
+    let format = |cx: &mut VisualTestContext| {
+        let indent = Indent {
+            tabs: true,
+            width: 3,
+        };
+        language.update(cx, |language, cx| language.format_now(indent, cx));
+    };
+    let shows = |text: &'static str, cx: &mut VisualTestContext| {
+        until(cx, |cx| {
+            cx.read(|cx| editor.read(cx).value().starts_with(text))
+        });
+    };
+    format(desktop.cx);
+    shows("// made-up\nfn a() {}", desktop.cx);
+    desktop.cx.update(|window, cx| {
+        window.replace_root(cx, |window, cx| Root::new(file.clone(), window, cx));
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+    });
+    desktop.cx.dispatch_action(input::Undo);
+    shows("fn a() {}", desktop.cx);
+
+    let hub = desktop.cx.read(|cx| desktop.desk.read(cx).hub.clone());
+    hub.update(desktop.cx, |hub, cx| {
+        hub.change_settings(|settings| settings.language.format_on_save = true, cx);
+    });
+    desktop.write(&editor, 3, "broken_");
+    file.update(desktop.cx, |file, cx| file.save(cx));
+    let main = desktop.main.clone();
+    until(desktop.cx, |_| {
+        fs::read_to_string(&main)
+            .unwrap()
+            .starts_with("fn broken_a() {}")
+    });
+    let problem =
+        |cx: &mut VisualTestContext| language.read_with(cx, |this, _| this.unformatted.clone());
+    assert_eq!(
+        problem(desktop.cx).as_deref(),
+        Some("Not formatted: Unexpected token (1:4)")
+    );
+    desktop.write(&editor, 0, " ");
+    assert_eq!(problem(desktop.cx), None);
     desktop.done();
 }
 

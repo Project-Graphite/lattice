@@ -503,7 +503,7 @@ impl FileTab {
         .absolute()
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
-        let offered = code.help.read(cx).offered();
+        let offered = code.help.read(cx).offered(cx);
         div()
             .id("code")
             .key_context("FileEditor")

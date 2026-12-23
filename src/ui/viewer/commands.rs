@@ -378,7 +378,7 @@ impl FileTab {
 
     fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(code) = self.code()
-            && code.help.read(cx).offered().format
+            && code.help.read(cx).offered(cx).format
         {
             let indent = code.indent;
             code.help
