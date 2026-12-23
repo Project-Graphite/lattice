@@ -63,7 +63,6 @@ impl Home {
     }
 
     fn point_at(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let at = at.filter(|at| at.y < px(FIELD + GLOW));
         if at != self.pointer {
             self.pointer = at;
             self.last_pointer = at.unwrap_or(self.last_pointer);
@@ -515,18 +514,22 @@ fn field(glow: Point<Pixels>, strength: f32, color: Hsla) -> impl IntoElement {
                 let (columns, rows) = ((width / SPACING) as usize, (FIELD / SPACING) as usize);
                 let front = wave * (width + 2. * GLOW) - GLOW;
                 let glow = glow - bounds.origin;
+                let lowest = (f32::from(glow.y) + GLOW).max(0.) / SPACING;
                 for column in 0..=columns {
-                    for row in 0..rows {
+                    for row in 0..rows.max(lowest as usize + 1) {
                         let (x, y) = (
                             (column as f32 + 0.5) * SPACING,
                             (row as f32 + 0.5) * SPACING,
                         );
-                        let fall = 1. - y / FIELD;
+                        let fall = (1. - y / FIELD).max(0.);
                         let near = |distance: f32| (1. - distance / GLOW).max(0.).powi(2);
                         let lit =
                             strength * near((x - f32::from(glow.x)).hypot(y - f32::from(glow.y)));
                         let passing = near((x + y * 0.5 - front).abs()) * (1. - wave);
                         let light = (0.1 + 0.5 * passing) * fall + 0.55 * lit;
+                        if light < 0.002 {
+                            continue;
+                        }
                         let half = 1. + lit;
                         let spot = bounds.origin + point(px(x), px(y));
                         let mut block = |from: Point<Pixels>, size: Size<Pixels>, light: f32| {
