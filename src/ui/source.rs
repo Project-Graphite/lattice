@@ -123,10 +123,10 @@ impl SourcePanel {
                         this.commit(window, cx);
                     }
                 }),
-                cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
-                    if matches!(event, HubEvent::Customised) {
-                        this.show_folder(window, cx);
-                    }
+                cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
+                    HubEvent::Customised => this.show_folder(window, cx),
+                    HubEvent::Staged => this.refresh(cx),
+                    _ => {}
                 }),
                 cx.subscribe_in(&desk, window, |this, _, event, window, cx| {
                     if matches!(event, DeskEvent::FolderChanged) {

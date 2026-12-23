@@ -1,4 +1,4 @@
-use super::{Hub, Open, empty, tool};
+use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
 use crate::git::part::{self, Patch, Place};
 use crate::git::{self, Change, FileChange};
@@ -353,7 +353,10 @@ impl ChangesTab {
             let saved = saving.await;
             this.update(cx, |this, cx| {
                 this.hub.update(cx, |hub, cx| match saved {
-                    Ok(()) => hub.say("Conflicts solved and the file is staged", cx),
+                    Ok(()) => {
+                        hub.say("Conflicts solved and the file is staged", cx);
+                        cx.emit(HubEvent::Staged);
+                    }
                     Err(problem) => hub.fail(problem, cx),
                 });
                 this.refresh(cx);
