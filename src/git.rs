@@ -1,3 +1,4 @@
+pub mod combine;
 pub mod graph;
 pub mod history;
 pub mod manage;
@@ -91,6 +92,7 @@ pub struct Repository {
     pub branches: Vec<String>,
     pub stashes: Vec<manage::Stash>,
     pub worktrees: Vec<manage::Worktree>,
+    pub underway: Option<combine::Underway>,
 }
 
 pub fn root(folder: &Path) -> Option<PathBuf> {
@@ -123,9 +125,10 @@ fn prepared(git: &Path, root: &Path) -> Command {
     let mut command = match wsl::split(root) {
         Some((distro, inside)) => {
             let mut command = wsl::command(&distro, &inside);
-            command
-                .arg("git")
-                .env("WSLENV", "GIT_OPTIONAL_LOCKS:GIT_TERMINAL_PROMPT");
+            command.arg("git").env(
+                "WSLENV",
+                "GIT_OPTIONAL_LOCKS:GIT_TERMINAL_PROMPT:GIT_EDITOR",
+            );
             command
         }
         None => {
@@ -137,7 +140,8 @@ fn prepared(git: &Path, root: &Path) -> Command {
     command
         .args(["-c", "core.quotepath=false"])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true");
     command
 }
 
@@ -330,6 +334,7 @@ pub fn repository(root: &Path) -> Result<Repository, String> {
         branches: branches.lines().map(str::to_owned).collect(),
         stashes: manage::stashes(root).unwrap_or_default(),
         worktrees: manage::worktrees(root).unwrap_or_default(),
+        underway: combine::underway(root),
     })
 }
 
@@ -575,7 +580,14 @@ pub fn fetch(root: &Path) -> Result<(), String> {
 }
 
 pub fn pull(root: &Path) -> Result<(), String> {
-    run(root, &["pull", "--ff-only"]).map(drop)
+    run(root, &["pull", "--ff-only"])
+        .map(drop)
+        .map_err(|problem| match status(root) {
+            Ok(status) if status.ahead > 0 && status.behind > 0 => {
+                "Both sides have new commits. Look at the numbers, then press Pull again to choose how to combine them".to_owned()
+            }
+            _ => problem,
+        })
 }
 
 pub fn push(root: &Path, status: &Status) -> Result<(), String> {
@@ -650,7 +662,7 @@ mod tests {
         );
     }
 
-    fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    pub(super) fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         for args in [

@@ -209,6 +209,7 @@ pub enum HubEvent {
     FilesMoved(Vec<(PathBuf, PathBuf)>),
     FilesRemoved(Vec<PathBuf>),
     Customised,
+    Staged,
     Restart,
 }
 

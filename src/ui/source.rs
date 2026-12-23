@@ -1,6 +1,8 @@
+mod combining;
 mod dialogs;
 mod graph;
 mod manage;
+mod picker;
 mod pulls;
 
 use super::desk::{Desk, DeskEvent};
@@ -11,7 +13,7 @@ use crate::theme::{MONO_FONT, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, ElementExt, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -21,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ROW: Pixels = px(26.);
 const EVERY: Duration = Duration::from_secs(5);
@@ -87,10 +89,11 @@ pub struct SourcePanel {
     pulls: pulls::Pulls,
     busy: Option<&'static str>,
     again: bool,
+    fetched: Option<(PathBuf, Instant)>,
     _reading: Option<Task<()>>,
     _working: Option<Task<()>>,
     _watching: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub enum SourceEvent {
@@ -102,12 +105,28 @@ impl EventEmitter<SourceEvent> for SourcePanel {}
 impl SourcePanel {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
+        let message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Commit message (Ctrl+Enter commits)")
+                .auto_grow(2, 8)
+        });
         let mut this = Self {
             _subscriptions: [
-                cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
-                    if matches!(event, HubEvent::Customised) {
-                        this.show_folder(window, cx);
+                cx.subscribe_in(&message, window, |this, _, event, window, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: true,
+                            ..
+                        }
+                    ) {
+                        this.commit(window, cx);
                     }
+                }),
+                cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
+                    HubEvent::Customised => this.show_folder(window, cx),
+                    HubEvent::Staged => this.refresh(cx),
+                    _ => {}
                 }),
                 cx.subscribe_in(&desk, window, |this, _, event, window, cx| {
                     if matches!(event, DeskEvent::FolderChanged) {
@@ -120,11 +139,7 @@ impl SourcePanel {
             root: None,
             repository: None,
             problem: None,
-            message: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .placeholder("Commit message")
-                    .auto_grow(2, 8)
-            }),
+            message,
             messages: HashMap::new(),
             lines: Vec::new(),
             graph: Vec::new(),
@@ -138,6 +153,7 @@ impl SourcePanel {
             pulls: pulls::Pulls::default(),
             busy: None,
             again: false,
+            fetched: None,
             _reading: None,
             _working: None,
             _watching: None,
@@ -195,6 +211,7 @@ impl SourcePanel {
                             seen = now;
                             this.refresh(cx);
                         }
+                        this.fetch_by_itself(cx);
                     })
                     .is_ok()
                 {
@@ -409,10 +426,10 @@ impl SourcePanel {
         let (Some(root), Some(repository)) = (self.root.clone(), &self.repository) else {
             return;
         };
-        if message.is_empty() {
+        let status = &repository.status;
+        if message.is_empty() || status.staged.is_empty() && status.unstaged.is_empty() {
             return;
         }
-        let status = &repository.status;
         let all = status.staged.is_empty().then(|| status.unstaged.clone());
         self.record(
             root,
@@ -463,11 +480,16 @@ impl SourcePanel {
                     )
                 },
             );
-            let menu =
-                menu.separator()
-                    .item(manage::entry(&this, "New branch…", |this, window, cx| {
-                        this.new_branch(None, window, cx)
-                    }));
+            let menu = menu
+                .separator()
+                .item(manage::entry(
+                    &this,
+                    "Find a branch, remote ones too…",
+                    |this, window, cx| this.switch_branch(window, cx),
+                ))
+                .item(manage::entry(&this, "New branch…", |this, window, cx| {
+                    this.new_branch(None, window, cx)
+                }));
             let menu = if named {
                 let current = current.clone();
                 menu.item(manage::entry(
@@ -961,8 +983,13 @@ impl SourcePanel {
                             })
                             .tooltip("Pull")
                             .disabled(self.busy.is_some() || status.upstream.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.work("Pulling", "Pulled", |root| git::pull(&root), cx);
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if this.both_sides().is_some() {
+                                    let menu = this.pull_menu_for_both(window, cx);
+                                    cx.emit(SourceEvent::Menu(event.position(), menu));
+                                } else {
+                                    this.work("Pulling", "Pulled", |root| git::pull(&root), cx);
+                                }
                             })),
                     )
                     .child(
@@ -986,6 +1013,11 @@ impl SourcePanel {
                             })),
                     ),
             )
+            .children(
+                repository
+                    .underway
+                    .map(|underway| self.waiting(underway, repository, cx)),
+            )
             .child(Textarea::new(&self.message).text_size(px(13.)))
             .child(
                 h_flex()
@@ -1007,12 +1039,17 @@ impl SourcePanel {
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                     )
                     .child(
-                        tool("more-git", IconName::Ellipsis, "Amend, undo and stash").on_click(
-                            cx.listener(|this, event: &ClickEvent, window, cx| {
+                        tool(
+                            "more-git",
+                            IconName::Ellipsis,
+                            "Amend, undo, stash, merge and rebase",
+                        )
+                        .on_click(cx.listener(
+                            |this, event: &ClickEvent, window, cx| {
                                 let menu = this.more_menu(window, cx);
                                 cx.emit(SourceEvent::Menu(event.position(), menu));
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
     }

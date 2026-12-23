@@ -647,7 +647,8 @@ impl View {
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Customise(view) => view.update(cx, |view, cx| view.show(shown, cx)),
-            Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) => {}
+            Self::Changes(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
 
@@ -885,6 +886,7 @@ impl Workspace {
                     this.desk
                         .update(cx, |desk, cx| desk.set_folder(folder.clone(), cx));
                 }
+                HubEvent::Staged => {}
                 HubEvent::Undoable(text) => {
                     this.say(text.clone(), false, cx);
                     this.undoable = true;
