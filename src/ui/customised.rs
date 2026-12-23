@@ -474,45 +474,62 @@ impl Hub {
         panels
     }
 
-    pub fn rail(&self) -> [Vec<Item>; 2] {
-        let mut top = self.panels_in(Area::Left);
-        top.retain(|item| item.key != "notes");
-        let mut bottom = vec![
+    pub fn tools(&self) -> Vec<Item> {
+        let mut tools = vec![
             item("web", IconName::Globe, "New web tab", "web"),
             item("strata", IconName::Layers, "Strata", "strata"),
             item("notes", IconName::NotebookPen, "Notes", "strata"),
             item("table", IconName::Users, "Round table", "table"),
             item("usage", IconName::ChartColumn, "Usage", "usage"),
         ];
-        bottom.extend(self.mod_items(ModPart::Page));
-        bottom.retain(|item| self.on(item.feature));
-        let keys = bottom
+        tools.extend(self.mod_items(ModPart::Page));
+        tools.retain(|item| self.on(item.feature));
+        let keys = tools
             .iter()
             .map(|item| item.key.as_ref())
             .collect::<Vec<_>>();
-        let bottom = custom::in_order(&keys, &self.custom().rail)
+        custom::in_order(&keys, &self.custom().rail)
             .into_iter()
-            .filter_map(|key| bottom.iter().find(|item| item.key == key).cloned())
-            .collect();
-        [top, bottom]
-    }
-
-    fn rail_places(&self) -> Vec<String> {
-        let [_, tools] = self.rail();
-        self.panels()
-            .iter()
-            .map(|item| place_of(&item.key).to_owned())
-            .chain(tools.iter().map(|item| item.key.to_string()))
+            .filter_map(|key| tools.iter().find(|item| item.key == key).cloned())
             .collect()
     }
 
-    pub fn lands_after(&self, key: &str, onto: &str, panel: bool) -> bool {
+    pub fn tools_in(&self, area: Area) -> Vec<Item> {
+        let mut tools = self.tools();
+        tools.retain(|item| {
+            let at = self.custom().area(&item.key);
+            if item.key == "notes" {
+                area == Area::Left && at != Area::Hidden
+            } else {
+                at == area
+            }
+        });
+        tools
+    }
+
+    pub fn holds_something(&self, area: Area) -> bool {
+        !self.panels_in(area).is_empty() || (area != Area::Left && !self.tools_in(area).is_empty())
+    }
+
+    pub fn rail(&self) -> [Vec<Item>; 2] {
+        let mut panels = self.panels_in(Area::Left);
+        panels.retain(|item| item.key != "notes");
+        [panels, self.tools_in(Area::Left)]
+    }
+
+    fn rail_places(&self) -> Vec<String> {
+        self.panels()
+            .iter()
+            .map(|item| place_of(&item.key).to_owned())
+            .chain(self.tools().iter().map(|item| item.key.to_string()))
+            .collect()
+    }
+
+    pub fn landing(&self, key: &str, onto: &str, after: bool, panel: bool) -> Option<String> {
         let places = self.rail_places();
-        let place = |key| {
-            let wanted = if panel { place_of(key) } else { key };
-            places.iter().position(|known| known == wanted)
-        };
-        place(key) < place(onto)
+        let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
+        let named = |key| if panel { place_of(key) } else { key };
+        custom::landing(&shown, named(key), named(onto), after).map(str::to_owned)
     }
 
     fn reorder_rail(&self, key: &str, onto: Option<&str>, panel: bool) -> Vec<String> {
@@ -542,19 +559,15 @@ impl Hub {
         );
     }
 
-    pub fn arrange_rail(&mut self, key: &str, onto: Option<&str>, cx: &mut Context<Self>) {
-        let order = self.reorder_rail(key, onto, false);
-        self.change_custom(|custom| custom.rail = order, cx);
-    }
-
-    pub fn arrange_panel(
+    pub fn arrange(
         &mut self,
         key: &str,
+        panel: bool,
         area: Area,
         onto: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let order = self.reorder_rail(key, onto, true);
+        let order = self.reorder_rail(key, onto, panel);
         let key = key.to_owned();
         self.change_custom(
             |custom| {

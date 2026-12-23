@@ -3,16 +3,13 @@ use super::{
     GoToTab, GoToWorkspace, OpenGroup, Panel, RAIL_BUTTON, RAIL_EDGE, RAIL_STEP, SavedTab, View,
     Workspace,
 };
-use crate::council::convening;
 use crate::custom::{
     self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut,
     TERMINAL_SHORTCUTS,
 };
-use crate::devsuite::ServiceState;
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
 use crate::features;
 use crate::frame::{Frame, ZOOMS_LIVE};
-use crate::live::Activity;
 use crate::theme::{self, ink};
 use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
@@ -320,7 +317,12 @@ impl Workspace {
         }
     }
 
-    fn pressed(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pressed(
+        &mut self,
+        key: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match key.as_ref() {
             "web" => self.open_home_page(window, cx),
             "strata" => self.open(Open::Strata("/"), window, cx),
@@ -355,31 +357,7 @@ impl Workspace {
             RAIL_BUTTON
         };
         let gap = step - size;
-        let sight = self.desk.read(cx).sight(hub);
-        let waiting = hub.live.sessions.iter().any(|session| {
-            session.activity == Activity::NeedsYou
-                && sight.calls(&session.id, session.cwd.as_deref())
-        });
-        let active_page = match self.active().and_then(|id| self.view(id)) {
-            Some(View::Web(view)) => {
-                let url = view.read(cx).url.clone();
-                let pages =
-                    hub.active_mods()
-                        .flat_map(|(found, manifest)| {
-                            manifest.pages.iter().enumerate().map(|(at, page)| {
-                                (ModPart::Page.key(&found.id, at), page.url.clone())
-                            })
-                        })
-                        .find(|(_, page)| url.starts_with(page));
-                Some(pages.map_or_else(|| "web".into(), |(key, _)| key))
-            }
-            Some(View::Strata(_)) => Some("strata".into()),
-            Some(View::Table(_)) => Some("table".into()),
-            Some(View::Usage(_)) => Some("usage".into()),
-            Some(View::Preferences(_)) => Some("settings".into()),
-            Some(View::Customise(_)) => Some("customise".into()),
-            _ => None,
-        };
+        let active_page = self.active_page(cx);
         let fixed = |key: &'static str, glyph, title: &'static str| Item {
             key: key.into(),
             icon: glyph,
@@ -388,14 +366,6 @@ impl Workspace {
         };
         bottom.push(fixed("customise", IconName::Blocks, "Customise"));
         bottom.push(fixed("settings", IconName::Settings, "Settings"));
-        let crashed = self
-            .services
-            .read(cx)
-            .suite
-            .services
-            .iter()
-            .any(|service| service.state == ServiceState::Crashed);
-        let gathered = convening(&hub.live.sessions);
         let open_panel = self.shown_in(Area::Left, window, cx);
         let notes = self.notes_shown(window, cx);
         let tools = bottom
@@ -406,15 +376,9 @@ impl Workspace {
             let on = open_panel.as_ref() == Some(&item.key)
                 || active_page.as_ref() == Some(&item.key)
                 || (item.key == "notes" && notes);
-            let badge = match item.key.as_ref() {
-                "sessions" => waiting.then_some(ink.warning),
-                "services" => crashed.then_some(ink.danger),
-                "table" => gathered.then_some(ink.text),
-                _ => None,
-            };
             let (key, tip) = (item.key.clone(), item.title.clone());
             let groups = item.key == "groups";
-            let panel = Panel::of(&item.key).is_some();
+            let badge = self.badge(&item.key, cx);
             let movable = !matches!(item.key.as_ref(), "customise" | "settings");
             let fixed_tool = tools.contains(&item.key);
             let button = div()
@@ -433,21 +397,11 @@ impl Workspace {
                     if on { style } else { style.bg(ink.raised) }
                 })
                 .child(icon(item.icon, 17.))
-                .children(badge.map(|color| {
-                    div()
-                        .absolute()
-                        .top(px(6.))
-                        .right(px(6.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(ink.surface)
-                        .bg(color)
-                }))
+                .children(badge.map(|badge| badge.top(px(6.)).right(px(6.))))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)));
             let button = if movable {
-                self.movable(button, item, Area::Left, panel, fixed_tool, cx)
+                self.movable(button, item, Area::Left, fixed_tool, cx)
             } else {
                 button
             };
@@ -516,24 +470,24 @@ impl Workspace {
             .drag_over::<CarriedPanel>({
                 let shade = ink.raised;
                 move |style, carried, _, _| {
-                    if carried.panel {
-                        style.bg(shade)
-                    } else {
+                    if carried.panel && carried.tool {
                         style
+                    } else {
+                        style.bg(shade)
                     }
                 }
             })
             .on_drop(cx.listener(|this, carried: &CarriedPanel, window, cx| {
-                if carried.panel {
-                    if !carried.tool {
-                        this.move_panel(&carried.key, Area::Left, None, window, cx);
-                    }
-                } else {
-                    this.hub.update(cx, |hub, cx| {
-                        hub.arrange_rail(&carried.key, None, cx);
-                    });
+                if !(carried.panel && carried.tool) {
+                    this.land_item(carried, Area::Left, None, window, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.show_bar_menu(event.position, window, cx);
+                }),
+            )
             .w(px(RAIL))
             .flex_1()
             .min_h_0()
