@@ -603,7 +603,8 @@ impl View {
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Customise(view) => view.update(cx, |view, cx| view.show(shown, cx)),
-            Self::Changes(_) | Self::Usage(_) | Self::Preferences(_) => {}
+            Self::Changes(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
 

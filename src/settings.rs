@@ -118,6 +118,7 @@ pub struct Settings {
     pub suggest_from: BTreeSet<PathBuf>,
     pub start_page: bool,
     pub check_updates: bool,
+    pub fetch_by_itself: bool,
     pub zoom: u32,
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
@@ -165,6 +166,7 @@ impl Default for Settings {
             suggest_from: BTreeSet::new(),
             start_page: true,
             check_updates: true,
+            fetch_by_itself: false,
             zoom: 100,
             editor: EditorSettings::default(),
             language: Default::default(),
@@ -247,6 +249,7 @@ pub struct State {
     pub recent_files: Vec<PathBuf>,
     pub reveal_off: bool,
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
+    pub split_diffs: bool,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

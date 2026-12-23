@@ -1,5 +1,6 @@
 use super::{Line, Section, SourcePanel, dialogs};
 use crate::git::Change;
+use crate::git::combine;
 use crate::git::manage::{self, Removal};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
@@ -24,7 +25,7 @@ pub fn entry(
     })
 }
 
-fn plural(count: usize, one: &str) -> String {
+pub fn plural(count: usize, one: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -126,6 +127,20 @@ impl SourcePanel {
                     if staged || file.change == Change::Conflicted {
                         menu
                     } else {
+                        let menu = if file.change == Change::Untracked {
+                            let path = file.path.clone();
+                            menu.item(entry(&this, "Add to .gitignore", move |this, _, cx| {
+                                let path = path.clone();
+                                this.work(
+                                    "Ignoring",
+                                    "Added to .gitignore",
+                                    move |root| combine::ignore(&root, &path),
+                                    cx,
+                                );
+                            }))
+                        } else {
+                            menu
+                        };
                         let file = file.clone();
                         menu.item(entry(
                             &this,
@@ -149,6 +164,7 @@ impl SourcePanel {
                         folder: Some(root.clone()),
                     };
                     let (hash, from) = (commit.hash.clone(), commit.hash.clone());
+                    let reverted = commit.hash.clone();
                     menu.min_w(px(200.))
                         .item(show("Open the commit"))
                         .item(open("Ask an agent", Open::About(about)))
@@ -162,6 +178,15 @@ impl SourcePanel {
                                 this.new_branch(Some(from.clone()), window, cx);
                             },
                         ))
+                        .item(entry(&this, "Revert this commit", move |this, _, cx| {
+                            let hash = reverted.clone();
+                            this.work(
+                                "Reverting",
+                                "Commit reverted",
+                                move |root| combine::revert(&root, &hash),
+                                cx,
+                            );
+                        }))
                 })
             }
             Line::Stash(at) => {
@@ -229,8 +254,16 @@ impl SourcePanel {
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
         let this = cx.entity();
+        let free = self
+            .repository
+            .as_ref()
+            .is_some_and(|repository| repository.underway.is_none());
+        let both = self.both_sides().is_some();
+        let fetches = self.hub.read(cx).settings.fetch_by_itself;
+        let hub = self.hub.clone();
         PopupMenu::build(window, cx, move |menu, _, _| {
-            menu.min_w(px(200.))
+            let menu = menu
+                .min_w(px(200.))
                 .item(entry(&this, "Amend last commit", |this, window, cx| {
                     this.amend(window, cx);
                 }))
@@ -241,6 +274,39 @@ impl SourcePanel {
                 .item(entry(&this, "Stash changes…", |this, window, cx| {
                     this.stash(window, cx);
                 }))
+                .separator();
+            let menu = if free {
+                menu.item(entry(
+                    &this,
+                    "Merge a branch into this one…",
+                    |this, window, cx| this.merge(window, cx),
+                ))
+                .item(entry(
+                    &this,
+                    "Rebase onto a branch…",
+                    |this, window, cx| this.rebase(window, cx),
+                ))
+            } else {
+                menu
+            };
+            let menu = if both {
+                menu.item(entry(
+                    &this,
+                    "Replace the remote branch…",
+                    |this, window, cx| this.push_over(window, cx),
+                ))
+            } else {
+                menu
+            };
+            menu.separator().item(
+                PopupMenuItem::new("Fetch every 3 minutes")
+                    .checked(fetches)
+                    .on_click(move |_, _, cx| {
+                        hub.update(cx, |hub, cx| {
+                            hub.change_settings(|now| now.fetch_by_itself = !fetches, cx);
+                        });
+                    }),
+            )
         })
     }
 
