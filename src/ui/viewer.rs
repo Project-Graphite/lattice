@@ -23,6 +23,7 @@ use crate::files;
 use crate::local_history::{self, Why};
 use crate::office::{Office, is_office};
 use crate::settings::{Autosave, EditorSettings};
+use crate::system::REVEAL;
 use crate::theme::ink;
 use crate::wsl;
 pub use commands::palette_commands;
@@ -1001,7 +1002,7 @@ impl FileTab {
                 )
             })
             .child(
-                tool("reveal", IconName::FolderOpen, "Show in Explorer")
+                tool("reveal", IconName::FolderOpen, REVEAL)
                     .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
             )
             .child(

@@ -1,25 +1,24 @@
 use super::{Agent, Origin, SessionRecord};
 use crate::settings::Settings;
+use crate::system;
 use crate::terminal::Launch;
 use crate::wsl;
 use std::collections::HashMap;
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const EXTENSIONS: &str = r".vscode\extensions";
+const EXTENSIONS: &str = ".vscode/extensions";
 
 pub fn binary(agent: Agent, home: &Path) -> Option<PathBuf> {
     let installed = match agent {
-        Agent::Claude => home.join(r".local\bin\claude.exe"),
-        Agent::Codex => home.join(r".codex\bin\codex.exe"),
-        Agent::Antigravity => home.join(r".gemini\bin\agy.exe"),
+        Agent::Claude => home.join(".local").join("bin"),
+        Agent::Codex => home.join(".codex").join("bin"),
+        Agent::Antigravity => home.join(".gemini").join("bin"),
     };
-    let name = match agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
-        Agent::Antigravity => "agy",
-    };
+    let name = command_name(agent);
+    let installed = installed.join(format!("{name}{EXE_SUFFIX}"));
     installed
         .is_file()
         .then_some(installed)
@@ -32,8 +31,8 @@ pub fn binary(agent: Agent, home: &Path) -> Option<PathBuf> {
 
 pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|folder| ["exe", "cmd"].map(|end| folder.join(name).with_extension(end)))
-        .find(|candidate| candidate.is_file())
+        .flat_map(|folder| system::candidates(&folder, name, &["exe", "cmd"]))
+        .find(|candidate| system::is_program(candidate))
 }
 
 fn codex_from_editor(home: &Path) -> Option<PathBuf> {
@@ -47,7 +46,15 @@ fn codex_from_editor(home: &Path) -> Option<PathBuf> {
                 .starts_with("openai.chatgpt-")
         })
         .filter_map(|entry| {
-            let binary = entry.path().join(r"bin\windows-x86_64\codex.exe");
+            let binary = entry
+                .path()
+                .join("bin")
+                .join(format!(
+                    "{}-{}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ))
+                .join(format!("codex{EXE_SUFFIX}"));
             Some((fs::metadata(&binary).ok()?.modified().ok()?, binary))
         })
         .max()
@@ -171,7 +178,7 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
     [flag, &session.id]
 }
 
-pub fn quoted(text: &str) -> String {
+pub fn powershell_quoted(text: &str) -> String {
     let mut quoted = "'".to_owned();
     for letter in text.chars() {
         if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
@@ -186,17 +193,17 @@ pub fn resume_command(session: &SessionRecord) -> String {
     let program = command_name(session.agent);
     let command = format!("{program} {}", resume_args(session).join(" "));
     if let Some((distro, inside)) = session.cwd.as_deref().and_then(wsl::split) {
-        let inside = quoted(&inside);
+        let inside = powershell_quoted(&inside);
         return format!("wsl -d {distro} --cd {inside} -- bash -lic '{command}'");
     }
     match &session.cwd {
-        Some(cwd) => format!("cd {}; {command}", quoted(&cwd.to_string_lossy())),
+        Some(cwd) => format!("cd {}; {command}", system::quoted(&cwd.to_string_lossy())),
         None => command,
     }
 }
 
 pub fn windows_terminal() -> Option<PathBuf> {
-    on_path("wt")
+    if cfg!(windows) { on_path("wt") } else { None }
 }
 
 fn terminal_args(launch: Launch) -> Vec<String> {
@@ -243,12 +250,7 @@ pub fn shell(cwd: Option<PathBuf>, settings: &Settings) -> Launch {
     if let Some((distro, inside)) = cwd.as_deref().and_then(wsl::split) {
         return in_wsl(wsl::args(&distro, &inside), b"\x16");
     }
-    let program = settings.shell.clone().unwrap_or_else(|| {
-        on_path("pwsh").map_or_else(
-            || "powershell.exe".to_owned(),
-            |path| path.to_string_lossy().into_owned(),
-        )
-    });
+    let program = settings.shell.clone().unwrap_or_else(system::shell);
     let powershell = Path::new(&program)
         .file_stem()
         .is_some_and(|name| name == "pwsh" || name == "powershell");
@@ -289,11 +291,19 @@ mod tests {
     fn a_resume_command_starts_in_the_sessions_folder() {
         let mut record = session(Agent::Codex, Origin::Terminal);
         record.cwd = Some(PathBuf::from(r"C:\it's"));
-        assert_eq!(resume_command(&record), r"cd 'C:\it''s'; codex resume abc");
-        record.cwd = Some(PathBuf::from(r"C:\it’s"));
-        assert_eq!(resume_command(&record), r"cd 'C:\it’’s'; codex resume abc");
+        let quoted = if cfg!(windows) {
+            r"'C:\it''s'"
+        } else {
+            r"'C:\it'\''s'"
+        };
+        assert_eq!(
+            resume_command(&record),
+            format!("cd {quoted}; codex resume abc")
+        );
+        assert_eq!(powershell_quoted(r"C:\it’s"), r"'C:\it’’s'");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_session_in_wsl_starts_inside_its_distribution() {
         let mut record = session(Agent::Claude, Origin::Terminal);
@@ -344,12 +354,8 @@ mod tests {
     #[test]
     fn each_agent_resumes_with_its_own_arguments() {
         let home = std::env::temp_dir().join(format!("lattice-launch-{}", std::process::id()));
-        for binary in [
-            r".local\bin\claude.exe",
-            r".codex\bin\codex.exe",
-            r".gemini\bin\agy.exe",
-        ] {
-            let path = home.join(binary);
+        for binary in [".local/bin/claude", ".codex/bin/codex", ".gemini/bin/agy"] {
+            let path = home.join(format!("{binary}{EXE_SUFFIX}"));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "").unwrap();
         }

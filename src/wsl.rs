@@ -1,15 +1,14 @@
 use crate::mailbox::Mailbox;
+use crate::system::Quietly;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
-use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const LOOK: Duration = Duration::from_secs(15);
 const LOOK_FOR_A_FIRST: Duration = Duration::from_secs(60);
@@ -148,10 +147,7 @@ pub fn args(distro: &str, inside: &str) -> Vec<String> {
 
 pub fn command(distro: &str, inside: &str) -> Command {
     let mut command = Command::new("wsl.exe");
-    command
-        .args(args(distro, inside))
-        .arg("--exec")
-        .creation_flags(CREATE_NO_WINDOW);
+    command.args(args(distro, inside)).arg("--exec").quietly();
     command
 }
 
@@ -195,7 +191,7 @@ fn said(mut command: Command) -> std::io::Result<Option<String>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .quietly()
         .spawn()?;
     let asked = Instant::now();
     loop {
@@ -286,7 +282,7 @@ fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Ve
 pub fn watch(copies: PathBuf) -> Mailbox<()> {
     let _ = COPIES.set(copies);
     let changes = Mailbox::new();
-    if cfg!(test) {
+    if cfg!(any(test, unix)) {
         return changes;
     }
     let outbox = changes.clone();
@@ -333,6 +329,7 @@ pub fn nudge() {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn paths_are_translated_both_ways() {
         let project = Path::new(r"\\wsl.localhost\Ubuntu\home\me\project");

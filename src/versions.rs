@@ -1,6 +1,8 @@
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,9 +12,23 @@ pub struct Install {
 
 pub static RESTART: AtomicBool = AtomicBool::new(false);
 
+pub const PROGRAM: &str = if cfg!(windows) {
+    "lattice.exe"
+} else {
+    "lattice"
+};
+
+pub fn program() -> io::Result<PathBuf> {
+    static STARTED: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(program) = STARTED.get() {
+        return Ok(program.clone());
+    }
+    let program = std::env::current_exe()?;
+    Ok(STARTED.get_or_init(|| program).clone())
+}
+
 pub fn is_installed() -> bool {
-    std::env::current_exe()
-        .is_ok_and(|exe| !exe.components().any(|part| part.as_os_str() == "target"))
+    program().is_ok_and(|exe| !exe.components().any(|part| part.as_os_str() == "target"))
 }
 
 #[derive(Debug, PartialEq)]
@@ -28,7 +44,7 @@ impl Install {
     }
 
     fn original(&self) -> PathBuf {
-        self.beside("original.exe")
+        self.beside(&format!("original{EXE_SUFFIX}"))
     }
 
     fn set_aside(&self) -> io::Result<PathBuf> {
@@ -36,7 +52,7 @@ impl Install {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let aside = self.beside(&format!("previous-{now}.exe"));
+        let aside = self.beside(&format!("previous-{now}{EXE_SUFFIX}"));
         fs::rename(&self.exe, &aside)?;
         Ok(aside)
     }

@@ -4714,17 +4714,23 @@ dependencies = [
  "flate2",
  "gpui-kit",
  "gpui-webview",
+ "gtk",
+ "libc",
  "lsp-types",
+ "oo7",
  "regex",
  "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "similar",
  "ureq",
  "windows-sys 0.61.2",
  "winresource",
  "wry",
+ "x11rb",
+ "zbus 6.8.0",
 ]
 
 [[package]]

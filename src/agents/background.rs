@@ -1,18 +1,17 @@
 use super::{Agent, launch, limits, text};
-use crate::live::{Activity, is_running};
+use crate::live::Activity;
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
+use crate::system::{Quietly, is_running};
 use crate::terminal::Launch;
 use crate::wsl;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
@@ -113,7 +112,7 @@ fn folders(home: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
 pub fn read(home: &Path) -> Vec<Job> {
     let mut jobs = Vec::<Job>::new();
     for (folder, account) in folders(home) {
-        let roster = fs::read(folder.join(r"daemon\roster.json"))
+        let roster = fs::read(folder.join("daemon").join("roster.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Roster>(&bytes).ok())
             .unwrap_or_default();
@@ -260,7 +259,7 @@ fn run(home: &Path, cwd: &Path, account: Option<&Path>, args: &[String]) -> Resu
         .args(args)
         .current_dir(cwd)
         .envs(environment(account))
-        .creation_flags(CREATE_NO_WINDOW)
+        .quietly()
         .output()
         .map_err(|error| format!("Claude Code could not start: {error}"))?;
     let said = plain(&format!(

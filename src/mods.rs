@@ -1,16 +1,13 @@
 use crate::custom;
+use crate::system::{self, Quietly};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
-use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, TerminateProcess};
 
 pub const MANIFEST: &str = "mod.json";
 pub const ICONS: [&str; 16] = [
@@ -441,20 +438,9 @@ pub fn files(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
-    let mut hash = [0u8; 32];
-    let status = unsafe {
-        BCryptHash(
-            BCRYPT_SHA256_ALG_HANDLE,
-            std::ptr::null(),
-            0,
-            bytes.as_ptr(),
-            bytes.len() as u32,
-            hash.as_mut_ptr(),
-            hash.len() as u32,
-        )
-    };
-    assert_eq!(status, 0, "Windows can hash");
-    hash.map(|byte| format!("{byte:02x}")).concat()
+    system::sha256(bytes)
+        .map(|byte| format!("{byte:02x}"))
+        .concat()
 }
 
 fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
@@ -748,10 +734,8 @@ pub fn program(name: &str, folder: &Path, path: Option<&std::ffi::OsStr>) -> Pat
         let found = path
             .into_iter()
             .flat_map(std::env::split_paths)
-            .flat_map(|folder| {
-                ["exe", "cmd", "bat"].map(|end| folder.join(name).with_extension(end))
-            })
-            .find(|candidate| candidate.is_file());
+            .flat_map(|folder| system::candidates(&folder, name, &["exe", "cmd", "bat"]))
+            .find(|candidate| system::is_program(candidate));
         if let Some(found) = found {
             return found;
         }
@@ -770,19 +754,18 @@ pub fn run_quietly(run: &Run, folder: &Path) -> Result<String, String> {
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
-    .creation_flags(CREATE_NO_WINDOW)
+    .quietly()
     .spawn()
     .map_err(|error| format!("{} did not start: {error}", run.program))?;
-    let handle = child.as_raw_handle();
+    let pid = child.id();
     let (done, finished) = mpsc::channel();
-    let handle = handle as usize;
     thread::spawn(move || {
         let _ = done.send(child.wait_with_output());
     });
     let output = finished
         .recv_timeout(LONGEST_RUN)
         .map_err(|_| {
-            unsafe { TerminateProcess(handle as _, 1) };
+            system::end(pid);
             format!("{} took more than a minute and was stopped", run.program)
         })?
         .map_err(|error| error.to_string())?;
@@ -1011,14 +994,16 @@ mod tests {
         );
         assert_eq!(folder_name("??", |_| false), "mod");
         assert_eq!(
-            resolve("~/notes", Path::new(r"C:\mods\a"), Path::new(r"C:\me")),
-            Path::new(r"C:\me\notes")
+            resolve("~/notes", Path::new("C:/mods/a"), Path::new("C:/me")),
+            Path::new("C:/me/notes")
         );
     }
 
     #[test]
     fn the_shipped_examples_are_valid() {
-        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"examples\mods");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join("mods");
         let found = load(&examples);
         assert!(found.len() >= 2);
         for example in found {
@@ -1028,18 +1013,18 @@ mod tests {
 
     #[test]
     fn a_quiet_command_gives_its_output_or_its_first_problem() {
-        let run = |args: &[&str]| Run {
-            program: "cmd".to_owned(),
-            args: args.iter().map(|&arg| arg.to_owned()).collect(),
+        let [shell, flags @ ..] = system::SHELL_RUN;
+        let run = |line: &str| Run {
+            program: shell.to_owned(),
+            args: flags
+                .iter()
+                .chain([&line])
+                .map(|&arg| arg.to_owned())
+                .collect(),
             folder: None,
         };
         let here = std::env::temp_dir();
-        assert_eq!(
-            run_quietly(&run(&["/c", "echo", "hi"]), &here)
-                .unwrap()
-                .trim(),
-            "hi"
-        );
-        assert!(run_quietly(&run(&["/c", "exit", "3"]), &here).is_err());
+        assert_eq!(run_quietly(&run("echo hi"), &here).unwrap().trim(), "hi");
+        assert!(run_quietly(&run("exit 3"), &here).is_err());
     }
 }
