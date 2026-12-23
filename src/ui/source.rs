@@ -6,6 +6,7 @@ mod pulls;
 use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
+use crate::system::BIN;
 use crate::theme::{MONO_FONT, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -508,7 +509,7 @@ impl SourcePanel {
         let (title, told) = if file.change == Change::Untracked {
             (
                 "Delete this new file?",
-                format!("{} goes to the recycle bin.", file.path),
+                format!("{} goes to the {BIN}.", file.path),
             )
         } else {
             let state = if partly_staged {

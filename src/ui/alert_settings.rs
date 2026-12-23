@@ -3,6 +3,7 @@ use crate::autostart::{self, Start};
 use crate::beacon::Source;
 use crate::settings::{PillOpens, PillSize, Settings, ShowPill};
 use crate::shortcut;
+use crate::system;
 use crate::theme::ink;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
@@ -266,7 +267,7 @@ impl Render for AlertSettings {
             .child(setting("Start Lattice").child(segments(
                 &[
                     ("When I open it", Start::ByHand),
-                    ("With Windows", Start::WithWindows),
+                    (system::AT_SIGN_IN, Start::AtSignIn),
                     ("With an agent's session", Start::WithSession),
                 ],
                 self.start,

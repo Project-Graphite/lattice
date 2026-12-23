@@ -1,7 +1,12 @@
-use crate::wide;
-use gpui_kit::{Bounds, Pixels, Window};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT};
+use crate::system::wide;
+use gpui_kit::{Application, Bounds, Pixels, Window};
+use std::io;
+use std::path::Path;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT,
+};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
@@ -16,7 +21,37 @@ use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 type Search = (Vec<u16>, Option<Frame>);
 
-pub fn mark() -> String {
+pub const ZOOMS_LIVE: bool = true;
+
+pub fn application() -> Application {
+    gpui_kit::application()
+}
+
+pub fn prepare(_: u32) {}
+
+pub fn only_one(_: &Path, background: bool) -> Option<HANDLE> {
+    let name = wide(&format!("Local\\{}", mark()));
+    unsafe {
+        let held = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return Some(held);
+        }
+        if !background && let Some(frame) = Frame::marked() {
+            frame.bring_forward();
+        }
+        None
+    }
+}
+
+pub fn give_up(held: HANDLE) -> io::Result<()> {
+    if unsafe { CloseHandle(held) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn mark() -> String {
     format!(
         "Project-Graphite.Lattice{}",
         std::env::var("LATTICE_DATA")
@@ -53,7 +88,7 @@ impl Frame {
         unsafe { SetPropW(self.0 as HWND, wide(&mark()).as_ptr(), 1 as HANDLE) };
     }
 
-    pub fn marked() -> Option<Self> {
+    fn marked() -> Option<Self> {
         let mut search: Search = (wide(&mark()), None);
         unsafe { EnumWindows(Some(find_marked), &raw mut search as LPARAM) };
         search.1
@@ -87,7 +122,11 @@ impl Frame {
         unsafe { GetDpiForWindow(self.0 as HWND) * percent / 100 }
     }
 
-    pub fn scale(self, percent: u32) -> f32 {
+    pub fn is_zoomed(self, window: &Window, percent: u32) -> bool {
+        window.scale_factor() == self.scale(percent)
+    }
+
+    fn scale(self, percent: u32) -> f32 {
         self.dots(percent) as f32 / 96.
     }
 

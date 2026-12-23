@@ -1,12 +1,13 @@
-use crate::agents::launch::{on_path, quoted};
+use crate::agents::launch::{on_path, powershell_quoted};
 use crate::finder;
+use crate::system::{SHELL_RUN, quoted};
 use crate::terminal::Launch;
 use crate::wsl;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::LazyLock;
 
 const DEEPEST: usize = 3;
@@ -87,15 +88,20 @@ impl Script {
             return self.launch_in_wsl(&distro, &inside);
         }
         let (program, args) = match &self.how {
-            How::Command => (
-                "cmd.exe".to_owned(),
-                vec!["/d".to_owned(), "/c".to_owned(), self.line.clone()],
-            ),
+            How::Command => {
+                let [program, given @ ..] = SHELL_RUN;
+                let given = given.iter().map(|&word| word.to_owned());
+                (
+                    program.to_owned(),
+                    given.chain([self.line.clone()]).collect(),
+                )
+            }
             How::Shell => {
-                let run = if shell.program.to_lowercase().ends_with("cmd.exe") {
-                    "/c"
-                } else {
-                    "-Command"
+                let name = Path::new(&shell.program).file_stem().unwrap_or_default();
+                let run = match name.to_string_lossy().to_lowercase().as_str() {
+                    "cmd" => "/c",
+                    "pwsh" | "powershell" => "-Command",
+                    _ => "-c",
                 };
                 let mut args = shell.args.clone();
                 args.extend([run.to_owned(), self.line.clone()]);
@@ -349,10 +355,13 @@ fn named(pattern: &Regex, text: &str) -> Vec<String> {
 }
 
 fn powershell(name: &str, folder: &str, root: &Path) -> Script {
-    let path = join(folder, name).replace('/', "\\");
+    let path = join(folder, name).replace('/', MAIN_SEPARATOR_STR);
     Script {
         name: name.to_owned(),
-        line: format!("& {}", quoted(&format!(".\\{path}"))),
+        line: format!(
+            "& {}",
+            powershell_quoted(&format!(".{MAIN_SEPARATOR_STR}{path}"))
+        ),
         does: String::new(),
         folder: root.to_owned(),
         how: How::Program(
@@ -380,7 +389,7 @@ fn tasks(text: &str, folder: &Path) -> Option<Vec<Script>> {
         (!filled.contains("${")).then_some(filled)
     };
     let read = |task: &Value| {
-        let own = &task["windows"];
+        let own = &task[std::env::consts::OS];
         let get = |key: &str| {
             Some(&own[key])
                 .filter(|value| !value.is_null())
@@ -464,6 +473,7 @@ mod tests {
         scripts.iter().map(|script| script.line.as_str()).collect()
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_script_in_wsl_runs_inside_its_distribution() {
         let script = Script::command(
@@ -564,15 +574,24 @@ mod tests {
                   "windows": { "command": "tool.exe" } /* here */, },
             ],
         }"#;
-        let found = tasks(file, Path::new(r"C:\made-up")).unwrap();
+        let root = if cfg!(windows) {
+            r"C:\made-up"
+        } else {
+            "/made-up"
+        };
+        let found = tasks(file, Path::new(root)).unwrap();
         assert_eq!(
             lines(&found),
             [
-                r"npx serve 'C:\made-up/my site' --url http://localhost",
-                "tool.exe 'a b'"
+                format!("npx serve '{root}/my site' --url http://localhost").as_str(),
+                if cfg!(windows) {
+                    "tool.exe 'a b'"
+                } else {
+                    "tool 'a b'"
+                }
             ]
         );
-        assert_eq!(found[0].folder, Path::new(r"C:\made-up/web"));
+        assert_eq!(found[0].folder, Path::new(&format!("{root}/web")));
         let shell = Launch {
             program: "pwsh.exe".to_owned(),
             args: vec!["-NoLogo".to_owned()],

@@ -3,13 +3,12 @@ pub mod history;
 pub mod manage;
 
 use crate::files::ops;
+use crate::system::Quietly;
 use crate::wsl;
 use std::io::Write as _;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const LOG_LIMIT: &str = "60";
 const UNTRACKED_PREVIEW_BYTES: u64 = 512 * 1024;
@@ -110,7 +109,7 @@ pub fn without_launcher(root: &Path) -> Command {
     let git = GIT.get_or_init(|| {
         Command::new("git")
             .arg("--exec-path")
-            .creation_flags(CREATE_NO_WINDOW)
+            .quietly()
             .output()
             .ok()
             .map(|found| Path::new(String::from_utf8_lossy(&found.stdout).trim()).join("git.exe"))
@@ -131,7 +130,7 @@ fn prepared(git: &Path, root: &Path) -> Command {
         }
         None => {
             let mut command = Command::new(git);
-            command.arg("-C").arg(root).creation_flags(CREATE_NO_WINDOW);
+            command.arg("-C").arg(root).quietly();
             command
         }
     };
@@ -477,7 +476,7 @@ pub fn since_commit(file: &Path) -> Result<String, String> {
         .map_err(|error| error.to_string())?
         .display()
         .to_string()
-        .replace('\\', "/");
+        .replace(std::path::MAIN_SEPARATOR, "/");
     let exact = format!(":(literal){path}");
     if run(&root, &["ls-files", "--error-unmatch", "--", &exact]).is_err() {
         return untracked_diff(&root, &path);

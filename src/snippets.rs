@@ -1,5 +1,6 @@
 use crate::scripts::without_comments;
 use crate::strata::date_in;
+use crate::system;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ pub fn example() -> &'static str {
 }
 
 pub fn load(data: &Path, home: &Path, folders: &[PathBuf], language: &str) -> Vec<Snippet> {
-    let editor = home.join(r"AppData\Roaming\Code\User\snippets");
+    let editor = system::editor(home).join("snippets");
     [data.join("snippets"), editor]
         .into_iter()
         .flat_map(|folder| {
@@ -149,11 +150,11 @@ mod tests {
                 r#"{"One":{"prefix":"one","body":"1"}}"#,
             ),
             (
-                home.join(r"AppData\Roaming\Code\User\snippets\rust.json"),
+                system::editor(&home).join("snippets").join("rust.json"),
                 r#"{/* mine */ "Two":{"prefix":["two","deux"],"body":["a","\tb",],"description":"Second"},}"#,
             ),
             (
-                project.join(r".vscode\team.code-snippets"),
+                project.join(".vscode").join("team.code-snippets"),
                 r#"{"Three":{"scope":"go, rust","prefix":"three","body":"3"},
                     "Four":{"scope":"go","prefix":"four","body":"4"},
                     "Broken":{"body":"5"}}"#,
@@ -174,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_body_takes_the_file_name_and_the_indent_of_its_line() {
-        let path = Path::new(r"C:\made-up\tree.rs");
+        let path = Path::new("C:/made-up/tree.rs");
         assert_eq!(
             filled(
                 "mod $TM_FILENAME_BASE {\n\t$1\n} // ${TM_FILENAME}",

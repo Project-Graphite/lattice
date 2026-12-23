@@ -1,6 +1,7 @@
 use super::{Line, Section, SourcePanel, dialogs};
 use crate::git::Change;
 use crate::git::manage::{self, Removal};
+use crate::system::REVEAL;
 use crate::ui::asker::About;
 use crate::ui::{Open, tool};
 use gpui_kit::assets::IconName;
@@ -203,7 +204,7 @@ impl SourcePanel {
                         .item(show("Open as a workspace"))
                         .item(open("Terminal here", Open::Shell(Some(folder.clone()))))
                         .item(
-                            PopupMenuItem::new("Show in Explorer")
+                            PopupMenuItem::new(REVEAL)
                                 .on_click(move |_, _, cx| cx.reveal_path(&revealed)),
                         );
                     if !removable {

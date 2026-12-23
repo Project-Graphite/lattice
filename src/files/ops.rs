@@ -1,15 +1,9 @@
+pub use super::disk::recycle;
+use super::disk::{copy_file, restore, same, shift};
 use crate::custom::is_plain_name;
-use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::{Component, Path, PathBuf, Prefix};
-use windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE;
-use windows_sys::Win32::Storage::FileSystem::{CopyFileW, GetLongPathNameW, MoveFileExW};
-use windows_sys::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
-    SHFILEOPSTRUCTW, SHFileOperationW,
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Done {
@@ -27,39 +21,12 @@ impl Done {
     }
 }
 
-pub fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain([0]).collect()
-}
-
-fn wide_of_any_length(path: &Path) -> io::Result<Vec<u16>> {
-    let full = std::path::absolute(path)?;
-    let on_drive = matches!(
-        full.components().next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    );
-    let mut name = OsString::from(if on_drive { r"\\?\" } else { "" });
-    name.push(full);
-    Ok(wide(Path::new(&name)))
-}
-
-fn told(path: &Path, error: io::Error) -> String {
+pub fn told(path: &Path, error: io::Error) -> String {
     format!("{}: {error}", super::name(path))
 }
 
-fn taken(path: &Path) -> String {
+pub fn taken(path: &Path) -> String {
     format!("{} already exists here", super::name(path))
-}
-
-fn same(one: &Path, other: &Path) -> bool {
-    one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
-}
-
-fn succeeded(result: i32) -> io::Result<()> {
-    if result == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }
 
 fn parts(typed: &str) -> Result<PathBuf, String> {
@@ -90,10 +57,9 @@ pub fn create(folder: &Path, typed: &str, as_folder: bool) -> Result<PathBuf, St
     Ok(target)
 }
 
-fn relocate(from: &Path, to: &Path) -> io::Result<()> {
-    let (source, target) = (wide_of_any_length(from)?, wide_of_any_length(to)?);
-    match succeeded(unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) }) {
-        Err(error) if error.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE as i32) => {
+pub fn relocate(from: &Path, to: &Path) -> io::Result<()> {
+    match shift(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             copy(from, to)?;
             recycle(&[from.to_owned()]).map_err(io::Error::other)
         }
@@ -127,8 +93,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else {
-        let (source, target) = (wide_of_any_length(from)?, wide_of_any_length(to)?);
-        succeeded(unsafe { CopyFileW(source.as_ptr(), target.as_ptr(), 1) })
+        copy_file(from, to)
     }
 }
 
@@ -189,86 +154,6 @@ pub fn move_into(sources: &[PathBuf], folder: &Path) -> (Done, Option<String>) {
     (Done::Moved(moved), None)
 }
 
-pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
-    let mut from = paths.iter().flat_map(|path| wide(path)).collect::<Vec<_>>();
-    from.push(0);
-    let mut operation = SHFILEOPSTRUCTW {
-        wFunc: FO_DELETE,
-        pFrom: from.as_ptr(),
-        fFlags: (FOF_ALLOWUNDO
-            | FOF_NOCONFIRMATION
-            | FOF_NOERRORUI
-            | FOF_SILENT
-            | FOF_WANTNUKEWARNING) as u16,
-        ..unsafe { std::mem::zeroed() }
-    };
-    let code = unsafe { SHFileOperationW(&mut operation) };
-    if code != 0 || paths.iter().any(|path| path.exists()) {
-        return Err("Windows could not move everything to the recycle bin".to_owned());
-    }
-    Ok(())
-}
-
-fn long(path: &Path) -> PathBuf {
-    path.ancestors()
-        .find_map(|known| {
-            let mut full = [0; 1_024];
-            let length = unsafe {
-                GetLongPathNameW(wide(known).as_ptr(), full.as_mut_ptr(), full.len() as u32)
-            } as usize;
-            let full = (1..full.len())
-                .contains(&length)
-                .then(|| PathBuf::from(OsString::from_wide(&full[..length])))?;
-            Some(full.join(path.strip_prefix(known).ok()?))
-        })
-        .unwrap_or_else(|| path.to_owned())
-}
-
-fn binned(info: &[u8]) -> Option<(u64, String)> {
-    let number = |at: usize| Some(u64::from_le_bytes(info.get(at..at + 8)?.try_into().ok()?));
-    if number(0)? != 2 {
-        return None;
-    }
-    let length = u32::from_le_bytes(info.get(24..28)?.try_into().ok()?) as usize;
-    let name = info
-        .get(28..28 + length * 2)?
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&pair| u16::from_le_bytes(pair))
-        .take_while(|&unit| unit != 0)
-        .collect::<Vec<_>>();
-    let name = String::from_utf16_lossy(&name);
-    let plain = name.strip_prefix(r"\\?\").unwrap_or(&name);
-    Some((number(16)?, plain.to_owned()))
-}
-
-fn restore(path: &Path) -> Result<(), String> {
-    if path.exists() {
-        return Err(taken(path));
-    }
-    let drive = path.ancestors().last().unwrap_or(path);
-    let wanted = long(path);
-    let info = fs::read_dir(drive.join("$Recycle.Bin"))
-        .map_err(|error| told(path, error))?
-        .flatten()
-        .filter_map(|owner| fs::read_dir(owner.path()).ok())
-        .flat_map(|files| files.flatten())
-        .filter(|file| file.file_name().to_string_lossy().starts_with("$I"))
-        .filter_map(|file| {
-            let (when, original) = binned(&fs::read(file.path()).ok()?)?;
-            same(Path::new(&original), &wanted).then(|| (when, file.path()))
-        })
-        .max_by_key(|(when, _)| *when)
-        .map(|(_, info)| info)
-        .ok_or_else(|| format!("{} is not in the recycle bin", super::name(path)))?;
-    let content = info.with_file_name(super::name(&info).replacen("$I", "$R", 1));
-    fs::create_dir_all(path.parent().unwrap_or(drive))
-        .and_then(|()| relocate(&content, path))
-        .and_then(|()| fs::remove_file(&info))
-        .map_err(|error| told(path, error))
-}
-
 pub fn undo(done: &Done) -> Result<(), String> {
     match done {
         Done::Made(paths) => {
@@ -308,7 +193,7 @@ mod tests {
     fn new_files_and_names_are_made_without_overwriting() {
         let root = scratch("new");
         let file = create(&root, "a/b/c.rs", false).unwrap();
-        assert_eq!(file, root.join(r"a\b\c.rs"));
+        assert_eq!(file, root.join("a").join("b").join("c.rs"));
         assert!(file.is_file());
         assert!(create(&root, "d/", false).unwrap().is_dir());
         fs::write(&file, "kept").unwrap();
@@ -328,12 +213,15 @@ mod tests {
     #[test]
     fn copies_get_a_free_name_and_moves_refuse_to_overwrite() {
         let root = scratch("copy");
-        fs::create_dir_all(root.join(r"from\inner")).unwrap();
+        fs::create_dir_all(root.join("from").join("inner")).unwrap();
         fs::create_dir_all(root.join("to")).unwrap();
-        fs::write(root.join(r"from\inner\a.txt"), "one").unwrap();
-        fs::write(root.join(r"from\b.txt"), "two").unwrap();
-        fs::write(root.join(r"to\b.txt"), "mine").unwrap();
-        let sources = [root.join(r"from\b.txt"), root.join(r"from\inner")];
+        fs::write(root.join("from").join("inner").join("a.txt"), "one").unwrap();
+        fs::write(root.join("from").join("b.txt"), "two").unwrap();
+        fs::write(root.join("to").join("b.txt"), "mine").unwrap();
+        let sources = [
+            root.join("from").join("b.txt"),
+            root.join("from").join("inner"),
+        ];
         let (done, problem) = move_into(&sources, &root.join("to"));
         assert_eq!(done, Done::Moved(Vec::new()));
         assert!(problem.unwrap().contains("already exists"));
@@ -341,23 +229,31 @@ mod tests {
         assert_eq!(problem, None);
         assert_eq!(
             first,
-            Done::Made(vec![root.join(r"to\b copy.txt"), root.join(r"to\inner")])
+            Done::Made(vec![
+                root.join("to").join("b copy.txt"),
+                root.join("to").join("inner")
+            ])
         );
         assert_eq!(
             free_name(&root.join("to"), &sources[0]),
-            root.join(r"to\b copy 2.txt")
+            root.join("to").join("b copy 2.txt")
         );
-        assert_eq!(fs::read_to_string(root.join(r"to\b.txt")).unwrap(), "mine");
+        assert_eq!(
+            fs::read_to_string(root.join("to").join("b.txt")).unwrap(),
+            "mine"
+        );
         assert!(
-            copy_into(&[root.join("from")], &root.join(r"from\inner"))
+            copy_into(&[root.join("from")], &root.join("from").join("inner"))
                 .1
                 .is_some()
         );
-        let (moved, problem) = move_into(&[root.join(r"from\inner")], &root);
+        let (moved, problem) = move_into(&[root.join("from").join("inner")], &root);
         assert_eq!(problem, None);
-        assert!(root.join(r"inner\a.txt").is_file());
+        assert!(root.join("inner").join("a.txt").is_file());
         undo(&moved).unwrap();
-        assert!(root.join(r"from\inner\a.txt").is_file() && !root.join("inner").exists());
+        assert!(
+            root.join("from").join("inner").join("a.txt").is_file() && !root.join("inner").exists()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

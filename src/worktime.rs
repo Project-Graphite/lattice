@@ -1,11 +1,8 @@
 use crate::agents::Agent;
+use crate::system::local_date;
 use beacon_core::history::HistoryEntry;
 use std::collections::HashMap;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-
-const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spent {
@@ -101,21 +98,8 @@ pub fn dollars(usd: f64) -> String {
 }
 
 fn local_day(ms: u64) -> i64 {
-    let ticks = (ms + FILETIME_AT_1970_MS) * 10_000;
-    let at = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    unsafe {
-        FileTimeToSystemTime(&at, &mut utc);
-        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local);
-    }
-    day_of(
-        i64::from(local.wYear),
-        i64::from(local.wMonth),
-        i64::from(local.wDay),
-    )
+    let (year, month, day) = local_date(ms);
+    day_of(year, month, day)
 }
 
 fn day_of(year: i64, month: i64, day: i64) -> i64 {

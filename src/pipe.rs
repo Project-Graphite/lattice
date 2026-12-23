@@ -1,0 +1,100 @@
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::Path;
+use std::ptr;
+use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES,
+};
+use windows_sys::w;
+
+pub type Pipe = File;
+
+pub struct Listener {
+    name: String,
+    waiting: File,
+}
+
+pub fn name(_: &Path, random: &str) -> String {
+    format!(r"\\.\pipe\lattice-{random}")
+}
+
+impl Listener {
+    pub fn new(name: &str) -> io::Result<Self> {
+        Ok(Self {
+            name: name.to_owned(),
+            waiting: instance(name, FILE_FLAG_FIRST_PIPE_INSTANCE)?,
+        })
+    }
+
+    pub fn accept(&mut self) -> io::Result<Pipe> {
+        opened(&self.waiting)?;
+        Ok(std::mem::replace(
+            &mut self.waiting,
+            instance(&self.name, 0)?,
+        ))
+    }
+}
+
+pub fn connect(name: &str) -> io::Result<Pipe> {
+    OpenOptions::new().read(true).write(true).open(name)
+}
+
+pub fn finish(pipe: &Pipe) -> io::Result<()> {
+    pipe.sync_all()
+}
+
+fn instance(name: &str, first: u32) -> io::Result<File> {
+    let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        let mut only_the_owner = ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            w!("D:P(A;;GA;;;OW)"),
+            SDDL_REVISION_1,
+            &mut only_the_owner,
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let pipe = CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | first,
+            PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            64 * 1024,
+            4 * 1024,
+            0,
+            &SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: only_the_owner,
+                bInheritHandle: 0,
+            },
+        );
+        let problem = io::Error::last_os_error();
+        LocalFree(only_the_owner);
+        if pipe == INVALID_HANDLE_VALUE {
+            Err(problem)
+        } else {
+            Ok(File::from_raw_handle(pipe))
+        }
+    }
+}
+
+fn opened(pipe: &File) -> io::Result<()> {
+    if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), ptr::null_mut()) } != 0 {
+        return Ok(());
+    }
+    let problem = io::Error::last_os_error();
+    if problem.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) {
+        Ok(())
+    } else {
+        Err(problem)
+    }
+}

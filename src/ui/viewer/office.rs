@@ -1,5 +1,6 @@
 use super::safety::Stamp;
 use super::{Hub, Open, empty, tool};
+use crate::engine;
 use crate::mailbox::Mailbox;
 use crate::office::{Kind, Office};
 use crate::theme::ink;
@@ -11,9 +12,7 @@ use gpui_webview::WebView;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use wry::http::Response;
-use wry::{MemoryUsageLevel, NewWindowResponse, PageLoadEvent, WebViewExtWindows};
-
-const HOME: &str = "http://office.localhost/";
+use wry::{NewWindowResponse, PageLoadEvent};
 
 struct Held {
     office: Arc<Office>,
@@ -219,14 +218,9 @@ impl Page {
         };
         let view = view.read(cx);
         if view.visible() != shown {
-            let level = if shown {
-                MemoryUsageLevel::Normal
-            } else {
-                MemoryUsageLevel::Low
-            };
             if let Err(error) = view
                 .set_visible(shown)
-                .and_then(|()| view.raw().set_memory_usage_level(level))
+                .and_then(|()| engine::rest(view.raw(), !shown))
             {
                 self.problem = Some(error.to_string());
             }
@@ -340,7 +334,7 @@ impl Page {
                         },
                     )
                     .with_navigation_handler(move |url| {
-                        let stays = url.starts_with(HOME);
+                        let stays = url.starts_with(engine::OFFICE);
                         if !stays {
                             link(&links, url);
                         }

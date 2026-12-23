@@ -1,27 +1,16 @@
 use crate::files;
+use crate::system::{POWERSHELL, Quietly, is_running, listeners, open_shared};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{CloseHandle, NO_ERROR};
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
-    TCP_TABLE_OWNER_PID_LISTENER,
-};
-use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
-use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-};
 
 const LOG_TAIL: u64 = 512 * 1024;
-const SHARE_ALL: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -415,21 +404,10 @@ fn search(folder: &Path, depth: usize) -> Option<PathBuf> {
         .find_map(|item| search(&item.path, depth - 1))
 }
 
-fn alive(pid: u32) -> bool {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return false;
-        }
-        CloseHandle(process);
-        true
-    }
-}
-
 fn session(suite: &Path) -> Option<Session> {
     let session: Session =
         serde_json::from_slice(&fs::read(suite.join(".console-session.json")).ok()?).ok()?;
-    alive(session.pid).then_some(session)
+    is_running(session.pid).then_some(session)
 }
 
 impl Session {
@@ -523,7 +501,7 @@ pub fn read(suite: &Path, cache: &Path) -> Suite {
             .ok()
             .and_then(|pid| pid.trim().parse().ok());
         service.state = state_of(
-            process.map(alive),
+            process.map(is_running),
             service
                 .port
                 .is_some_and(|port| listening.contains_key(&port)),
@@ -553,53 +531,6 @@ fn state_of(process: Option<bool>, listening: bool) -> ServiceState {
         (Some(false), false) => ServiceState::Crashed,
         (None, false) => ServiceState::Stopped,
     }
-}
-
-fn listeners() -> HashMap<u16, u32> {
-    let mut found = HashMap::new();
-    for (family, row) in [
-        (AF_INET, size_of::<MIB_TCPROW_OWNER_PID>()),
-        (AF_INET6, size_of::<MIB_TCP6ROW_OWNER_PID>()),
-    ] {
-        let mut size = 0;
-        let mut table = Vec::<u32>::new();
-        loop {
-            let result = unsafe {
-                GetExtendedTcpTable(
-                    table.as_mut_ptr().cast(),
-                    &mut size,
-                    0,
-                    family.into(),
-                    TCP_TABLE_OWNER_PID_LISTENER,
-                    0,
-                )
-            };
-            if result == NO_ERROR || table.len() * 4 >= size as usize {
-                break;
-            }
-            table.resize(size as usize / 4 + 64, 0);
-            size = (table.len() * 4) as u32;
-        }
-        let Some(&count) = table.first() else {
-            continue;
-        };
-        for index in 0..count as usize {
-            let start = unsafe { table.as_ptr().cast::<u8>().add(4 + index * row) };
-            let (state, port, pid) = unsafe {
-                if family == AF_INET {
-                    let row = start.cast::<MIB_TCPROW_OWNER_PID>().read_unaligned();
-                    (row.dwState, row.dwLocalPort, row.dwOwningPid)
-                } else {
-                    let row = start.cast::<MIB_TCP6ROW_OWNER_PID>().read_unaligned();
-                    (row.dwState, row.dwLocalPort, row.dwOwningPid)
-                }
-            };
-            if state == MIB_TCP_STATE_LISTEN as u32 {
-                found.insert((port as u16).swap_bytes(), pid);
-            }
-        }
-    }
-    found
 }
 
 pub fn act(suite: &Path, action: Action, services: &[String]) -> Result<(), String> {
@@ -683,7 +614,7 @@ fn arguments(order: &Order) -> Vec<String> {
 }
 
 fn powershell(suite: &Path, script: &str) -> Command {
-    let mut command = Command::new("powershell.exe");
+    let mut command = Command::new(POWERSHELL);
     command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(suite.join(script));
@@ -691,7 +622,7 @@ fn powershell(suite: &Path, script: &str) -> Command {
 }
 
 fn run_script(suite: &Path, order: &Order) -> io::Result<()> {
-    let logs = suite.join(r"logs\activity");
+    let logs = suite.join("logs").join("activity");
     fs::create_dir_all(&logs)?;
     let id = format!(
         "lattice-{}",
@@ -709,7 +640,7 @@ fn run_script(suite: &Path, order: &Order) -> io::Result<()> {
         .stdin(Stdio::null())
         .stderr(output.try_clone()?)
         .stdout(output)
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .on_its_own()
         .status()?;
     if status.success() {
         return Ok(());
@@ -737,7 +668,7 @@ pub fn start_console(suite: &Path) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .on_its_own()
         .spawn()
         .map(drop)
         .map_err(|error| format!("The console could not start: {error}"))
@@ -828,7 +759,7 @@ pub fn command_line(suite: &Path, script: &str, args: &[&str]) -> (String, Vec<S
     .to_vec();
     all.push(suite.join(script).to_string_lossy().into_owned());
     all.extend(args.iter().map(|arg| (*arg).to_owned()));
-    ("powershell.exe".to_owned(), all)
+    (POWERSHELL.to_owned(), all)
 }
 
 pub fn restarted(seen: &mut Option<String>, started_at: Option<&str>) -> bool {
@@ -850,10 +781,7 @@ pub fn log_size(suite: &Path, service: &str) -> Option<(usize, usize)> {
 }
 
 pub fn read_log(path: &Path, from: u64) -> io::Result<(u64, Vec<u8>)> {
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(SHARE_ALL)
-        .open(path)?;
+    let mut file = open_shared(path)?;
     let size = file.metadata()?.len();
     let start = if from > size { 0 } else { from }.max(size.saturating_sub(LOG_TAIL));
     file.seek(SeekFrom::Start(start))?;
@@ -995,17 +923,19 @@ mod tests {
         assert!(restarted(&mut seen, Some("2")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_script_that_fails_is_reported_with_its_output() {
         let suite = std::env::temp_dir().join(format!("lattice-failing-{}", std::process::id()));
         fs::create_dir_all(&suite).unwrap();
         fs::write(suite.join("dev.ps1"), "exit 3").unwrap();
         let problem = act(&suite, Action::Start, &["api".to_owned()]).unwrap_err();
-        assert!(problem.contains(r".\dev.ps1 start api failed with exit code 3"));
-        assert!(problem.contains(r"logs\activity"));
+        assert!(problem.contains("dev.ps1 start api failed with exit code 3"));
+        assert!(problem.contains(&*Path::new("logs").join("activity").to_string_lossy()));
         fs::remove_dir_all(suite).ok();
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_script_without_a_console_is_told_exactly_what_was_asked() {
         let suite = std::env::temp_dir().join(format!("lattice-suite-{}", std::process::id()));

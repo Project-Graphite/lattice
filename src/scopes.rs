@@ -127,50 +127,55 @@ mod tests {
     #[test]
     fn a_session_belongs_where_it_was_started_then_to_its_folder_then_where_it_is_open() {
         let mut scopes = vec![
-            scope(1, &[r"C:\work\orchard"]),
-            scope(2, &[r"C:\work\tidepool"]),
-            scope(3, &[r"C:\work\tidepool\server"]),
+            scope(1, &["C:/work/orchard"]),
+            scope(2, &["C:/work/tidepool"]),
+            scope(3, &["C:/work/tidepool/server"]),
         ];
         let home = |scopes: &[Scope], id: &str, cwd: &str| homes(scopes, id, Some(Path::new(cwd)));
-        assert_eq!(home(&scopes, "a", r"C:\work\orchard\app"), [1]);
-        assert_eq!(home(&scopes, "a", r"c:\work\tidepool\console"), [2]);
-        assert_eq!(home(&scopes, "a", r"C:\work\tidepool\server\src"), [3]);
-        assert!(home(&scopes, "a", r"C:\work\orchard-old").is_empty());
+        assert_eq!(home(&scopes, "a", "C:/work/orchard/app"), [1]);
+        let console = if cfg!(windows) {
+            "c:/work/tidepool/console"
+        } else {
+            "C:/work/tidepool/console"
+        };
+        assert_eq!(home(&scopes, "a", console), [2]);
+        assert_eq!(home(&scopes, "a", "C:/work/tidepool/server/src"), [3]);
+        assert!(home(&scopes, "a", "C:/work/orchard-old").is_empty());
         assert!(homes(&scopes, "a", None).is_empty());
         scopes[0].own = listed(&["a"]);
         scopes[1].open = listed(&["b"]);
-        assert_eq!(home(&scopes, "a", r"C:\work\tidepool\server"), [1]);
-        assert_eq!(home(&scopes, "b", r"D:\elsewhere"), [2]);
-        assert_eq!(home(&scopes, "b", r"C:\work\orchard"), [1]);
+        assert_eq!(home(&scopes, "a", "C:/work/tidepool/server"), [1]);
+        assert_eq!(home(&scopes, "b", "D:/elsewhere"), [2]);
+        assert_eq!(home(&scopes, "b", "C:/work/orchard"), [1]);
         scopes[2].folders = scopes[1].folders.clone();
-        assert_eq!(home(&scopes, "c", r"C:\work\tidepool"), [2, 3]);
+        assert_eq!(home(&scopes, "c", "C:/work/tidepool"), [2, 3]);
     }
 
     #[test]
     fn one_workspace_shows_everything_and_several_show_only_their_own() {
-        let mut scopes = vec![scope(1, &[r"C:\one"])];
+        let mut scopes = vec![scope(1, &["C:/one"])];
         let look = |scopes: &[Scope], space: u64, cwd: &str| {
             let sight = Sight { scopes, space };
             let cwd = Some(Path::new(cwd));
             (sight.has("a", cwd), sight.calls("a", cwd))
         };
-        assert_eq!(look(&scopes, 1, r"C:\two"), (true, true));
-        let mut layout = scope(2, &[r"C:\one"]);
+        assert_eq!(look(&scopes, 1, "C:/two"), (true, true));
+        let mut layout = scope(2, &["C:/one"]);
         layout.parent = Some(1);
         scopes.push(layout);
-        assert_eq!(look(&scopes, 2, r"C:\two"), (true, true));
-        scopes.push(scope(3, &[r"C:\two"]));
+        assert_eq!(look(&scopes, 2, "C:/two"), (true, true));
+        scopes.push(scope(3, &["C:/two"]));
         for space in [1, 2] {
-            assert_eq!(look(&scopes, space, r"C:\one\app"), (true, true));
-            assert_eq!(look(&scopes, space, r"C:\two"), (false, false));
-            assert_eq!(look(&scopes, space, r"D:\three"), (false, true));
+            assert_eq!(look(&scopes, space, "C:/one/app"), (true, true));
+            assert_eq!(look(&scopes, space, "C:/two"), (false, false));
+            assert_eq!(look(&scopes, space, "D:/three"), (false, true));
         }
-        assert_eq!(look(&scopes, 3, r"C:\two"), (true, true));
+        assert_eq!(look(&scopes, 3, "C:/two"), (true, true));
         scopes[0].everything = Some(true);
-        assert_eq!(look(&scopes, 2, r"C:\two"), (true, true));
-        assert_eq!(look(&scopes, 3, r"C:\one"), (false, false));
+        assert_eq!(look(&scopes, 2, "C:/two"), (true, true));
+        assert_eq!(look(&scopes, 3, "C:/one"), (false, false));
         scopes.truncate(1);
         scopes[0].everything = Some(false);
-        assert_eq!(look(&scopes, 1, r"C:\two"), (false, true));
+        assert_eq!(look(&scopes, 1, "C:/two"), (false, true));
     }
 }

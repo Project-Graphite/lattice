@@ -1,12 +1,14 @@
+#[cfg_attr(target_os = "linux", path = "linux/council_process.rs")]
 mod process;
 
 use crate::agents::{Agent, Origin, SessionRecord, text};
 use crate::live::{Activity, LiveSession};
+use crate::system::folded;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::time::Duration;
 
 const SCRIPT: &str = "Invoke-Agent.ps1";
@@ -19,9 +21,9 @@ const BAR_MS: u64 = 86_400_000;
 const BAR_KEPT: usize = 6;
 const AWAKE_MS: u64 = 3 * 3_600_000;
 const CALLERS: [(Agent, &str, &str); 3] = [
-    (Agent::Claude, "CLAUDE_CODE_SESSION_ID", "claude.exe"),
-    (Agent::Codex, "CODEX_THREAD_ID", "codex.exe"),
-    (Agent::Antigravity, "ANTIGRAVITY_CONVERSATION_ID", "agy.exe"),
+    (Agent::Claude, "CLAUDE_CODE_SESSION_ID", "claude"),
+    (Agent::Codex, "CODEX_THREAD_ID", "codex"),
+    (Agent::Antigravity, "ANTIGRAVITY_CONVERSATION_ID", "agy"),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,7 +244,7 @@ fn claude_child(processes: &[process::Process], parent: u32, sessions: &Path) ->
             if family.contains(&child.pid) {
                 continue;
             }
-            if child.name == "claude.exe"
+            if child.name == "claude"
                 && let Ok(bytes) = fs::read(sessions.join(format!("{}.json", child.pid)))
                 && let Ok(running) = serde_json::from_slice::<Running>(&bytes)
             {
@@ -259,7 +261,7 @@ pub fn scan(home: &Path, leads: &[(String, PathBuf)]) -> Scan {
     let mut scan = Scan::default();
     for shell in processes
         .iter()
-        .filter(|process| matches!(process.name.as_str(), "pwsh.exe" | "powershell.exe"))
+        .filter(|process| matches!(process.name.as_str(), "pwsh" | "powershell"))
     {
         let Some(details) = process::details(shell.pid) else {
             continue;
@@ -277,10 +279,13 @@ pub fn scan(home: &Path, leads: &[(String, PathBuf)]) -> Scan {
                 .as_ref()
                 .and_then(|brief| fs::read_to_string(brief).ok())
                 .and_then(|brief| text::title(&brief));
-            job.session = job
-                .resumes
-                .clone()
-                .or_else(|| claude_child(&processes, shell.pid, &home.join(r".claude\sessions")));
+            job.session = job.resumes.clone().or_else(|| {
+                claude_child(
+                    &processes,
+                    shell.pid,
+                    &home.join(".claude").join("sessions"),
+                )
+            });
             scan.jobs.push(job);
         }
     }
@@ -350,10 +355,11 @@ fn ended(transcript: &Path) -> bool {
 
 fn same_folder(a: &Path, b: &Path) -> bool {
     let plain = |path: &Path| {
-        path.to_string_lossy()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
+        folded(
+            path.to_string_lossy()
+                .replace('/', MAIN_SEPARATOR_STR)
+                .trim_end_matches(MAIN_SEPARATOR),
+        )
     };
     plain(a) == plain(b)
 }

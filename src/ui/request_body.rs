@@ -317,6 +317,7 @@ fn fields(input: &Value, said: &[&str]) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::ui::requests::tests::request;
+    use std::path::MAIN_SEPARATOR;
     use std::prelude::v1::test;
 
     #[test]
@@ -334,15 +335,15 @@ mod tests {
     #[test]
     fn what_a_request_is_about_is_said_in_plain_words() {
         let mut asked = request("Bash", json!({ "command": "TOKEN=abc run" }));
-        asked.cwd = Some(r"C:\Users\me\work\app".to_owned());
+        asked.cwd = Some("C:/Users/me/work/app".to_owned());
         asked.permission_mode = Some("acceptEdits".to_owned());
         asked.agent_id = Some("7".to_owned());
         asked.agent_type = Some("Explore".to_owned());
         asked.expires_ms = 4 * 60_000;
         assert_eq!(
-            facts(&asked, Path::new(r"C:\Users\me"), 1_000),
+            facts(&asked, Path::new("C:/Users/me"), 1_000),
             [
-                r"~\work\app",
+                format!("~{MAIN_SEPARATOR}work/app").as_str(),
                 "accepts edits",
                 "from the Explore subagent",
                 "expires in 4m"
@@ -350,7 +351,7 @@ mod tests {
         );
         assert!(has_secrets(&asked));
         assert!(!has_secrets(&request("Bash", json!({ "command": "ls" }))));
-        assert_eq!(beside(r"C:\work\src\a.rs", Some(r"C:\work")), r"src\a.rs");
-        assert_eq!(beside(r"D:\a.rs", Some(r"C:\work")), r"D:\a.rs");
+        assert_eq!(beside("C:/work/src/a.rs", Some("C:/work")), "src/a.rs");
+        assert_eq!(beside(r"D:\a.rs", Some("C:/work")), r"D:\a.rs");
     }
 }

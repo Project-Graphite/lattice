@@ -3,6 +3,7 @@ use crate::lsp::text;
 use crate::panes::Tree;
 use crate::scripts::without_comments;
 use crate::settings::{SavedPane, SavedTab};
+use crate::system;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use std::fs;
@@ -50,7 +51,7 @@ impl Window {
 }
 
 pub fn windows(home: &Path) -> Vec<Window> {
-    let store = home.join(r"AppData\Roaming\Code\User\workspaceStorage");
+    let store = system::editor(home).join("workspaceStorage");
     let mut known = fs::read_dir(store)
         .into_iter()
         .flatten()
@@ -111,7 +112,9 @@ fn folders(place: &Value) -> Option<Vec<PathBuf>> {
             .as_array()?
             .iter()
             .filter_map(|folder| {
-                let path = folder["path"].as_str()?.replace('/', "\\");
+                let path = folder["path"]
+                    .as_str()?
+                    .replace('/', std::path::MAIN_SEPARATOR_STR);
                 file.parent()?.join(path).canonicalize().ok()
             })
             .map(|folder| PathBuf::from(folder.to_string_lossy().trim_start_matches(r"\\?\")))
@@ -171,7 +174,7 @@ mod tests {
     #[test]
     fn a_window_keeps_its_groups_sessions_and_files_side_by_side() {
         let home = std::env::temp_dir().join(format!("lattice-vscode-{}", std::process::id()));
-        let storage = home.join(r"AppData\Roaming\Code\User\workspaceStorage\abc");
+        let storage = system::editor(&home).join("workspaceStorage").join("abc");
         let project = home.join("my project");
         fs::create_dir_all(&storage).unwrap();
         fs::create_dir_all(&project).unwrap();

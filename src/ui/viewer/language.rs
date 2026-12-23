@@ -31,7 +31,7 @@ use pool::{Document, Key, Link, Pool, PoolEvent, Status, same, within};
 use providers::{Provide, Snippets, triggers};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -243,7 +243,11 @@ fn inside_any(path: &Path, folders: &[PathBuf]) -> String {
     };
     match folders.len() {
         1 => inside(path, folder),
-        _ => format!("{}\\{}", files::name(folder), inside(path, folder)),
+        _ => format!(
+            "{}{MAIN_SEPARATOR}{}",
+            files::name(folder),
+            inside(path, folder)
+        ),
     }
 }
 
