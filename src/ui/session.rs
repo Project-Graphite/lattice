@@ -1,6 +1,6 @@
 use super::requests::{RequestCard, press, sync};
 use super::session_details::SessionDetails;
-use super::{Hub, Open, agent_icon, empty, icon, state_mark, tokens, tool};
+use super::{Hub, Open, agent_icon, context, empty, icon, state_mark, tool};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, launch};
 use crate::files;
@@ -580,8 +580,6 @@ impl SessionTab {
                 .or_else(|| record.and_then(|record| record.branch.clone())),
             live.and_then(|live| live.model.clone())
                 .or_else(|| record.and_then(|record| record.model.clone())),
-            live.and_then(|live| live.context_tokens)
-                .map(|context| format!("{} context", tokens(context))),
             live.and_then(|live| live.account.clone()),
         ]
         .into_iter()
@@ -589,6 +587,7 @@ impl SessionTab {
         .collect::<Vec<_>>()
         .join(" · ");
         let can_continue = self.terminal.is_none() && record.is_some_and(launch::can_resume);
+        let fill = self.id.as_ref().and_then(|id| hub.fill(id));
         h_flex()
             .h(px(38.))
             .flex_shrink_0()
@@ -613,6 +612,7 @@ impl SessionTab {
                     .text_color(ink.muted)
                     .child(facts),
             )
+            .children(fill.map(|fill| context::mark(fill, "context", cx)))
             .when(self.terminal.is_some() && self.id.is_some(), |this| {
                 this.child(
                     tool(

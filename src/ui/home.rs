@@ -5,7 +5,7 @@ use super::requests::{RequestCard, press, sync};
 use super::services::ServicesPanel;
 use super::usage::limits;
 use super::{
-    Hub, Open, agent_icon, ago, empty, heading, icon, now_ms, row, state_mark, tokens, tool,
+    Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, row, state_mark, tool,
     workspace,
 };
 use crate::agents::{Agent, Origin};
@@ -216,7 +216,12 @@ impl Home {
                     .text_color(ink.muted)
                     .child(div().flex_1().min_w_0().truncate().child(place))
                     .when(all > 0, |this| this.child(format!("{done} of {all} tasks")))
-                    .children(session.context_tokens.map(tokens)),
+                    .children(
+                        self.hub
+                            .read(cx)
+                            .fill(&session.id)
+                            .map(|fill| context::mark(fill, "card-context", cx)),
+                    ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let id = id.clone();

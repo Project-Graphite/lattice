@@ -1,5 +1,5 @@
 use super::index::{Usage, UsageEntry};
-use super::{Agent, Origin, SessionRecord, text};
+use super::{Agent, Origin, SessionRecord, Tally, text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ pub struct Head {
     pub branch: Option<String>,
     pub model: Option<String>,
     pub entrypoint: Option<String>,
+    pub tally: Tally,
 }
 
 #[derive(Deserialize)]
@@ -25,9 +26,17 @@ struct Line {
     git_branch: Option<String>,
     entrypoint: Option<String>,
     is_meta: Option<bool>,
+    is_sidechain: Option<bool>,
+    compact_metadata: Option<Compacted>,
     ai_title: Option<String>,
     custom_title: Option<String>,
     message: Option<Message>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Compacted {
+    post_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +64,7 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
     let wanted = assistant
         || line.contains(r#""type":"ai-title""#)
         || line.contains(r#""type":"custom-title""#)
+        || line.contains(r#""subtype":"compact_boundary""#)
         || (head.prompt.is_none() && line.contains(r#""type":"user""#));
     if !wanted {
         return None;
@@ -71,6 +81,12 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
             head.branch = line.git_branch.or(head.branch.take());
             head.entrypoint = line.entrypoint.or(head.entrypoint.take());
         }
+        "system" => {
+            head.tally.tokens = line
+                .compact_metadata
+                .and_then(|compacted| compacted.post_tokens)
+                .or(head.tally.tokens);
+        }
         _ => {}
     }
     let message = line.message?;
@@ -83,6 +99,11 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
     let model = message.model.filter(|model| !model.starts_with('<'))?;
     head.model = Some(model.clone());
     let tokens = message.usage?;
+    let held =
+        tokens.input_tokens + tokens.cache_read_input_tokens + tokens.cache_creation_input_tokens;
+    if held > 0 && line.is_sidechain != Some(true) {
+        head.tally.tokens = Some(held);
+    }
     Some(UsageEntry {
         id: message.id?,
         at_ms: text::iso_ms(&line.timestamp?)?,
@@ -132,6 +153,62 @@ pub fn record(path: &Path, updated_ms: u64, head: &Head) -> Option<SessionRecord
         },
         archived: false,
         transcript: path.to_owned(),
+        tally: head.tally.clone(),
+    })
+}
+
+const LARGE: u64 = 1_000_000;
+const SMALL: u64 = 200_000;
+const AUTOMATIC: u64 = 400_000;
+
+fn model_window(model: &str, tokens: u64) -> Option<(u64, bool)> {
+    let mut parts = model.strip_prefix("claude-")?.split(['-', '[']);
+    let family = parts.next()?;
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts
+        .next()
+        .filter(|part| part.len() < 8)
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or(0);
+    let native = match family {
+        "fable" | "mythos" => true,
+        "sonnet" => major >= 5,
+        "opus" => (major, minor) >= (4, 7),
+        "haiku" => (major, minor) >= (5, 5),
+        _ => return None,
+    };
+    if native {
+        Some((LARGE, true))
+    } else if model.ends_with("[1m]") || tokens > SMALL {
+        Some((LARGE, false))
+    } else {
+        (family == "haiku" || (major, minor) < (4, 6)).then_some((SMALL, false))
+    }
+}
+
+pub fn window(model: &str, tokens: u64, settings: &Value) -> Option<u64> {
+    let (mut full, native) = model_window(model, tokens)?;
+    let env = |name: &str| settings["env"][name].as_str();
+    if env("CLAUDE_CODE_DISABLE_1M_CONTEXT") == Some("1") {
+        full = full.min(SMALL);
+    }
+    let number = |value: &Value| value.as_u64();
+    let chosen = env("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        .and_then(|value| value.parse().ok())
+        .or_else(|| {
+            let of_model = &settings["modelSettings"][model]["autoCompactWindow"];
+            let set = if of_model.is_null() {
+                &settings["autoCompactWindow"]
+            } else {
+                of_model
+            };
+            number(set)
+        });
+    let compacts = chosen.unwrap_or(if native { AUTOMATIC } else { full });
+    Some(if tokens > compacts.min(full) {
+        full
+    } else {
+        compacts.min(full)
     })
 }
 
@@ -162,6 +239,43 @@ mod tests {
             ("abc", "Repair login", Origin::Terminal)
         );
         assert_eq!(head.prompt.as_deref(), Some("Fix the login page"));
+    }
+
+    #[test]
+    fn the_context_is_the_last_reply_of_the_session_itself() {
+        let mut head = Head::default();
+        let reply = |id: &str, side: bool, input: u64| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{side},"timestamp":"1970-01-02T00:00:00Z","message":{{"id":"{id}","model":"claude-opus-5-6","usage":{{"input_tokens":{input},"cache_read_input_tokens":5,"cache_creation_input_tokens":3}}}}}}"#
+            )
+        };
+        read_line(&reply("a", false, 100), &mut head);
+        read_line(&reply("b", true, 900), &mut head);
+        assert_eq!(head.tally.tokens, Some(108));
+        read_line(
+            r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":90000,"postTokens":40}}"#,
+            &mut head,
+        );
+        assert_eq!(head.tally.tokens, Some(40));
+    }
+
+    #[test]
+    fn the_window_is_where_claude_code_summarises() {
+        let none = Value::Null;
+        let of = |model, tokens| window(model, tokens, &none);
+        assert_eq!(of("claude-opus-5-6", 10), Some(400_000));
+        assert_eq!(of("claude-opus-5-6", 500_000), Some(1_000_000));
+        assert_eq!(of("claude-haiku-4-5-20251001", 10), Some(200_000));
+        assert_eq!(of("claude-sonnet-4-5-20250929[1m]", 10), Some(1_000_000));
+        assert_eq!(of("claude-opus-4-6", 10), None);
+        assert_eq!(of("claude-opus-4-6", 250_000), Some(1_000_000));
+        assert_eq!(of("some-other-model", 10), None);
+        let set = serde_json::json!({
+            "autoCompactWindow": 300_000,
+            "modelSettings": {"claude-fable-5-2": {"autoCompactWindow": 1_000_000}}
+        });
+        assert_eq!(window("claude-fable-5-2", 10, &set), Some(1_000_000));
+        assert_eq!(window("claude-opus-5-6", 10, &set), Some(300_000));
     }
 
     #[test]

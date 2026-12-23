@@ -9,6 +9,12 @@ pub mod transcript;
 
 pub use index::{Index, Indexer, Usage, UsageRow};
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tally {
+    pub tokens: Option<u64>,
+    pub window: Option<u64>,
+}
+
 use beacon_core::Provider;
 use gpui_kit::assets::IconName;
 use serde::{Deserialize, Serialize};
@@ -102,4 +108,5 @@ pub struct SessionRecord {
     pub origin: Origin,
     pub archived: bool,
     pub transcript: PathBuf,
+    pub tally: Tally,
 }

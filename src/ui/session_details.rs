@@ -1,3 +1,4 @@
+use super::context::{self, Fill};
 use super::{Hub, ago, empty, heading, icon, tokens};
 use crate::agents::Agent;
 use crate::beacon;
@@ -146,6 +147,30 @@ impl SessionDetails {
             ))
     }
 
+    fn context(&self, fill: Fill, cx: &App) -> Div {
+        let mut rows = vec![("In context", tokens(fill.tokens))];
+        rows.extend(fill.window.map(|window| ("Window", tokens(window))));
+        rows.extend(
+            fill.percent()
+                .map(|percent| ("Full", format!("{percent}%"))),
+        );
+        self.numbers("Context", rows, cx)
+            .children(
+                fill.percent()
+                    .map(|percent| context::bar(fill, percent, cx)),
+            )
+            .when(
+                fill.percent().is_some_and(|percent| percent >= 80),
+                |this| {
+                    this.child(
+                        div()
+                            .text_color(fill.color(ink(cx).muted, cx))
+                            .child("The agent will summarise older conversation soon."),
+                    )
+                },
+            )
+    }
+
     fn numbers(&self, title: &'static str, rows: Vec<(&'static str, String)>, cx: &App) -> Div {
         v_flex()
             .gap_1p5()
@@ -180,6 +205,7 @@ impl Render for SessionDetails {
             .live_session(&self.id)
             .and_then(|live| live.beacon.as_ref()?.usage.as_ref());
         let mut parts = Vec::new();
+        parts.extend(hub.fill(&self.id).map(|fill| self.context(fill, cx)));
         if let Some(detail) = &self.detail {
             parts.extend(self.plan(detail, cx));
             if !detail.steps.is_empty() {
@@ -202,7 +228,6 @@ impl Render for SessionDetails {
                 ("Saved to cache", tokens(usage.cache_creation_tokens)),
                 ("Read from cache", tokens(usage.cache_read_tokens)),
                 ("By subagents", tokens(usage.subagent_tokens)),
-                ("In context now", tokens(usage.context_tokens)),
             ];
             rows.extend(
                 usage

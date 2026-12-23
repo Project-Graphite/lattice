@@ -1,7 +1,8 @@
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
 use super::{
-    Hub, Open, agent_icon, ago, empty, heading, icon, panel_header, row, state_mark, tool, until,
+    Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
+    until,
 };
 use crate::agents::launch::can_resume;
 use crate::agents::{Agent, Origin, SessionRecord};
@@ -362,6 +363,7 @@ impl SessionsPanel {
         let dragged = Dragged::opening(Open::Session(id.clone()), title.clone())
             .holding(self.hub.read(cx).session_member(&id));
         let hub = self.hub.read(cx);
+        let fill = hub.fill(&id);
         let list = hub
             .session(&id)
             .and_then(|session| list_of(&hub.state, session));
@@ -424,6 +426,7 @@ impl SessionsPanel {
                             .text_color(ink.muted)
                             .child(agent_icon(agent, 12.))
                             .child(div().flex_1().min_w_0().truncate().child(detail))
+                            .children(fill.map(|fill| context::mark(fill, "row-context", cx)))
                             .child(when),
                     ),
             )

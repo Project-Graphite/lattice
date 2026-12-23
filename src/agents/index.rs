@@ -411,6 +411,20 @@ impl Library {
                 Err(error) => problem = Some(error.to_string()),
             }
         }
+        let claude_settings = fs::read(self.home.join(r".claude\settings.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for session in &mut sessions {
+            if session.agent == Agent::Claude {
+                session.tally.window =
+                    session.model.as_deref().zip(session.tally.tokens).and_then(
+                        |(model, tokens)| claude::window(model, tokens, &claude_settings),
+                    );
+            } else if let Some(file) = self.files.get(&session.transcript) {
+                session.tally = file.head.tally.clone();
+            }
+        }
         sessions.sort_by(|a, b| {
             b.updated_ms
                 .cmp(&a.updated_ms)
@@ -526,7 +540,7 @@ fn scan(file: &Found, start: u64, mut head: claude::Head) -> io::Result<Scanned>
         };
         let entry = match file.agent {
             Agent::Claude => claude::read_line(text, &mut head),
-            Agent::Codex => codex::read_line(text, &mut limits),
+            Agent::Codex => codex::read_line(text, &mut limits, &mut head.tally),
             Agent::Antigravity => antigravity::read_line(text, &conversation),
         };
         if let Some(entry) = entry {
@@ -538,6 +552,12 @@ fn scan(file: &Found, start: u64, mut head: claude::Head) -> io::Result<Scanned>
                 }
             }
         }
+    }
+    if file.agent == Agent::Antigravity
+        && let Some((tokens, window)) = antigravity::context(&file.path)
+    {
+        head.tally.tokens = Some(tokens);
+        head.tally.window = Some(window);
     }
     Ok(Scanned {
         found: Found {

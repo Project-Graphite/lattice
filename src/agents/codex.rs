@@ -1,6 +1,6 @@
 use super::index::{Usage, UsageEntry};
 use super::limits::{Limits, Window};
-use super::{Agent, Origin, SessionRecord, text};
+use super::{Agent, Origin, SessionRecord, Tally, text};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,7 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
                 },
                 archived: row.get(7)?,
                 transcript: PathBuf::from(row.get::<_, String>(1)?),
+                tally: Tally::default(),
             })
         })?
         .collect()
@@ -55,6 +56,19 @@ struct Payload {
     model: Option<String>,
     usage: Option<Tokens>,
     rate_limits: Option<RateLimits>,
+    info: Option<Info>,
+    model_context_window: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Info {
+    last_token_usage: Option<Held>,
+    model_context_window: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Held {
+    total_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -80,14 +94,27 @@ struct RateWindow {
     resets_at: Option<u64>,
 }
 
-pub fn read_line(line: &str, limits: &mut Option<Limits>) -> Option<UsageEntry> {
+pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> Option<UsageEntry> {
     let usage = line.contains(r#""type":"token_usage_record""#);
-    if !usage && !line.contains(r#""rate_limits":{"#) {
+    if !usage
+        && !line.contains(r#""rate_limits":{"#)
+        && !line.contains(r#""model_context_window":"#)
+    {
         return None;
     }
     let line: Line = serde_json::from_str(line).ok()?;
     let at_ms = text::iso_ms(&line.timestamp)?;
     if !usage {
+        let info = line.payload.info;
+        tally.window = info
+            .as_ref()
+            .and_then(|info| info.model_context_window)
+            .or(line.payload.model_context_window)
+            .or(tally.window);
+        tally.tokens = info
+            .and_then(|info| info.last_token_usage)
+            .map(|held| held.total_tokens)
+            .or(tally.tokens);
         let found = line.payload.rate_limits?;
         let windows = [found.primary, found.secondary]
             .into_iter()
@@ -134,6 +161,7 @@ mod tests {
         let entry = read_line(
             r#"{"timestamp":"1970-01-02T00:00:00Z","type":"token_usage_record","payload":{"response_id":"r1","model":"gpt-6.3-astra","usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":0,"output_tokens":9}}}"#,
             &mut None,
+            &mut Tally::default(),
         )
         .unwrap();
         assert_eq!(
@@ -148,6 +176,17 @@ mod tests {
     }
 
     #[test]
+    fn codex_says_how_full_it_is_and_how_large_the_window_is() {
+        let mut tally = Tally::default();
+        read_line(
+            r#"{"timestamp":"1970-01-02T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":1200},"model_context_window":258400},"rate_limits":null}}"#,
+            &mut None,
+            &mut tally,
+        );
+        assert_eq!((tally.tokens, tally.window), (Some(1200), Some(258_400)));
+    }
+
+    #[test]
     fn the_newest_limits_are_kept() {
         let line = |day: u8, percent: u8| {
             format!(
@@ -155,8 +194,8 @@ mod tests {
             )
         };
         let mut limits = None;
-        read_line(&line(20, 30), &mut limits);
-        read_line(&line(10, 90), &mut limits);
+        read_line(&line(20, 30), &mut limits, &mut Tally::default());
+        read_line(&line(10, 90), &mut limits, &mut Tally::default());
         let limits = limits.unwrap();
         assert_eq!(limits.windows[0].used_percent, 30.);
         assert_eq!(limits.windows[0].resets_ms, Some(5_000));

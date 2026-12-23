@@ -677,6 +677,7 @@ mod tests {
             origin,
             archived: false,
             transcript: PathBuf::new(),
+            tally: Default::default(),
         }
     }
 

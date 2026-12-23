@@ -1196,6 +1196,7 @@ mod tests {
                         origin: Origin::Terminal,
                         archived: false,
                         transcript: PathBuf::new(),
+                        tally: Default::default(),
                     })
                     .to_vec();
             });

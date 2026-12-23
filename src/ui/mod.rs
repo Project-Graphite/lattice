@@ -5,6 +5,7 @@ mod browser_links;
 mod browser_settings;
 mod cast;
 mod changes;
+mod context;
 mod customise;
 mod customised;
 mod drag;
