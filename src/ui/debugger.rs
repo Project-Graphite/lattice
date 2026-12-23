@@ -1054,7 +1054,12 @@ impl Debugger {
 
     pub fn run(&mut self, expression: &str, cx: &mut Context<Self>) {
         self.note(&format!("> {expression}"), Level::Plain, cx);
-        let Some(asked) = self.evaluate(expression, "repl") else {
+        let Some(asked) = self.session.as_ref().and_then(|session| {
+            self.evaluate(
+                expression,
+                adapters::console(adapters::kind(&session.wanted.configuration)),
+            )
+        }) else {
             return;
         };
         cx.spawn(async move |this, cx| {

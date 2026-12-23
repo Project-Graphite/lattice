@@ -83,6 +83,13 @@ pub fn kind(configuration: &Value) -> &str {
     configuration["type"].as_str().unwrap_or_default()
 }
 
+pub fn console(kind: &str) -> &'static str {
+    match kind {
+        "gdb" | "lldb" | "codelldb" => "watch",
+        _ => "repl",
+    }
+}
+
 pub fn for_file(path: &Path) -> Option<Value> {
     let end = path.extension()?.to_string_lossy().to_lowercase();
     let file = path.to_string_lossy();
@@ -318,6 +325,14 @@ mod tests {
             Some((own, vec!["--stdio".to_owned()]))
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_console_asks_for_an_expression_where_a_debugger_expects_its_own_commands() {
+        assert_eq!(
+            ["gdb", "lldb", "codelldb", "debugpy"].map(console),
+            ["watch", "watch", "watch", "repl"]
+        );
     }
 
     #[test]
