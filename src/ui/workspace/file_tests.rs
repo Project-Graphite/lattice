@@ -181,7 +181,7 @@ fn the_tree_stays_open_and_undoing_an_edited_file_asks_first(cx: &mut TestAppCon
         cx.run_until_parked();
     };
     let asks = |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
-    let alpha = root.join(r"src\alpha.rs");
+    let alpha = root.join("src").join("alpha.rs");
     cx.simulate_keystrokes("ctrl-shift-e");
     select(alpha.clone(), cx);
     select(root.join("beta.txt"), cx);

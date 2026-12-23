@@ -284,12 +284,12 @@ mod tests {
         let (workspace, mut window) = rig.open(started(&rig), cx);
         workspace.update_in(&mut window, |this, window, cx| {
             this.open(Open::Workspace(rig.at("two")), window, cx);
-            this.open(Open::File(rig.at(r"two\b.md")), window, cx);
+            this.open(Open::File(rig.at("two/b.md")), window, cx);
             this.move_out(this.spaces[1].id, window, cx);
         });
         window.run_until_parked();
         let (other, mut beside) = enter(&screens(&workspace, cx)[1], cx);
-        let (from, to) = (rig.at(r"two\b.md"), rig.at(r"two\new.md"));
+        let (from, to) = (rig.at("two/b.md"), rig.at("two/new.md"));
         std::fs::rename(&from, &to).unwrap();
         let tell = |event: HubEvent, cx: &mut VisualTestContext| {
             workspace.update(cx, |this, cx| {
