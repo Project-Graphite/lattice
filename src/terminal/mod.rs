@@ -21,7 +21,7 @@ use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
@@ -120,6 +120,9 @@ pub struct Terminal {
     selecting: bool,
     scroll_pixels: Pixels,
     pressed: Option<MouseButton>,
+    pointed: Option<GridPoint>,
+    in_front: bool,
+    watching: Option<(AnyWindowHandle, [Subscription; 3])>,
     hovered_link: Option<(GridPoint, GridPoint, String)>,
     font_size: Pixels,
     _events: Option<Task<()>>,
@@ -242,6 +245,19 @@ fn has_children(pid: u32) -> bool {
     found
 }
 
+fn quoted(path: &Path, program: &str) -> String {
+    let shell = Path::new(program)
+        .file_stem()
+        .map(|name| name.to_string_lossy().to_lowercase());
+    match shell.as_deref() {
+        Some("wsl") => format!("'{}'", wsl::inside(path).replace('\'', r"'\''")),
+        Some("powershell" | "pwsh") => {
+            format!("'{}'", path.display().to_string().replace('\'', "''"))
+        }
+        _ => format!("\"{}\"", path.display()),
+    }
+}
+
 impl Terminal {
     pub fn open(launch: Launch, font_size: f32, cx: &mut App) -> std::io::Result<Entity<Self>> {
         if let Some(cwd) = launch.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
@@ -320,6 +336,9 @@ impl Terminal {
             selecting: false,
             scroll_pixels: px(0.),
             pressed: None,
+            pointed: None,
+            in_front: false,
+            watching: None,
             hovered_link: None,
             font_size: px(font_size),
             _events: None,
@@ -576,8 +595,43 @@ impl Terminal {
         )
     }
 
+    fn watch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        if self
+            .watching
+            .as_ref()
+            .is_none_or(|(watched, _)| *watched != handle)
+        {
+            self.watching = Some((
+                handle,
+                [
+                    cx.on_focus(&self.focus, window, |this, window, _| {
+                        this.tell_focus(window)
+                    }),
+                    cx.on_blur(&self.focus, window, |this, window, _| {
+                        this.tell_focus(window)
+                    }),
+                    cx.observe_window_activation(window, |this, window, _| {
+                        this.tell_focus(window);
+                    }),
+                ],
+            ));
+            self.tell_focus(window);
+        }
+    }
+
+    fn tell_focus(&mut self, window: &Window) {
+        let in_front = window.is_window_active() && self.focus.is_focused(window);
+        if in_front != self.in_front {
+            self.in_front = in_front;
+            if self.mode().contains(TermMode::FOCUS_IN_OUT) {
+                self.write(if in_front { b"\x1b[I" } else { b"\x1b[O" }.as_slice());
+            }
+        }
+    }
+
     fn report_mouse(
-        &self,
+        &mut self,
         button: u8,
         pressed: bool,
         position: Point<Pixels>,
@@ -585,6 +639,7 @@ impl Terminal {
     ) {
         let mode = self.mode();
         let (point, _) = self.grid_point(position, 0);
+        self.pointed = Some(point);
         let button = button
             + if modifiers.shift { 4 } else { 0 }
             + if modifiers.alt { 8 } else { 0 }
@@ -677,7 +732,9 @@ impl Terminal {
             None if mode.contains(TermMode::MOUSE_MOTION) => Some(35),
             _ => None,
         };
-        if let Some(code) = reported {
+        if let Some(code) = reported
+            && self.pointed != Some(self.grid_point(event.position, 0).0)
+        {
             self.report_mouse(code, true, event.position, event.modifiers);
         }
         let link = if event.modifiers.control {
@@ -707,7 +764,12 @@ impl Terminal {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        self.scroll_pixels += event.delta.pixel_delta(self.size.cell.height * 3.).y;
+        let moved = event.delta.pixel_delta(self.size.cell.height);
+        self.scroll_pixels += if event.modifiers.shift {
+            moved.x
+        } else {
+            moved.y
+        };
         let lines = (self.scroll_pixels / self.size.cell.height) as i32;
         if lines == 0 {
             return;
@@ -716,9 +778,7 @@ impl Terminal {
         let mode = self.mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
             let button = if lines > 0 { 64 } else { 65 };
-            for _ in 0..lines.unsigned_abs() {
-                self.report_mouse(button, true, event.position, event.modifiers);
-            }
+            self.report_mouse(button, true, event.position, event.modifiers);
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let arrow = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => "\x1bOA",
@@ -737,10 +797,7 @@ impl Terminal {
         let text = paths
             .paths()
             .iter()
-            .map(|path| match self.launch.program.as_str() {
-                "wsl.exe" => format!("'{}'", wsl::inside(path).replace('\'', r"'\''")),
-                _ => format!("\"{}\"", path.display()),
-            })
+            .map(|path| quoted(path, &self.launch.program))
             .collect::<Vec<_>>()
             .join(" ");
         self.paste_text(&text, cx);
@@ -871,7 +928,8 @@ impl EntityInputHandler for Terminal {
 }
 
 impl Render for Terminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_focus(window, cx);
         let screen = div()
             .id("terminal")
             .key_context("Terminal")
@@ -1020,5 +1078,61 @@ mod tests {
             let shown = terminal.screen_text();
             assert!(shown.contains("first\nsecond"), "{shown:?}");
         });
+    }
+
+    #[gpui_kit::test]
+    fn an_address_that_wraps_opens_whole(cx: &mut TestAppContext) {
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), 13., cx));
+        let address = format!("https://a.test/{}", "0123456789".repeat(20));
+        let after = "\u{4f60}\u{597d} http://b.test/\u{4f60}\u{597d}/c next";
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed(format!("go to {address}\r\n{after}").as_bytes(), cx);
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let term = terminal.term.lock();
+            let link = |line: i32, column: usize| {
+                links::link_at(&term, GridPoint::new(Line(line), Column(column)))
+            };
+            let start = GridPoint::new(Line(0), Column(6));
+            let (first, last, whole) = link(1, 40).unwrap();
+            assert_eq!((first, whole.as_str()), (start, address.as_str()));
+            assert_eq!(last, GridPoint::new(Line(1), Column(100)));
+            assert_eq!(link(0, 8).unwrap().2, address);
+            assert_eq!(link(2, 8).unwrap().2, "http://b.test/\u{4f60}\u{597d}/c");
+            assert_eq!(link(2, 20).unwrap().2, "http://b.test/\u{4f60}\u{597d}/c");
+            assert_eq!(link(2, 2), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_wheel_moves_the_lines_windows_asks_for_with_and_without_shift(cx: &mut TestAppContext) {
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), 13., cx));
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed("line\r\n".repeat(100).as_bytes(), cx);
+            for (delta, modifiers, seen) in [
+                (point(0., 3.), Modifiers::default(), 3),
+                (point(3., 0.), Modifiers::shift(), 6),
+                (point(0., -3.), Modifiers::default(), 3),
+            ] {
+                terminal.scroll(
+                    &ScrollEvent {
+                        delta: ScrollDelta::Lines(delta),
+                        modifiers,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(terminal.term.lock().grid().display_offset(), seen);
+            }
+        });
+    }
+
+    #[test]
+    fn a_dropped_path_reaches_each_shell_as_it_is() {
+        let path = Path::new(r"C:\it's $home\a b.txt");
+        let shell = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        assert_eq!(quoted(path, shell), r"'C:\it''s $home\a b.txt'");
+        assert_eq!(quoted(path, "cmd.exe"), r#""C:\it's $home\a b.txt""#);
+        assert_eq!(quoted(path, "wsl.exe"), r"'/mnt/c/it'\''s $home/a b.txt'");
     }
 }
