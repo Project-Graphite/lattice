@@ -787,11 +787,12 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beacon-cli"
-version = "0.2.3"
-source = "git+https://github.com/Project-Graphite/beacon?tag=v0.2.3#2a68966b7a906b8cf7759a18cbb6e5381b56e364"
+version = "0.2.4"
+source = "git+https://github.com/Project-Graphite/beacon?tag=v0.2.4#2a2983e61ecd7e43fe5be9daea9bb5bdc707db65"
 dependencies = [
  "beacon-core",
  "beacon-protocol",
+ "libc",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -799,10 +800,11 @@ dependencies = [
 
 [[package]]
 name = "beacon-core"
-version = "0.2.3"
-source = "git+https://github.com/Project-Graphite/beacon?tag=v0.2.3#2a68966b7a906b8cf7759a18cbb6e5381b56e364"
+version = "0.2.4"
+source = "git+https://github.com/Project-Graphite/beacon?tag=v0.2.4#2a2983e61ecd7e43fe5be9daea9bb5bdc707db65"
 dependencies = [
  "beacon-protocol",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -811,8 +813,8 @@ dependencies = [
 
 [[package]]
 name = "beacon-protocol"
-version = "0.2.3"
-source = "git+https://github.com/Project-Graphite/beacon?tag=v0.2.3#2a68966b7a906b8cf7759a18cbb6e5381b56e364"
+version = "0.2.4"
+source = "git+https://github.com/Project-Graphite/beacon?tag=v0.2.4#2a2983e61ecd7e43fe5be9daea9bb5bdc707db65"
 
 [[package]]
 name = "bit-set"
@@ -4706,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "lattice"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "beacon-cli",
