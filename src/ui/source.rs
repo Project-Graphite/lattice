@@ -16,7 +16,7 @@ use gpui_kit::component::{Disableable, ElementExt, Sizable, WindowExt, h_flex, v
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -73,6 +73,7 @@ pub struct SourcePanel {
     pub repository: Option<Repository>,
     problem: Option<String>,
     message: Entity<TextareaState>,
+    messages: HashMap<PathBuf, SharedString>,
     lines: Vec<Line>,
     graph: Vec<Row>,
     lanes: usize,
@@ -84,6 +85,7 @@ pub struct SourcePanel {
     under_branch: Rc<Cell<Point<Pixels>>>,
     pulls: pulls::Pulls,
     busy: Option<&'static str>,
+    again: bool,
     _reading: Option<Task<()>>,
     _working: Option<Task<()>>,
     _watching: Option<Task<()>>,
@@ -101,14 +103,14 @@ impl SourcePanel {
         let hub = desk.read(cx).hub.clone();
         let mut this = Self {
             _subscriptions: [
-                cx.subscribe(&hub, |this, _, event, cx| {
+                cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
                     if matches!(event, HubEvent::Customised) {
-                        this.show_folder(cx);
+                        this.show_folder(window, cx);
                     }
                 }),
-                cx.subscribe(&desk, |this, _, event, cx| {
+                cx.subscribe_in(&desk, window, |this, _, event, window, cx| {
                     if matches!(event, DeskEvent::FolderChanged) {
-                        this.show_folder(cx);
+                        this.show_folder(window, cx);
                     }
                 }),
             ],
@@ -122,6 +124,7 @@ impl SourcePanel {
                     .placeholder("Commit message")
                     .auto_grow(2, 8)
             }),
+            messages: HashMap::new(),
             lines: Vec::new(),
             graph: Vec::new(),
             lanes: 0,
@@ -133,15 +136,16 @@ impl SourcePanel {
             under_branch: Rc::default(),
             pulls: pulls::Pulls::default(),
             busy: None,
+            again: false,
             _reading: None,
             _working: None,
             _watching: None,
         };
-        this.show_folder(cx);
+        this.show_folder(window, cx);
         this
     }
 
-    fn show_folder(&mut self, cx: &mut Context<Self>) {
+    fn show_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let root = self
             .desk
@@ -153,9 +157,22 @@ impl SourcePanel {
         if root.is_some() && root == self.root {
             return;
         }
+        let typed = self.message.read(cx).value();
+        if let Some(left) = self.root.take()
+            && !typed.trim().is_empty()
+        {
+            self.messages.insert(left, typed);
+        }
+        let message = root
+            .as_ref()
+            .and_then(|root| self.messages.remove(root))
+            .unwrap_or_default();
+        self.message
+            .update(cx, |state, cx| state.set_value(message, window, cx));
         self.root = root;
         self.repository = None;
         self.selected = None;
+        self.again = false;
         self._reading = None;
         self.pulls = pulls::Pulls::default();
         self.lines.clear();
@@ -173,7 +190,7 @@ impl SourcePanel {
                     .update(cx, |this, cx| {
                         let share = this.root.as_deref().and_then(wsl::generation);
                         let now = share.map(|share| (this.root.clone(), share));
-                        if now.is_none() || now != seen {
+                        if this._reading.is_none() && (now.is_none() || now != seen) {
                             seen = now;
                             this.refresh(cx);
                         }
@@ -191,24 +208,34 @@ impl SourcePanel {
             cx.notify();
             return;
         };
+        if self._reading.is_some() {
+            self.again = true;
+            return;
+        }
         let reading = cx.background_spawn(async move { git::repository(&root) });
         self._reading = Some(cx.spawn(async move |this, cx| {
             let found = reading.await;
-            this.update(cx, |this, cx| match found {
-                Ok(repository) => {
-                    if this.repository.as_ref() != Some(&repository) {
-                        this.arrange(&repository);
-                        this.repository = Some(repository);
+            this.update(cx, |this, cx| {
+                this._reading = None;
+                match found {
+                    Ok(repository) => {
+                        if this.repository.as_ref() != Some(&repository) {
+                            this.arrange(&repository);
+                            this.repository = Some(repository);
+                            cx.notify();
+                        }
+                        this.problem = None;
+                        if this._watching.is_some() {
+                            this.read_pulls(false, cx);
+                        }
+                    }
+                    Err(problem) => {
+                        this.problem = Some(problem);
                         cx.notify();
                     }
-                    this.problem = None;
-                    if this._watching.is_some() {
-                        this.read_pulls(false, cx);
-                    }
                 }
-                Err(problem) => {
-                    this.problem = Some(problem);
-                    cx.notify();
+                if std::mem::take(&mut this.again) {
+                    this.refresh(cx);
                 }
             })
             .ok();
@@ -361,6 +388,21 @@ impl SourcePanel {
         }));
     }
 
+    fn stage(&mut self, files: Vec<FileChange>, staged: bool, cx: &mut Context<Self>) {
+        self.work(
+            "Staging",
+            "",
+            move |root| {
+                if staged {
+                    git::unstage_files(&root, &files)
+                } else {
+                    git::stage_files(&root, &files)
+                }
+            },
+            cx,
+        );
+    }
+
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().trim().to_owned();
         let (Some(root), Some(repository)) = (self.root.clone(), &self.repository) else {
@@ -369,21 +411,15 @@ impl SourcePanel {
         if message.is_empty() {
             return;
         }
-        let all = repository.status.staged.is_empty().then(|| {
-            repository
-                .status
-                .unstaged
-                .iter()
-                .map(|file| file.path.clone())
-                .collect::<Vec<_>>()
-        });
+        let status = &repository.status;
+        let all = status.staged.is_empty().then(|| status.unstaged.clone());
         self.record(
             root,
             message,
             ("Committing", "Committed"),
             move |root, message| {
-                if let Some(paths) = all {
-                    git::stage(root, &paths)?;
+                if let Some(files) = all {
+                    git::stage_files(root, &files)?;
                 }
                 git::commit(root, message)
             },
@@ -465,14 +501,31 @@ impl SourcePanel {
 
     fn confirm_discard(&self, file: FileChange, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity();
+        let partly_staged = self.repository.as_ref().is_some_and(|repository| {
+            let mut staged = repository.status.staged.iter();
+            staged.any(|staged| staged.path == file.path)
+        });
+        let (title, told) = if file.change == Change::Untracked {
+            (
+                "Delete this new file?",
+                format!("{} goes to the recycle bin.", file.path),
+            )
+        } else {
+            let state = if partly_staged {
+                "what is staged"
+            } else {
+                "its last committed state"
+            };
+            (
+                "Discard this change?",
+                format!("{} goes back to {state}. This cannot be undone.", file.path),
+            )
+        };
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (this, file) = (this.clone(), file.clone());
             dialog
-                .title("Discard this change?")
-                .description(format!(
-                    "{} goes back to its last committed state. This cannot be undone.",
-                    file.path
-                ))
+                .title(title)
+                .description(told.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let file = file.clone();
@@ -643,7 +696,7 @@ impl SourcePanel {
                     Change::Deleted | Change::Conflicted => ink.danger,
                     Change::Modified | Change::Renamed => ink.warning,
                 };
-                let (opened, toggled, dropped) = (file.clone(), file.path.clone(), file.clone());
+                let (opened, toggled, dropped) = (file.clone(), file.clone(), file.clone());
                 row(("change", index), selected, cx)
                     .on_mouse_down(MouseButton::Right, asked)
                     .group("change")
@@ -695,19 +748,7 @@ impl SourcePanel {
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        let paths = vec![toggled.clone()];
-                                        this.work(
-                                            "Staging",
-                                            "",
-                                            move |root| {
-                                                if staged {
-                                                    git::unstage(&root, &paths)
-                                                } else {
-                                                    git::stage(&root, &paths)
-                                                }
-                                            },
-                                            cx,
-                                        );
+                                        this.stage(vec![toggled.clone()], staged, cx);
                                     },
                                 )),
                             ),

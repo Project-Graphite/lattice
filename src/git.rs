@@ -2,6 +2,7 @@ pub mod graph;
 pub mod history;
 pub mod manage;
 
+use crate::files::ops;
 use crate::wsl;
 use std::io::Write as _;
 use std::os::windows::process::CommandExt;
@@ -39,7 +40,18 @@ impl Change {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,
+    pub from: Option<String>,
     pub change: Change,
+}
+
+impl FileChange {
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.path.as_str()).chain(self.from.as_deref())
+    }
+
+    pub fn on_disk(&self, root: &Path) -> PathBuf {
+        root.join(self.path.split('/').collect::<PathBuf>())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +77,7 @@ pub struct Status {
     pub root: PathBuf,
     pub branch: String,
     pub upstream: Option<String>,
+    pub upstream_gone: bool,
     pub ahead: u32,
     pub behind: u32,
     pub staged: Vec<FileChange>,
@@ -190,7 +203,14 @@ pub fn stage_content(path: &Path, content: &[u8]) -> Result<(), String> {
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).trim().to_owned();
     let listed = text(fed(
         folder,
-        &["ls-files", "-s", "--full-name", "--", &name],
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "-s",
+            "--full-name",
+            "--",
+            &name,
+        ],
         &[],
     )?);
     let (head, full) = listed
@@ -270,7 +290,7 @@ pub fn repository(root: &Path) -> Result<Repository, String> {
         "--format=%h%x1f%s%x1f%an%x1f%cr%x1f%p%x1f%D",
         "HEAD",
     ];
-    if status.upstream.is_some() {
+    if status.upstream.is_some() && !status.upstream_gone {
         log.push("@{upstream}");
     }
     let commits = run(root, &log).unwrap_or_default();
@@ -322,8 +342,12 @@ fn parse_status(output: &str) -> Status {
             let (name, value) = header.split_once(' ').unwrap_or((header, ""));
             match name {
                 "head" => status.branch = value.to_owned(),
-                "upstream" => status.upstream = Some(value.to_owned()),
+                "upstream" => {
+                    status.upstream = Some(value.to_owned());
+                    status.upstream_gone = true;
+                }
                 "ab" => {
+                    status.upstream_gone = false;
                     let mut counts = value
                         .split(' ')
                         .map(|count| count[1..].parse().unwrap_or_default());
@@ -339,21 +363,21 @@ fn parse_status(output: &str) -> Status {
             "!" => status.ignored.push(rest.to_owned()),
             "?" => status.unstaged.push(FileChange {
                 path: rest.to_owned(),
+                from: None,
                 change: Change::Untracked,
             }),
             "u" => {
                 if let Some(path) = rest.splitn(10, ' ').nth(9) {
                     status.unstaged.push(FileChange {
                         path: path.to_owned(),
+                        from: None,
                         change: Change::Conflicted,
                     });
                 }
             }
             "1" | "2" => {
                 let renamed = kind == "2";
-                if renamed {
-                    fields.next();
-                }
+                let from = renamed.then(|| fields.next()).flatten();
                 let count = if renamed { 9 } else { 8 };
                 let mut parts = rest.splitn(count, ' ');
                 let (Some(letters), Some(path)) = (parts.next(), parts.last()) else {
@@ -366,11 +390,14 @@ fn parse_status(output: &str) -> Status {
                     '.' => None,
                     _ => Some(Change::Modified),
                 };
-                let mut letters = letters.chars().map(change);
-                for list in [&mut status.staged, &mut status.unstaged] {
-                    if let Some(change) = letters.next().flatten() {
+                for (letter, list) in letters
+                    .chars()
+                    .zip([&mut status.staged, &mut status.unstaged])
+                {
+                    if let Some(change) = change(letter) {
                         list.push(FileChange {
                             path: path.to_owned(),
+                            from: from.filter(|_| letter == 'R').map(str::to_owned),
                             change,
                         });
                     }
@@ -386,11 +413,19 @@ pub fn diff(root: &Path, file: &FileChange, staged: bool) -> Result<String, Stri
     if file.change == Change::Untracked {
         return untracked_diff(root, &file.path);
     }
-    let mut args = vec!["diff", "--no-ext-diff", "--find-renames"];
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--find-renames",
+    ];
     if staged {
         args.push("--cached");
+    } else if file.change == Change::Conflicted {
+        args.push("HEAD");
     }
-    args.extend(["--", &file.path]);
+    args.push("--");
+    args.extend(file.paths());
     run(root, &args)
 }
 
@@ -474,30 +509,58 @@ pub fn commit_diff(root: &Path, hash: &str) -> Result<String, String> {
     )
 }
 
-pub fn stage(root: &Path, paths: &[String]) -> Result<(), String> {
-    with_paths(root, &["add", "-A", "--"], paths)
+fn conflict_marked(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|text| {
+        text.split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"<<<<<<< "))
+    })
 }
 
-pub fn unstage(root: &Path, paths: &[String]) -> Result<(), String> {
-    with_paths(root, &["reset", "-q", "--"], paths)
-}
-
-pub fn discard(root: &Path, file: &FileChange) -> Result<(), String> {
-    let path = std::slice::from_ref(&file.path);
-    if file.change == Change::Untracked {
-        with_paths(root, &["clean", "-f", "-q", "--"], path)
+pub fn stage_files(root: &Path, files: &[FileChange]) -> Result<(), String> {
+    let marked = files
+        .iter()
+        .filter(|file| file.change == Change::Conflicted && conflict_marked(&file.on_disk(root)))
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+    if marked.is_empty() {
+        stage(root, &paths(files))
     } else {
-        with_paths(root, &["restore", "--"], path)
+        Err(format!(
+            "Solve the conflicts that are still marked in {}",
+            marked.join(", ")
+        ))
     }
 }
 
-fn with_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<(), String> {
-    let args = args
+pub fn stage(root: &Path, paths: &[String]) -> Result<(), String> {
+    with_paths(root, &["add", "-A"], paths)
+}
+
+pub fn unstage_files(root: &Path, files: &[FileChange]) -> Result<(), String> {
+    with_paths(root, &["reset", "-q"], &paths(files))
+}
+
+pub fn discard(root: &Path, file: &FileChange) -> Result<(), String> {
+    if file.change == Change::Untracked {
+        ops::recycle(&[file.on_disk(root)])
+    } else {
+        with_paths(root, &["restore"], &paths(std::slice::from_ref(file)))
+    }
+}
+
+fn paths(files: &[FileChange]) -> Vec<String> {
+    files
         .iter()
-        .copied()
-        .chain(paths.iter().map(String::as_str))
-        .collect::<Vec<_>>();
-    run(root, &args).map(drop)
+        .flat_map(FileChange::paths)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn with_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<(), String> {
+    let mut all = vec!["--literal-pathspecs"];
+    all.extend(args);
+    all.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    fed(root, &all, paths.join("\0").as_bytes()).map(drop)
 }
 
 pub fn commit(root: &Path, message: &str) -> Result<(), String> {
@@ -586,6 +649,129 @@ mod tests {
             names(&status.unstaged),
             ["D gone.rs", "! fight.rs", "U notes.txt"]
         );
+    }
+
+    fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.com"],
+            &["config", "core.autocrlf", "false"],
+        ] {
+            run(&root, args).unwrap();
+        }
+        for (name, text) in files {
+            fs::write(root.join(name), text).unwrap();
+        }
+        run(&root, &["add", "-A"]).unwrap();
+        commit(&root, "first").unwrap();
+        root
+    }
+
+    #[test]
+    fn a_name_with_brackets_never_reaches_the_files_it_looks_like() {
+        let files = [("f[1].txt", "one\n"), ("f1.txt", "one\n")];
+        let root = repository_with("brackets", &files);
+        let bracketed = |list: &[FileChange]| {
+            list.iter()
+                .find(|file| file.path == "f[1].txt")
+                .cloned()
+                .unwrap()
+        };
+        for (name, _) in files {
+            fs::write(root.join(name), "two\n").unwrap();
+        }
+        let file = bracketed(&status(&root).unwrap().unstaged);
+        assert!(!diff(&root, &file, false).unwrap().contains("f1.txt"));
+        stage_content(&root.join("f[1].txt"), b"three\n").unwrap();
+        assert_eq!(indexed(&root.join("f1.txt")).unwrap(), b"one\n");
+        stage_files(&root, std::slice::from_ref(&file)).unwrap();
+        let read = status(&root).unwrap();
+        assert_eq!((read.staged.len(), read.unstaged.len()), (1, 1));
+        unstage_files(&root, &read.staged).unwrap();
+        discard(&root, &file).unwrap();
+        assert_eq!(fs::read_to_string(root.join("f[1].txt")).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(root.join("f1.txt")).unwrap(), "two\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_staged_rename_is_shown_and_taken_back_as_one_change() {
+        let root = repository_with("rename", &[("old name.txt", "one\ntwo\nthree\n")]);
+        run(&root, &["mv", "old name.txt", "new name.txt"]).unwrap();
+        let read = status(&root).unwrap();
+        assert_eq!(read.staged[0].from.as_deref(), Some("old name.txt"));
+        let patch = diff(&root, &read.staged[0], true).unwrap();
+        assert!(patch.contains("rename from old name.txt"));
+        unstage_files(&root, &read.staged).unwrap();
+        assert!(status(&root).unwrap().staged.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_marked_conflict_is_not_staged_and_is_shown() {
+        let root = repository_with("conflict", &[("a.txt", "one\n")]);
+        run(&root, &["switch", "-q", "-c", "side"]).unwrap();
+        fs::write(root.join("a.txt"), "side\n").unwrap();
+        run(&root, &["commit", "-qam", "side"]).unwrap();
+        run(&root, &["switch", "-q", "main"]).unwrap();
+        fs::write(root.join("a.txt"), "main\n").unwrap();
+        run(&root, &["commit", "-qam", "main"]).unwrap();
+        assert!(run(&root, &["merge", "-q", "side"]).is_err());
+        let fight = status(&root).unwrap().unstaged;
+        assert_eq!(fight[0].change, Change::Conflicted);
+        assert!(diff(&root, &fight[0], false).unwrap().contains("+side"));
+        assert!(stage_files(&root, &fight).unwrap_err().contains("a.txt"));
+        assert_eq!(status(&root).unwrap().unstaged, fight);
+        fs::write(root.join("a.txt"), "both\n").unwrap();
+        stage_files(&root, &fight).unwrap();
+        assert!(status(&root).unwrap().unstaged.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_goes_to_the_recycle_bin_and_many_files_stage_at_once() {
+        let root = repository_with("many", &[("a.txt", "one\n")]);
+        let folder = "a folder with a long name ".repeat(6);
+        fs::create_dir_all(root.join(folder.trim())).unwrap();
+        for at in 0..400 {
+            let name = format!("{at} {}.txt", "long name ".repeat(6).trim());
+            fs::write(root.join(folder.trim()).join(name), "new\n").unwrap();
+        }
+        let read = status(&root).unwrap();
+        assert_eq!(read.unstaged.len(), 400);
+        stage_files(&root, &read.unstaged).unwrap();
+        assert_eq!(status(&root).unwrap().staged.len(), 400);
+        unstage_files(&root, &status(&root).unwrap().staged).unwrap();
+        let dropped = &read.unstaged[0];
+        discard(&root, dropped).unwrap();
+        assert!(!dropped.on_disk(&root).exists());
+        ops::undo(&ops::Done::Deleted(vec![dropped.on_disk(&root)])).unwrap();
+        assert!(dropped.on_disk(&root).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn commits_still_show_when_the_branch_was_deleted_at_the_other_end() {
+        let root = repository_with("pruned", &[("a.txt", "one\n")]);
+        run(&root, &["config", "remote.origin.url", "made-up"]).unwrap();
+        run(
+            &root,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        )
+        .unwrap();
+        run(&root, &["config", "branch.main.remote", "origin"]).unwrap();
+        run(&root, &["config", "branch.main.merge", "refs/heads/main"]).unwrap();
+        let read = repository(&root).unwrap();
+        assert!(read.status.upstream.is_some() && read.status.upstream_gone);
+        assert_eq!(read.commits.len(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

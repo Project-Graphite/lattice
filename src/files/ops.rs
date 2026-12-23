@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE;
 use windows_sys::Win32::Storage::FileSystem::{CopyFileW, GetLongPathNameW, MoveFileExW};
 use windows_sys::Win32::UI::Shell::{
@@ -29,6 +29,17 @@ impl Done {
 
 pub fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn wide_of_any_length(path: &Path) -> io::Result<Vec<u16>> {
+    let full = std::path::absolute(path)?;
+    let on_drive = matches!(
+        full.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    );
+    let mut name = OsString::from(if on_drive { r"\\?\" } else { "" });
+    name.push(full);
+    Ok(wide(Path::new(&name)))
 }
 
 fn told(path: &Path, error: io::Error) -> String {
@@ -80,7 +91,8 @@ pub fn create(folder: &Path, typed: &str, as_folder: bool) -> Result<PathBuf, St
 }
 
 fn relocate(from: &Path, to: &Path) -> io::Result<()> {
-    match succeeded(unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) }) {
+    let (source, target) = (wide_of_any_length(from)?, wide_of_any_length(to)?);
+    match succeeded(unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) }) {
         Err(error) if error.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE as i32) => {
             copy(from, to)?;
             recycle(&[from.to_owned()]).map_err(io::Error::other)
@@ -115,7 +127,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else {
-        succeeded(unsafe { CopyFileW(wide(from).as_ptr(), wide(to).as_ptr(), 1) })
+        let (source, target) = (wide_of_any_length(from)?, wide_of_any_length(to)?);
+        succeeded(unsafe { CopyFileW(source.as_ptr(), target.as_ptr(), 1) })
     }
 }
 
@@ -225,7 +238,9 @@ fn binned(info: &[u8]) -> Option<(u64, String)> {
         .map(|&pair| u16::from_le_bytes(pair))
         .take_while(|&unit| unit != 0)
         .collect::<Vec<_>>();
-    Some((number(16)?, String::from_utf16_lossy(&name)))
+    let name = String::from_utf16_lossy(&name);
+    let plain = name.strip_prefix(r"\\?\").unwrap_or(&name);
+    Some((number(16)?, plain.to_owned()))
 }
 
 fn restore(path: &Path) -> Result<(), String> {
