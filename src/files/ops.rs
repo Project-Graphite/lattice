@@ -258,6 +258,23 @@ mod tests {
     }
 
     #[test]
+    fn paths_over_the_old_windows_limit_are_moved_and_copied() {
+        let root = scratch("long");
+        let deep = root.join("a folder with a long name ".repeat(9).trim());
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(root.join("a.txt"), "far").unwrap();
+        let (moved, problem) = move_into(&[root.join("a.txt")], &deep);
+        assert_eq!(problem, None);
+        assert!(deep.join("a.txt").as_os_str().len() > 260);
+        let (_, problem) = copy_into(&[deep.join("a.txt")], &deep);
+        assert_eq!(problem, None);
+        assert_eq!(fs::read_to_string(deep.join("a copy.txt")).unwrap(), "far");
+        undo(&moved).unwrap();
+        assert!(root.join("a.txt").is_file() && !deep.join("a.txt").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_deleted_folder_comes_back_from_the_recycle_bin() {
         let root = scratch("bin");
         let folder = root.join("gone");
