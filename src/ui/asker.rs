@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 const WIDTH: f32 = 620.;
 const ROW: f32 = 32.;
 const MOST_ROWS: usize = 7;
+pub const LINES_SENT: usize = 120;
 const READY: [(&str, &str); 4] = [
     ("Explain", "Explain this."),
     ("Fix", "Fix this."),
@@ -75,6 +76,22 @@ impl About {
             label,
             text: format!("{about}\n\n{}", items.join("\n")),
             folder: None,
+        }
+    }
+
+    pub fn failure(
+        title: &str,
+        command: &str,
+        code: i32,
+        printed: &str,
+        folder: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            label: format!("{title} failed"),
+            text: format!(
+                "This is about a command that failed with code {code}: {command}\n\nThe end of what it printed:\n\n{printed}"
+            ),
+            folder,
         }
     }
 

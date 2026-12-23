@@ -1,4 +1,4 @@
-use super::asker::About;
+use super::asker::{About, LINES_SENT};
 use super::links::open_link;
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
@@ -10,7 +10,7 @@ use crate::agents::{Agent, launch};
 use crate::files;
 use crate::live::{Activity, InBeacon};
 use crate::scripts::Script;
-use crate::terminal::{Launch, Terminal, TerminalEvent};
+use crate::terminal::{Launch, Terminal, TerminalEvent, tagged};
 use crate::theme::{MONO_FONT, ink};
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
@@ -24,8 +24,6 @@ use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-const LINES_SENT: usize = 120;
 
 pub struct SessionTab {
     hub: Entity<Hub>,
@@ -251,15 +249,13 @@ impl SessionTab {
             || format!("{} {}", launch.program, launch.args.join(" ")),
             |script| script.line.clone(),
         );
-        let about = About {
-            label: format!("{title} failed"),
-            text: format!(
-                "This is about a command that failed with code {}: {command}\n\nThe end of what it printed:\n\n{}",
-                terminal.exit_code().unwrap_or_default(),
-                terminal.last_lines(LINES_SENT)
-            ),
-            folder: launch.cwd.clone(),
-        };
+        let about = About::failure(
+            title,
+            &command,
+            terminal.exit_code().unwrap_or_default(),
+            &terminal.last_lines(LINES_SENT),
+            launch.cwd.clone(),
+        );
         self.hub
             .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
@@ -477,7 +473,10 @@ impl SessionTab {
         let home = &hub.paths.home;
         match (self.agent, &self.id) {
             (None, _) if let Some((_, launch)) = &self.program => Ok(launch.clone()),
-            (None, _) => Ok(launch::shell(self.cwd.clone(), &hub.settings)),
+            (None, _) => Ok(tagged(
+                launch::shell(self.cwd.clone(), &hub.settings),
+                &hub.paths.data,
+            )),
             (_, Some(id)) if let Some(job) = hub.job(id) => jobs::attach(home, job),
             (_, Some(id)) => launch::resume(
                 hub.session(id)
@@ -545,7 +544,7 @@ impl SessionTab {
                 self.heading = heading;
                 cx.emit(SessionEvent::Changed);
             }
-            TerminalEvent::OpenFile(..) => {
+            TerminalEvent::OpenFile(..) | TerminalEvent::Asked(_) => {
                 if let Some(open) = Open::from_terminal(event) {
                     self.hub.update(cx, |hub, cx| hub.open(open, cx));
                 }

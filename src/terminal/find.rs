@@ -1,6 +1,7 @@
 use super::{Terminal, links, shell_name};
 use crate::theme::ink;
 use crate::ui::tool;
+use crate::wsl;
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point as GridPoint, Side};
@@ -24,7 +25,15 @@ const RESTS: u32 = 10;
 
 actions!(
     terminal,
-    [Find, PreviousCommand, NextCommand, SelectAll, Clear]
+    [
+        Find,
+        PreviousCommand,
+        NextCommand,
+        CopyOutput,
+        RunAgain,
+        SelectAll,
+        Clear
+    ]
 );
 
 type Flag = fn(&mut With) -> &mut bool;
@@ -50,28 +59,6 @@ impl With {
             format!("{case}{plain}")
         }
     }
-}
-
-pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
-    vec![
-        (IconName::Search, "Find in the terminal", Box::new(Find)),
-        (
-            IconName::ArrowUp,
-            "Go to the command above",
-            Box::new(PreviousCommand),
-        ),
-        (
-            IconName::ArrowDown,
-            "Go to the command below",
-            Box::new(NextCommand),
-        ),
-        (
-            IconName::Copy,
-            "Select everything in the terminal",
-            Box::new(SelectAll),
-        ),
-        (IconName::Eraser, "Clear the terminal", Box::new(Clear)),
-    ]
 }
 
 pub(super) struct Finder {
@@ -118,6 +105,41 @@ fn begins_with<T>(term: &Term<T>, line: Line, written: &str) -> bool {
 }
 
 impl Terminal {
+    pub fn palette_commands(&self) -> Vec<(IconName, &'static str, Box<dyn Action>)> {
+        let mut commands: Vec<(IconName, &str, Box<dyn Action>)> = vec![
+            (IconName::Search, "Find in the terminal", Box::new(Find)),
+            (
+                IconName::ArrowUp,
+                "Go to the command above",
+                Box::new(PreviousCommand),
+            ),
+            (
+                IconName::ArrowDown,
+                "Go to the command below",
+                Box::new(NextCommand),
+            ),
+            (
+                IconName::Copy,
+                "Select everything in the terminal",
+                Box::new(SelectAll),
+            ),
+            (IconName::Eraser, "Clear the terminal", Box::new(Clear)),
+        ];
+        if self.tags.last().is_some() {
+            commands.push((
+                IconName::Copy,
+                "Copy the output of the last command",
+                Box::new(CopyOutput),
+            ));
+            commands.push((
+                IconName::Play,
+                "Run the last command again",
+                Box::new(RunAgain),
+            ));
+        }
+        commands
+    }
+
     pub(super) fn in_full_screen(&self) -> bool {
         self.mode().contains(TermMode::ALT_SCREEN)
     }
@@ -134,10 +156,14 @@ impl Terminal {
     }
 
     pub fn folder(&self) -> Option<PathBuf> {
+        let term = self.term.lock();
+        let reported = self.tags.is_tagged(&term, term.grid().cursor.point.line);
+        drop(term);
         self.before_the_cursor()
+            .filter(|_| !reported)
             .and_then(|written| links::prompt(&written))
-            .or_else(|| self.folder.clone())
-            .filter(|folder| folder.is_dir())
+            .or_else(|| self.tags.folder().or(self.folder.as_ref()).cloned())
+            .filter(|folder| wsl::is_dir(folder))
     }
 
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -193,6 +219,9 @@ impl Terminal {
         let mut term = self.term.lock();
         let offset = term.grid().display_offset() as i32;
         let is_command = |line: &i32| {
+            if self.tags.is_tagged(&term, Line(*line)) {
+                return self.tags.starts(&term, Line(*line));
+            }
             starts(&term, Line(*line))
                 && self
                     .commands

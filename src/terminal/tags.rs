@@ -1,0 +1,374 @@
+use super::links::PROMPT_LOOKED_FOR;
+use super::{Launch, shell_name};
+use crate::office::decoded;
+use crate::wsl;
+use alacritty_terminal::Term;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::Hyperlink;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const NAME: &str = "LATTICE_TAG";
+const SCHEME: &str = "lattice:";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ended {
+    pub code: i32,
+    pub took: Option<Duration>,
+    pub command: String,
+}
+
+struct Prompt {
+    number: u32,
+    folder: String,
+    ended: Option<Ended>,
+}
+
+#[derive(Default)]
+pub struct Tags {
+    tag: Option<String>,
+    distro: Option<String>,
+    newest: u32,
+    ended: HashMap<u32, Ended>,
+    folder: Option<PathBuf>,
+}
+
+pub fn unique() -> String {
+    format!("{SCHEME}{:016x}", RandomState::new().hash_one(0))
+}
+
+pub fn is_tag(link: &Hyperlink) -> bool {
+    link.uri().starts_with(SCHEME)
+}
+
+fn read(fields: &str) -> Option<Prompt> {
+    let mut fields = fields.splitn(5, ';');
+    Some(Prompt {
+        number: fields.next()?.parse().ok()?,
+        folder: decoded(fields.next()?),
+        ended: fields.next()?.parse().ok().map(|code| Ended {
+            code,
+            took: fields
+                .next()
+                .and_then(|took| took.parse().ok())
+                .map(Duration::from_millis),
+            command: fields.next().map(decoded).unwrap_or_default(),
+        }),
+    })
+}
+
+impl Tags {
+    pub fn new(launch: &Launch) -> Self {
+        Self {
+            tag: launch.env.get(NAME).cloned(),
+            distro: launch
+                .args
+                .get(1)
+                .filter(|_| shell_name(&launch.program).as_deref() == Some("wsl"))
+                .cloned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn folder(&self) -> Option<&PathBuf> {
+        self.folder.as_ref()
+    }
+
+    pub fn ended(&self, number: u32) -> Option<&Ended> {
+        self.ended.get(&number)
+    }
+
+    pub fn last(&self) -> Option<u32> {
+        self.ended.keys().max().copied()
+    }
+
+    fn at<T, R>(&self, term: &Term<T>, line: Line, look: impl Fn(&str) -> Option<R>) -> Option<R> {
+        let tag = self.tag.as_deref()?;
+        let row = &term.grid()[line];
+        (0..term.columns())
+            .filter_map(|column| row[Column(column)].hyperlink())
+            .find_map(|link| look(link.uri().strip_prefix(tag)?))
+    }
+
+    pub fn is_tagged<T>(&self, term: &Term<T>, line: Line) -> bool {
+        self.at(term, line, |_| Some(())).is_some()
+    }
+
+    pub fn number<T>(&self, term: &Term<T>, line: Line) -> Option<u32> {
+        self.at(term, line, |rest| {
+            rest.strip_prefix(';')?.split(';').next()?.parse().ok()
+        })
+    }
+
+    fn prompt<T>(&self, term: &Term<T>, line: Line) -> Option<Prompt> {
+        self.at(term, line, |rest| read(rest.strip_prefix(';')?))
+    }
+
+    fn outside(&self, folder: &str) -> PathBuf {
+        match &self.distro {
+            Some(distro) => wsl::unc(distro, folder),
+            None => PathBuf::from(folder).components().collect(),
+        }
+    }
+
+    pub fn notice<T>(&mut self, term: &Term<T>) {
+        if self.tag.is_none() {
+            return;
+        }
+        let known = self.newest;
+        let mut above = None;
+        for line in (term.topmost_line().0..=term.bottommost_line().0).rev() {
+            if line < 0 && above.is_none_or(|number| number <= known + 1) {
+                break;
+            }
+            let Some(prompt) = self.prompt(term, Line(line)) else {
+                continue;
+            };
+            if above.is_none() {
+                self.newest = prompt.number;
+                self.folder = Some(self.outside(&prompt.folder));
+            }
+            above = Some(prompt.number);
+            if let Some(ended) = prompt.ended {
+                self.ended.insert(prompt.number - 1, ended);
+            }
+            if prompt.number <= known {
+                break;
+            }
+        }
+    }
+
+    pub fn folder_above<T>(&self, term: &Term<T>, line: Line) -> Option<PathBuf> {
+        (term.topmost_line().0..=line.0)
+            .rev()
+            .take(PROMPT_LOOKED_FOR)
+            .find_map(|line| self.prompt(term, Line(line)))
+            .map(|prompt| self.outside(&prompt.folder))
+    }
+
+    pub fn shown<T>(&self, term: &Term<T>) -> Vec<(usize, u32)> {
+        if self.newest == 0 {
+            return Vec::new();
+        }
+        let first = -(term.grid().display_offset() as i32);
+        let mut above = (first > term.topmost_line().0)
+            .then(|| self.number(term, Line(first - 1)))
+            .flatten();
+        (0..term.screen_lines())
+            .filter_map(|row| {
+                let number = self.number(term, Line(first + row as i32));
+                let starts = number.filter(|_| number != above);
+                above = number;
+                starts
+                    .filter(|number| self.ended.contains_key(number))
+                    .map(|number| (row, number))
+            })
+            .collect()
+    }
+
+    pub fn starts<T>(&self, term: &Term<T>, line: Line) -> bool {
+        self.number(term, line).is_some_and(|number| {
+            (self.ended.contains_key(&number) || number == self.newest)
+                && (line == term.topmost_line() || self.number(term, line - 1_i32) != Some(number))
+        })
+    }
+
+    fn lines<T>(&self, term: &Term<T>, number: u32) -> Option<(i32, i32, i32)> {
+        let end = term.bottommost_line().0 + 1;
+        let at = |line: &i32| self.number(term, Line(*line));
+        let prompt = (term.topmost_line().0..end).find(|line| at(line) == Some(number))?;
+        let next = (prompt..end)
+            .find(|line| at(line).is_some_and(|other| other > number))
+            .unwrap_or(end);
+        let typed = (prompt..next).rfind(|line| self.is_tagged(term, Line(*line)))?;
+        Some((prompt, typed, next))
+    }
+
+    pub fn output<T>(&self, term: &Term<T>, number: u32) -> Option<String> {
+        let (_, typed, next) = self.lines(term, number)?;
+        let text = (typed + 1 < next).then(|| {
+            term.bounds_to_string(
+                Point::new(Line(typed + 1), Column(0)),
+                Point::new(Line(next - 1), term.last_column()),
+            )
+        });
+        Some(text.unwrap_or_default().trim_end().to_owned())
+    }
+
+    fn typed<T>(&self, term: &Term<T>, from: Line, until: Point) -> Option<String> {
+        let tag = self.tag.as_deref()?;
+        let last = term.columns() - 1;
+        let is_typed = |at: &Point| {
+            *at < until
+                && term.grid()[*at]
+                    .hyperlink()
+                    .is_some_and(|link| link.uri() == tag)
+        };
+        let mut cells = (from.0..=until.line.0)
+            .flat_map(|line| (0..=last).map(move |column| Point::new(Line(line), Column(column))))
+            .filter(is_typed);
+        let first = cells.next()?;
+        let text = term.bounds_to_string(first, cells.last().unwrap_or(first));
+        Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+    }
+
+    pub fn is_waiting<T>(&self, term: &Term<T>) -> bool {
+        let cursor = term.grid().cursor.point;
+        self.is_tagged(term, cursor.line)
+            && self
+                .lines(term, self.newest)
+                .is_some_and(|(prompt, ..)| self.typed(term, Line(prompt), cursor).is_none())
+    }
+
+    pub fn command<T>(&self, term: &Term<T>, number: u32) -> Option<String> {
+        let ended = self.ended.get(&number)?;
+        if !ended.command.is_empty() {
+            return Some(ended.command.clone());
+        }
+        let (_, typed, _) = self.lines(term, number)?;
+        let from = term
+            .line_search_left(Point::new(Line(typed), Column(0)))
+            .line;
+        self.number(term, from)?;
+        self.typed(term, from, Point::new(Line(typed + 1), Column(0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use crate::terminal::{Terminal, links};
+    use gpui_kit::{Entity, TestAppContext};
+    use std::prelude::v1::test;
+
+    fn prompt(number: u32, folder: &str, ended: &str) -> String {
+        format!("\x1b]8;;lattice:1;{number};{folder};{ended}\x07{folder}>\x1b]8;;lattice:1\x07")
+    }
+
+    fn ran(command: &str, printed: &str) -> String {
+        format!("{command}\x1b]8;;\x07\r\n{printed}")
+    }
+
+    fn shown(printed: &[String], cx: &mut TestAppContext) -> Entity<Terminal> {
+        let terminal = cx.update(|cx| Terminal::replay((60, 6), &Settings::default(), cx));
+        terminal.update(cx, |terminal, _| {
+            terminal.tags.tag = Some("lattice:1".to_owned());
+        });
+        feed(&terminal, &printed.concat(), cx);
+        terminal
+    }
+
+    fn feed(terminal: &Entity<Terminal>, printed: &str, cx: &mut TestAppContext) {
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed(printed.as_bytes(), cx);
+            terminal.tags.notice(&terminal.term.lock());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_command_is_known_by_what_the_next_prompt_says(cx: &mut TestAppContext) {
+        let terminal = shown(
+            &[
+                prompt(1, "/one", ";;"),
+                ran("cargo test", "first\r\nsecond\r\n"),
+                prompt(2, "/one", "101;2300;cargo%20test"),
+                ran("", ""),
+                prompt(3, "/one", ";;"),
+                ran("cd /two", ""),
+                prompt(4, "/two", "0;5;"),
+            ],
+            cx,
+        );
+        terminal.read_with(cx, |terminal, _| {
+            let (tags, term) = (&terminal.tags, terminal.term.lock());
+            assert_eq!(
+                tags.ended(1),
+                Some(&Ended {
+                    code: 101,
+                    took: Some(Duration::from_millis(2300)),
+                    command: "cargo test".to_owned(),
+                })
+            );
+            assert_eq!(tags.ended(2), None);
+            assert_eq!(tags.last(), Some(3));
+            assert_eq!(tags.output(&term, 1).as_deref(), Some("first\nsecond"));
+            assert_eq!(tags.output(&term, 3).as_deref(), Some(""));
+            assert_eq!(tags.command(&term, 1).as_deref(), Some("cargo test"));
+            assert_eq!(tags.command(&term, 3).as_deref(), Some("cd /two"));
+            assert_eq!(tags.shown(&term), [(0, 1), (4, 3)]);
+            assert_eq!(tags.folder(), Some(&PathBuf::from("/two")));
+            assert_eq!(
+                tags.folder_above(&term, Line(2)),
+                Some(PathBuf::from("/one"))
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn commands_that_scrolled_away_at_once_are_still_known(cx: &mut TestAppContext) {
+        let lines = "line\r\n".repeat(40);
+        let printed = (1..=5).flat_map(|number| {
+            let ended = if number == 1 { ";;" } else { "7;1;" };
+            [prompt(number, "/one", ended), ran("run", &lines)]
+        });
+        let terminal = shown(&printed.collect::<Vec<_>>(), cx);
+        feed(&terminal, &prompt(6, "/one", "0;1;"), cx);
+        terminal.update(cx, |terminal, cx| {
+            let codes = (1..=6).map(|number| terminal.tags.ended(number).map(|ended| ended.code));
+            assert_eq!(
+                codes.collect::<Vec<_>>(),
+                [Some(7), Some(7), Some(7), Some(7), Some(0), None]
+            );
+            for wanted in [5, 4, 3] {
+                terminal.go_to_command(true, cx);
+                assert_eq!(terminal.tags.shown(&terminal.term.lock()), [(0, wanted)]);
+            }
+            terminal.go_to_command(false, cx);
+            assert_eq!(terminal.tags.shown(&terminal.term.lock()), [(0, 4)]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_shell_waits_only_at_an_empty_prompt(cx: &mut TestAppContext) {
+        let terminal = shown(&[prompt(1, "/one", ";;")], cx);
+        for (printed, waits) in [
+            ("", true),
+            ("sleep", false),
+            ("\x1b]8;;\x07\r\n", false),
+            ("still going", false),
+            ("\r\n", false),
+            (&prompt(2, "/one", "0;900;sleep"), true),
+        ] {
+            feed(&terminal, printed, cx);
+            terminal.read_with(cx, |terminal, _| {
+                let term = terminal.term.lock();
+                assert_eq!(terminal.tags.is_waiting(&term), waits, "{printed:?}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_program_cannot_mark_commands_and_tags_are_not_links(cx: &mut TestAppContext) {
+        let forged = prompt(9, "/elsewhere", "0;1;rm").replace("lattice:1", "lattice:2");
+        let terminal = shown(
+            &[
+                prompt(1, "/one", ";;"),
+                ran("curl http://localhost:1", ""),
+                forged,
+            ],
+            cx,
+        );
+        terminal.read_with(cx, |terminal, _| {
+            let term = terminal.term.lock();
+            assert_eq!(terminal.tags.last(), None);
+            assert_eq!(terminal.tags.folder(), Some(&PathBuf::from("/one")));
+            let link = |column| links::link_at(&term, Point::new(Line(0), Column(column)));
+            assert_eq!(link(1), None);
+            assert_eq!(link(12).unwrap().2, "http://localhost:1");
+        });
+    }
+}

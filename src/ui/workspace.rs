@@ -2719,9 +2719,12 @@ impl Workspace {
             });
         let in_front = match self.active().and_then(|id| self.view(id)) {
             Some(View::File(_)) => viewer::palette_commands(),
-            Some(View::Session(view)) if view.read(cx).terminal.is_some() => {
-                crate::terminal::palette_commands()
-            }
+            Some(View::Session(view)) => view
+                .read(cx)
+                .terminal
+                .as_ref()
+                .map(|terminal| terminal.read(cx).palette_commands())
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         let in_front = in_front.into_iter().map(|(glyph, text, action)| Choice {

@@ -344,6 +344,12 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
         &["ctrl-down"],
     ),
     shortcut(
+        "terminal::CopyOutput",
+        "Copy the output of the last command",
+        &[],
+    ),
+    shortcut("terminal::RunAgain", "Run the last command again", &[]),
+    shortcut(
         "terminal::SelectAll",
         "Select everything in the terminal",
         &["ctrl-shift-a"],

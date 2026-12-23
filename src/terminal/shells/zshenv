@@ -1,0 +1,58 @@
+if [[ -n ${LATTICE_ZDOTDIR+set} ]]; then
+    export ZDOTDIR=$LATTICE_ZDOTDIR
+    unset LATTICE_ZDOTDIR
+else
+    unset ZDOTDIR
+fi
+typeset -g _lattice_tag=$LATTICE_TAG
+unset LATTICE_TAG
+[[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
+
+if [[ -o interactive && -n $_lattice_tag ]]; then
+    zmodload zsh/datetime
+    typeset -g _lattice_command= _lattice_began= _lattice_wrapped= _lattice_unwrapped= _lattice_plain=
+    typeset -gi _lattice_number=0
+
+    _lattice_encode() {
+        emulate -L zsh
+        local text=$1
+        text=${text//\%/%25}
+        text=${text//;/%3B}
+        text=${text//\\/%5C}
+        text=${text//\$/%24}
+        text=${text//\`/%60}
+        text=${text//\!/%21}
+        text=${text//$'\n'/%0A}
+        text=${text//$'\t'/%09}
+        text=${text//[[:cntrl:]]/}
+        _lattice_plain=${text//\%/%%}
+    }
+
+    _lattice_preexec() {
+        _lattice_command=$1
+        _lattice_began=$EPOCHREALTIME
+        print -n '\e]8;;\a'
+    }
+
+    _lattice_precmd() {
+        local code=$?
+        emulate -L zsh
+        local result=';;' folder
+        if [[ -n $_lattice_began ]]; then
+            _lattice_encode $_lattice_command
+            result="$code;${$(( (EPOCHREALTIME - _lattice_began) * 1000 ))%.*};$_lattice_plain"
+        fi
+        _lattice_began=
+        _lattice_encode $PWD
+        folder=$_lattice_plain
+        _lattice_number+=1
+        [[ $PS1 == $_lattice_wrapped ]] && PS1=$_lattice_unwrapped
+        _lattice_unwrapped=$PS1
+        PS1="%{"$'\e]8;;'"$_lattice_tag;$_lattice_number;$folder;$result"$'\a'"%}$PS1%{"$'\e]8;;'"$_lattice_tag"$'\a'"%}"
+        _lattice_wrapped=$PS1
+        precmd_functions=(${precmd_functions:#_lattice_precmd} _lattice_precmd)
+    }
+
+    preexec_functions+=(_lattice_preexec)
+    precmd_functions+=(_lattice_precmd)
+fi
