@@ -17,6 +17,7 @@ mod groups;
 mod home;
 mod kinds;
 mod launcher;
+mod links;
 mod log_lines;
 mod mod_panel;
 mod motion;
@@ -53,12 +54,13 @@ pub use workspace::Workspace;
 
 use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
-use crate::agents::{Agent, Index, Indexer, Left, SessionRecord};
+use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
 use crate::git::FileChange;
 use crate::groups::Member;
+use crate::handed::Handed;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
@@ -81,8 +83,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const FOLDERS_KEPT: usize = 40;
 const FILES_KEPT: usize = 50;
+const COMMANDS_KEPT: usize = 20;
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
@@ -159,6 +161,7 @@ pub enum Open {
     About(asker::About),
     Script(Box<Script>),
     Place(PathBuf),
+    Handed(Handed),
     Vscode(Box<vscode::Window>),
     FileAt {
         path: PathBuf,
@@ -186,6 +189,8 @@ pub enum HubEvent {
     Folder(PathBuf),
     SettingsChanged,
     Undoable(SharedString),
+    FilesMoved(Vec<(PathBuf, PathBuf)>),
+    FilesRemoved(Vec<PathBuf>),
     Customised,
     Staged,
     Restart,
@@ -218,6 +223,7 @@ pub struct Hub {
     _asks: Option<Task<()>>,
     _mods_watch: Option<Task<()>>,
     _mods_loading: Option<Task<()>>,
+    _handed: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
     pub screens: windows::Screens,
@@ -288,6 +294,7 @@ impl Hub {
             _asks: None,
             _mods_watch: None,
             _mods_loading: None,
+            _handed: None,
             _quit: cx.on_app_quit({
                 let host = host.clone();
                 move |_, _| {
@@ -416,6 +423,7 @@ impl Hub {
                     }
                 }
             }
+            Open::Web(url) => self.open_outside(&url, cx),
             open => cx.emit(HubEvent::Open(open)),
         }
     }
@@ -575,6 +583,14 @@ impl Hub {
         }
     }
 
+    pub fn used_command(&mut self, name: String, cx: &mut Context<Self>) {
+        let used = &mut self.state.recent_commands;
+        used.retain(|known| *known != name);
+        used.insert(0, name);
+        used.truncate(COMMANDS_KEPT);
+        self.save_state(cx);
+    }
+
     pub fn used_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let used = &mut self.state.folders_used;
         if used.first().is_none_or(|first| first != folder) {
@@ -660,26 +676,12 @@ impl Hub {
                 folders.push(folder.clone());
             }
         }
-        let recent = self
-            .index
-            .sessions
-            .iter()
-            .filter_map(|session| session.cwd.as_ref())
-            .take(400);
-        for cwd in recent {
-            let found = Some(cwd).filter(|cwd| wsl::split(cwd).is_none());
-            let folder = found
-                .and_then(|cwd| crate::git::root(cwd))
-                .unwrap_or_else(|| cwd.clone());
-            if !folders.contains(&folder)
-                && folder.parent().is_some()
-                && folder != self.paths.home
-                && wsl::is_dir(&folder)
-            {
-                folders.push(folder);
-            }
+        for folder in &self.index.folders {
             if folders.len() + shares.len() >= FOLDERS_KEPT {
                 break;
+            }
+            if !folders.contains(folder) {
+                folders.push(folder.clone());
             }
         }
         let new = shares

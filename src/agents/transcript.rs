@@ -18,31 +18,45 @@ pub enum Entry {
 pub struct Transcript {
     pub entries: Vec<Entry>,
     pub truncated: bool,
+    pub from_the_start: bool,
+    pub read_to: u64,
 }
 
-pub fn read(agent: Agent, path: &Path) -> io::Result<Transcript> {
+pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
     let mut file = File::open(path)?;
-    let skip = file.metadata()?.len().saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(skip))?;
+    let size = file.metadata()?.len();
+    let from_the_start = from == 0 || size < from;
+    let mut read_to = if from_the_start {
+        size.saturating_sub(TAIL_BYTES)
+    } else {
+        from
+    };
+    let truncated = from_the_start && read_to > 0;
+    file.seek(SeekFrom::Start(read_to))?;
     let mut reader = BufReader::new(file);
-    if skip > 0 {
-        reader.read_until(b'\n', &mut Vec::new())?;
+    if truncated {
+        read_to += reader.read_until(b'\n', &mut Vec::new())? as u64;
     }
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes)?;
     let mut entries = Vec::new();
-    for line in String::from_utf8_lossy(&bytes).lines() {
-        if let Ok(line) = serde_json::from_str(line) {
-            match agent {
+    for text in bytes.split_inclusive(|&byte| byte == b'\n') {
+        match serde_json::from_str(&String::from_utf8_lossy(text)) {
+            Ok(line) => match agent {
                 Agent::Claude => claude(&line, &mut entries),
                 Agent::Codex => codex(&line, &mut entries),
                 Agent::Antigravity => antigravity(&line, &mut entries),
-            }
+            },
+            Err(_) if !text.ends_with(b"\n") => break,
+            Err(_) => {}
         }
+        read_to += text.len() as u64;
     }
     Ok(Transcript {
         entries,
-        truncated: skip > 0,
+        truncated,
+        from_the_start,
+        read_to,
     })
 }
 
@@ -177,6 +191,34 @@ fn antigravity(line: &Value, entries: &mut Vec<Entry>) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn a_growing_conversation_is_read_from_where_it_stopped() {
+        let path = std::env::temp_dir().join(format!("lattice-talk-{}", std::process::id()));
+        let said = |text: &str| format!("{}\n", json!({"type":"USER_INPUT","content":text}));
+        let read = |written: String, from: u64| {
+            fs::write(&path, written).unwrap();
+            let read = read(Agent::Antigravity, &path, from).unwrap();
+            let entries = read
+                .entries
+                .into_iter()
+                .map(|entry| match entry {
+                    Entry::User(text) => text,
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>();
+            (entries.join(" "), read.from_the_start, read.read_to)
+        };
+        let (one, two) = (said("One"), said("Two"));
+        let (text, again, to) = read(format!("{one}{}", &two[..12]), 0);
+        assert_eq!((text.as_str(), again, to), ("One", true, one.len() as u64));
+        let (text, again, to) = read(format!("{one}not json\n{}", two.trim()), to);
+        assert_eq!((text.as_str(), again), ("Two", false));
+        let (text, again, _) = read(said("Other"), to);
+        assert_eq!((text.as_str(), again), ("Other", true));
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn the_three_agents_read_the_same_way() {

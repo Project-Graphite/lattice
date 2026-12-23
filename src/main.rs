@@ -24,6 +24,7 @@ mod frame;
 mod gh;
 mod git;
 mod groups;
+mod handed;
 #[cfg(target_os = "linux")]
 #[path = "linux/inotify.rs"]
 mod inotify;
@@ -101,6 +102,23 @@ fn forget_the_parent_session() {
         .collect::<Vec<_>>();
     for name in inherited {
         unsafe { std::env::remove_var(name) };
+    }
+}
+
+fn let_terminals_find_lattice() {
+    let Some(folder) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_owned()))
+    else {
+        return;
+    };
+    let known = std::env::var_os("PATH").unwrap_or_default();
+    let mut folders = std::env::split_paths(&known).collect::<Vec<_>>();
+    if !folders.contains(&folder) {
+        folders.push(folder);
+        if let Ok(path) = std::env::join_paths(folders) {
+            unsafe { std::env::set_var("PATH", path) };
+        }
     }
 }
 
@@ -196,11 +214,19 @@ fn main() {
     }
     let plain = first == Some("--plain") || system::shift_is_held();
     forget_the_parent_session();
+    let_terminals_find_lattice();
     let paths = match paths() {
         Ok(paths) => paths,
         Err(problem) => return system::tell(&problem),
     };
     let background = std::env::args().any(|arg| arg == beacon_core::BACKGROUND_ARG);
+    let handed = std::env::current_dir().map(|folder| handed::named(&args, &folder));
+    if let Err(error) = handed.and_then(|handed| match handed[..] {
+        [] => Ok(()),
+        _ => handed::leave(&handed, &paths.data),
+    }) {
+        system::tell(&format!("Lattice could not open what you named: {error}"));
+    }
     let Some(held) = frame::only_one(&paths.data, background) else {
         return;
     };

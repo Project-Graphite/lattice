@@ -10,6 +10,8 @@ use crate::lsp::text;
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
+use crate::ui::viewer::format::Indent;
+use crate::ui::viewer::text::replace_text;
 use crate::ui::{Hub, HubEvent, Open, icon};
 use answers::{Spot, Stop, Texts};
 use gpui_kit::assets::IconName;
@@ -132,7 +134,7 @@ pub struct Language {
     signature: Option<(u32, String)>,
     renaming: Option<(Entity<InputState>, Subscription)>,
     list: Option<(Entity<List>, Subscription)>,
-    renamed: Vec<(PathBuf, Vec<TextEdit>)>,
+    renamed: (Vec<(PathBuf, Vec<TextEdit>)>, Texts),
     _connecting: Option<Task<()>>,
     _outline: Option<Task<()>>,
     _asking: Option<Task<()>>,
@@ -249,22 +251,6 @@ fn inside_any(path: &Path, folders: &[PathBuf]) -> String {
             inside(path, folder)
         ),
     }
-}
-
-fn indented(text: &str) -> Value {
-    let tabs = text.lines().any(|line| line.starts_with('\t'));
-    let spaces = text
-        .lines()
-        .map(|line| line.len() - line.trim_start_matches(' ').len())
-        .filter(|spaces| *spaces > 1)
-        .min()
-        .unwrap_or(4);
-    json!({
-        "tabSize": spaces,
-        "insertSpaces": !tabs,
-        "trimTrailingWhitespace": true,
-        "insertFinalNewline": true,
-    })
 }
 
 fn outline_from_syntax(language: &str, text: &str, path: &Path) -> Vec<answers::Symbol> {
@@ -404,10 +390,10 @@ impl Language {
             editor.create_overview_ruler_decorations_collection(Vec::new(), cx)
         });
         let mut subscriptions = vec![
-            cx.subscribe_in(&editor, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.changed(cx);
-                }
+            cx.subscribe_in(&editor, window, |this, _, event, _, cx| match event {
+                InputEvent::Change => this.changed(cx),
+                InputEvent::Focus if this.tell_servers(cx) => this.refresh(cx),
+                _ => {}
             }),
             cx.observe(&editor, |this, editor, cx| {
                 let cursor = editor.read(cx).cursor();
@@ -453,7 +439,7 @@ impl Language {
             signature: None,
             renaming: None,
             list: None,
-            renamed: Vec::new(),
+            renamed: Default::default(),
             _connecting: None,
             _outline: None,
             _asking: None,
@@ -654,6 +640,13 @@ impl Language {
                 cx,
             );
         });
+    }
+
+    fn tell_servers(&self, cx: &App) -> bool {
+        self.provide
+            .document
+            .borrow_mut()
+            .sync(&self.editor.read(cx).value())
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -1023,6 +1016,7 @@ impl Language {
     }
 
     fn references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_servers(cx);
         let position = text::position(
             &self.provide.document.borrow().text,
             self.editor.read(cx).cursor(),
@@ -1228,6 +1222,7 @@ impl Language {
     }
 
     fn preview_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_servers(cx);
         let position = text::position(
             &self.provide.document.borrow().text,
             self.editor.read(cx).cursor(),
@@ -1243,16 +1238,15 @@ impl Language {
             })
             .into_iter()
             .next();
-        let Some((_, reply)) = asked else {
+        let Some((link, reply)) = asked else {
             return;
         };
-        let open = Texts::with(&self.path(), &self.provide.document.borrow().text);
+        let mut texts = link.texts();
         let folder = self.folder.clone().unwrap_or_default();
         let executor = cx.background_executor().clone();
         let found = cx.background_spawn(async move {
             let files =
                 text::workspace_edit(&within(reply.receive(), LONG_ANSWER, executor).await?)?;
-            let mut texts = open;
             let rows = files
                 .iter()
                 .flat_map(|(path, edits)| edits.iter().map(move |edit| (path, edit)))
@@ -1266,13 +1260,13 @@ impl Language {
                     }
                 })
                 .collect::<Vec<_>>();
-            Ok::<_, String>((files, rows))
+            Ok::<_, String>(((files, texts), rows))
         });
         self._asking = Some(cx.spawn_in(window, async move |this, cx| {
             let found = found.await;
             this.update_in(cx, |this, window, cx| match found {
-                Ok((files, rows)) => {
-                    this.renamed = files;
+                Ok((renamed, rows)) => {
+                    this.renamed = renamed;
                     this.show(Kind::Rename, rows, window, cx);
                 }
                 Err(problem) => this.fail(problem, cx),
@@ -1282,15 +1276,17 @@ impl Language {
     }
 
     fn apply_rename(&mut self, cx: &mut Context<Self>) {
-        let files = std::mem::take(&mut self.renamed);
+        let (files, texts) = std::mem::take(&mut self.renamed);
         let count = files.len();
-        let applying = self.pool.update(cx, |pool, cx| pool.apply(files, cx));
+        let applying = self
+            .pool
+            .update(cx, |pool, cx| pool.apply(files, texts, cx));
         cx.spawn(async move |this, cx| {
             let applied = applying.await;
             this.update(cx, |this, cx| match applied {
                 Ok(()) if count == 1 => this.say("Renamed in 1 file", cx),
                 Ok(()) => this.say(format!("Renamed in {count} files"), cx),
-                Err(problem) => this.fail(format!("Not renamed everywhere: {problem}"), cx),
+                Err(problem) => this.fail(format!("The rename stopped: {problem}"), cx),
             })
             .ok();
         })
@@ -1301,23 +1297,19 @@ impl Language {
         let editor = self.editor.clone();
         self.window
             .update(cx, |_, window, cx| {
-                editor.update(cx, |editor, cx| {
-                    let text = editor.value().to_string();
-                    let made = text::apply(&text, &edits);
-                    let Some((range, new)) = text::change(&text, &made) else {
-                        return;
-                    };
-                    let cursor = text::chars_position(&text, editor.cursor());
-                    let edit = TextEdit::new(text::chars_range(&text, range), new);
-                    editor.apply_lsp_edits(&vec![edit], window, cx);
-                    let cursor = text::chars_offset(&made, cursor);
-                    editor.set_selected_range(cursor..cursor, cx);
-                });
+                let made = text::apply(&editor.read(cx).value(), &edits);
+                replace_text(&editor, &made, window, cx);
             })
             .ok();
     }
 
-    pub fn perform(&mut self, link: Arc<Link>, action: Value, cx: &mut Context<Self>) {
+    pub fn perform(
+        &mut self,
+        link: Arc<Link>,
+        texts: Texts,
+        action: Value,
+        cx: &mut Context<Self>,
+    ) {
         let resolve = (action["edit"].is_null()
             && !action["command"].is_string()
             && link.capabilities["codeActionProvider"]["resolveProvider"] == true)
@@ -1335,7 +1327,8 @@ impl Language {
                 };
                 if !action["edit"].is_null() {
                     let files = text::workspace_edit(&action["edit"])?;
-                    pool.update(cx, |pool, cx| pool.apply(files, cx)).await?;
+                    pool.update(cx, |pool, cx| pool.apply(files, texts, cx))
+                        .await?;
                 }
                 let command = if action["command"].is_string() {
                     &action
@@ -1361,10 +1354,15 @@ impl Language {
         }));
     }
 
-    fn format(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let text = self.editor.read(cx).value().to_string();
-        self.provide.document.borrow_mut().sync(&text);
-        let options = indented(&text);
+    fn format(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
+        self.tell_servers(cx);
+        let text = self.provide.document.borrow().text.clone();
+        let options = json!({
+            "tabSize": indent.width,
+            "insertSpaces": !indent.tabs,
+            "trimTrailingWhitespace": true,
+            "insertFinalNewline": true,
+        });
         let (_, reply): (_, Reply) = self
             .provide
             .ask(
@@ -1383,7 +1381,7 @@ impl Language {
                         .map_err(|error| error.to_string())
                 }) {
                     Ok(edits) => {
-                        if this.editor.read(cx).value() == text.as_str() {
+                        if *this.editor.read(cx).value() == *text {
                             this.edit(edits.unwrap_or_default(), cx);
                         }
                     }
@@ -1394,15 +1392,15 @@ impl Language {
         }))
     }
 
-    pub fn format_on_save(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+    pub fn format_on_save(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
         if !self.hub.read(cx).settings.language.format_on_save {
             return None;
         }
-        self.format(cx)
+        self.format(indent, cx)
     }
 
-    pub fn format_now(&mut self, cx: &mut Context<Self>) {
-        if let Some(formatting) = self.format(cx) {
+    pub fn format_now(&mut self, indent: Indent, cx: &mut Context<Self>) {
+        if let Some(formatting) = self.format(indent, cx) {
             formatting.detach();
         }
     }
