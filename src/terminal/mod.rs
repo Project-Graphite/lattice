@@ -1142,7 +1142,7 @@ pub mod tests {
             terminal_history: lines,
             ..Settings::default()
         };
-        let terminal = cx.update(|cx| Terminal::replay((40, 5), &keeping(100), cx));
+        let terminal = cx.update(|cx| Terminal::replay((40, 32), &keeping(100), cx));
         let kept = |terminal: &mut Terminal, cx: &mut Context<Terminal>| {
             for line in 0..200 {
                 terminal.feed(format!("line {line}\r\n").as_bytes(), cx);
