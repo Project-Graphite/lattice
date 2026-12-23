@@ -508,8 +508,8 @@ impl SessionTab {
             if let Some(name) = named {
                 launch.args.extend(["--name".to_owned(), name]);
             }
-            let font_size = self.hub.read(cx).settings.terminal_font_size;
-            Terminal::open(launch, font_size, cx)
+            let settings = self.hub.read(cx).settings.clone();
+            Terminal::open(launch, &settings, cx)
                 .map_err(|error| format!("The terminal could not start: {error}"))
         });
         match opened {

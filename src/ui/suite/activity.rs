@@ -156,10 +156,10 @@ impl SuitePage {
     }
 
     pub(super) fn show_output(&mut self, id: String, cx: &mut Context<Self>) {
-        let size = self.hub.read(cx).settings.terminal_font_size;
+        let settings = self.hub.read(cx).settings.clone();
         self.followed = Some(Followed {
             id,
-            terminal: Terminal::replay(WIDTH, size, cx),
+            terminal: Terminal::replay(WIDTH, &settings, cx),
             from: -1,
         });
         self.go(Section::Activity, cx);
@@ -181,13 +181,13 @@ impl SuitePage {
                 return;
             };
             this.update(cx, |this, cx| {
-                let size = this.hub.read(cx).settings.terminal_font_size;
+                let settings = this.hub.read(cx).settings.clone();
                 let Some(followed) = this.followed.as_mut().filter(|followed| followed.id == id)
                 else {
                     return;
                 };
                 if output.reset && from >= 0 {
-                    followed.terminal = Terminal::replay(WIDTH, size, cx);
+                    followed.terminal = Terminal::replay(WIDTH, &settings, cx);
                 }
                 followed.from = output.next;
                 if !output.text.is_empty() {

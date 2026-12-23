@@ -263,7 +263,7 @@ impl Terminal {
         self.finder = None;
     }
 
-    fn find_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn find_again(&mut self, cx: &mut Context<Self>) {
         let Some(finder) = &mut self.finder else {
             return;
         };
@@ -429,6 +429,7 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
     use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
@@ -440,7 +441,7 @@ mod tests {
         });
         let mut terminal = None;
         let (_, window) = cx.add_window_view(|window, cx| {
-            let view = Terminal::replay((60, 20), 13., cx);
+            let view = Terminal::replay((60, 20), &Settings::default(), cx);
             terminal = Some(view.clone());
             Root::new(view, window, cx)
         });
