@@ -31,6 +31,7 @@ actions!(
         NextCommand,
         CopyOutput,
         RunAgain,
+        ShowProblems,
         SelectAll,
         Clear
     ]
@@ -124,6 +125,11 @@ impl Terminal {
                 Box::new(SelectAll),
             ),
             (IconName::Eraser, "Clear the terminal", Box::new(Clear)),
+            (
+                IconName::TriangleAlert,
+                "Show the problems in the output",
+                Box::new(ShowProblems),
+            ),
         ];
         if self.tags.last().is_some() {
             commands.push((
@@ -288,8 +294,9 @@ impl Terminal {
         cx.notify();
     }
 
-    pub fn forget_find(&mut self) {
+    pub fn settle_in(&mut self) {
         self.finder = None;
+        self.problems = None;
     }
 
     pub(super) fn find_again(&mut self, cx: &mut Context<Self>) {

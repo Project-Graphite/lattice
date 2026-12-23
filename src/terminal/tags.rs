@@ -187,6 +187,15 @@ impl Tags {
         Some((prompt, typed, next))
     }
 
+    pub fn latest<T>(&self, term: &Term<T>) -> Option<u32> {
+        let running = self.newest > 0 && !self.is_tagged(term, term.grid().cursor.point.line);
+        running.then_some(self.newest).or_else(|| self.last())
+    }
+
+    pub fn folder_of<T>(&self, term: &Term<T>, number: u32) -> Option<PathBuf> {
+        self.folder_above(term, Line(self.lines(term, number)?.0))
+    }
+
     pub fn output<T>(&self, term: &Term<T>, number: u32) -> Option<String> {
         let (_, typed, next) = self.lines(term, number)?;
         let text = (typed + 1 < next).then(|| {

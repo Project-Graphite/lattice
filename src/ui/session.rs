@@ -1,5 +1,6 @@
 use super::asker::{About, LINES_SENT};
 use super::links::open_link;
+use super::list::counted_problems;
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
@@ -52,6 +53,7 @@ pub struct SessionTab {
     pub shown: bool,
     pub rang: bool,
     problem: Option<String>,
+    reported: usize,
     message: Entity<InputState>,
     sending: bool,
     details: Option<Entity<SessionDetails>>,
@@ -113,6 +115,7 @@ impl SessionTab {
             shown: false,
             rang: false,
             problem: None,
+            reported: 0,
             _reading: None,
             _terminal: None,
         }
@@ -144,7 +147,7 @@ impl SessionTab {
             .as_ref()
             .map(|terminal| cx.subscribe_in(terminal, window, Self::heard));
         if let Some(terminal) = &self.terminal {
-            terminal.update(cx, |terminal, _| terminal.forget_find());
+            terminal.update(cx, |terminal, _| terminal.settle_in());
         }
         self.cards.clear();
         self.details = None;
@@ -556,6 +559,11 @@ impl SessionTab {
                 }
             }
             TerminalEvent::Exited => {
+                self.reported = if self.program.is_some() {
+                    terminal.read(cx).problem_count(None)
+                } else {
+                    0
+                };
                 self.note_run(window, cx);
                 self.hub.read(cx).indexer.refresh();
                 let clean = self
@@ -1083,6 +1091,20 @@ impl SessionTab {
                 } else {
                     format!("{what} ended with code {code}")
                 }))
+                .when(self.reported > 0, |this| {
+                    let terminal = terminal.clone();
+                    this.child(
+                        Button::new("problems")
+                            .small()
+                            .icon(icon(IconName::TriangleAlert, 13.))
+                            .label(counted_problems(self.reported))
+                            .on_click(move |_, window, cx| {
+                                terminal.update(cx, |terminal, cx| {
+                                    terminal.show_problems(None, window, cx);
+                                });
+                            }),
+                    )
+                })
                 .when(self.program.is_some() && code != 0 && !stopped, |this| {
                     this.child(
                         Button::new("why")

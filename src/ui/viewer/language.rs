@@ -1,5 +1,5 @@
 mod answers;
-mod list;
+pub mod list;
 pub mod pool;
 mod providers;
 
@@ -41,7 +41,6 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(10);
 const LONG_ANSWER: Duration = Duration::from_secs(30);
 const OUTLINE_AFTER: Duration = Duration::from_millis(600);
-const ASKED_ABOUT: usize = 40;
 
 actions!(
     lattice,
@@ -900,7 +899,11 @@ impl Language {
                 Picked::Typed(typed) => return this.search_symbols(typed.clone(), cx),
                 Picked::Row(spot) => this.go(spot.clone(), cx),
                 Picked::Apply => this.apply_rename(cx),
-                Picked::Ask(items) => this.ask_about_problems(items.clone(), cx),
+                Picked::Ask(items) => {
+                    let about = About::problems(items.clone(), this.folder.clone());
+                    this.hub
+                        .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+                }
                 Picked::Closed => {}
             }
             this.list = None;
@@ -1044,20 +1047,13 @@ impl Language {
                 .into_iter()
                 .map(|(severity, path, range, message)| {
                     let place = texts.place(path, range);
-                    Row {
-                        detail: format!(
-                            "{}:{}",
-                            inside_any(&place.spot.path, &folders),
-                            place.spot.line
-                        ),
-                        label: if severity == 1 {
-                            format!("Error: {message}")
-                        } else {
-                            message
-                        },
-                        depth: 0,
-                        spot: Some(place.spot),
-                    }
+                    let shown = inside_any(&place.spot.path, &folders);
+                    Row::problem(
+                        severity == 1,
+                        message,
+                        format!("{shown}:{}", place.spot.line),
+                        Some(place.spot),
+                    )
                 })
                 .collect::<Vec<_>>()
         });
@@ -1068,25 +1064,6 @@ impl Language {
             })
             .ok();
         }));
-    }
-
-    fn ask_about_problems(&mut self, items: Vec<(Spot, String)>, cx: &mut Context<Self>) {
-        let count = items.len().min(ASKED_ABOUT);
-        let label = match count {
-            1 => "1 problem".to_owned(),
-            _ => format!("{count} problems"),
-        };
-        let mut about = About::list(
-            label,
-            "These problems were found:",
-            items
-                .into_iter()
-                .take(ASKED_ABOUT)
-                .map(|(spot, message)| format!("{}:{}: {message}", spot.path.display(), spot.line)),
-        );
-        about.folder = self.folder.clone();
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
 
     fn step_problem(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {

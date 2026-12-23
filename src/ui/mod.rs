@@ -50,6 +50,7 @@ mod workspace;
 
 use crate::wsl;
 pub use scripts::lasted;
+pub use viewer::language::list;
 pub use windows::options as window_options;
 pub use workspace::Workspace;
 
