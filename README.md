@@ -263,6 +263,9 @@ lattice .
 The last one opens the folder as a workspace. In WSL, use `lattice.exe`. In other
 terminals on Windows, use the full path: `%LOCALAPPDATA%\Programs\Lattice\lattice.exe`.
 
+To open things from Windows Explorer, turn on **Settings > General > Open with Lattice**, then right-click a
+file, a folder or the space inside one. On Windows 11 it is under **Show more options**.
+
 ## Develop
 
 ```powershell

@@ -83,6 +83,8 @@ pub struct Preferences {
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
+    #[cfg(windows)]
+    in_explorer: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -140,6 +142,8 @@ impl Preferences {
             args,
             found: Agent::ALL
                 .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
+            #[cfg(windows)]
+            in_explorer: crate::explorer_menu::is_on(),
             _subscriptions: subscriptions,
         }
     }
@@ -243,7 +247,7 @@ impl Preferences {
     fn general(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
-        v_flex()
+        let page = v_flex()
             .gap_8()
             .child(settings_section("Look", cx)
                         .child(
@@ -317,7 +321,48 @@ impl Preferences {
                                 },
                                 cx,
                             )),
-                        ),)
+                        ),);
+        #[cfg(windows)]
+        let page = page.child(self.explorer(cx));
+        page
+    }
+
+    #[cfg(windows)]
+    fn explorer(&self, cx: &mut Context<Self>) -> Div {
+        settings_section("Windows Explorer", cx).child(
+            setting("Open with Lattice")
+                .child(
+                    Switch::new("in-explorer")
+                        .small()
+                        .checked(self.in_explorer)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            let program = crate::versions::program();
+                            let changed = match program {
+                                Ok(_) if !crate::versions::is_installed() => {
+                                    Err("Only an installed Lattice can be added to Explorer".to_owned())
+                                }
+                                Ok(program) => {
+                                    crate::explorer_menu::set(on.then_some(program.as_path()))
+                                        .map_err(|error| error.to_string())
+                                }
+                                Err(error) => Err(error.to_string()),
+                            };
+                            if let Err(problem) = changed {
+                                this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                            }
+                            this.in_explorer = crate::explorer_menu::is_on();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_color(ink(cx).muted)
+                        .child("Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options."),
+                ),
+        )
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Div {

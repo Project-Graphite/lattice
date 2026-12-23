@@ -16,6 +16,8 @@ mod devsuite;
 mod docks;
 #[cfg_attr(target_os = "linux", path = "linux/engine.rs")]
 mod engine;
+#[cfg(windows)]
+mod explorer_menu;
 mod features;
 mod files;
 mod finder;
