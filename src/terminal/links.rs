@@ -1,3 +1,4 @@
+use super::tags::is_tag;
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
-const PROMPT_LOOKED_FOR: usize = 2_000;
+pub const PROMPT_LOOKED_FOR: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Name {
@@ -176,7 +177,7 @@ fn cells_around<T>(term: &Term<T>, point: Point) -> Option<(Vec<Point>, usize)> 
 pub fn link_at<T>(term: &Term<T>, point: Point) -> Option<(Point, Point, String)> {
     let grid = term.grid();
     let (cells, here) = cells_around(term, point)?;
-    if let Some(link) = grid[cells[here]].hyperlink() {
+    if let Some(link) = grid[cells[here]].hyperlink().filter(|link| !is_tag(link)) {
         let same = |at: &&Point| {
             grid[**at]
                 .hyperlink()

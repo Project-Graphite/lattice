@@ -2,16 +2,20 @@ mod element;
 mod find;
 mod keys;
 mod links;
+mod marks;
+mod shells;
+mod tags;
 
 use crate::agents::launch::powershell_quoted;
 use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
-pub use find::palette_commands;
+pub use shells::tagged;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
+use crate::ui::asker::About;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -93,6 +97,7 @@ pub enum TerminalEvent {
     Exited,
     OpenUrl(String),
     OpenFile(PathBuf, Option<(u32, u32)>),
+    Asked(About),
 }
 
 #[derive(Clone, PartialEq)]
@@ -134,6 +139,7 @@ pub struct Terminal {
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
+    tags: tags::Tags,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -220,6 +226,11 @@ const FIRST_SIZE: GridSize = GridSize {
 };
 
 const LINES_READ: i32 = 600;
+
+fn tail(text: &str, most: usize) -> String {
+    let lines = text.trim_end().lines().collect::<Vec<_>>();
+    lines[lines.len().saturating_sub(most)..].join("\n")
+}
 
 fn shell_name(program: &str) -> Option<String> {
     let name = Path::new(program).file_stem()?;
@@ -314,6 +325,7 @@ impl Terminal {
             term,
             sender: None,
             replay: None,
+            tags: tags::Tags::new(&launch),
             launch,
             size: FIRST_SIZE,
             bounds: Bounds::default(),
@@ -349,6 +361,7 @@ impl Terminal {
                     for event in events {
                         this.handle(event, cx);
                     }
+                    this.tags.notice(&this.term.lock());
                     this.find_in_new_output(cx);
                     cx.notify();
                 });
@@ -431,8 +444,7 @@ impl Terminal {
             GridPoint::new(first, Column(0)),
             GridPoint::new(last, term.last_column()),
         );
-        let lines = text.trim_end().lines().collect::<Vec<_>>();
-        lines[lines.len().saturating_sub(most)..].join("\n")
+        tail(&text, most)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -739,10 +751,14 @@ impl Terminal {
             let (point, _) = self.grid_point(event.position, term.grid().display_offset());
             match links::link_at(&term, point) {
                 Some((start, end, url)) => (Some((start, end, Target::Url(url))), None),
-                None => (
-                    None,
-                    links::names_at(&term, point, self.launch.cwd.as_deref()),
-                ),
+                None => {
+                    let reported = self.tags.folder_above(&term, point.line);
+                    let folder = reported.as_ref().or(self.launch.cwd.as_ref());
+                    (
+                        None,
+                        links::names_at(&term, point, folder.map(PathBuf::as_path)),
+                    )
+                }
             }
         } else {
             (None, None)
@@ -1010,6 +1026,16 @@ impl Render for Terminal {
                     this.go_to_command(false, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &find::CopyOutput, _, cx| {
+                if let Some(last) = this.tags.last() {
+                    this.copy_output(last, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::RunAgain, _, cx| {
+                if let Some(last) = this.tags.last() {
+                    this.run_again(last, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &find::Clear, _, cx| {
                 if this.in_full_screen() {
@@ -1019,6 +1045,7 @@ impl Render for Terminal {
                 }
             }))
             .child(screen)
+            .children(self.command_marks(cx))
             .children(self.find_bar(cx))
     }
 }
@@ -1118,6 +1145,55 @@ pub mod tests {
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains("42")
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_shell_says_how_its_commands_ended_and_where_it_is(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-tagged-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (program, args, fails): (_, &[&str], _) = if cfg!(windows) {
+            (
+                "powershell.exe",
+                &["-NoLogo", "-NoProfile"],
+                "cmd /c exit 3",
+            )
+        } else {
+            ("bash", &[], "(exit 3)")
+        };
+        let shell = Launch {
+            program: program.to_owned(),
+            ..command(args, None)
+        };
+        let terminal = cx
+            .update(|cx| Terminal::open(tagged(shell, &folder), &Settings::default(), cx))
+            .unwrap();
+        for (number, command, code) in [
+            (1, fails.to_owned(), 3),
+            (2, format!("cd '{}'", std::env::temp_dir().display()), 0),
+        ] {
+            wait_for(&terminal, cx, |terminal| {
+                terminal.tags.is_waiting(&terminal.term.lock())
+            });
+            terminal.update(cx, |terminal, cx| {
+                terminal.paste_text(&command, cx);
+                terminal.type_text(b"\r".as_slice(), cx);
+            });
+            wait_for(&terminal, cx, |terminal| {
+                terminal.tags.ended(number).is_some()
+            });
+            terminal.read_with(cx, |terminal, _| {
+                let ended = terminal.tags.ended(number).unwrap();
+                assert_eq!((ended.code, &ended.command), (code, &command));
+            });
+        }
+        terminal.read_with(cx, |terminal, _| {
+            assert_eq!(
+                terminal.folder().unwrap().canonicalize().unwrap(),
+                std::env::temp_dir().canonicalize().unwrap()
+            );
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui_kit::test]

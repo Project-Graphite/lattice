@@ -49,6 +49,7 @@ mod work;
 mod workspace;
 
 use crate::wsl;
+pub use scripts::lasted;
 pub use windows::options as window_options;
 pub use workspace::Workspace;
 
@@ -190,6 +191,7 @@ impl Open {
                 Self::FileAt { path, line, column }
             }
             TerminalEvent::OpenFile(path, None) => Self::File(path),
+            TerminalEvent::Asked(about) => Self::About(about),
             _ => return None,
         })
     }
