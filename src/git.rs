@@ -1,3 +1,5 @@
+pub mod history;
+
 use std::io::Write as _;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};

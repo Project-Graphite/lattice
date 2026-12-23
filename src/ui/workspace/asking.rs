@@ -9,6 +9,9 @@ impl View {
         if let Self::File(view) = self {
             return view.read(cx).about(cx);
         }
+        if let Self::History(view) = self {
+            return view.read(cx).about(cx);
+        }
         if let Some(text) = self.selection(cx) {
             return About::text(&self.title(cx), &text);
         }

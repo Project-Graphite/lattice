@@ -41,6 +41,7 @@ icon_assets!(
         Presentation,
         RadioTower,
         RotateCcw,
+        RotateCcwClock,
         Rows2,
         ScrollText,
         Send,

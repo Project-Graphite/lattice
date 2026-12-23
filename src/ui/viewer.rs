@@ -9,6 +9,7 @@ mod media;
 mod office;
 mod paged;
 mod preview;
+mod recall;
 mod safety;
 mod status;
 mod text;
@@ -16,12 +17,14 @@ mod text;
 use super::asker::About;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::files;
+use crate::local_history::{self, Why};
 use crate::office::{Office, is_office};
 use crate::settings::{Autosave, EditorSettings};
 use crate::theme::ink;
 pub use commands::palette_commands;
 use find::Bar;
-use format::{Encoding, Rules, Shape};
+use format::{Encoding, Rules};
+pub use format::{Shape, language as language_of};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
@@ -99,6 +102,7 @@ pub struct FileTab {
     pub unsaved: bool,
     shown: Shown,
     conflict: Option<Conflict>,
+    putting_back: Option<String>,
     bar: Option<Bar>,
     going_to: Option<(u32, u32)>,
     hidden: bool,
@@ -211,6 +215,7 @@ impl FileTab {
                 None => Shown::Source,
             },
             conflict: None,
+            putting_back: None,
             bar: None,
             going_to: None,
             hidden: false,
@@ -338,10 +343,19 @@ impl FileTab {
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (path, drafts) = (self.path.clone(), self.drafts.clone());
-        let reading = cx.background_spawn(async move { read(&path, &drafts) });
+        let data = self.hub.read(cx).paths.data.clone();
+        let reading = cx.background_spawn(async move {
+            let found = read(&path, &drafts);
+            let kept = match &found {
+                Ok(Read::Text(_)) => local_history::keep(&data, &path, Why::Opened),
+                _ => Ok(()),
+            };
+            (found, kept)
+        });
         self._working = Some(cx.spawn_in(window, async move |this, cx| {
-            let read = reading.await;
+            let (read, kept) = reading.await;
             this.update_in(cx, |this, window, cx| {
+                this.not_copied(kept, cx);
                 this.conflict = None;
                 this.bar = None;
                 this.unsaved = false;
@@ -367,6 +381,7 @@ impl FileTab {
                     this.focus(window, cx);
                 }
                 this.watch(window, cx);
+                this.put_back_waiting(window, cx);
                 cx.emit(FileEvent::Changed);
                 cx.notify();
             })
@@ -499,15 +514,20 @@ impl FileTab {
             return;
         }
         let (path, encoding) = (self.path.clone(), code.shape.encoding);
+        let data = self.hub.read(cx).paths.data.clone();
         let reading = cx.background_spawn(async move {
             let bytes = fs::read(&path).ok()?;
-            Shape::read_as(&bytes, encoding).or_else(|| Shape::read(&bytes))
+            let (theirs, shape) =
+                Shape::read_as(&bytes, encoding).or_else(|| Shape::read(&bytes))?;
+            let kept = local_history::keep_bytes(&data, &path, &bytes, Why::Outside);
+            Some((theirs, shape, kept))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Some((theirs, shape)) = reading.await else {
+            let Some((theirs, shape, kept)) = reading.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
+                this.not_copied(kept, cx);
                 this.changed_on_disk(theirs, shape, found, window, cx);
             })
             .ok();
@@ -690,15 +710,16 @@ impl FileTab {
         })
     }
 
-    fn write_now(&self, cx: &App) -> Result<(), String> {
+    fn write_now(&self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(code) = self.code() else {
             return Ok(());
         };
         let outgoing = self.outgoing(code, cx)?;
         safety::save(&code.disk, &self.path, &outgoing.bytes, code.stamp, true)
             .map_err(|error| error.to_string())?
-            .map(drop)
-            .ok_or_else(|| "the file changed on disk".to_owned())
+            .ok_or_else(|| "the file changed on disk".to_owned())?;
+        self.keep_saved(outgoing.bytes, cx);
+        Ok(())
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -743,11 +764,19 @@ impl FileTab {
         };
         code.writing = true;
         let (known, disk) = (code.stamp, code.disk.clone());
-        let writing =
-            cx.background_spawn(async move { safety::save(&disk, &path, &bytes, known, false) });
+        let data = self.hub.read(cx).paths.data.clone();
+        let writing = cx.background_spawn(async move {
+            let written = safety::save(&disk, &path, &bytes, known, false);
+            let kept = match written {
+                Ok(Some(_)) => local_history::keep_bytes(&data, &path, &bytes, Why::Saved),
+                _ => Ok(()),
+            };
+            (written, kept)
+        });
         self._working = Some(cx.spawn(async move |this, cx| {
-            let written = writing.await;
+            let (written, kept) = writing.await;
             this.update(cx, |this, cx| {
+                this.not_copied(kept, cx);
                 let name = files::name(&this.path);
                 let Some(code) = this.code_mut() else {
                     return;
@@ -917,6 +946,10 @@ impl FileTab {
                 tool("ask", IconName::BotMessageSquare, "Ask an agent")
                     .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
             )
+            .child(
+                tool("file-history", IconName::RotateCcwClock, "File history")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_history(cx))),
+            )
             .children(
                 self.page()
                     .cloned()
@@ -1070,6 +1103,12 @@ fn options_menu(
             Box::new(move |settings| settings.autosave = autosave),
         ));
     }
+    let history = this.clone();
+    menu = menu.separator().item(
+        PopupMenuItem::new("File history").on_click(move |_, _, cx| {
+            history.update(cx, |this, cx| this.show_history(cx)).ok();
+        }),
+    );
     menu = menu.separator();
     let size = settings.text_size;
     for (label, next) in [

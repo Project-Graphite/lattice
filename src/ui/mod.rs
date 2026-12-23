@@ -9,6 +9,7 @@ mod customise;
 mod customised;
 mod drag;
 mod explorer;
+mod file_history;
 mod groups;
 mod home;
 mod kinds;
@@ -148,6 +149,14 @@ pub enum Open {
     Compare {
         left: Option<PathBuf>,
         right: PathBuf,
+    },
+    History {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+    },
+    Restore {
+        path: PathBuf,
+        text: String,
     },
 }
 

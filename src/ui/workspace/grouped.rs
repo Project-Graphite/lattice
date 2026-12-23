@@ -33,6 +33,7 @@ impl View {
             }
             Self::Strata(_)
             | Self::Changes(_)
+            | Self::History(_)
             | Self::Log(_)
             | Self::Usage(_)
             | Self::Table(_)

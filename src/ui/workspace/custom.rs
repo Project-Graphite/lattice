@@ -142,6 +142,7 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::Web(_) => "web",
         View::Strata(_) => "strata",
         View::Changes(_) => "git",
+        View::History(_) => "files",
         View::Log(_) | View::Suite(_) => "devsuite",
         View::Usage(_) => "usage",
         View::Table(_) => "table",
@@ -164,7 +165,9 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
 impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
-            Open::File(_) | Open::FileAt { .. } => "files",
+            Open::File(_) | Open::FileAt { .. } | Open::History { .. } | Open::Restore { .. } => {
+                "files"
+            }
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Diff { .. } | Open::Commit { .. } => "git",

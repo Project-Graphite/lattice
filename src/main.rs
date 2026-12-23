@@ -20,6 +20,7 @@ mod frame;
 mod git;
 mod groups;
 mod live;
+mod local_history;
 mod log_text;
 mod lsp;
 mod mailbox;

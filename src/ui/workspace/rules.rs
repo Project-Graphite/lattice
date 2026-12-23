@@ -14,6 +14,7 @@ pub enum Subject {
     Suite,
     Log,
     Diff(PathBuf, What),
+    History(PathBuf, Option<(usize, usize)>),
     Shell(Option<PathBuf>),
     Own,
 }
