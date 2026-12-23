@@ -210,17 +210,6 @@ impl FileTab {
             matches(&found, &text, finder.options.word, finder.within.as_ref())
         });
         finder.at = finder.at.min(finder.matches.len().saturating_sub(1));
-        let marks = finder
-            .matches
-            .iter()
-            .map(|range| RangeDecoration::new(range.clone()).with_color(ink.selection))
-            .chain(finder.within.iter().map(|part| {
-                RangeDecoration::new(part.clone())
-                    .with_style(RangeDecorationStyle::Frame)
-                    .with_color(ink.outline_strong)
-            }))
-            .collect();
-        code.finds.set(marks, cx);
         finder.ruler.set(
             finder
                 .matches
@@ -233,7 +222,35 @@ impl FileTab {
                 .collect(),
             cx,
         );
+        self.mark_matches(cx);
         cx.notify();
+    }
+
+    fn mark_matches(&self, cx: &mut Context<Self>) {
+        let (Body::Text(code), Some(Bar::Find(finder))) = (&self.body, &self.bar) else {
+            return;
+        };
+        let ink = ink(cx);
+        let marks = finder
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(at, range)| {
+                RangeDecoration::new(range.clone())
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(if at == finder.at {
+                        ink.warning.opacity(0.5)
+                    } else {
+                        ink.selection
+                    })
+            })
+            .chain(finder.within.iter().map(|part| {
+                RangeDecoration::new(part.clone())
+                    .with_style(RangeDecorationStyle::Frame)
+                    .with_color(ink.outline_strong)
+            }))
+            .collect();
+        code.finds.set(marks, cx);
     }
 
     fn go_to_match(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -253,6 +270,7 @@ impl FileTab {
             editor.set_selected_range(range, cx);
             super::text::reveal(editor, position.line as usize, cx);
         });
+        self.mark_matches(cx);
         cx.notify();
     }
 

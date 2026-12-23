@@ -287,9 +287,20 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("editor::FormatJson", "Format file", &["shift-alt-f"]),
     shortcut("lattice::Definition", "Go to definition", &["f12"]),
+    shortcut("lattice::TypeDefinition", "Go to type definition", &[]),
+    shortcut(
+        "lattice::Implementation",
+        "Go to implementation",
+        &["ctrl-f12"],
+    ),
     shortcut("lattice::References", "Find references", &["shift-f12"]),
     shortcut("lattice::Rename", "Rename symbol", &["f2"]),
     shortcut("lattice::QuickFix", "Quick fix", &["ctrl-."]),
+    shortcut(
+        "lattice::OrganiseImports",
+        "Organise imports",
+        &["shift-alt-o"],
+    ),
     shortcut("lattice::Suggest", "Suggest here", &["ctrl-space"]),
     shortcut("lattice::NextProblem", "Next problem", &["f8"]),
     shortcut(
@@ -352,6 +363,17 @@ pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("editor::ToggleComment", "Comment or uncomment", &["ctrl-/"]),
     shortcut("editor::SelectLine", "Select the line", &["ctrl-l"]),
+    shortcut(
+        "editor::SelectMore",
+        "Select more around the cursor",
+        &["shift-alt-right"],
+    ),
+    shortcut(
+        "editor::SelectLess",
+        "Select less around the cursor",
+        &["shift-alt-left"],
+    ),
+    shortcut("editor::JoinLines", "Join lines", &[]),
     shortcut("editor::JumpToBracket", "Jump to the bracket", &["ctrl-m"]),
     shortcut("editor::Fold", "Fold", &["ctrl-shift-[", "ctrl-{"]),
     shortcut("editor::Unfold", "Unfold", &["ctrl-shift-]", "ctrl-}"]),

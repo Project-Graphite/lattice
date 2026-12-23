@@ -4,6 +4,7 @@ mod crumbs;
 mod edit;
 mod find;
 mod format;
+mod grow;
 mod history;
 pub mod language;
 mod lines;
@@ -800,7 +801,7 @@ impl FileTab {
             .code()
             .filter(|_| self.unsaved && self.conflict.is_none())
             .map(|code| (code.help.clone(), code.indent))
-            .and_then(|(help, indent)| help.update(cx, |help, cx| help.format_on_save(indent, cx)))
+            .and_then(|(help, indent)| help.update(cx, |help, cx| help.before_save(indent, cx)))
         {
             Some(formatting) => {
                 self._formatting = Some(cx.spawn(async move |this, cx| {

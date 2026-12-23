@@ -41,6 +41,9 @@ fn answer_as_a_server(
                         "textDocumentSync": 2,
                         "renameProvider": true,
                         "documentFormattingProvider": true,
+                    "documentHighlightProvider": true,
+                    "implementationProvider": true,
+                    "codeActionProvider": { "codeActionKinds": ["source.organizeImports"] },
                     } }),
                 ),
                 Some("textDocument/didOpen") => server.say(publish(json!([
@@ -61,6 +64,19 @@ fn answer_as_a_server(
                 Some("textDocument/formatting") => server.answer(
                     &message,
                     json!([{ "range": at(0, 0, 0), "newText": "// tidy\n" }]),
+                ),
+                Some("textDocument/documentHighlight") => server.answer(
+                    &message,
+                    json!([{ "range": at(0, 3, 4) }, { "range": at(1, 8, 11) }]),
+                ),
+                Some("textDocument/implementation") => {
+                    server.answer(&message, json!([{ "uri": uri, "range": at(1, 8, 11) }]))
+                }
+                Some("textDocument/codeAction") => server.answer(
+                    &message,
+                    json!([{ "title": "Organise", "edit": { "changes": {
+                        (uri): [{ "range": at(0, 0, 0), "newText": "use tidy;\n" }],
+                    } } }]),
                 ),
                 _ => {}
             }
@@ -485,6 +501,74 @@ fn formatting_uses_the_files_indentation_and_leaves_the_cursor_on_its_line(
         .unwrap();
     assert_eq!(options["tabSize"], 3);
     assert_eq!(options["insertSpaces"], false);
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn the_same_name_is_marked_and_its_only_implementation_opens(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "marks", b"old();\n");
+    let (file, editor) = desktop.open();
+    let language = desktop.cx.read(|cx| file.read(cx).help().unwrap());
+    let marked = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let text = editor.read(cx).value();
+            language
+                .read(cx)
+                .same
+                .get_ranges(cx)
+                .into_iter()
+                .map(|range| text[range].to_owned())
+                .collect::<Vec<_>>()
+        })
+    };
+    let select = |range: std::ops::Range<usize>, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_selected_range(range, cx)));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(300));
+    };
+    select(3..3, desktop.cx);
+    until(desktop.cx, |cx| marked(cx) == ["a", "old"]);
+    select(1..2, desktop.cx);
+    until(desktop.cx, |cx| marked(cx).is_empty());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let hub = desktop.cx.read(|cx| desktop.desk.read(cx).hub.clone());
+    let _listening = desktop.cx.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Open(open) = event
+                && let Open::FileAt { line, column, .. } = open
+            {
+                opened.borrow_mut().push((*line, *column));
+            }
+        })
+    });
+    desktop.cx.update(|window, cx| {
+        language.update(cx, |language, cx| language.implementation(window, cx));
+    });
+    until(desktop.cx, |_| *opened.borrow() == [(2, 8)]);
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn imports_are_organised_before_formatting_and_saving(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "imports", b"old();\n");
+    let (file, editor) = desktop.open();
+    let hub = desktop.cx.read(|cx| desktop.desk.read(cx).hub.clone());
+    hub.update(desktop.cx, |hub, cx| {
+        hub.change_settings(
+            |settings| {
+                settings.language.organise_on_save = true;
+                settings.language.format_on_save = true;
+            },
+            cx,
+        );
+    });
+    desktop.write(&editor, 3, "b");
+    file.update(desktop.cx, |file, cx| file.save(cx));
+    let main = desktop.main.clone();
+    until(desktop.cx, |_| {
+        fs::read_to_string(&main).unwrap() == "// tidy\nuse tidy;\nfn ba() {}\n/* 😀 */old();\n"
+    });
     desktop.done();
 }
 

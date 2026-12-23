@@ -881,6 +881,9 @@ fn initialize_params(root: &Value) -> Value {
                     "activeParameterSupport": true,
                 } },
                 "definition": { "linkSupport": true },
+                "typeDefinition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
+                "documentHighlight": {},
                 "references": {},
                 "rename": {},
                 "codeAction": {
