@@ -291,28 +291,18 @@ impl Desktop<'_> {
     }
 
     fn told(&mut self) -> (String, usize, usize) {
-        let marker = json!(Instant::now().elapsed().as_nanos() as u64);
+        let arrived = |heard: &Mutex<Vec<Value>>| {
+            let heard = heard.lock().unwrap();
+            let markers = heard.iter().filter(|heard| heard["method"] == "made/up");
+            markers.count()
+        };
+        let before = arrived(&self.heard);
         let link = self
             .cx
             .read(|cx| self.pool.read(cx).links_in(&self.folder).remove(0).1);
-        link.connection.notify("made/up", marker);
-        let before = self
-            .heard
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|message| message["method"] == "made/up")
-            .count();
+        link.connection.notify("made/up", Value::Null);
         let heard = self.heard.clone();
-        until(self.cx, move |_| {
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|message| message["method"] == "made/up")
-                .count()
-                > before
-        });
+        until(self.cx, move |_| arrived(&heard) > before);
         let (mut text, mut version, mut opened, mut closed) = (String::new(), 0, 0, 0);
         for message in self.heard.lock().unwrap().iter() {
             let params = &message["params"];
