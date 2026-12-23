@@ -655,6 +655,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "needs a desktop keyring")]
     fn a_token_goes_only_to_the_address_that_accepted_it() {
         let target = format!("Lattice token test {}", std::process::id());
         let (first, second) = ("https://notes.example", "https://other.example");
