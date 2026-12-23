@@ -190,8 +190,9 @@ Switch **Strata and notes** on in **Customise > Mods** first. The Strata tab use
 Your own copy of Strata works too: change the address in **Settings > Strata**. It has to start with
 `https://`, unless it runs on this PC.
 
-Strata gives and takes only plain text here. Pages and notes written elsewhere therefore open read only;
-choose **Edit as text** to change one, which drops its formatting, images and tables.
+Strata gives and takes only plain text here, so pages and notes written elsewhere open read only. Choose
+**Edit as text** to change one. You don't see its formatting, images and tables here, but Strata keeps
+them. Your own copy of Strata needs version 2.1.1 or later for that.
 
 ## Shortcuts
 

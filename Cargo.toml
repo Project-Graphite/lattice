@@ -1,6 +1,6 @@
 [package]
 name = "lattice"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 description = "A native workspace for coding agents, terminals, folders, the web and Strata"
@@ -28,6 +28,7 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "tree-sitter-html",
     "tree-sitter-java",
     "tree-sitter-javascript",
+    "tree-sitter-kotlin",
     "tree-sitter-lua",
     "tree-sitter-make",
     "tree-sitter-markdown",
