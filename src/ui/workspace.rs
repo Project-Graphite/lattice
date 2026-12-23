@@ -66,6 +66,7 @@ use crate::features;
 use crate::files;
 use crate::frame::Frame;
 use crate::git;
+use crate::handed::Handed;
 use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::settings::{SavedPane, SavedTab, WindowPlace};
@@ -796,6 +797,7 @@ impl Workspace {
         if !this.hub.read(cx).background {
             this.open_waiting(cx);
         }
+        this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
         this
     }
 
@@ -864,6 +866,8 @@ impl Workspace {
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                 HubEvent::SettingsChanged => this.restyle(cx),
                 HubEvent::Customised => this.customised(window, cx),
+                HubEvent::FilesMoved(pairs) => this.files_moved(pairs, window, cx),
+                HubEvent::FilesRemoved(paths) => this.files_removed(paths, window, cx),
                 _ if !this.is_front(cx) => {}
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
                 HubEvent::Raise => bring_forward(window, cx),
@@ -904,8 +908,6 @@ impl Workspace {
                 window,
                 |this, _, event, window, cx| match event {
                     ExplorerEvent::Menu(at, menu) => this.show_menu(*at, menu.clone(), window, cx),
-                    ExplorerEvent::Moved(pairs) => this.files_moved(pairs, window, cx),
-                    ExplorerEvent::Removed(paths) => this.files_removed(paths, window, cx),
                     ExplorerEvent::Find(include) => {
                         this.show_panel(Some(Panel::Search), window, cx);
                         this.search.update(cx, |search, cx| {
@@ -1196,6 +1198,7 @@ impl Workspace {
             | Open::Workspace(_)
             | Open::Script(_)
             | Open::Place(_)
+            | Open::Handed(_)
             | Open::Vscode(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
@@ -1392,6 +1395,13 @@ impl Workspace {
                     .update(cx, |explorer, cx| explorer.show(&path, cx));
                 None
             }
+            Open::Handed(Handed { path, position, .. }) => {
+                let open = match position {
+                    Some((line, column)) => Open::FileAt { path, line, column },
+                    None => Open::File(path),
+                };
+                Some(self.fetch(Open::Kept(Box::new(open)), target, window, cx))
+            }
             Open::Page(url) => Some(self.page_tab(url, target, window, cx)),
             Open::Member(member) => self.member_tab(member, target, window, cx),
             Open::Group(id) => {
@@ -1528,6 +1538,7 @@ impl Workspace {
             | Open::Workspace(_)
             | Open::Script(_)
             | Open::Place(_)
+            | Open::Handed(_)
             | Open::Vscode(_)
             | Open::About(_) => {
                 unreachable!()
@@ -2488,6 +2499,7 @@ impl Workspace {
                 .iter()
                 .any(|screen| Some(screen.window) == active);
             hub.watcher.set_active(awake || lattice);
+            wsl::set_away(!awake && !lattice);
             if awake {
                 hub.came_forward(handle);
                 hub.indexer.refresh();

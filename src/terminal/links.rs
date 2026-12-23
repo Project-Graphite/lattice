@@ -1,37 +1,39 @@
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::Flags;
 
 const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
 
 pub fn link_at<T>(term: &Term<T>, point: Point) -> Option<(Point, Point, String)> {
-    let row = &term.grid()[point.line];
-    if let Some(link) = row[point.column].hyperlink() {
-        let same = |column: usize| {
-            row[Column(column)]
+    let grid = term.grid();
+    let lines = term.line_search_left(point).line.0..=term.line_search_right(point).line.0;
+    let cells = lines
+        .flat_map(|line| {
+            (0..term.columns()).map(move |column| Point::new(Line(line), Column(column)))
+        })
+        .filter(|&at| {
+            !grid[at]
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        })
+        .collect::<Vec<_>>();
+    let here = cells.iter().rposition(|&at| at <= point)?;
+    if let Some(link) = grid[cells[here]].hyperlink() {
+        let same = |at: &&Point| {
+            grid[**at]
                 .hyperlink()
                 .is_some_and(|other| other.uri() == link.uri())
         };
-        let start = (0..=point.column.0).rev().take_while(|&c| same(c)).last()?;
-        let end = (point.column.0..term.columns())
-            .take_while(|&c| same(c))
-            .last()?;
         return Some((
-            Point::new(point.line, Column(start)),
-            Point::new(point.line, Column(end)),
+            *cells[..=here].iter().rev().take_while(same).last()?,
+            *cells[here..].iter().take_while(same).last()?,
             link.uri().to_owned(),
         ));
     }
-    let text = (0..term.columns())
-        .map(|column| row[Column(column)].c)
-        .collect::<Vec<_>>();
-    url_around(&text, point.column.0).map(|(start, end)| {
-        (
-            Point::new(point.line, Column(start)),
-            Point::new(point.line, Column(end)),
-            text[start..=end].iter().collect(),
-        )
-    })
+    let text = cells.iter().map(|&at| grid[at].c).collect::<Vec<_>>();
+    url_around(&text, here)
+        .map(|(start, end)| (cells[start], cells[end], text[start..=end].iter().collect()))
 }
 
 fn url_around(text: &[char], column: usize) -> Option<(usize, usize)> {
