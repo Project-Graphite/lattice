@@ -15,16 +15,27 @@ use gpui_kit::component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
+use serde_json::Value;
+use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder};
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
-pub const KEYS: &str = include_str!("web_keys.js");
+const KEYS: &str = include_str!("web_keys.js");
 const MOVES: &str = "window.navigation?.addEventListener('currententrychange', () => window.ipc.postMessage('lattice:moved'))";
 const ICON: &str = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || new URL('/favicon.ico', location.href).href";
 pub const START: &str = "about:blank";
+
+pub fn keys(kept: &Value) -> (String, String) {
+    let token = format!("{:016x}:", RandomState::new().hash_one(0));
+    (
+        KEYS.replace("TOKEN", &token)
+            .replace("PAGE_KEEPS", &kept.to_string()),
+        token,
+    )
+}
 
 struct Engine(WebContext);
 
@@ -394,10 +405,7 @@ impl WebTab {
         let url = self.url.clone();
         let private = self.private;
         let strata = &self.hub.read(cx).settings.strata_url;
-        let keys_here = KEYS.replace(
-            "PAGE_KEEPS",
-            &serde_json::Value::String(strata.trim_end_matches('/').to_lowercase()).to_string(),
-        );
+        let (keys_here, token) = self::keys(&strata.trim_end_matches('/').to_lowercase().into());
         let built = with_engine(&self.hub, cx, |builder, cx| {
             WebView::build(
                 engine::prepared(builder, theme)
@@ -437,11 +445,10 @@ impl WebTab {
                         downloads.send(Said::Downloaded(path, finished));
                     })
                     .with_ipc_handler(move |request| {
-                        if let Some(key) = request.body().strip_prefix("lattice:") {
-                            keys.send(match key {
-                                "moved" => Said::Moved,
-                                key => Said::Key(key.to_owned()),
-                            });
+                        if request.body() == "lattice:moved" {
+                            keys.send(Said::Moved);
+                        } else if let Some(key) = request.body().strip_prefix(&token) {
+                            keys.send(Said::Key(key.to_owned()));
                         }
                     }),
                 window,
@@ -752,6 +759,14 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn every_page_gets_its_own_token_for_shortcuts() {
+        let (script, token) = keys(&"https://strata.test".into());
+        assert!(script.contains(&format!("post(\"{token}\" + key)")));
+        assert!(script.contains("location.origin === \"https://strata.test\""));
+        assert_ne!(token, keys(&Value::Null).1);
     }
 
     #[test]

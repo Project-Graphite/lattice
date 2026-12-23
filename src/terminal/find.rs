@@ -19,6 +19,22 @@ const SETTLES: Duration = Duration::from_millis(200);
 
 actions!(terminal, [Find, PreviousCommand, NextCommand]);
 
+pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
+    vec![
+        (IconName::Search, "Find in the terminal", Box::new(Find)),
+        (
+            IconName::ArrowUp,
+            "Go to the command above",
+            Box::new(PreviousCommand),
+        ),
+        (
+            IconName::ArrowDown,
+            "Go to the command below",
+            Box::new(NextCommand),
+        ),
+    ]
+}
+
 pub(super) struct Finder {
     query: Entity<InputState>,
     matches: Vec<Match>,

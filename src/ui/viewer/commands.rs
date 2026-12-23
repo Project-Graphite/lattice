@@ -46,12 +46,55 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
     let mut commands: Vec<(IconName, &'static str, Box<dyn Action>)> = vec![
         (IconName::Search, "Find in this file", Box::new(Find)),
         (IconName::Replace, "Replace in this file", Box::new(Replace)),
+        (IconName::ArrowDown, "Next match", Box::new(FindNext)),
+        (IconName::ArrowUp, "Previous match", Box::new(FindPrevious)),
         (IconName::Hash, "Go to line", Box::new(GoToLine)),
+        (
+            IconName::TextCursor,
+            "Select the next match",
+            Box::new(SelectNextMatch),
+        ),
+        (
+            IconName::TextCursor,
+            "Select every match",
+            Box::new(SelectAllMatches),
+        ),
+        (
+            IconName::TextCursor,
+            "Select the line",
+            Box::new(SelectLine),
+        ),
+        (IconName::ArrowUp, "Move the line up", Box::new(MoveLineUp)),
+        (
+            IconName::ArrowDown,
+            "Move the line down",
+            Box::new(MoveLineDown),
+        ),
+        (IconName::Copy, "Copy the line up", Box::new(CopyLineUp)),
+        (IconName::Copy, "Copy the line down", Box::new(CopyLineDown)),
+        (IconName::Trash, "Delete the line", Box::new(DeleteLine)),
+        (
+            IconName::CornerDownLeft,
+            "Insert a line below",
+            Box::new(InsertLineBelow),
+        ),
+        (
+            IconName::CornerUpLeft,
+            "Insert a line above",
+            Box::new(InsertLineAbove),
+        ),
+        (
+            IconName::Brackets,
+            "Jump to the matching bracket",
+            Box::new(JumpToBracket),
+        ),
         (
             IconName::Code,
             "Comment or uncomment",
             Box::new(ToggleComment),
         ),
+        (IconName::ChevronRight, "Fold", Box::new(Fold)),
+        (IconName::ChevronDown, "Unfold", Box::new(Unfold)),
         (IconName::ChevronRight, "Fold all", Box::new(FoldAll)),
         (IconName::ChevronDown, "Unfold all", Box::new(UnfoldAll)),
         (
@@ -158,11 +201,29 @@ impl FileTab {
         let Some((value, mut selections)) = self.selections(cx) else {
             return;
         };
-        if let Some(next) = edit::next_occurrence(&value, &selections) {
+        let from_a_word = selections[0].0.is_empty()
+            || self.code().is_some_and(|code| {
+                let mut ranges = selections.iter().map(|(range, _)| range);
+                code.picked.len() == selections.len()
+                    && ranges.all(|range| code.picked.contains(range))
+            });
+        let next = if from_a_word {
+            edit::next_word(&value, &selections)
+        } else {
+            edit::next_occurrence(&value, &selections)
+        };
+        if let Some(next) = next {
             if selections[0].0.is_empty() {
                 selections = vec![(next, false)];
             } else {
                 selections.insert(0, (next, false));
+            }
+            if let Some(code) = self.code_mut() {
+                code.picked = if from_a_word {
+                    selections.iter().map(|(range, _)| range.clone()).collect()
+                } else {
+                    Vec::new()
+                };
             }
             self.select(selections, cx);
             if let (Some(editor), Some((_, selections))) = (self.editor(), self.selections(cx)) {
@@ -249,10 +310,13 @@ impl FileTab {
     }
 
     fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(help) = self.help()
-            && help.read(cx).offered().format
+        if let Some(code) = self.code()
+            && code.help.read(cx).offered().format
         {
-            help.update(cx, |help, cx| help.format_now(cx));
+            let indent = code.indent;
+            code.help
+                .clone()
+                .update(cx, |help, cx| help.format_now(indent, cx));
         } else {
             self.format_json(window, cx);
         }

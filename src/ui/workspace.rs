@@ -109,6 +109,9 @@ actions!(
         ReopenTab,
         NextTab,
         PreviousTab,
+        RecentTab,
+        EarlierTab,
+        RunCommand,
         ShowOverview,
         ShowSessions,
         ShowFiles,
@@ -256,7 +259,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Move to other side",
             Box::new(MoveAcross),
         ),
+        (IconName::Close, "Close the tab", Box::new(CloseTab)),
         (IconName::Close, "Close other tabs", Box::new(CloseOthers)),
+        (IconName::ArrowRight, "Next tab", Box::new(NextTab)),
+        (IconName::ArrowLeft, "Previous tab", Box::new(PreviousTab)),
+        (IconName::Save, "Save the open file", Box::new(Save)),
         (IconName::Columns2, "Even out panes", Box::new(EvenPanes)),
         (
             IconName::ArrowLeft,
@@ -692,6 +699,12 @@ impl Pane {
     }
 }
 
+struct Switching {
+    pane: u64,
+    order: Vec<Option<u64>>,
+    at: usize,
+}
+
 pub struct Workspace {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
@@ -723,6 +736,8 @@ pub struct Workspace {
     docks: Docks,
     carrying: Option<docking::Carrying>,
     palette: Option<(AnyView, Subscription)>,
+    searching: Option<Mode>,
+    switching: Option<Switching>,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
     messages: usize,
@@ -961,6 +976,8 @@ impl Workspace {
             docks: Docks::default(),
             carrying: None,
             palette: None,
+            searching: None,
+            switching: None,
             menu: None,
             message: None,
             messages: 0,
@@ -1270,11 +1287,15 @@ impl Workspace {
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             "palette" => self.show_palette(Mode::Everything, window, cx),
+            "commands" => self.show_palette(Mode::Commands, window, cx),
             "ask" => self.ask_about(self.about(cx), window, cx),
             "web" if self.hub.read(cx).on("web") => self.open_home_page(window, cx),
             "close" => self.close_active(window, cx),
             "next" => self.step(1, window, cx),
             "previous" => self.step(-1, window, cx),
+            "recent" => self.step_recent(1, window, cx),
+            "earlier" => self.step_recent(-1, window, cx),
+            "released" => self.end_switching(),
             "panel" => self.toggle_area(Area::Left, window, cx),
             "rightside" => self.toggle_area(Area::Right, window, cx),
             "bottom" => self.toggle_area(Area::Bottom, window, cx),
@@ -1830,6 +1851,7 @@ impl Workspace {
     }
 
     fn activate(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_switching();
         if let Some(at) = id.and_then(|id| self.space_of(id)) {
             self.show_space(at, window, cx);
         }
@@ -2110,12 +2132,49 @@ impl Workspace {
             .into_iter()
             .chain(self.pane(self.focused).tabs.iter().copied().map(Some))
             .collect::<Vec<_>>();
+        if choices.is_empty() {
+            return;
+        }
         let at = choices
             .iter()
             .position(|&choice| choice == self.active())
             .unwrap_or(0);
         let next = (at as isize + by).rem_euclid(choices.len() as isize);
         self.activate(choices[next as usize], window, cx);
+    }
+
+    fn step_recent(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Switching { pane, order, at } = self.switching.take().unwrap_or_else(|| {
+            let pane = self.pane(self.focused);
+            let overview = (self.order()[0] == pane.id).then_some(None);
+            Switching {
+                pane: pane.id,
+                order: rules::by_last_use(&pane.used, pane.active, &pane.tabs, overview),
+                at: 0,
+            }
+        });
+        if order.is_empty() {
+            return;
+        }
+        let at = (at as isize + by).rem_euclid(order.len() as isize) as usize;
+        self.activate(order[at], window, cx);
+        self.switching = Some(Switching { pane, order, at });
+    }
+
+    fn end_switching(&mut self) {
+        let Some(Switching {
+            pane,
+            mut order,
+            at,
+        }) = self.switching.take()
+        else {
+            return;
+        };
+        if self.all_panes().any(|known| known.id == pane) {
+            order[..=at].rotate_right(1);
+            order.reverse();
+            self.pane_mut(pane).used = order;
+        }
     }
 
     fn go_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2538,11 +2597,14 @@ impl Workspace {
 
     fn show_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
+            let shown = self.searching;
             self.hide_palette(window, cx);
-            return;
+            if shown.is_none_or(|shown| shown == mode) {
+                return;
+            }
         }
         let choices = match mode {
-            Mode::Everything | Mode::Files => self.choices(cx),
+            Mode::Everything | Mode::Files | Mode::Commands => self.choices(cx),
             Mode::Folders => Vec::new(),
             Mode::Open => self.closed_choices(cx),
         };
@@ -2554,9 +2616,15 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        let current = match self.active().and_then(|id| self.view(id)) {
+            Some(View::File(view)) => Some(view.read(cx).path.clone()),
+            _ => None,
+        };
         let desk = self.desk.clone();
-        let palette = cx.new(|cx| Palette::new(desk, mode, choices, open_files, window, cx));
+        let palette =
+            cx.new(|cx| Palette::new(desk, mode, choices, open_files, current, window, cx));
         self.raise(palette, false, window, cx);
+        self.searching = Some(mode);
     }
 
     fn show_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2637,22 +2705,21 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
-        let in_file = matches!(
-            self.active().and_then(|id| self.view(id)),
-            Some(View::File(_))
-        );
-        let editing = in_file
-            .then(viewer::palette_commands)
-            .into_iter()
-            .flatten()
-            .map(|(glyph, text, action)| Choice {
-                kind: Kind::Action,
-                glyph: Glyph::Named(glyph),
-                text: text.to_owned(),
-                detail: String::new(),
-                when: String::new(),
-                act: Act::Dispatch(action),
-            });
+        let editing = match self.active().and_then(|id| self.view(id)) {
+            Some(View::File(_)) => viewer::palette_commands(),
+            Some(View::Session(view)) if view.read(cx).terminal.is_some() => {
+                crate::terminal::palette_commands()
+            }
+            _ => Vec::new(),
+        };
+        let editing = editing.into_iter().map(|(glyph, text, action)| Choice {
+            kind: Kind::Action,
+            glyph: Glyph::Named(glyph),
+            text: text.to_owned(),
+            detail: String::new(),
+            when: String::new(),
+            act: Act::Dispatch(action),
+        });
         let scripts = self
             .scripts
             .read(cx)
@@ -2729,6 +2796,7 @@ impl Workspace {
 
     fn hide_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.searching = None;
         self.settle(window, cx);
         self.focus_active(window, cx);
         cx.notify();
@@ -3135,6 +3203,20 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step(-1, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &RecentTab, window, cx| {
+                this.step_recent(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EarlierTab, window, cx| {
+                this.step_recent(-1, window, cx);
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                if !event.modifiers.control {
+                    this.end_switching();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RunCommand, window, cx| {
+                this.show_palette(Mode::Commands, window, cx);
+            }))
             .on_action(cx.listener(|this, go: &GoToTab, window, cx| {
                 this.go_to(go.0, window, cx);
             }))
@@ -3382,6 +3464,32 @@ mod tests {
         };
         let (workspace, mut window) = open(state, cx);
         workspace.read_with(&window, |this, _| assert_eq!(shape(this), [3]));
+        let place = |this: &Workspace| {
+            let pane = this.pane(this.focused);
+            pane.tabs.iter().position(|&id| Some(id) == pane.active)
+        };
+        let release = |window: &mut VisualTestContext| {
+            window.simulate_modifiers_change(Modifiers::none());
+        };
+        for (keys, wanted) in [
+            ("ctrl-1", 0),
+            ("ctrl-3", 2),
+            ("ctrl-tab", 0),
+            ("ctrl-tab", 2),
+            ("ctrl-pageup", 1),
+            ("ctrl-tab", 2),
+            ("ctrl-tab ctrl-tab", 0),
+            ("ctrl-tab", 2),
+            ("ctrl-pagedown ctrl-pagedown", 0),
+            ("ctrl-2", 1),
+            ("ctrl-3", 2),
+        ] {
+            window.simulate_keystrokes(keys);
+            release(&mut window);
+            workspace.read_with(&window, |this, _| {
+                assert_eq!(place(this), Some(wanted), "{keys}");
+            });
+        }
         window.simulate_keystrokes("ctrl-\\");
         workspace.read_with(&window, |this, _| {
             assert_eq!(shape(this), [2, 1]);
@@ -3560,6 +3668,18 @@ mod tests {
                 workspace.read_with(cx, |this, _| assert!(this.palette.is_some(), "{keys}"));
                 cx.simulate_keystrokes("down right escape");
                 workspace.read_with(cx, |this, _| assert!(this.palette.is_none(), "{keys}"));
+            }
+            for (keys, searching) in [
+                ("ctrl-shift-k", Some(Mode::Everything)),
+                ("ctrl-alt-p", Some(Mode::Files)),
+                ("ctrl-shift-p", Some(Mode::Commands)),
+                ("ctrl-shift-p", None),
+            ] {
+                cx.simulate_keystrokes(keys);
+                workspace.read_with(cx, |this, _| {
+                    assert!(this.searching == searching, "{keys}");
+                    assert_eq!(this.palette.is_some(), searching.is_some(), "{keys}");
+                });
             }
             drop(workspace);
             cx.update(|window, _| window.remove_window());

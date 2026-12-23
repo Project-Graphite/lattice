@@ -246,6 +246,7 @@ pub struct State {
     pub session_order: Vec<String>,
     pub own_order: bool,
     pub recent_files: Vec<PathBuf>,
+    pub recent_commands: Vec<String>,
     pub reveal_off: bool,
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
 }

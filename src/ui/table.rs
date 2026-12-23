@@ -370,7 +370,6 @@ pub struct TableTab {
     history: History,
     past: Vec<Past>,
     looking: Option<Task<()>>,
-    changed: bool,
     ticking: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
 }
@@ -380,10 +379,7 @@ impl TableTab {
         let hub = desk.read(cx).hub.clone();
         Self {
             _subscriptions: [
-                cx.observe(&hub, |this, _, cx| {
-                    this.look(cx);
-                    cx.notify();
-                }),
+                cx.observe(&hub, |_, _, cx| cx.notify()),
                 cx.observe_window_activation(window, |this, window, cx| this.pace(window, cx)),
             ],
             hub,
@@ -395,7 +391,6 @@ impl TableTab {
             history: History::default(),
             past: Vec::new(),
             looking: None,
-            changed: false,
             ticking: None,
         }
     }
@@ -439,11 +434,7 @@ impl TableTab {
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
-        if !self.shown {
-            return;
-        }
-        if self.looking.is_some() {
-            self.changed = true;
+        if !self.shown || self.looking.is_some() {
             return;
         }
         let hub = self.hub.read(cx);
@@ -477,9 +468,6 @@ impl TableTab {
                     this.scan = scan;
                     this.past = past;
                     cx.notify();
-                }
-                if std::mem::take(&mut this.changed) {
-                    this.look(cx);
                 }
             })
             .ok();

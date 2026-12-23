@@ -14,6 +14,7 @@ use crate::frame::{Frame, ZOOMS_LIVE};
 use crate::live::Activity;
 use crate::theme::{self, ink};
 use crate::ui::customised::{Item, ModPart};
+use crate::ui::links::runs;
 use crate::ui::motion::{fade, glide};
 use crate::ui::{Hub, Open, icon};
 use gpui_kit::assets::IconName;
@@ -193,8 +194,11 @@ impl Workspace {
             return false;
         }
         match open {
+            Open::File(path) | Open::FileAt { path, .. } if runs(path) => cx.reveal_path(path),
             Open::File(path) | Open::FileAt { path, .. } => cx.open_with_system(path),
-            Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => cx.open_url(url),
+            Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => {
+                self.hub.update(cx, |hub, cx| hub.open_outside(url, cx));
+            }
             _ => {
                 let name = features::FEATURES
                     .iter()
