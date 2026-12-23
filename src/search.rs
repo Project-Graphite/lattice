@@ -335,9 +335,53 @@ pub struct With {
     pattern: Option<Regex>,
 }
 
+pub fn template(typed: &str, groups: usize) -> String {
+    let mut made = String::new();
+    let mut letters = typed.chars().peekable();
+    while let Some(letter) = letters.next() {
+        let next = letters.peek().copied();
+        match (letter, next) {
+            ('\\', Some(escaped @ ('n' | 'r' | 't' | '\\'))) => {
+                letters.next();
+                made.push(match escaped {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    other => other,
+                });
+            }
+            ('$', Some('$')) => {
+                letters.next();
+                made.push_str("$$");
+            }
+            ('$', Some('&')) => {
+                letters.next();
+                made.push_str("${0}");
+            }
+            ('$', _) => {
+                let mut group = None;
+                while let Some(digit) = letters.peek().and_then(|next| next.to_digit(10)) {
+                    let longer = group.unwrap_or(0) * 10 + digit as usize;
+                    if longer >= groups {
+                        break;
+                    }
+                    group = Some(longer);
+                    letters.next();
+                }
+                match group {
+                    Some(group) => made.push_str(&format!("${{{group}}}")),
+                    None => made.push_str("$$"),
+                }
+            }
+            (letter, _) => made.push(letter),
+        }
+    }
+    made
+}
+
 impl With {
     pub fn new(query: &Query, typed: &str) -> Result<Self, String> {
-        if !query.regex || !typed.contains('$') {
+        if !query.regex || !typed.contains(['$', '\\']) {
             return Ok(Self {
                 text: typed.to_owned(),
                 pattern: None,
@@ -347,19 +391,8 @@ impl With {
             .case_insensitive(!query.case)
             .build()
             .map_err(|_| "Groups like $1 cannot be used with this expression".to_owned())?;
-        let text = typed
-            .split("$$")
-            .map(|part| {
-                (0..pattern.captures_len())
-                    .rev()
-                    .fold(part.replace("$&", "${0}"), |part, group| {
-                        part.replace(&format!("${group}"), &format!("${{{group}}}"))
-                    })
-            })
-            .collect::<Vec<_>>()
-            .join("$$");
         Ok(Self {
-            text,
+            text: template(typed, pattern.captures_len()),
             pattern: Some(pattern),
         })
     }
@@ -398,7 +431,12 @@ fn replaced(content: &[u8], hits: &[Hit], with: &With) -> Option<Vec<u8>> {
                 return None;
             }
             out.extend_from_slice(&line[done..hit.span.start]);
-            out.extend_from_slice(with.put(shown, &hit.span)?.as_bytes());
+            let put = with.put(shown, &hit.span)?;
+            if line.ends_with(b"\r\n") {
+                out.extend_from_slice(put.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+            } else {
+                out.extend_from_slice(put.as_bytes());
+            }
             done = hit.span.end;
             used += 1;
         }

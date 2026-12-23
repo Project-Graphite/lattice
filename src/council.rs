@@ -7,7 +7,7 @@ use crate::system::folded;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::time::Duration;
 
@@ -131,7 +131,14 @@ pub struct Past {
 
 #[derive(Default)]
 pub struct History {
-    read: HashMap<PathBuf, (u64, Vec<String>)>,
+    read: HashMap<PathBuf, Invited>,
+}
+
+#[derive(Default)]
+struct Invited {
+    updated_ms: u64,
+    to: u64,
+    ids: Vec<String>,
 }
 
 pub fn convening(live: &[LiveSession]) -> bool {
@@ -610,6 +617,29 @@ fn invited(transcript: &str) -> Vec<String> {
     found
 }
 
+impl Invited {
+    fn follow(&mut self, transcript: &Path) -> io::Result<()> {
+        let mut file = File::open(transcript)?;
+        if file.metadata()?.len() < self.to {
+            self.to = 0;
+            self.ids.clear();
+        }
+        file.seek(SeekFrom::Start(self.to))?;
+        let mut lines = BufReader::new(file);
+        let mut line = Vec::new();
+        while lines.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
+            self.to += line.len() as u64;
+            for id in invited(&String::from_utf8_lossy(&line)) {
+                if !self.ids.contains(&id) {
+                    self.ids.push(id);
+                }
+            }
+            line.clear();
+        }
+        Ok(())
+    }
+}
+
 impl History {
     pub fn past(&mut self, records: &[SessionRecord], now: u64) -> Vec<Past> {
         let mut past = Vec::new();
@@ -617,13 +647,11 @@ impl History {
             record.origin != Origin::Headless && now.saturating_sub(record.updated_ms) < PAST_MS
         }) {
             let read = self.read.entry(caller.transcript.clone()).or_default();
-            if read.0 != caller.updated_ms
-                && let Ok(bytes) = fs::read(&caller.transcript)
-            {
-                *read = (caller.updated_ms, invited(&String::from_utf8_lossy(&bytes)));
+            if read.updated_ms != caller.updated_ms && read.follow(&caller.transcript).is_ok() {
+                read.updated_ms = caller.updated_ms;
             }
             let guests = read
-                .1
+                .ids
                 .iter()
                 .filter_map(|id| {
                     records
