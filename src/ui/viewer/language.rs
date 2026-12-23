@@ -1,5 +1,7 @@
 mod answers;
+mod lenses;
 mod list;
+mod peek;
 mod places;
 pub mod pool;
 mod providers;
@@ -28,12 +30,15 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use lenses::Lens;
 use list::{Kind, List, Picked, Row};
 use lsp_types::TextEdit;
+use peek::Peek;
 use pool::{Document, Key, Link, Pool, PoolEvent, Status, same, within};
 use providers::{Provide, Snippets, triggers};
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::ops::Range;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,9 +54,11 @@ actions!(
     lattice,
     [
         Definition,
+        PeekDefinition,
         TypeDefinition,
         Implementation,
         References,
+        PeekReferences,
         Rename,
         QuickFix,
         Suggest,
@@ -67,6 +74,7 @@ actions!(
         ToggleOrganiseOnSave,
         ToggleFormatOnSave,
         ToggleInlayHints,
+        ToggleCodeLens,
     ]
 );
 
@@ -77,6 +85,7 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Go to definition",
             Box::new(Definition),
         ),
+        (IconName::Eye, "Peek definition", Box::new(PeekDefinition)),
         (
             IconName::ArrowRight,
             "Go to type definition",
@@ -88,6 +97,7 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             Box::new(Implementation),
         ),
         (IconName::Search, "Find references", Box::new(References)),
+        (IconName::Eye, "Peek references", Box::new(PeekReferences)),
         (IconName::SquarePen, "Rename symbol", Box::new(Rename)),
         (IconName::Zap, "Quick fix", Box::new(QuickFix)),
         (IconName::ListPlus, "Suggest here", Box::new(Suggest)),
@@ -131,6 +141,11 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Turn inlay hints on or off",
             Box::new(ToggleInlayHints),
         ),
+        (
+            IconName::Eye,
+            "Turn code lens on or off",
+            Box::new(ToggleCodeLens),
+        ),
     ]
 }
 
@@ -160,12 +175,17 @@ pub struct Language {
     signature: Option<(u32, String)>,
     renaming: Option<(Entity<InputState>, Subscription)>,
     list: Option<(Entity<List>, Subscription)>,
+    peek: Option<(Entity<Peek>, Subscription)>,
+    lenses: Vec<Lens>,
+    looked_at: Range<usize>,
     renamed: (Vec<(PathBuf, Vec<TextEdit>)>, Texts),
     _connecting: Option<Task<()>>,
     _outline: Option<Task<()>>,
     _asking: Option<Task<()>>,
     _signing: Option<Task<()>>,
     _marking: Option<Task<()>>,
+    _lenses: Option<Task<()>>,
+    _resolving: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,9 +210,11 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
         }};
     }
     let element = on!(element, Definition, definition);
+    let element = on!(element, PeekDefinition, peek_definition);
     let element = on!(element, TypeDefinition, type_definition);
     let element = on!(element, Implementation, implementation);
     let element = on!(element, References, references);
+    let element = on!(element, PeekReferences, peek_references);
     let element = on!(element, Rename, rename);
     let element = on!(element, QuickFix, quick_fix);
     let element = on!(element, Suggest, suggest);
@@ -207,16 +229,24 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
     let element = on!(element, OrganiseImports, organise_imports);
     let element = on!(element, ToggleOrganiseOnSave, toggle_organise_on_save);
     let element = on!(element, ToggleFormatOnSave, toggle_format_on_save);
-    on!(element, ToggleInlayHints, toggle_inlay_hints)
+    let element = on!(element, ToggleInlayHints, toggle_inlay_hints);
+    on!(element, ToggleCodeLens, toggle_code_lens)
 }
 
 pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
     let escaping = language.clone();
     v_flex()
         .size_full()
-        .capture_action(move |_: &input::Escape, _, cx| {
+        .capture_action(move |_: &input::Escape, window, cx| {
             escaping.update(cx, |language, cx| {
-                if language.signature.take().is_some() | language.renaming.take().is_some() {
+                let peeked = language.peek.take().is_some();
+                if peeked {
+                    language
+                        .editor
+                        .update(cx, |editor, cx| editor.focus(window, cx));
+                }
+                if language.signature.take().is_some() | language.renaming.take().is_some() | peeked
+                {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -239,8 +269,9 @@ pub struct Offered {
 
 impl Offered {
     pub fn add(self, mut menu: NativeMenu) -> NativeMenu {
-        let entries: [(bool, &str, Box<dyn Action>); 6] = [
+        let entries: [(bool, &str, Box<dyn Action>); 8] = [
             (self.definition, "Go to definition", Box::new(Definition)),
+            (self.definition, "Peek definition", Box::new(PeekDefinition)),
             (
                 self.type_definition,
                 "Go to type definition",
@@ -252,6 +283,7 @@ impl Offered {
                 Box::new(Implementation),
             ),
             (self.references, "Find references", Box::new(References)),
+            (self.references, "Peek references", Box::new(PeekReferences)),
             (self.rename, "Rename symbol", Box::new(Rename)),
             (self.quick_fix, "Quick fix", Box::new(QuickFix)),
         ];
@@ -399,6 +431,7 @@ impl Language {
             view: cx.weak_entity(),
             stops: Rc::default(),
             actions: Rc::default(),
+            ends: Rc::default(),
         };
         let shared = Rc::new(provide.clone());
         let view = cx.weak_entity();
@@ -442,6 +475,7 @@ impl Language {
                 _ => {}
             }),
             cx.observe(&editor, |this, editor, cx| {
+                this.resolve_lenses(cx);
                 let cursor = editor.read(cx).cursor();
                 if this.cursor != cursor {
                     this.cursor = cursor;
@@ -487,12 +521,17 @@ impl Language {
             signature: None,
             renaming: None,
             list: None,
+            peek: None,
+            lenses: Vec::new(),
+            looked_at: 0..0,
             renamed: Default::default(),
             _connecting: None,
             _outline: None,
             _asking: None,
             _signing: None,
             _marking: None,
+            _lenses: None,
+            _resolving: None,
             _subscriptions: subscriptions,
         };
         this.consider(cx);
@@ -527,6 +566,7 @@ impl Language {
         *self.provide.document.borrow_mut() = document;
         self.keys.clear();
         self.symbols.clear();
+        self.lenses.clear();
         self.mark(cx);
         self.consider(cx);
         self.outline(cx);
@@ -564,6 +604,7 @@ impl Language {
             self.provide.document.borrow_mut().inlay_hints = inlay_hints;
             self.refresh(cx);
         }
+        self.look_for_lenses(cx);
         self.folder = folder.clone();
         let reached = self.pool.read(cx).reached.get(&path).cloned();
         let (folder, only) = match (folder, reached) {
@@ -704,6 +745,7 @@ impl Language {
         let editor = self.editor.read(cx);
         let (text, cursor) = (editor.value().to_string(), editor.cursor());
         let grown = text.len() as isize - self.provide.document.borrow().text.len() as isize;
+        self.shift_lenses(&text);
         self.provide.document.borrow_mut().sync(&text);
         let stop = self
             .provide
@@ -797,6 +839,7 @@ impl Language {
     }
 
     fn outline(&mut self, cx: &mut Context<Self>) {
+        self.look_for_lenses(cx);
         let executor = cx.background_executor().clone();
         self._outline = Some(cx.spawn(async move |this, cx| {
             executor.timer(OUTLINE_AFTER).await;
@@ -996,6 +1039,7 @@ impl Language {
 
     fn show(&mut self, kind: Kind, rows: Vec<Row>, window: &mut Window, cx: &mut Context<Self>) {
         self.renaming = None;
+        self.peek = None;
         let list = cx.new(|cx| List::new(kind, rows, window, cx));
         let subscription = cx.subscribe_in(&list, window, |this, _, picked, window, cx| {
             match picked {
@@ -1695,6 +1739,7 @@ impl Render for Language {
             }))
             .children(signature)
             .children(renaming)
+            .children(self.peeked(cx))
     }
 }
 

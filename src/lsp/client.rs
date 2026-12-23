@@ -106,6 +106,7 @@ impl Shared {
             }
             "workspace/semanticTokens/refresh"
             | "workspace/inlayHint/refresh"
+            | "workspace/codeLens/refresh"
             | "workspace/diagnostic/refresh" => {
                 self.events.send(Event::Refresh);
                 Value::Null

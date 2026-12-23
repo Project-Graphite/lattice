@@ -530,6 +530,19 @@ pub fn configuration(id: &str, root: &Path) -> Value {
                 "name": crate::files::name(root),
             },
         }),
+        "rust-analyzer" => json!({ "rust-analyzer": { "lens": { "references": {
+            "adt": { "enable": true },
+            "enumVariant": { "enable": true },
+            "method": { "enable": true },
+            "trait": { "enable": true },
+        } } } }),
+        "typescript" => {
+            let counted = json!({
+                "referencesCodeLens": { "enabled": true },
+                "implementationsCodeLens": { "enabled": true },
+            });
+            json!({ "typescript": counted, "javascript": counted })
+        }
         _ => Value::Null,
     }
 }

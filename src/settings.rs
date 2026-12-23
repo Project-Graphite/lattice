@@ -70,6 +70,7 @@ pub struct EditorSettings {
     pub autosave: Autosave,
     pub blame: bool,
     pub brackets: bool,
+    pub minimap: bool,
 }
 
 impl Default for EditorSettings {
@@ -85,6 +86,7 @@ impl Default for EditorSettings {
             autosave: Autosave::Off,
             blame: false,
             brackets: true,
+            minimap: false,
         }
     }
 }

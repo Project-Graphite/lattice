@@ -5,7 +5,7 @@ use gpui_kit::component::input::{EditorState, Rope, TextDecoration, TextDecorati
 use gpui_kit::*;
 use std::time::Duration;
 
-const LARGEST: usize = 2 * 1024 * 1024;
+pub const LARGEST: usize = 2 * 1024 * 1024;
 const AFTER: Duration = Duration::from_millis(250);
 
 pub struct Brackets {

@@ -3,7 +3,7 @@ use super::lines::{self, Hunk};
 use super::text::{self, Code};
 use super::{Body, FileTab};
 use crate::git;
-use crate::theme::ink;
+use crate::theme::{Ink, ink};
 use crate::ui::{ago, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -26,7 +26,7 @@ pub struct History {
     pub open: Option<usize>,
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
-    note: Option<(usize, SharedString)>,
+    pub note: Option<(usize, SharedString)>,
     loading: Option<Task<()>>,
     marking: Option<Task<()>>,
     blaming: Option<Task<()>>,
@@ -51,6 +51,16 @@ impl History {
             marking: None,
             blaming: None,
         }
+    }
+}
+
+pub fn tint(hunk: &Hunk, ink: &Ink) -> Hsla {
+    if hunk.old.is_empty() {
+        ink.positive
+    } else if hunk.new.is_empty() {
+        ink.danger
+    } else {
+        ink.warning
     }
 }
 
@@ -140,13 +150,7 @@ impl FileTab {
         };
         let (mut gutter, mut ruler) = (Vec::new(), Vec::new());
         for hunk in &hunks {
-            let color = if hunk.old.is_empty() {
-                ink.positive
-            } else if hunk.new.is_empty() {
-                ink.danger
-            } else {
-                ink.warning
-            };
+            let color = tint(hunk, ink);
             let end = if hunk.new.is_empty() {
                 at(hunk.new.start)
             } else {
@@ -437,34 +441,5 @@ impl FileTab {
             })
             .ok();
         }));
-    }
-
-    pub(super) fn blame_note(&self, code: &Code, cx: &mut Context<Self>) -> Option<Div> {
-        let (line, note) = code.history.note.as_ref()?;
-        let editor = code.editor.read(cx);
-        if *line >= editor.text().lines_len() {
-            return None;
-        }
-        let end = editor.text().line_end_offset(*line);
-        let at = editor.range_to_bounds(&(end..end))?;
-        let area = code.area.get();
-        let top = at.origin.y - area.origin.y;
-        if top < px(0.) || top + at.size.height > area.size.height {
-            return None;
-        }
-        Some(
-            div()
-                .absolute()
-                .top(top)
-                .left(at.origin.x - area.origin.x + px(32.))
-                .right(px(16.))
-                .h(at.size.height)
-                .flex()
-                .items_center()
-                .truncate()
-                .text_size(px(11.5))
-                .text_color(ink(cx).faint)
-                .child(note.clone()),
-        )
     }
 }
