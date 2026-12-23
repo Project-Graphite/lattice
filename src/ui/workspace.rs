@@ -135,6 +135,7 @@ actions!(
         SplitRight,
         SplitDown,
         MoveAcross,
+        PinTab,
         CloseOthers,
         CloseRight,
         CloseAll,
@@ -265,6 +266,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Move to other side",
             Box::new(MoveAcross),
         ),
+        (IconName::Pin, "Pin or unpin the tab", Box::new(PinTab)),
         (IconName::Close, "Close the tab", Box::new(CloseTab)),
         (IconName::Close, "Close other tabs", Box::new(CloseOthers)),
         (
@@ -712,6 +714,7 @@ struct Tab {
     id: u64,
     view: View,
     preview: bool,
+    pinned: bool,
     _subscription: Option<Subscription>,
 }
 
@@ -1089,7 +1092,9 @@ impl Workspace {
             if let Some(known) = known {
                 self.hub.update(cx, |hub, _| hub.tab_moved(known, id));
             }
-            self.entry_mut(id).preview = packed.preview.contains(&at);
+            let tab = self.entry_mut(id);
+            tab.preview = packed.preview.contains(&at);
+            tab.pinned = packed.pinned.contains(&at);
             if packed.active == at + 1 {
                 self.pane_mut(pane).active = Some(id);
             }
@@ -1782,6 +1787,7 @@ impl Workspace {
             id,
             view,
             preview: false,
+            pinned: false,
             _subscription: subscription,
         });
         let pane = self.pane_mut(pane);
@@ -1938,6 +1944,7 @@ impl Workspace {
     }
 
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.line_up();
         self.covered = self.covers(window, cx);
         let shown = self.shown_tabs(cx);
         for tab in &self.tabs {
@@ -2078,21 +2085,24 @@ impl Workspace {
         }
     }
 
-    fn row_of(&self, id: u64) -> Vec<u64> {
+    fn unpinned_beside(&self, id: u64) -> Vec<u64> {
         self.holder(id)
-            .map(|pane| self.pane(pane).tabs.clone())
+            .map(|pane| self.pane(pane).tabs.iter())
             .unwrap_or_default()
+            .copied()
+            .filter(|&id| !self.entry(id).pinned)
+            .collect()
     }
 
     fn close_others(&mut self, kept: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let mut others = self.row_of(kept);
+        let mut others = self.unpinned_beside(kept);
         others.retain(|&id| id != kept);
         self.activate(Some(kept), window, cx);
         self.close_several(others, window, cx);
     }
 
     fn close_right(&mut self, of: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let mut right = self.row_of(of);
+        let mut right = self.unpinned_beside(of);
         let at = right.iter().position(|&id| id == of);
         right.drain(..at.map_or(0, |at| at + 1));
         if self.active().is_some_and(|id| right.contains(&id)) {
@@ -2102,7 +2112,7 @@ impl Workspace {
     }
 
     fn close_all(&mut self, beside: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let mut all = self.row_of(beside);
+        let mut all = self.unpinned_beside(beside);
         all.sort_by_key(|&id| Some(id) == self.active());
         self.close_several(all, window, cx);
     }
@@ -2335,6 +2345,9 @@ impl Workspace {
                 }
                 if tab.preview {
                     saved.preview.push(saved.tabs.len() - 1);
+                }
+                if tab.pinned {
+                    saved.pinned.push(saved.tabs.len() - 1);
                 }
             }
         }
@@ -3310,6 +3323,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &MoveAcross, window, cx| {
                 if let Some(id) = this.active() {
                     this.move_across(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PinTab, _, cx| {
+                if let Some(id) = this.active() {
+                    this.pin(id, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseRight, window, cx| {

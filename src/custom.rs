@@ -147,6 +147,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::FocusDown", "Pane below", &["ctrl-alt-down"]),
     shortcut("lattice::MoveAcross", "Move the tab to the other side", &[]),
     shortcut("lattice::EvenPanes", "Even out the panes", &[]),
+    shortcut("lattice::PinTab", "Pin or unpin the tab", &[]),
     shortcut("lattice::CloseOthers", "Close other tabs", &[]),
     shortcut("lattice::CloseRight", "Close tabs to the right", &[]),
     shortcut("lattice::CloseAll", "Close every tab in the pane", &[]),

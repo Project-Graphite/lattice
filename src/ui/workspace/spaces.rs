@@ -132,7 +132,7 @@ impl Workspace {
                         Tree::Pane(SavedPane {
                             tabs: state.tabs.clone(),
                             active: state.active_tab,
-                            preview: Vec::new(),
+                            ..SavedPane::default()
                         })
                     })),
                     focused_pane: state.focused_pane,
@@ -507,7 +507,7 @@ impl Workspace {
                     .position(|&at| at == pane.active)
                     .unwrap_or_default(),
                 tabs,
-                preview: Vec::new(),
+                ..SavedPane::default()
             })
         });
         let folder = found.folders[0].clone();
