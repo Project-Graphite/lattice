@@ -14,6 +14,7 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Config {
     pub format_on_save: bool,
+    pub organise_on_save: bool,
     pub inlay_hints: bool,
     pub trusted: BTreeMap<PathBuf, bool>,
     pub servers: BTreeMap<String, Own>,

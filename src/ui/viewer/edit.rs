@@ -307,6 +307,17 @@ pub fn surround(text: &str, selections: &Selections, open: char) -> Option<Chang
     if selections.iter().any(|(range, _)| range.is_empty()) {
         return None;
     }
+    let (open, close) = (open.to_string(), close.to_string());
+    replaced(text, selections, &open, str::to_owned, &close)
+}
+
+fn replaced(
+    text: &str,
+    selections: &Selections,
+    before: &str,
+    make: impl Fn(&str) -> String,
+    after: &str,
+) -> Option<Change> {
     let mut order: Vec<usize> = (0..selections.len()).collect();
     order.sort_by_key(|&at| selections[at].0.start);
     let mut new = String::new();
@@ -315,15 +326,93 @@ pub fn surround(text: &str, selections: &Selections, open: char) -> Option<Chang
     for at in order {
         let range = selections[at].0.clone();
         new.push_str(&text[copied..range.start]);
-        new.push(open);
+        new.push_str(before);
         let start = new.len();
-        new.push_str(&text[range.clone()]);
+        new.push_str(&make(&text[range.clone()]));
         placed[at].0 = start..new.len();
-        new.push(close);
+        new.push_str(after);
         copied = range.end;
     }
     new.push_str(&text[copied..]);
     difference(text, &new, placed)
+}
+
+pub fn change_case(
+    text: &str,
+    selections: &Selections,
+    make: fn(&str) -> String,
+) -> Option<Change> {
+    let mut parts = Selections::new();
+    let mut cursors = Vec::new();
+    for (range, reversed) in selections {
+        let part = if range.is_empty() {
+            word_at(text, range.start)
+        } else {
+            Some(range.clone())
+        };
+        if let Some(part) = part
+            && parts
+                .iter()
+                .all(|(taken, _)| part.end <= taken.start || part.start >= taken.end)
+        {
+            parts.push((part, *reversed));
+            cursors.push(range.is_empty());
+        }
+    }
+    let mut change = replaced(text, &parts, "", make, "")?;
+    for ((range, _), cursor) in change.selections.iter_mut().zip(cursors) {
+        if cursor {
+            range.start = range.end;
+        }
+    }
+    Some(change)
+}
+
+pub fn sort_lines(text: &str, selections: &Selections, backwards: bool) -> Option<Change> {
+    let mut page = Page::read(text, selections);
+    for block in page.blocks() {
+        let lines = &mut page.lines[block];
+        lines.sort_by_cached_key(|line| (line.to_lowercase(), line.clone()));
+        if backwards {
+            lines.reverse();
+        }
+    }
+    page.finish(text)
+}
+
+pub fn join_lines(text: &str, selections: &Selections) -> Option<Change> {
+    let mut page = Page::read(text, selections);
+    for block in page.blocks().into_iter().rev() {
+        let end = block.end.max(block.start + 2).min(page.lines.len());
+        let mut joined = String::new();
+        let mut places = Vec::new();
+        for line in page.lines.drain(block.start..end) {
+            let cut = if places.is_empty() {
+                0
+            } else {
+                indent_of(&line).len()
+            };
+            let part = line[cut..].trim_end();
+            if !joined.is_empty() && !part.is_empty() {
+                joined.push(' ');
+            }
+            places.push((joined.len(), cut));
+            joined.push_str(part);
+        }
+        page.lines.insert(block.start, joined);
+        for (start, stop, _) in &mut page.spots {
+            for spot in [start, stop] {
+                if spot.row >= end {
+                    spot.row -= end - block.start - 1;
+                } else if spot.row >= block.start {
+                    let (at, cut) = places[spot.row - block.start];
+                    spot.row = block.start;
+                    spot.column = at + spot.column.saturating_sub(cut);
+                }
+            }
+        }
+    }
+    page.finish(text)
 }
 
 pub fn is_word(c: char) -> bool {
@@ -505,6 +594,27 @@ mod tests {
             "  a\n  |\nb"
         );
         assert_eq!(shown("  a|", |t, at| insert_line(t, at, false)), "  |\n  a");
+    }
+
+    #[test]
+    fn lines_are_sorted_and_joined_and_words_change_case() {
+        let sorted = |text: &str| shown(text, |t, at| sort_lines(t, at, false));
+        assert_eq!(sorted("x\n<b\nC\na>\n"), "x\n<a\nb\nC>\n");
+        assert_eq!(
+            shown("<a\nc\nb>", |t, at| sort_lines(t, at, true)),
+            "<c\nb\na>"
+        );
+        assert_eq!(sorted("b|\na"), "unchanged");
+        assert_eq!(shown("a|(\n    b,\n)\n", join_lines), "a|( b,\n)\n");
+        assert_eq!(
+            shown("<one\n  two\n\n  three>\nx\nfour|\nfive", join_lines),
+            "<one two three>\nx\nfour| five"
+        );
+        assert_eq!(shown("a|", join_lines), "unchanged");
+        let upper = |t: &str, at: &Selections| change_case(t, at, str::to_uppercase);
+        assert_eq!(shown("one tw|o <th>ree", upper), "one TWO| <TH>ree");
+        assert_eq!(shown("o|n|e", upper), "ONE|");
+        assert_eq!(shown("  |  ", upper), "unchanged");
     }
 
     #[test]

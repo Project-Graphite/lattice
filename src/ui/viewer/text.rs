@@ -1,6 +1,6 @@
 use super::brackets::Brackets;
 use super::commands::*;
-use super::edit::{self, Change};
+use super::edit::{self, Change, Selections};
 use super::format::{Indent, Shape, language};
 use super::history::History;
 use super::language::{self, Language, Offered};
@@ -35,6 +35,7 @@ pub struct Code {
     pub writing: bool,
     pub save_again: bool,
     pub picked: Vec<Range<usize>>,
+    pub grown: Vec<Selections>,
     pub disk: super::safety::Disk,
     pub converted: bool,
     pub tidied: Option<String>,
@@ -313,6 +314,7 @@ impl FileTab {
             writing: false,
             save_again: false,
             picked: Vec::new(),
+            grown: Vec::new(),
             disk: Default::default(),
             converted,
             tidied: None,

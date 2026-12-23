@@ -22,6 +22,8 @@ pub struct Row {
 pub enum Kind {
     Outline,
     References,
+    Types,
+    Implementations,
     Problems,
     Symbols,
     Rename,
@@ -32,6 +34,8 @@ impl Kind {
         match self {
             Self::Outline => "Go to a symbol in this file",
             Self::References => "References",
+            Self::Types => "Type definitions",
+            Self::Implementations => "Implementations",
             Self::Problems => "Problems",
             Self::Symbols => "Go to a symbol in this project",
             Self::Rename => "These lines change",

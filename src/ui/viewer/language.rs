@@ -1,5 +1,6 @@
 mod answers;
 mod list;
+mod places;
 pub mod pool;
 mod providers;
 
@@ -19,8 +20,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity, SyntaxHighlighter};
 use gpui_kit::component::input::{
     self, CodeActionProvider, EditorState, GoToDefinition, Input, InputEvent, InputState,
-    OverviewRulerDecoration, OverviewRulerDecorationCollection, Rope, RopeExt, ShowCompletions,
-    ShowHover, ToggleCodeActions,
+    OverviewRulerDecoration, OverviewRulerDecorationCollection, RangeDecorationCollection, Rope,
+    RopeExt, ShowCompletions, ShowHover, ToggleCodeActions,
 };
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::tooltip::Tooltip;
@@ -48,6 +49,8 @@ actions!(
     lattice,
     [
         Definition,
+        TypeDefinition,
+        Implementation,
         References,
         Rename,
         QuickFix,
@@ -60,6 +63,8 @@ actions!(
         ProjectSymbols,
         GoBack,
         GoForward,
+        OrganiseImports,
+        ToggleOrganiseOnSave,
         ToggleFormatOnSave,
         ToggleInlayHints,
     ]
@@ -71,6 +76,16 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::ArrowRight,
             "Go to definition",
             Box::new(Definition),
+        ),
+        (
+            IconName::ArrowRight,
+            "Go to type definition",
+            Box::new(TypeDefinition),
+        ),
+        (
+            IconName::ArrowRight,
+            "Go to implementation",
+            Box::new(Implementation),
         ),
         (IconName::Search, "Find references", Box::new(References)),
         (IconName::SquarePen, "Rename symbol", Box::new(Rename)),
@@ -96,6 +111,16 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
         (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
+        (
+            IconName::ListPlus,
+            "Organise imports",
+            Box::new(OrganiseImports),
+        ),
+        (
+            IconName::ListPlus,
+            "Turn organise imports on save on or off",
+            Box::new(ToggleOrganiseOnSave),
+        ),
         (
             IconName::Code,
             "Turn format on save on or off",
@@ -130,6 +155,7 @@ pub struct Language {
     keys: Vec<Key>,
     symbols: Vec<answers::Symbol>,
     marks: OverviewRulerDecorationCollection,
+    same: RangeDecorationCollection,
     cursor: usize,
     signature: Option<(u32, String)>,
     renaming: Option<(Entity<InputState>, Subscription)>,
@@ -139,6 +165,7 @@ pub struct Language {
     _outline: Option<Task<()>>,
     _asking: Option<Task<()>>,
     _signing: Option<Task<()>>,
+    _marking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,6 +190,8 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
         }};
     }
     let element = on!(element, Definition, definition);
+    let element = on!(element, TypeDefinition, type_definition);
+    let element = on!(element, Implementation, implementation);
     let element = on!(element, References, references);
     let element = on!(element, Rename, rename);
     let element = on!(element, QuickFix, quick_fix);
@@ -175,6 +204,8 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
     let element = on!(element, ProjectSymbols, project_symbols);
     let element = on!(element, GoBack, back);
     let element = on!(element, GoForward, forward);
+    let element = on!(element, OrganiseImports, organise_imports);
+    let element = on!(element, ToggleOrganiseOnSave, toggle_organise_on_save);
     let element = on!(element, ToggleFormatOnSave, toggle_format_on_save);
     on!(element, ToggleInlayHints, toggle_inlay_hints)
 }
@@ -198,6 +229,8 @@ pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
 #[derive(Clone, Copy, Default)]
 pub struct Offered {
     pub definition: bool,
+    pub type_definition: bool,
+    pub implementation: bool,
     pub references: bool,
     pub rename: bool,
     pub quick_fix: bool,
@@ -206,8 +239,18 @@ pub struct Offered {
 
 impl Offered {
     pub fn add(self, mut menu: NativeMenu) -> NativeMenu {
-        let entries: [(bool, &str, Box<dyn Action>); 4] = [
+        let entries: [(bool, &str, Box<dyn Action>); 6] = [
             (self.definition, "Go to definition", Box::new(Definition)),
+            (
+                self.type_definition,
+                "Go to type definition",
+                Box::new(TypeDefinition),
+            ),
+            (
+                self.implementation,
+                "Go to implementation",
+                Box::new(Implementation),
+            ),
             (self.references, "Find references", Box::new(References)),
             (self.rename, "Rename symbol", Box::new(Rename)),
             (self.quick_fix, "Quick fix", Box::new(QuickFix)),
@@ -386,8 +429,11 @@ impl Language {
                 true
             }));
         });
-        let marks = editor.update(cx, |editor, cx| {
-            editor.create_overview_ruler_decorations_collection(Vec::new(), cx)
+        let (marks, same) = editor.update(cx, |editor, cx| {
+            (
+                editor.create_overview_ruler_decorations_collection(Vec::new(), cx),
+                editor.create_range_decorations_collection(Vec::new(), cx),
+            )
         });
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event, _, cx| match event {
@@ -399,6 +445,7 @@ impl Language {
                 let cursor = editor.read(cx).cursor();
                 if this.cursor != cursor {
                     this.cursor = cursor;
+                    this.mark_same(cx);
                     cx.notify();
                 }
             }),
@@ -435,6 +482,7 @@ impl Language {
             keys: Vec::new(),
             symbols: Vec::new(),
             marks,
+            same,
             cursor: 0,
             signature: None,
             renaming: None,
@@ -444,6 +492,7 @@ impl Language {
             _outline: None,
             _asking: None,
             _signing: None,
+            _marking: None,
             _subscriptions: subscriptions,
         };
         this.consider(cx);
@@ -488,6 +537,8 @@ impl Language {
         let can = |provider| document.links.iter().any(|link| link.can(provider));
         Offered {
             definition: can("definitionProvider"),
+            type_definition: can("typeDefinitionProvider"),
+            implementation: can("implementationProvider"),
             references: can("referencesProvider"),
             rename: can("renameProvider"),
             quick_fix: can("codeActionProvider"),
@@ -675,6 +726,8 @@ impl Language {
                 .update(cx, |editor, cx| editor.set_selected_range(select, cx));
         }
         self.sign(&text, cursor, cx);
+        self.same.clear(cx);
+        self.mark_same(cx);
         self.outline(cx);
     }
 
@@ -1016,53 +1069,6 @@ impl Language {
         }));
     }
 
-    fn references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell_servers(cx);
-        let position = text::position(
-            &self.provide.document.borrow().text,
-            self.editor.read(cx).cursor(),
-        );
-        let asked = self
-            .provide
-            .ask("referencesProvider", "textDocument/references", |uri| {
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": position,
-                    "context": { "includeDeclaration": true },
-                })
-            })
-            .into_iter()
-            .next();
-        let Some((_, reply)) = asked else {
-            return;
-        };
-        let (path, text) = (self.path(), self.provide.document.borrow().text.clone());
-        let folder = self.folder.clone().unwrap_or_default();
-        let executor = cx.background_executor().clone();
-        let found = cx.background_spawn(async move {
-            let result = within(reply.receive(), LONG_ANSWER, executor).await?;
-            Ok::<_, String>(
-                answers::places(&result, &mut Texts::with(&path, &text))
-                    .into_iter()
-                    .map(|place| Row {
-                        label: format!("{}:{}", inside(&place.spot.path, &folder), place.spot.line),
-                        detail: place.preview,
-                        depth: 0,
-                        spot: Some(place.spot),
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        });
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = found.await;
-            this.update_in(cx, |this, window, cx| match found {
-                Ok(rows) => this.show(Kind::References, rows, window, cx),
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
-        }));
-    }
-
     fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folders = self.folders(cx);
         let mut found = self
@@ -1311,6 +1317,21 @@ impl Language {
         action: Value,
         cx: &mut Context<Self>,
     ) {
+        let performing = self.performing(link, texts, action, cx);
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            if let Err(problem) = performing.await {
+                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+            }
+        }));
+    }
+
+    fn performing(
+        &self,
+        link: Arc<Link>,
+        texts: Texts,
+        action: Value,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
         let resolve = (action["edit"].is_null()
             && !action["command"].is_string()
             && link.capabilities["codeActionProvider"]["resolveProvider"] == true)
@@ -1320,39 +1341,33 @@ impl Language {
             });
         let executor = cx.background_executor().clone();
         let pool = self.pool.clone();
-        self._asking = Some(cx.spawn(async move |this, cx| {
-            let done = async {
-                let action = match resolve {
-                    Some(reply) => within(reply.receive(), ANSWER, executor.clone()).await?,
-                    None => action,
-                };
-                if !action["edit"].is_null() {
-                    let files = text::workspace_edit(&action["edit"])?;
-                    pool.update(cx, |pool, cx| pool.apply(files, texts, cx))
-                        .await?;
-                }
-                let command = if action["command"].is_string() {
-                    &action
-                } else {
-                    &action["command"]
-                };
-                if command["command"].is_string() {
-                    let reply = link.connection.request(
-                        "workspace/executeCommand",
-                        json!({
-                            "command": command["command"],
-                            "arguments": command["arguments"],
-                        }),
-                    );
-                    within(reply.receive(), LONG_ANSWER, executor).await?;
-                }
-                Ok::<_, String>(())
+        cx.spawn(async move |_, cx| {
+            let action = match resolve {
+                Some(reply) => within(reply.receive(), ANSWER, executor.clone()).await?,
+                None => action,
+            };
+            if !action["edit"].is_null() {
+                let files = text::workspace_edit(&action["edit"])?;
+                pool.update(cx, |pool, cx| pool.apply(files, texts, cx))
+                    .await?;
             }
-            .await;
-            if let Err(problem) = done {
-                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+            let command = if action["command"].is_string() {
+                &action
+            } else {
+                &action["command"]
+            };
+            if command["command"].is_string() {
+                let reply = link.connection.request(
+                    "workspace/executeCommand",
+                    json!({
+                        "command": command["command"],
+                        "arguments": command["arguments"],
+                    }),
+                );
+                within(reply.receive(), LONG_ANSWER, executor).await?;
             }
-        }));
+            Ok(())
+        })
     }
 
     fn format(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
@@ -1391,13 +1406,6 @@ impl Language {
             })
             .ok();
         }))
-    }
-
-    pub fn format_on_save(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
-        if !self.hub.read(cx).settings.language.format_on_save {
-            return None;
-        }
-        self.format(indent, cx)
     }
 
     pub fn format_now(&mut self, indent: Indent, cx: &mut Context<Self>) {

@@ -1,7 +1,7 @@
 use super::edit::{self, Change, Selections};
 use super::language;
 use super::preview::format_json;
-use super::{FileTab, Shown, text};
+use super::{FileTab, Shown, grow, text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{EditorState, RopeExt};
 use gpui_kit::*;
@@ -25,6 +25,13 @@ actions!(
         InsertLineAbove,
         ToggleComment,
         SelectLine,
+        SelectMore,
+        SelectLess,
+        JoinLines,
+        SortLines,
+        SortLinesBackwards,
+        MakeUppercase,
+        MakeLowercase,
         JumpToBracket,
         Fold,
         Unfold,
@@ -86,6 +93,33 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::Code,
             "Edit snippets for this kind of file",
             Box::new(EditSnippets),
+        ),
+        (
+            IconName::Maximize,
+            "Select more around the cursor",
+            Box::new(SelectMore),
+        ),
+        (
+            IconName::Minimize,
+            "Select less around the cursor",
+            Box::new(SelectLess),
+        ),
+        (IconName::CornerDownLeft, "Join lines", Box::new(JoinLines)),
+        (
+            IconName::ArrowDown,
+            "Sort the selected lines, A to Z",
+            Box::new(SortLines),
+        ),
+        (
+            IconName::ArrowUp,
+            "Sort the selected lines, Z to A",
+            Box::new(SortLinesBackwards),
+        ),
+        (IconName::ArrowUp, "Make uppercase", Box::new(MakeUppercase)),
+        (
+            IconName::ArrowDown,
+            "Make lowercase",
+            Box::new(MakeLowercase),
         ),
     ];
     commands.extend(language::commands());
@@ -227,6 +261,39 @@ impl FileTab {
         self.select(selections, cx);
     }
 
+    fn select_more(&mut self, cx: &mut Context<Self>) {
+        let Some((value, held)) = self.selections(cx) else {
+            return;
+        };
+        let Some(language) = self.code().map(|code| code.language) else {
+            return;
+        };
+        self.select(grow::grown(language, &value, &held), cx);
+        if let Some((_, grown)) = self.selections(cx)
+            && grown != held
+            && let Some(code) = self.code_mut()
+        {
+            if code.grown.last() != Some(&held) {
+                code.grown = vec![held];
+            }
+            code.grown.push(grown);
+        }
+    }
+
+    fn select_less(&mut self, cx: &mut Context<Self>) {
+        let Some((_, held)) = self.selections(cx) else {
+            return;
+        };
+        if let Some(code) = self.code_mut()
+            && code.grown.last() == Some(&held)
+        {
+            code.grown.pop();
+            if let Some(before) = code.grown.last().cloned() {
+                self.select(before, cx);
+            }
+        }
+    }
+
     fn jump_to_bracket(&mut self, cx: &mut Context<Self>) {
         let Some((value, selections)) = self.selections(cx) else {
             return;
@@ -351,6 +418,31 @@ impl FileTab {
         let root = on!(root, ToggleComment, |this, window, cx| this
             .comment(window, cx));
         let root = on!(root, SelectLine, |this, _window, cx| this.select_line(cx));
+        let root = on!(root, SelectMore, |this, _window, cx| this.select_more(cx));
+        let root = on!(root, SelectLess, |this, _window, cx| this.select_less(cx));
+        let root = on!(root, JoinLines, |this, window, cx| {
+            this.lines(edit::join_lines, window, cx)
+        });
+        let root = on!(root, SortLines, |this, window, cx| {
+            this.lines(|t, s| edit::sort_lines(t, s, false), window, cx)
+        });
+        let root = on!(root, SortLinesBackwards, |this, window, cx| {
+            this.lines(|t, s| edit::sort_lines(t, s, true), window, cx)
+        });
+        let root = on!(root, MakeUppercase, |this, window, cx| {
+            this.lines(
+                |t, s| edit::change_case(t, s, str::to_uppercase),
+                window,
+                cx,
+            )
+        });
+        let root = on!(root, MakeLowercase, |this, window, cx| {
+            this.lines(
+                |t, s| edit::change_case(t, s, str::to_lowercase),
+                window,
+                cx,
+            )
+        });
         let root = on!(root, JumpToBracket, |this, _window, cx| this
             .jump_to_bracket(cx));
         let root = on!(root, Fold, |this, _window, cx| this.fold(true, cx));
