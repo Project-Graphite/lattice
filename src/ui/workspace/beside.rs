@@ -193,6 +193,7 @@ mod tests {
     use gpui_kit::component::WindowExt;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
+    use std::time::{Duration, Instant};
 
     fn screens(workspace: &Entity<Workspace>, cx: &TestAppContext) -> Vec<Screen> {
         workspace.read_with(cx, |this, cx| this.hub.read(cx).screens.all().to_vec())
@@ -354,6 +355,12 @@ mod tests {
     fn a_session_shows_and_opens_only_in_the_workspace_it_belongs_to(cx: &mut TestAppContext) {
         let rig = Rig::new("beside-own", cx);
         let (workspace, mut window) = rig.open(started(&rig), cx);
+        let began = Instant::now();
+        while workspace.read_with(&window, |this, cx| this.hub.read(cx).index.today == 0) {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+            window.run_until_parked();
+        }
         workspace.update_in(&mut window, |this, window, cx| {
             this.hub.update(cx, |hub, _| {
                 hub.index.sessions = ["one", "two", "three"]
