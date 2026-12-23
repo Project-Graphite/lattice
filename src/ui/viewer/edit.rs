@@ -344,7 +344,28 @@ pub fn word_at(text: &str, offset: usize) -> Option<Range<usize>> {
     (start < end).then_some(start..end)
 }
 
+pub fn whole(text: &str, range: &Range<usize>) -> bool {
+    let word = |c: Option<char>| c.is_some_and(is_word);
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    let first = text[range.clone()].chars().next();
+    let last = text[range.clone()].chars().next_back();
+    !(word(before) && word(first)) && !(word(last) && word(after))
+}
+
 pub fn next_occurrence(text: &str, selections: &Selections) -> Option<Range<usize>> {
+    next_where(text, selections, |_| true)
+}
+
+pub fn next_word(text: &str, selections: &Selections) -> Option<Range<usize>> {
+    next_where(text, selections, |range| whole(text, range))
+}
+
+fn next_where(
+    text: &str,
+    selections: &Selections,
+    fits: impl Fn(&Range<usize>) -> bool,
+) -> Option<Range<usize>> {
     let (active, _) = selections.first()?;
     if active.is_empty() {
         return word_at(text, active.start);
@@ -361,14 +382,15 @@ pub fn next_occurrence(text: &str, selections: &Selections) -> Option<Range<usiz
         .map(|(at, _)| from + at)
         .chain(text.match_indices(wanted).map(|(at, _)| at))
         .map(|at| at..at + wanted.len())
-        .find(free)
+        .find(|range| free(range) && fits(range))
 }
 
 pub fn all_occurrences(text: &str, selections: &Selections) -> Selections {
     let Some((active, _)) = selections.first() else {
         return Vec::new();
     };
-    let wanted = if active.is_empty() {
+    let words = active.is_empty();
+    let wanted = if words {
         word_at(text, active.start)
     } else {
         Some(active.clone())
@@ -378,7 +400,9 @@ pub fn all_occurrences(text: &str, selections: &Selections) -> Selections {
     };
     let mut found: Selections = text
         .match_indices(&text[wanted.clone()])
-        .map(|(at, part)| (at..at + part.len(), false))
+        .map(|(at, part)| at..at + part.len())
+        .filter(|range| !words || whole(text, range))
+        .map(|range| (range, false))
         .collect();
     if let Some(here) = found.iter().position(|(range, _)| *range == wanted) {
         found.swap(0, here);
@@ -508,6 +532,10 @@ mod tests {
         at = vec![(0..3, false)];
         assert_eq!(next_occurrence(&text, &at), Some(7..10));
         assert_eq!(all_occurrences(&text, &at).len(), 2);
+        let (text, at) = marked("i|d width id");
+        assert_eq!(all_occurrences(&text, &at).len(), 2);
+        assert_eq!(next_word(&text, &vec![(0..2, false)]), Some(9..11));
+        assert_eq!(next_occurrence(&text, &vec![(0..2, false)]), Some(4..6));
         assert_eq!(matching_bracket("a(b[c](d))", 1), Some((1, 9)));
         assert_eq!(matching_bracket("a(b[c](d))", 10), Some((9, 1)));
         assert_eq!(matching_bracket("(", 0), None);

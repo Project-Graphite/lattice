@@ -148,6 +148,148 @@ fn a_change_on_disk_reloads_or_asks(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn typing_goes_on_when_the_disk_ends_up_as_it_was(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "touched.txt", "one\n");
+    let path = opened.folder.join("touched.txt");
+    let file = opened.file.clone();
+    opened.cx.simulate_input("mine ");
+    opened.cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&path, "one\n").unwrap();
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert!(file.read_with(opened.cx, |file, _| file.unsaved && file.conflict.is_none()));
+    assert_eq!(opened.text(), "mine one\n");
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine one\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_deleted_file_is_only_written_again_when_asked(cx: &mut TestAppContext) {
+    let opened = open(cx, "deleted.txt", "one\n");
+    let path = opened.folder.join("deleted.txt");
+    let file = opened.file.clone();
+    file.update(opened.cx, |file, cx| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+    });
+    fs::remove_file(&path).unwrap();
+    for _ in 0..3 {
+        opened.cx.executor().advance_clock(Duration::from_secs(2));
+        opened.cx.run_until_parked();
+    }
+    assert!(file.read_with(opened.cx, |file, cx| file.gone && !file.loses_text(cx)));
+    opened.cx.simulate_input("new ");
+    opened.cx.run_until_parked();
+    opened.cx.executor().advance_clock(Duration::from_secs(3));
+    opened.cx.run_until_parked();
+    assert!(!path.exists());
+    assert!(file.read_with(opened.cx, |file, cx| file.loses_text(cx)));
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new one\n");
+    assert!(!file.read_with(opened.cx, |file, _| file.gone || file.unsaved));
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn autosave_leaves_the_line_being_typed_alone(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "typing.txt", "one\ntwo  \n");
+    let path = opened.folder.join("typing.txt");
+    let file = opened.file.clone();
+    fs::write(
+        opened.folder.join(".editorconfig"),
+        "root = true\n[*]\ntrim_trailing_whitespace = true\n",
+    )
+    .unwrap();
+    file.update(opened.cx, |file, cx| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+        file.code_mut().unwrap().rules = super::Rules::of(&path);
+    });
+    opened.cx.simulate_input("half a ");
+    opened.cx.run_until_parked();
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.go_to(1, 8, window, cx)));
+    opened.cx.run_until_parked();
+    opened.cx.simulate_keystrokes("enter");
+    opened.cx.run_until_parked();
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.go_to(1, 8, window, cx)));
+    opened.cx.executor().advance_clock(Duration::from_secs(3));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "half a \none\ntwo\n");
+    file.update(opened.cx, |file, cx| {
+        file.unsaved = true;
+        file.save(cx);
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "half a\none\ntwo\n");
+    assert_eq!(opened.text(), "half a\none\ntwo\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_save_asked_for_during_a_save_is_not_lost(cx: &mut TestAppContext) {
+    let opened = open(cx, "twice.txt", "one\n");
+    let path = opened.folder.join("twice.txt");
+    let file = opened.file.clone();
+    opened.cx.simulate_input("a ");
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| {
+            file.save(cx);
+            let editor = file.code().unwrap().editor.clone();
+            editor.update(cx, |editor, cx| editor.replace("b ", window, cx));
+            file.settle(cx);
+            file.save(cx);
+        });
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a b one\n");
+    assert!(!file.read_with(opened.cx, |file, _| file.unsaved));
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn every_cursor_follows_its_line_when_the_text_is_replaced(cx: &mut TestAppContext) {
+    let opened = open(cx, "cursors.txt", "one\ntwo\nthree\nfour\nfive\n");
+    let file = opened.file.clone();
+    let editor = file.read_with(opened.cx, |file, _| file.editor().unwrap());
+    opened.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selections(vec![(9..11, false), (5..5, false)], cx);
+        });
+        super::text::replace_text(
+            &editor,
+            "new\none\ntwo\nthree\nfour\nmore\nFIVE\n",
+            window,
+            cx,
+        );
+    });
+    opened.cx.run_until_parked();
+    editor.read_with(opened.cx, |editor, _| {
+        let text = editor.value();
+        let selections = editor.selections();
+        assert_eq!(selections.len(), 2);
+        assert_eq!(&text[selections[0].0.clone()], "hr");
+        assert_eq!(&text[selections[1].0.start - 1..][..3], "two");
+    });
+    opened.done();
+}
+
+#[gpui_kit::test]
 fn a_changed_line_ending_survives_further_typing(cx: &mut TestAppContext) {
     let opened = open(cx, "endings.txt", "one\n");
     let file = opened.file.clone();
