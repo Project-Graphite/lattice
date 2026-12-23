@@ -1,3 +1,4 @@
+pub mod brief;
 pub mod combine;
 pub mod graph;
 pub mod history;
