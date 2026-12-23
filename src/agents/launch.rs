@@ -29,6 +29,13 @@ pub fn binary(agent: Agent, home: &Path) -> Option<PathBuf> {
         })
 }
 
+pub fn installed(home: &Path) -> Vec<Agent> {
+    Agent::ALL
+        .into_iter()
+        .filter(|&agent| binary(agent, home).is_some())
+        .collect()
+}
+
 pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|folder| system::candidates(&folder, name, &["exe", "cmd"]))

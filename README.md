@@ -2,7 +2,7 @@
 
 <h1 align="center">Lattice</h1>
 
-<p align="center">Claude Code, Codex and Antigravity in one native window on Windows or Linux, next to your terminals,<br>folders, Git, the web and Strata.</p>
+<p align="center">Claude Code, Codex and Antigravity in one native window on Windows or Linux, next to your terminals,<br>folders, Git and the web.</p>
 
 <p align="center">
   <img src=".images/overview.png" width="900" alt="The overview: buttons that start Claude Code, Codex, Antigravity or a terminal in the chosen folder, three running sessions with one waiting for an answer, recent sessions to pick up again and the plan limits">
@@ -33,12 +33,12 @@
 - **Git.** Stage, commit, amend, undo, stash, push, pull and read diffs. A new file you discard goes to the recycle bin, and a file with conflict markers left in it cannot be staged. Create, rename and delete branches, start a worktree for an agent, and see the commit graph. With the GitHub CLI signed in, see the branch's pull request and its checks, create one, and open others as worktrees.
 - **File history.** A file's commits and the copies Lattice keeps as you and your agents change it, or the history of the selected lines. Compare any version and put it back.
 - **Scripts and tests.** The Scripts panel (`Ctrl+Shift+R`) lists what the current folder can run: `package.json`, Cargo, Go, .NET, pytest, Make, just, Deno, Composer, VS Code tasks and PowerShell scripts. Run one with a click or from search, see which passed and how long they took, and when one fails, ask an agent about it with the command and the end of its output already filled in.
-- **Strata.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
+- **Strata, as a mod.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
 - **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
-- **Dev suite.** Run a local dev suite from here, found on your PC by its layout: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
+- **Dev suite, as a mod.** Run a local dev suite from here, found on your PC by its layout, a folder with `dev.ps1` and `console`: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
-- **Customise.** Turn features and integrations on or off, reorder the side rail, change shortcuts, and add [mods](docs/mods.md): pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
-- **On a tablet.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
+- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and the dev suite are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
+- **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 
 ## Screens
 
@@ -89,7 +89,7 @@ Only one engine runs at a time: when the Beacon app is open, Lattice uses that o
 alerts to it, and when the app closes, Lattice takes over. Turn it off in Settings and running Claude
 Code sessions still show up, but they can't be answered from here.
 
-Slate connects over a named pipe that only your Windows account can open and that asks for a token
+With its mod on, Slate connects over a named pipe that only your Windows account can open and that asks for a token
 from `%LOCALAPPDATA%\Lattice\endpoint`, new at every start.
 
 It is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Nothing
@@ -174,7 +174,7 @@ sh scripts/linux/package.sh
 
 ### Connect Strata's notes
 
-The Strata tab uses its own sign-in. The notes panel needs an access token:
+Switch **Strata and notes** on in **Customise > Mods** first. The Strata tab uses its own sign-in. The notes panel needs an access token:
 
 1. Open the notes panel with `Ctrl+J` and choose **Create a token**.
 2. Give it `items:read`, `items:write`, `spaces:read` and `account:read`.

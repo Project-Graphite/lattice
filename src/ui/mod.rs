@@ -54,7 +54,7 @@ pub use workspace::Workspace;
 
 use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
-use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord};
+use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
@@ -206,6 +206,7 @@ pub struct Hub {
     pub indexer: Indexer,
     pub watcher: Watcher,
     remote: Option<Remote>,
+    installed: Vec<Agent>,
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
     pub background: bool,
@@ -276,6 +277,7 @@ impl Hub {
             background,
             shortcut_paused: false,
             shortcut_problem: None,
+            installed: launch::installed(&paths.home),
             paths,
             settings,
             state,

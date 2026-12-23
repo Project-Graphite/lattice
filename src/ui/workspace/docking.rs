@@ -1062,7 +1062,7 @@ mod tests {
             strata_url: "none".to_owned(),
             custom: Custom {
                 off: ["scripts".to_owned()].into(),
-                ..Custom::default()
+                ..Custom::before_mods()
             },
             ..Settings::default()
         }

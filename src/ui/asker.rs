@@ -156,9 +156,8 @@ impl Asker {
         });
         let hub = desk.read(cx).hub.clone();
         let known = hub.read(cx);
-        let targets = Agent::ALL
-            .into_iter()
-            .filter(|agent| known.on(agent.key()))
+        let targets = known
+            .agents()
             .map(|agent| Target {
                 to: To::New(agent),
                 agent,

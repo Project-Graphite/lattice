@@ -150,10 +150,7 @@ fn self_check() -> Result<(), String> {
         state: folder.join("state.json"),
     };
     let mut settings = Settings::default();
-    settings
-        .custom
-        .off
-        .extend(["strata", "slate", "beacon"].map(str::to_owned));
+    settings.custom.switch("beacon", false);
     let opened = std::rc::Rc::new(std::cell::Cell::new(false));
     let shown = opened.clone();
     frame::application()
@@ -261,7 +258,7 @@ fn main() {
         Err(_) => false,
     };
     let returned = install.as_ref().is_ok_and(Install::returned);
-    let settings = match settings::open::<Settings>(&paths.settings, returned) {
+    let settings = match settings::begin(&paths.settings, &paths.state, returned) {
         Ok(settings) => settings,
         Err(error) => return system::tell(&error.to_string()),
     };

@@ -1,7 +1,7 @@
 use super::customised::{ModPart, mod_icon};
 use super::workspace::ResetLayout;
 use super::{Hub, Open, heading, icon, segments, setting, tool};
-use crate::agents::{Agent, launch};
+use crate::agents::Agent;
 use crate::ask::{self, Level};
 use crate::custom::{
     self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, TERMINAL_SHORTCUTS,
@@ -13,7 +13,7 @@ use crate::mods::{self, Mod, Run};
 use crate::strata::{self, CREDENTIAL};
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use crate::versions::{self, Install};
-use crate::{beacon, settings};
+use crate::{beacon, settings, system};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -42,8 +42,8 @@ const EXAMPLES: [(&str, &str, &str); 2] = [
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Features,
-    Layout,
     Mods,
+    Layout,
     Ask,
 }
 
@@ -89,8 +89,8 @@ impl Render for Dragged {
 
 #[derive(Clone, Default)]
 struct Found {
-    agents: [bool; 3],
     git: bool,
+    slate: bool,
     beacon: bool,
     strata: bool,
 }
@@ -208,11 +208,15 @@ impl Customise {
             source_of(hub),
             hub.settings.strata_url.clone(),
         );
-        self.hub.update(cx, |hub, cx| hub.reload_mods(cx));
+        self.hub.update(cx, |hub, cx| {
+            hub.reload_mods(cx);
+            hub.look_for_agents(cx);
+        });
         let looking = cx.background_spawn(async move {
             let found = Found {
-                agents: Agent::ALL.map(|agent| launch::binary(agent, &home).is_some()),
                 git: mods::program("git", &home, std::env::var_os("PATH").as_deref()).is_file(),
+                slate: system::data("Programs")
+                    .is_some_and(|programs| programs.join(r"Slate\Slate.exe").is_file()),
                 beacon: beacon::is_connected(&beacon),
                 strata: strata::saved_token(CREDENTIAL, &strata).is_ok_and(|token| token.is_some()),
             };
@@ -232,30 +236,65 @@ impl Customise {
         .detach();
     }
 
-    fn connected(&self, check: Check, cx: &App) -> Option<(bool, &'static str)> {
-        if check == Check::DevSuite && self.hub.read(cx).on("devsuite") {
-            let found = self.hub.read(cx).settings.dev_suite.is_some();
-            return Some((found, if found { "Found" } else { "Not found yet" }));
+    fn standing(&self, feature: &Feature, cx: &App) -> Option<(bool, &'static str)> {
+        let hub = self.hub.read(cx);
+        if feature.is_mod && !hub.settings.custom.on(feature.id) {
+            return Some((false, "Off"));
         }
         let found = self.found.as_ref()?;
         let answer =
             |yes: bool, on: &'static str, off: &'static str| (yes, if yes { on } else { off });
-        Some(match check {
-            Check::Agent(agent) => {
-                let at = Agent::ALL.iter().position(|&known| known == agent)?;
-                answer(found.agents[at], "Installed", "Not installed")
-            }
+        Some(match feature.check {
+            Check::Agent(agent) => answer(hub.is_installed(agent), "Installed", "Not installed"),
             Check::Git => answer(found.git, "Installed", "Not installed"),
             Check::Beacon => answer(found.beacon, "Connected", "No agent connected"),
             Check::Strata => answer(found.strata, "Signed in", "Not signed in"),
-            Check::DevSuite | Check::Nothing => return None,
+            Check::DevSuite => answer(hub.settings.dev_suite.is_some(), "Found", "Not found yet"),
+            Check::Slate => match hub.tablet() {
+                Some(true) => (true, "Connected"),
+                Some(false) => (
+                    false,
+                    answer(found.slate, "Waiting for Slate", "Not installed").1,
+                ),
+                None => (false, "Could not start"),
+            },
+            Check::Nothing => return None,
         })
+    }
+
+    fn remedy(&self, feature: &'static Feature, cx: &mut Context<Self>) -> Option<Button> {
+        let hub = self.hub.read(cx);
+        let found = self.found.as_ref()?;
+        let (label, address) = match feature.check {
+            Check::Agent(agent) if !hub.is_installed(agent) => {
+                (format!("Get {}", feature.name), feature.get?.to_owned())
+            }
+            Check::Git if !found.git => ("Get Git".to_owned(), feature.get?.to_owned()),
+            Check::Slate if !found.slate && hub.tablet() != Some(true) => {
+                ("Get Slate".to_owned(), feature.get?.to_owned())
+            }
+            Check::Strata if !found.strata => {
+                ("Open Strata".to_owned(), hub.settings.strata_url.clone())
+            }
+            _ => return None,
+        };
+        Some(
+            Button::new(SharedString::from(format!("get-{}", feature.id)))
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let address = address.clone();
+                    this.hub
+                        .update(cx, |hub, cx| hub.open(Open::Web(address), cx));
+                })),
+        )
     }
 
     fn feature(&self, at: usize, feature: &'static Feature, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let on = self.hub.read(cx).settings.custom.on(feature.id);
-        let state = self.connected(feature.check, cx);
+        let state = self.standing(feature, cx);
+        let remedy = self.remedy(feature, cx);
         h_flex()
             .px_4()
             .py_3()
@@ -291,6 +330,7 @@ impl Customise {
                         )
                     }),
             )
+            .children(remedy)
             .child(Switch::new(feature.id).checked(on).on_click(cx.listener(
                 move |this, &on, _, cx| {
                     this.hub
@@ -299,19 +339,26 @@ impl Customise {
             )))
     }
 
-    fn features(&self, cx: &mut Context<Self>) -> Div {
+    fn rows(&self, mods: bool, cx: &mut Context<Self>) -> Div {
         let rows = FEATURES
             .iter()
+            .filter(|feature| {
+                feature.is_mod == mods && (system::RUNS_SLATE || feature.check != Check::Slate)
+            })
             .enumerate()
             .map(|(at, feature)| self.feature(at, feature, cx))
             .collect::<Vec<_>>();
+        card(cx).children(rows)
+    }
+
+    fn features(&self, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap_3()
             .child(note(
                 "Turning something off removes its buttons, commands, shortcuts and background work at once. Nothing needs a restart.",
                 cx,
             ))
-            .child(card(cx).children(rows))
+            .child(self.rows(false, cx))
     }
 
     fn move_on_rail(
@@ -983,10 +1030,20 @@ impl Customise {
             .collect::<Vec<_>>();
         v_flex()
             .gap_3()
-            .child(note(
-                "A mod is a folder with a mod.json file. It adds pages, commands, panels, shortcuts to folders, or changes the look. Nothing in it runs until you turn it on.",
+            .child(title_block(
+                "Built in",
+                "Lattice works without any of these. One that is off shows nothing and runs nothing.",
                 cx,
             ))
+            .child(self.rows(true, cx))
+            .child(
+                title_block(
+                    "Your own",
+                    "A folder with a mod.json file. It adds pages, commands, panels, shortcuts to folders, or changes the look. Nothing in it runs until you turn it on.",
+                    cx,
+                )
+                .pt_3(),
+            )
             .child(
                 h_flex()
                     .flex_wrap()
@@ -1016,24 +1073,9 @@ impl Customise {
             })
     }
 
-    fn installed_agents(&self, cx: &App) -> Vec<Agent> {
-        let hub = self.hub.read(cx);
-        Agent::ALL
-            .into_iter()
-            .zip(
-                self.found
-                    .as_ref()
-                    .map(|found| found.agents)
-                    .unwrap_or_default(),
-            )
-            .filter(|&(agent, installed)| installed && hub.on(agent.key()))
-            .map(|(agent, _)| agent)
-            .collect()
-    }
-
     fn change_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.request.read(cx).value().trim().to_owned();
-        let agents = self.installed_agents(cx);
+        let agents = self.hub.read(cx).agents().collect::<Vec<_>>();
         let Some(agent) = self
             .agent
             .filter(|agent| agents.contains(agent))
@@ -1184,7 +1226,7 @@ impl Customise {
 
     fn ask(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let agents = self.installed_agents(cx);
+        let agents = self.hub.read(cx).agents().collect::<Vec<_>>();
         let agent = self
             .agent
             .filter(|agent| agents.contains(agent))
@@ -1454,8 +1496,8 @@ impl Render for Customise {
         let this = cx.weak_entity();
         let body = match self.section {
             Section::Features => self.features(cx),
-            Section::Layout => self.layout(cx),
             Section::Mods => self.mods(cx),
+            Section::Layout => self.layout(cx),
             Section::Ask => self.ask(cx),
         };
         let tool_button = |id: &'static str, label: &'static str, glyph: IconName| {
@@ -1522,8 +1564,8 @@ impl Render for Customise {
                     .child(h_flex().child(segments(
                         &[
                             ("Features", Section::Features),
-                            ("Rail and shortcuts", Section::Layout),
                             ("Mods", Section::Mods),
+                            ("Rail and shortcuts", Section::Layout),
                             ("Ask an agent", Section::Ask),
                         ],
                         self.section,
