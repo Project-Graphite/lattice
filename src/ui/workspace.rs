@@ -2988,7 +2988,7 @@ impl Workspace {
         };
         let desk = self.desk.read(cx);
         let folder = desk.folder.as_deref().map(files::name);
-        let repository = self.source.read(cx).repository.as_ref();
+        let status = self.source.read(cx).own();
         let compact = hub.look().compact == Some(true);
         let suite = &self.services.read(cx).suite;
         let up = suite
@@ -3051,8 +3051,7 @@ impl Workspace {
                         this.show_palette(Mode::Folders, window, cx);
                     })),
             )
-            .children(repository.map(|repository| {
-                let status = &repository.status;
+            .children(status.map(|status| {
                 let changes = status.staged.len() + status.unstaged.len();
                 item("status-branch")
                     .child(icon(IconName::GitBranch, 12.))
