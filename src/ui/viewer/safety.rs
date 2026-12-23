@@ -17,6 +17,10 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    pub fn at(path: &Path) -> Option<Self> {
+        fs::metadata(path).ok().as_ref().map(Self::of)
+    }
+
     pub fn of(metadata: &fs::Metadata) -> Self {
         Self {
             length: metadata.len(),

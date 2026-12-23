@@ -1,4 +1,4 @@
-use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown};
+use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown, spot};
 use super::{Hub, now_ms};
 use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting};
 use crate::autostart::{self, Start};
@@ -6,7 +6,7 @@ use crate::away::{self, Gate};
 use crate::beacon::Source;
 use crate::frame::screen_is_taken;
 use crate::live::Live;
-use crate::settings::ShowPill;
+use crate::settings::{PillPlace, ShowPill};
 use crate::shortcut::Shortcut;
 use crate::system::beep;
 use crate::tray::{Chosen, Tray};
@@ -443,14 +443,14 @@ impl Notifier {
     fn open_pill(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let saved = hub.state.pill.map(|(x, y)| point(px(x), px(y)));
-        let size = measure(hub.settings.pill_size);
+        let (size, sits) = (measure(hub.settings.pill_size), hub.settings.pill_place);
         let area = saved
             .and_then(|place| area_of(place, size, cx))
             .or_else(|| cx.primary_display().map(|display| display.visible_bounds()));
         let Some(area) = area else {
             return;
         };
-        let place = place_in(area, saved, size);
+        let place = place_in(area, spot(area, sits, size).or(saved), size);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds(
                 area,
@@ -499,6 +499,12 @@ impl Notifier {
                         this.hub.update(cx, |hub, cx| {
                             hub.state.pill = Some(place);
                             hub.save_state(cx);
+                            if hub.settings.pill_place != PillPlace::WhereDragged {
+                                hub.change_settings(
+                                    |settings| settings.pill_place = PillPlace::WhereDragged,
+                                    cx,
+                                );
+                            }
                         });
                     })
                     .ok();

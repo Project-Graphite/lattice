@@ -15,7 +15,7 @@ mod office;
 mod paged;
 mod preview;
 mod recall;
-mod safety;
+pub mod safety;
 mod status;
 mod text;
 
@@ -887,10 +887,12 @@ impl FileTab {
                         this.gone = false;
                         this.settle(cx);
                         this.keep_draft(cx);
-                        if by == By::Hand {
-                            this.hub
-                                .update(cx, |hub, cx| hub.say(format!("Saved {name}"), cx));
-                        }
+                        this.hub.update(cx, |hub, cx| {
+                            if by == By::Hand {
+                                hub.say(format!("Saved {name}"), cx);
+                            }
+                            hub.reread_settings(cx);
+                        });
                         cx.emit(FileEvent::Changed);
                     }
                     Ok(None) if by == By::Hand && !again => this.hub.update(cx, |hub, cx| {

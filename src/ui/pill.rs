@@ -4,7 +4,7 @@ use super::{Hub, icon, state_mark};
 use crate::alerts::{FINISHED, alerting};
 use crate::frame::Frame;
 use crate::live::{Activity, Live, LiveSession};
-use crate::settings::{PillOpens, PillSize};
+use crate::settings::{PillOpens, PillPlace, PillSize};
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -40,6 +40,7 @@ pub struct Pill {
     place: Point<Pixels>,
     area: Bounds<Pixels>,
     size: Size<Pixels>,
+    sits: PillPlace,
     cards: Vec<Entity<RequestCard>>,
     rows: usize,
     pub open: bool,
@@ -118,6 +119,22 @@ pub fn place_in(
     )
 }
 
+pub fn spot(area: Bounds<Pixels>, place: PillPlace, pill: Size<Pixels>) -> Option<Point<Pixels>> {
+    let (left, top) = (area.left() + MARGIN, area.top() + MARGIN);
+    let middle = area.center().x - pill.width / 2.;
+    let right = area.right() - pill.width - MARGIN;
+    let bottom = area.bottom() - pill.height - MARGIN;
+    Some(match place {
+        PillPlace::WhereDragged => return None,
+        PillPlace::TopLeft => point(left, top),
+        PillPlace::Top => point(middle, top),
+        PillPlace::TopRight => point(right, top),
+        PillPlace::BottomLeft => point(left, bottom),
+        PillPlace::Bottom => point(middle, bottom),
+        PillPlace::BottomRight => point(right, bottom),
+    })
+}
+
 pub fn bounds(area: Bounds<Pixels>, pill: Bounds<Pixels>, open: bool) -> Bounds<Pixels> {
     if !open {
         return pill;
@@ -180,6 +197,7 @@ impl Pill {
                 }),
             ],
             size: measure(hub.read(cx).settings.pill_size),
+            sits: hub.read(cx).settings.pill_place,
             hub,
             focus: cx.focus_handle(),
             place,
@@ -204,10 +222,11 @@ impl Pill {
         let hub = self.hub.read(cx);
         let rows = shown(&hub.live).len();
         let busy = rows > 0;
-        let size = measure(hub.settings.pill_size);
-        if size != self.size {
-            self.size = size;
-            self.place = place_in(self.area, Some(self.place), size);
+        let (size, sits) = (measure(hub.settings.pill_size), hub.settings.pill_place);
+        if (size, sits) != (self.size, self.sits) {
+            (self.size, self.sits) = (size, sits);
+            let wanted = spot(self.area, sits, size).unwrap_or(self.place);
+            self.place = place_in(self.area, Some(wanted), size);
             self.arrange(window, cx);
         }
         if self.opens(cx) == PillOpens::WhileWorking {
@@ -531,6 +550,12 @@ mod tests {
         let open = bounds(area(), Bounds::new(corner, pill), true);
         assert_eq!(open.bottom_right(), closed.bottom_right());
         assert_eq!(open.size, size(OPEN_WIDTH, OPEN_HEIGHT));
+        assert_eq!(spot(area(), PillPlace::BottomRight, pill), Some(corner));
+        assert_eq!(
+            spot(area(), PillPlace::Top, pill),
+            Some(point(px(835.), px(16.)))
+        );
+        assert_eq!(spot(area(), PillPlace::WhereDragged, pill), None);
         let top_left = point(px(20.), px(20.));
         assert_eq!(
             bounds(area(), Bounds::new(top_left, pill), true).origin,

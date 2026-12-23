@@ -74,7 +74,7 @@ use crate::scopes::Scope;
 use crate::scripts::Script;
 use crate::settings::{self, Settings, State};
 use crate::terminal::{Launch, TerminalEvent};
-use crate::theme::{DISPLAY_FONT, ink};
+use crate::theme::{self, DISPLAY_FONT, ink};
 use crate::vscode;
 use beacon_core::Request;
 use beacon_core::history::HistoryEntry;
@@ -89,6 +89,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use viewer::safety::Stamp;
 
 const FILES_KEPT: usize = 50;
 const COMMANDS_KEPT: usize = 20;
@@ -236,6 +237,8 @@ pub enum HubEvent {
 pub struct Hub {
     pub paths: Paths,
     pub settings: Settings,
+    settings_read: Option<Stamp>,
+    settings_mistaken: bool,
     pub state: State,
     pub index: Index,
     pub live: Live,
@@ -313,6 +316,8 @@ impl Hub {
             shortcut_paused: false,
             shortcut_problem: None,
             installed: launch::installed(&paths.home),
+            settings_read: Stamp::at(&paths.settings),
+            settings_mistaken: false,
             paths,
             settings,
             state,
@@ -600,10 +605,61 @@ impl Hub {
     }
 
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        change(&mut self.settings);
-        if let Err(error) = settings::save(&self.paths.settings, &self.settings) {
+        self.reread_settings(cx);
+        if std::mem::take(&mut self.settings_mistaken) {
+            match settings::set_aside(&self.paths.settings) {
+                Ok(aside) => self.say(
+                    format!(
+                        "The settings file with the mistake is now {}",
+                        aside.display()
+                    ),
+                    cx,
+                ),
+                Err(error) => {
+                    self.fail(format!("Could not keep the old settings file: {error}"), cx);
+                }
+            }
+        }
+        let mut next = self.settings.clone();
+        change(&mut next);
+        if let Err(error) = settings::save(&self.paths.settings, &next) {
             self.fail(format!("Could not save the settings: {error}"), cx);
         }
+        self.settings_read = Stamp::at(&self.paths.settings);
+        self.use_settings(next, cx);
+    }
+
+    pub fn reread_settings(&mut self, cx: &mut Context<Self>) {
+        let found = Stamp::at(&self.paths.settings);
+        if found.is_none() || found == self.settings_read {
+            return;
+        }
+        self.settings_read = found;
+        let read = settings::load(&self.paths.settings);
+        self.settings_mistaken = read.is_err();
+        match read {
+            Ok(next) if next != self.settings => self.use_settings(next, cx),
+            Ok(_) => {}
+            Err(error) => self.fail(
+                format!("Your settings stay as they were, because the file has a mistake: {error}"),
+                cx,
+            ),
+        }
+    }
+
+    pub fn open_settings_file(&mut self, cx: &mut Context<Self>) {
+        self.reread_settings(cx);
+        if !self.settings_mistaken {
+            self.change_settings(|_| {}, cx);
+        }
+        self.open(Open::File(self.paths.settings.clone()), cx);
+    }
+
+    fn use_settings(&mut self, next: Settings, cx: &mut Context<Self>) {
+        if next.appearance != self.settings.appearance {
+            theme::set(next.appearance, cx);
+        }
+        self.settings = next;
         self.apply_custom(cx);
         cx.emit(HubEvent::SettingsChanged);
         cx.emit(HubEvent::Customised);

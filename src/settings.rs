@@ -44,6 +44,30 @@ pub enum PillSize {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PillPlace {
+    #[default]
+    WhereDragged,
+    TopLeft,
+    Top,
+    TopRight,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl PillPlace {
+    pub const ON_SCREEN: [(&str, Self); 6] = [
+        ("Top left", Self::TopLeft),
+        ("Top", Self::Top),
+        ("Top right", Self::TopRight),
+        ("Bottom left", Self::BottomLeft),
+        ("Bottom", Self::Bottom),
+        ("Bottom right", Self::BottomRight),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PillOpens {
     #[default]
     OnClick,
@@ -142,6 +166,7 @@ pub struct Settings {
     pub pill: ShowPill,
     pub pill_size: PillSize,
     pub pill_opens: PillOpens,
+    pub pill_place: PillPlace,
     pub pill_idle_percent: u8,
     pub shortcut: Option<String>,
     pub keep_running: bool,
@@ -193,6 +218,7 @@ impl Default for Settings {
             pill: ShowPill::WhileWorking,
             pill_size: PillSize::Medium,
             pill_opens: PillOpens::OnClick,
+            pill_place: PillPlace::WhereDragged,
             pill_idle_percent: 100,
             shortcut: Some("ctrl-alt-space".to_owned()),
             keep_running: false,

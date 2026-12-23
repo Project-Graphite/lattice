@@ -1,0 +1,106 @@
+# Lattice's settings file
+
+The Settings page holds what people often change. Everything is also in one file, `settings.json`, in
+`%LOCALAPPDATA%\Lattice` (on Linux in `~/.local/share/lattice`). Open it with **Settings > General >
+Open the settings file**.
+
+Lattice uses the file as soon as you save it in Lattice. If you change it in another program, Lattice
+reads it when you come back to its window. When the file has a mistake, Lattice says where and keeps the
+settings it had. If you then change something on the Settings page, the file with the mistake is renamed
+to `settings.json.bad` and a new one is written.
+
+A line you leave out has its usual value, and Lattice adds it again the next time it saves the file.
+
+## Only in the file
+
+| Setting | Usual value | What it does |
+| --- | --- | --- |
+| `reuse_preview_tabs` | `true` | Files, diffs, past sessions and links you only look at share one tab |
+| `terminal_history` | `5000` | How many lines a terminal remembers after they scroll away. More lines use more memory |
+| `editor.indent_guides` | `true` | Thin lines that show how far the text is indented |
+| `editor.sticky_headers` | `true` | The function or class you are in stays at the top while you scroll |
+| `editor.line_numbers` | `true` | Numbers beside the lines |
+| `editor.auto_close` | `true` | Typing an opening bracket or quote adds the closing one |
+| `editor.brackets` | `true` | Brackets have a colour for how deep they are |
+| `beacon_inside` | `true` | Runs Beacon inside Lattice when the Beacon app is closed. Without it, running Claude Code sessions show up but can't be answered here |
+| `remind_minutes` | `0` | While a session waits for you, tells you again after this many minutes. `0` tells you once |
+| `pill_idle_percent` | `100` | How solid the pill is while nothing needs you, from `20` to `100` |
+| `quit_unused_minutes` | `15` | When Lattice starts with an agent's session, it closes after this many minutes without use. `0` keeps it open |
+| `dev_suite` | `null` | The folder of your local dev suite, when Lattice doesn't find it by itself |
+| `language.servers` | `{}` | Your own [language servers](#language-servers) |
+| `debug.adapters` | `{}` | Your own [debuggers](../README.md#add-a-debugger) |
+
+The editor's switches are also in the **…** menu of an open file.
+
+Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon` (on Linux in
+`~/.local/share/beacon`). It reads them when it starts. If the file isn't there, create it with only the lines you want:
+
+| Setting | Usual value | What it does |
+| --- | --- | --- |
+| `stall_minutes` | `10` | A working session that says nothing for this long counts as stalled |
+| `clear_finished_minutes` | `10` | A finished session leaves the list after this long. `0` keeps it |
+
+## Also on the Settings page
+
+| Setting | Usual value | What it does |
+| --- | --- | --- |
+| `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
+| `zoom` | `100` | The size of the whole window in percent, from `50` to `200` |
+| `shell` | `null` | The program a new terminal starts |
+| `terminal_font_size` | `13.0` | The size of a terminal's text, from `8` to `28` |
+| `editor.text_size` | `13.0` | The size of the text in files, from `8` to `32` |
+| `editor.word_wrap` | `false` | Long lines continue on the next one |
+| `editor.whitespace` | `false` | Shows spaces and tabs |
+| `editor.blame` | `false` | Shows who changed the line you are on |
+| `editor.minimap` | `false` | The whole file in small beside the text |
+| `editor.autosave` | `"off"` | `"off"`, `"after_pause"` or `"on_leave"` |
+| `language.format_on_save` | `false` | Tidies a file when you save it |
+| `language.organise_on_save` | `false` | Sorts the imports and removes unused ones when you save |
+| `language.inlay_hints` | `false` | Shows types and parameter names in the code |
+| `language.code_lens` | `false` | Shows how often something is used |
+| `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |
+| `notify_needs_you` | `true` | A notification when a session needs you |
+| `notify_finished` | `false` | A notification when a session finishes |
+| `sounds` | `false` | Notifications make a sound |
+| `pill` | `"while_working"` | `"while_working"`, `"when_needed"`, `"always"` or `"never"` |
+| `pill_opens` | `"on_click"` | `"on_click"`, `"on_hover"` or `"while_working"` |
+| `pill_size` | `"medium"` | `"small"`, `"medium"` or `"large"` |
+| `pill_place` | `"where_dragged"` | `"where_dragged"`, `"top_left"`, `"top"`, `"top_right"`, `"bottom_left"`, `"bottom"` or `"bottom_right"` |
+| `shortcut` | `"ctrl-alt-space"` | Opens the pill from any program. `null` turns it off |
+| `keep_running` | `false` | Closing the window keeps Lattice in the tray |
+| `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` for the browser Windows uses, or the one you picked on the Browser page |
+| `start_page` | `true` | A new web tab shows the start page instead of your home page |
+| `home_page` | `"https://www.google.com"` | The address of your home page |
+| `suggest_from` | `[]` | The browser profiles whose bookmarks and history suggest addresses |
+| `strata_url` | `"https://strata.project-graphite.com"` | The address of your Strata |
+| `folders` | `[]` | Folders that come first in the list |
+| `check_updates` | `true` | Looks for a new version by itself |
+
+## Kept by other parts of Lattice
+
+| Setting | Usual value | What it does |
+| --- | --- | --- |
+| `fetch_by_itself` | `false` | Fetches from the remote in the background. Switch it in the Git panel |
+| `language.trusted` | `{}` | The folders where you allowed or refused language servers and debuggers |
+| `custom.off` | `[]` | What you turned off in **Customise** |
+| `custom.built_in_mods` | `[]` | The built-in mods you turned on |
+| `custom.mods` | `{}` | Your own mods and what you allowed them |
+| `custom.rail` | `[]` | The order of the icons in the side bar |
+| `custom.areas` | `{}` | Where you moved panels: `"left"`, `"right"`, `"bottom"` or `"hidden"` |
+| `custom.shortcuts` | `{}` | The shortcuts you changed |
+
+## Language servers
+
+Lattice finds the usual language servers by itself. To use another one, or one that lives elsewhere, give
+it a name, its command and the file endings it is for:
+
+```json
+"language": {
+  "servers": {
+    "my-server": { "command": ["my-language-server", "--stdio"], "extensions": ["abc"] }
+  }
+}
+```
+
+It then takes the place of the usual server for those files. Like any other, it starts only after you
+trust the folder.
