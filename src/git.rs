@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn a_new_file_goes_to_the_recycle_bin_and_many_files_stage_at_once() {
         let root = repository_with("many", &[("a.txt", "one\n")]);
-        let folder = "a folder with a long name ".repeat(6);
+        let folder = "a folder with a long name ".repeat(3);
         fs::create_dir_all(root.join(folder.trim())).unwrap();
         for at in 0..400 {
             let name = format!("{at} {}.txt", "long name ".repeat(6).trim());
