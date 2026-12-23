@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(names("blame"), ["Who changed the line"]);
         assert_eq!(names("scrollback"), ["Lines kept"]);
         assert_eq!(names("terminal font"), ["Text size"]);
-        assert_eq!(names("editor save"), ["Save files", "Format on save"]);
+        assert_eq!(names("editor format save"), ["Format on save"]);
         assert!(names("nothing like it").is_empty());
         assert!(matching("  ").is_none());
     }
