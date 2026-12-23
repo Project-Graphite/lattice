@@ -835,6 +835,8 @@ impl Workspace {
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                 HubEvent::SettingsChanged => this.restyle(cx),
                 HubEvent::Customised => this.customised(window, cx),
+                HubEvent::FilesMoved(pairs) => this.files_moved(pairs, window, cx),
+                HubEvent::FilesRemoved(paths) => this.files_removed(paths, window, cx),
                 _ if !this.is_front(cx) => {}
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
                 HubEvent::Raise => bring_forward(window, cx),
@@ -875,8 +877,6 @@ impl Workspace {
                 window,
                 |this, _, event, window, cx| match event {
                     ExplorerEvent::Menu(at, menu) => this.show_menu(*at, menu.clone(), window, cx),
-                    ExplorerEvent::Moved(pairs) => this.files_moved(pairs, window, cx),
-                    ExplorerEvent::Removed(paths) => this.files_removed(paths, window, cx),
                     ExplorerEvent::Find(include) => {
                         this.show_panel(Some(Panel::Search), window, cx);
                         this.search.update(cx, |search, cx| {

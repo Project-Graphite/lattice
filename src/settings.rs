@@ -233,6 +233,7 @@ pub struct State {
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,
     pub folders_used: Vec<PathBuf>,
+    pub unfolded: Vec<PathBuf>,
     pub last_started: Option<String>,
     pub groups: Groups,
     pub mod_panel: Option<String>,

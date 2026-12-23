@@ -187,6 +187,8 @@ pub enum HubEvent {
     Folder(PathBuf),
     SettingsChanged,
     Undoable(SharedString),
+    FilesMoved(Vec<(PathBuf, PathBuf)>),
+    FilesRemoved(Vec<PathBuf>),
     Customised,
     Restart,
 }
