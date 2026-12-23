@@ -146,8 +146,8 @@ looks for a new version straight away and switches the automatic look off.
 
 ### Remove
 
-Choose **Disconnect** for each agent in **Settings > Beacon**, unless you keep the Beacon app, then
-uninstall Lattice in Windows' settings. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
+Uninstall Lattice in Windows' settings. That also disconnects your agents, unless the Beacon app is
+installed and still uses the connection. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
 that folder.
 
 On Linux, run `sh ~/.local/lib/lattice/install.sh --remove`. Your settings stay in
@@ -178,7 +178,11 @@ The Strata tab uses its own sign-in. The notes panel needs an access token:
 
 1. Open the notes panel with `Ctrl+J` and choose **Create a token**.
 2. Give it `items:read`, `items:write`, `spaces:read` and `account:read`.
-3. Paste it into the panel. Windows Credential Manager keeps it, or your keyring on Linux.
+3. Paste it into the panel. Windows Credential Manager, or your keyring on Linux, keeps it for that
+   address only.
+
+Your own copy of Strata works too: change the address in **Settings > Strata**. It has to start with
+`https://`, unless it runs on this PC.
 
 Strata gives and takes only plain text here. Pages and notes written elsewhere therefore open read only;
 choose **Edit as text** to change one, which drops its formatting, images and tables.

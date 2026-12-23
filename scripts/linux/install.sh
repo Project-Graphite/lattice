@@ -22,6 +22,9 @@ picture="$data/icons/hicolor/256x256/apps/lattice.png"
 start="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/lattice.desktop"
 
 if [ -n "$remove" ]; then
+    if [ -x "$folder/lattice" ]; then
+        "$folder/lattice" --disconnect-agents || echo "Some agents may still be connected." >&2
+    fi
     if [ "$(readlink "$command" 2>/dev/null)" = "$folder/lattice" ]; then
         rm -f "$command"
     fi

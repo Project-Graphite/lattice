@@ -7,7 +7,7 @@ use super::{Hub, HubEvent, Open, tool};
 use crate::credentials;
 use crate::strata::{
     Branch, CREDENTIAL, Client, Note, Page, Pins, Problem, Space, TOKEN_PREFIX, Task as Todo,
-    Written,
+    Written, keeps_token_private, saved_token,
 };
 use crate::system;
 use crate::theme::ink;
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 const SAVE_AFTER: Duration = Duration::from_millis(1_500);
 const SEARCH_AFTER: Duration = Duration::from_millis(300);
+const NOT_PRIVATE: &str = "Strata's address in Settings has to start with https://. Plain http:// works only for a copy on this PC, because it would show your access token to the network.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -192,7 +193,21 @@ impl NotesPanel {
             self.client = None;
             return;
         }
-        match credentials::read(CREDENTIAL) {
+        if self
+            .client
+            .as_ref()
+            .is_some_and(|client| !client.is_for(&url))
+        {
+            self.close_note(cx);
+            self.forget(cx);
+        }
+        self.problem = None;
+        if !keeps_token_private(&url) {
+            self.problem = Some(NOT_PRIVATE.to_owned());
+            cx.notify();
+            return;
+        }
+        match saved_token(CREDENTIAL, &url) {
             Ok(token) => self.client = token.map(|token| Client::new(&url, &token)),
             Err(error) => {
                 self.problem = Some(format!("{} kept the token back: {error}", system::NAME))
@@ -208,7 +223,13 @@ impl NotesPanel {
             cx.notify();
             return;
         }
-        let client = Client::new(&self.hub.read(cx).settings.strata_url, &token);
+        let url = self.hub.read(cx).settings.strata_url.clone();
+        if !keeps_token_private(&url) {
+            self.problem = Some(NOT_PRIVATE.to_owned());
+            cx.notify();
+            return;
+        }
+        let client = Client::new(&url, &token);
         let trial = client.clone();
         self.problem = None;
         self.connecting = true;
@@ -220,7 +241,7 @@ impl NotesPanel {
                 this.connecting = false;
                 match result {
                     Ok(notes) => {
-                        if let Err(error) = credentials::write(CREDENTIAL, &token) {
+                        if let Err(error) = credentials::write(CREDENTIAL, &url, &token) {
                             this.problem = Some(format!(
                                 "{} could not keep the token: {error}",
                                 system::NAME
@@ -244,6 +265,11 @@ impl NotesPanel {
         if let Err(error) = credentials::delete(CREDENTIAL) {
             self.problem = Some(error.to_string());
         }
+        self.forget(cx);
+    }
+
+    fn forget(&mut self, cx: &mut Context<Self>) {
+        self._loading = None;
         self.client = None;
         self.editing = None;
         self.notes.clear();

@@ -23,7 +23,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
@@ -62,6 +63,7 @@ const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 const DAY: u64 = 864_000_000_000;
 const SHARE_ALL: u32 = 7;
 const TIME_TO_END: u32 = 5_000;
+const BEACON: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Beacon";
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const RUN_NAME: PCWSTR = w!("Lattice");
 
@@ -106,6 +108,34 @@ pub fn beacon_is_open() -> bool {
         );
         !running.is_null() && CloseHandle(running) != 0
     }
+}
+
+pub fn beacon_is_installed() -> bool {
+    registry_text(HKEY_CURRENT_USER, BEACON, Some("InstallLocation")).is_some_and(|folder| {
+        Path::new(folder.trim_matches('"'))
+            .join("beacon-app.exe")
+            .is_file()
+    })
+}
+
+pub fn registry_text(root: HKEY, path: &str, name: Option<&str>) -> Option<String> {
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let name = name.map(wide);
+    let read = unsafe {
+        RegGetValueW(
+            root,
+            wide(path).as_ptr(),
+            name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    (read == ERROR_SUCCESS).then(|| {
+        String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]).to_owned()
+    })
 }
 
 pub fn open_shared(path: &Path) -> io::Result<File> {

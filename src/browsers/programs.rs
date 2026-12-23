@@ -1,9 +1,9 @@
-use crate::system::wide;
+use crate::system::{registry_text, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW,
+    RegOpenKeyExW,
 };
 
 const CLIENTS: &str = r"SOFTWARE\Clients\StartMenuInternet";
@@ -89,25 +89,6 @@ fn subkeys(root: HKEY, path: &str) -> Vec<String> {
     found
 }
 
-fn value(root: HKEY, path: &str) -> Option<String> {
-    let mut text = [0u16; 1024];
-    let mut size = size_of_val(&text) as u32;
-    let read = unsafe {
-        RegGetValueW(
-            root,
-            wide(path).as_ptr(),
-            std::ptr::null(),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            text.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    (read == ERROR_SUCCESS).then(|| {
-        String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]).to_owned()
-    })
-}
-
 fn program_of(command: &str) -> PathBuf {
     let command = command.trim();
     PathBuf::from(match command.strip_prefix('"') {
@@ -124,7 +105,8 @@ pub fn programs() -> Vec<(String, PathBuf)> {
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for key in subkeys(root, CLIENTS) {
             let at = format!(r"{CLIENTS}\{key}");
-            let Some(command) = value(root, &format!(r"{at}\shell\open\command")) else {
+            let Some(command) = registry_text(root, &format!(r"{at}\shell\open\command"), None)
+            else {
                 continue;
             };
             let program = program_of(&command);
@@ -134,7 +116,7 @@ pub fn programs() -> Vec<(String, PathBuf)> {
             if known || !program.is_file() || key.eq_ignore_ascii_case("IEXPLORE.EXE") {
                 continue;
             }
-            found.push((value(root, &at).unwrap_or(key), program));
+            found.push((registry_text(root, &at, None).unwrap_or(key), program));
         }
     }
     found
