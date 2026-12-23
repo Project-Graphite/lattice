@@ -1,7 +1,7 @@
 mod combining;
-mod dialogs;
+pub mod dialogs;
 mod graph;
-mod manage;
+pub mod manage;
 mod picker;
 mod pulls;
 

@@ -1,4 +1,5 @@
 use super::background;
+use super::changes::review;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
@@ -576,6 +577,14 @@ impl SessionsPanel {
                     },
                     IconName::Play,
                     Box::new(move |hub, cx| hub.open(Open::Resume(id.clone()), cx)),
+                ));
+            }
+            if record.is_some() {
+                let id = id.clone();
+                menu = menu.item(item(
+                    "Review its changes",
+                    IconName::GitCompare,
+                    Box::new(move |hub, cx| hub.open(review(hub, &id), cx)),
                 ));
             }
             if let Some(record) = record.clone().filter(|record| idle && can_resume(record))

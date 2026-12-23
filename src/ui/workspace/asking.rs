@@ -31,6 +31,9 @@ impl View {
                 About {
                     label: format!("Changes in {}", view.title()),
                     text: match &view.what {
+                        What::Session(id) => {
+                            format!("This is about the files the agent session {id} changed.")
+                        }
                         What::File { file, staged } => format!(
                             "This is about the {} changes in {}.",
                             if *staged { "staged" } else { "uncommitted" },

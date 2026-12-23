@@ -13,6 +13,7 @@ use crate::features;
 use crate::frame::{Frame, ZOOMS_LIVE};
 use crate::live::Activity;
 use crate::theme::{self, ink};
+use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::links::runs;
 use crate::ui::motion::{fade, glide};
@@ -150,6 +151,7 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::File(_) => "files",
         View::Web(_) => "web",
         View::Strata(_) => "strata",
+        View::Changes(view) if matches!(view.read(cx).what, What::Session(_)) => return None,
         View::Changes(_) => "git",
         View::History(_) => "files",
         View::Log(_) | View::Suite(_) => "devsuite",

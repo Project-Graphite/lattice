@@ -27,7 +27,7 @@ pub use spaces::{
     NextWorkspace, PreviousWorkspace, RenameWorkspace, ReopenWorkspace,
 };
 
-use super::changes::{ChangesTab, What};
+use super::changes::{ChangesTab, What, review};
 use super::customise::Customise;
 use super::customised::ModPart;
 use super::desk::{Desk, DeskEvent};
@@ -1133,6 +1133,10 @@ impl Workspace {
                 let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
                 (View::Changes(view), None)
             }
+            Open::Review { root, id } => {
+                let view = cx.new(|cx| ChangesTab::new(hub, root, What::Session(id), cx));
+                (View::Changes(view), None)
+            }
             Open::ServiceLog(name) => {
                 let services = self.services.clone();
                 let view = cx.new(|cx| ServiceLog::new(hub, services, name, cx));
@@ -1497,6 +1501,10 @@ impl Workspace {
                         message: message.clone(),
                     },
                 ),
+                Sort::Diff,
+            ),
+            Open::Review { root, id } => (
+                Subject::Diff(root.clone(), What::Session(id.clone())),
                 Sort::Diff,
             ),
             Open::ServiceLog(_) => (Subject::Log, Sort::Log),
@@ -2748,7 +2756,20 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Open(Open::Script(Box::new(script.clone()))),
             });
+        let reviewing = match self.active().and_then(|id| self.view(id)) {
+            Some(View::Session(view)) => view.read(cx).id.as_ref(),
+            _ => None,
+        }
+        .map(|id| Choice {
+            kind: Kind::Action,
+            glyph: Glyph::Named(IconName::GitCompare),
+            text: "Review what this session changed".to_owned(),
+            detail: String::new(),
+            when: String::new(),
+            act: Act::Open(review(hub, id)),
+        });
         tabs.chain(spaces)
+            .chain(reviewing)
             .chain(editing)
             .chain(actions)
             .chain(scripts)

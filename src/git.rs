@@ -600,7 +600,7 @@ pub fn push(root: &Path, status: &Status) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::fs;
 
@@ -663,7 +663,7 @@ mod tests {
         );
     }
 
-    pub(super) fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    pub fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         for args in [
