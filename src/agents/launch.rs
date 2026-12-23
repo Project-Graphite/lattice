@@ -171,18 +171,26 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
     [flag, &session.id]
 }
 
+pub fn quoted(text: &str) -> String {
+    let mut quoted = "'".to_owned();
+    for letter in text.chars() {
+        if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(letter);
+        }
+        quoted.push(letter);
+    }
+    quoted + "'"
+}
+
 pub fn resume_command(session: &SessionRecord) -> String {
     let program = command_name(session.agent);
     let command = format!("{program} {}", resume_args(session).join(" "));
     if let Some((distro, inside)) = session.cwd.as_deref().and_then(wsl::split) {
-        let inside = inside.replace('\'', "''");
-        return format!("wsl -d {distro} --cd '{inside}' -- bash -lic '{command}'");
+        let inside = quoted(&inside);
+        return format!("wsl -d {distro} --cd {inside} -- bash -lic '{command}'");
     }
     match &session.cwd {
-        Some(cwd) => format!(
-            "cd '{}'; {command}",
-            cwd.to_string_lossy().replace('\'', "''")
-        ),
+        Some(cwd) => format!("cd {}; {command}", quoted(&cwd.to_string_lossy())),
         None => command,
     }
 }
@@ -282,6 +290,8 @@ mod tests {
         let mut record = session(Agent::Codex, Origin::Terminal);
         record.cwd = Some(PathBuf::from(r"C:\it's"));
         assert_eq!(resume_command(&record), r"cd 'C:\it''s'; codex resume abc");
+        record.cwd = Some(PathBuf::from(r"C:\it’s"));
+        assert_eq!(resume_command(&record), r"cd 'C:\it’’s'; codex resume abc");
     }
 
     #[test]

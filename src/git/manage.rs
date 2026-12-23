@@ -20,6 +20,7 @@ pub struct Worktree {
 pub enum Removal {
     Done,
     WouldLose(usize),
+    WouldLeave(usize),
 }
 
 fn name_checked(root: &Path, name: &str) -> Result<(), String> {
@@ -185,6 +186,13 @@ pub fn remove_worktree(root: &Path, folder: &Path, lose: bool) -> Result<Removal
         if !changed.is_empty() {
             return Ok(Removal::WouldLose(changed.len()));
         }
+        let mut alone = vec!["rev-list", "--count", "HEAD", "--not"];
+        alone.extend(["--branches", "--remotes", "--tags"]);
+        let alone = run(folder, &alone)?;
+        let alone = alone.trim().parse().map_err(|_| "Git did not count")?;
+        if alone > 0 {
+            return Ok(Removal::WouldLeave(alone));
+        }
     }
     let folder = &told(folder)?;
     let mut args = vec!["worktree", "remove"];
@@ -204,10 +212,25 @@ pub fn amend(root: &Path, message: &str) -> Result<(), String> {
 }
 
 pub fn undo_last_commit(root: &Path) -> Result<(), String> {
-    if run(root, &["rev-parse", "-q", "--verify", "HEAD^"]).is_ok() {
-        run(root, &["reset", "--soft", "HEAD^"]).map(drop)
-    } else {
-        run(root, &["update-ref", "-d", "HEAD"]).map(drop)
+    let commit = run(root, &["cat-file", "commit", "HEAD"])?;
+    let parents = commit
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter(|line| line.starts_with("parent "))
+        .count();
+    match parents {
+        0 if run(root, &["symbolic-ref", "-q", "HEAD"]).is_ok() => {
+            run(root, &["update-ref", "-d", "HEAD"]).map(drop)
+        }
+        0 => Err("The first commit can only be undone on a branch".to_owned()),
+        1 if run(root, &["rev-parse", "-q", "--verify", "HEAD^"]).is_ok() => {
+            run(root, &["reset", "--soft", "HEAD^"]).map(drop)
+        }
+        1 => Err(
+            "The commit before this one is not in this shallow clone, so there is nothing to go back to"
+                .to_owned(),
+        ),
+        _ => Err("The last commit is a merge, which cannot be undone here".to_owned()),
     }
 }
 
@@ -298,6 +321,49 @@ mod tests {
         assert!(folder.join("unsaved work.txt").exists());
         assert_eq!(remove_worktree(&root, &folder, true), Ok(Removal::Done));
         assert!(!folder.exists());
+        fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn commits_that_no_branch_has_are_told_before_their_worktree_goes() {
+        let (base, root) = repository("detached");
+        commit(&root, "a.txt", "one");
+        let folder = worktree_folder(&root, "agent");
+        add_worktree(&root, "agent", &folder).unwrap();
+        run(&folder, &["switch", "-q", "--detach"]).unwrap();
+        commit(&folder, "b.txt", "only here");
+        assert_eq!(
+            remove_worktree(&root, &folder, false),
+            Ok(Removal::WouldLeave(1))
+        );
+        run(&folder, &["branch", "kept"]).unwrap();
+        assert_eq!(remove_worktree(&root, &folder, false), Ok(Removal::Done));
+        fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn undoing_never_empties_a_branch_whose_history_is_elsewhere() {
+        let (base, root) = repository("shallow");
+        commit(&root, "a.txt", "one");
+        commit(&root, "b.txt", "two");
+        let tip = |root: &Path| run(root, &["rev-parse", "HEAD"]).unwrap();
+        let address = format!("file://{}", root.to_string_lossy().replace('\\', "/"));
+        run(&base, &["clone", "-q", "--depth", "1", &address, "shallow"]).unwrap();
+        let shallow = base.join("shallow");
+        let before = tip(&shallow);
+        assert!(undo_last_commit(&shallow).unwrap_err().contains("shallow"));
+        assert_eq!(tip(&shallow), before);
+
+        create_branch(&root, "side", Some("HEAD^")).unwrap();
+        commit(&root, "c.txt", "three");
+        run(&root, &["merge", "-q", "--no-edit", "main"]).unwrap();
+        let merged = tip(&root);
+        assert!(undo_last_commit(&root).unwrap_err().contains("merge"));
+        assert_eq!(tip(&root), merged);
+
+        run(&root, &["switch", "-q", "--detach", "main^"]).unwrap();
+        assert!(undo_last_commit(&root).is_err());
+        assert_eq!(tip(&root), run(&root, &["rev-parse", "main^"]).unwrap());
         fs::remove_dir_all(base).ok();
     }
 

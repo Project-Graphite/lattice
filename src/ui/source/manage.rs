@@ -6,7 +6,7 @@ use crate::ui::{Open, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn entry(
     this: &Entity<SourcePanel>,
@@ -382,7 +382,7 @@ impl SourcePanel {
             move |root| manage::delete_branch(&root, &branch, lose),
             move |this, removal, window, cx| match removal {
                 Removal::Done => this.say("Branch deleted", cx),
-                Removal::WouldLose(count) => {
+                Removal::WouldLose(count) | Removal::WouldLeave(count) => {
                     let panel = cx.entity();
                     dialogs::confirm(
                         "Lose unmerged work?",
@@ -481,7 +481,7 @@ impl SourcePanel {
         dialogs::confirm(
             "Remove this worktree?",
             format!(
-                "The folder {} is deleted. Its branch and commits stay.",
+                "The folder {} is deleted. Its branch stays.",
                 folder.display()
             ),
             "Remove",
@@ -508,34 +508,43 @@ impl SourcePanel {
             root,
             "Removing",
             move |root| manage::remove_worktree(&root, &removed, lose),
-            move |this, removal, window, cx| match removal {
-                Removal::Done => this.say("Worktree removed", cx),
-                Removal::WouldLose(count) => {
-                    let panel = cx.entity();
-                    dialogs::confirm(
+            move |this, removal, window, cx| {
+                let (title, told) = match removal {
+                    Removal::Done => return this.say("Worktree removed", cx),
+                    Removal::WouldLose(count) => (
                         "Lose uncommitted changes?",
                         format!(
-                            "{} has {} with changes that are not committed. They cannot be \
-                             brought back.",
-                            folder.display(),
+                            "{} with changes that are not committed",
                             plural(count, "file")
                         ),
-                        "Remove anyway",
-                        move |window, cx| {
-                            panel.update(cx, |this, cx| {
-                                this.remove_checked(
-                                    repository.clone(),
-                                    folder.clone(),
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        },
-                        window,
-                        cx,
-                    );
-                }
+                    ),
+                    Removal::WouldLeave(count) => (
+                        "Lose commits without a branch?",
+                        format!("{} that no branch or tag has", plural(count, "commit")),
+                    ),
+                };
+                let panel = cx.entity();
+                dialogs::confirm(
+                    title,
+                    format!(
+                        "{} has {told}. They cannot be brought back.",
+                        folder.display()
+                    ),
+                    "Remove anyway",
+                    move |window, cx| {
+                        panel.update(cx, |this, cx| {
+                            this.remove_checked(
+                                repository.clone(),
+                                folder.clone(),
+                                true,
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                    window,
+                    cx,
+                );
             },
             window,
             cx,
@@ -640,15 +649,12 @@ impl SourcePanel {
             move |window, cx| {
                 let (message, root) = (message.clone(), root.clone());
                 this.update(cx, |this, cx| {
-                    if !message.is_empty() {
-                        this.message
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                    }
-                    this.work_at(
+                    this.record(
                         root,
-                        "Amending",
-                        "Commit amended",
-                        move |root| manage::amend(&root, &message),
+                        message,
+                        ("Amending", "Commit amended"),
+                        manage::amend,
+                        window,
                         cx,
                     );
                 });
@@ -682,6 +688,33 @@ impl SourcePanel {
                         cx,
                     );
                 });
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn record(
+        &mut self,
+        root: PathBuf,
+        message: String,
+        (doing, done): (&'static str, &'static str),
+        job: impl FnOnce(&Path, &str) -> Result<(), String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let given = message.clone();
+        self.attempt(
+            root,
+            doing,
+            move |root| job(&root, &given),
+            move |this, (), window, cx| {
+                this.message.update(cx, |state, cx| {
+                    if state.value().trim() == message {
+                        state.set_value("", window, cx);
+                    }
+                });
+                this.say(done, cx);
             },
             window,
             cx,

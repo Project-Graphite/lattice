@@ -363,7 +363,7 @@ impl SourcePanel {
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().trim().to_owned();
-        let Some(repository) = &self.repository else {
+        let (Some(root), Some(repository)) = (self.root.clone(), &self.repository) else {
             return;
         };
         if message.is_empty() {
@@ -377,17 +377,17 @@ impl SourcePanel {
                 .map(|file| file.path.clone())
                 .collect::<Vec<_>>()
         });
-        self.message
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.work(
-            "Committing",
-            "Committed",
-            move |root| {
+        self.record(
+            root,
+            message,
+            ("Committing", "Committed"),
+            move |root, message| {
                 if let Some(paths) = all {
-                    git::stage(&root, &paths)?;
+                    git::stage(root, &paths)?;
                 }
-                git::commit(&root, &message)
+                git::commit(root, message)
             },
+            window,
             cx,
         );
     }

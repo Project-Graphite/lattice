@@ -38,8 +38,12 @@ not add to it.
 
 ## What Lattice reads
 
-- The session files that Claude Code, Codex and Antigravity keep on your PC, to list and show them.
+- The session files that Claude Code, Codex and Antigravity keep on your PC, and what Claude Code
+  notes about its background sessions, to list and show them.
 - The folders you open.
+- In VS Code's own folder, your snippets, and which folders, files and Claude sessions its windows had
+  open, to offer them as workspaces.
+- In a running WSL distribution, the sessions of the same agents, if you use WSL.
 - The bookmarks and history of your other browsers, only if you turn on their suggestions. They are
   used on the PC and are not sent anywhere.
 
@@ -47,7 +51,7 @@ not add to it.
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, the web tabs' cookies and history, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |

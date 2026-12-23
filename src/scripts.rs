@@ -1,4 +1,4 @@
-use crate::agents::launch::on_path;
+use crate::agents::launch::{on_path, quoted};
 use crate::finder;
 use crate::terminal::Launch;
 use crate::wsl;
@@ -352,7 +352,7 @@ fn powershell(name: &str, folder: &str, root: &Path) -> Script {
     let path = join(folder, name).replace('/', "\\");
     Script {
         name: name.to_owned(),
-        line: format!("& '.\\{}'", path.replace('\'', "''")),
+        line: format!("& {}", quoted(&format!(".\\{path}"))),
         does: String::new(),
         folder: root.to_owned(),
         how: How::Program(
@@ -411,7 +411,7 @@ fn tasks(text: &str, folder: &Path) -> Option<Vec<Script>> {
             .collect::<Option<Vec<_>>>()?;
         let quoted = args.iter().map(|arg| {
             if arg.contains(' ') && !arg.starts_with(['"', '\'']) {
-                format!("'{}'", arg.replace('\'', "''"))
+                quoted(arg)
             } else {
                 arg.clone()
             }

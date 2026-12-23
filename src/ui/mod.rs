@@ -353,7 +353,7 @@ impl Hub {
     }
 
     fn follow_wsl(&mut self, cx: &mut Context<Self>) {
-        let changes = wsl::watch();
+        let changes = wsl::watch(self.paths.data.join("wsl"));
         cx.spawn(async move |this, cx| {
             loop {
                 changes.receive().await;

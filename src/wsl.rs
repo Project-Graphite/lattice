@@ -1,4 +1,5 @@
 use crate::mailbox::Mailbox;
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -8,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
-use std::{env, fs};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const LOOK: Duration = Duration::from_secs(15);
@@ -28,6 +28,7 @@ pub struct Distro {
 
 static DISTROS: RwLock<Vec<Distro>> = RwLock::new(Vec::new());
 static WATCHER: OnceLock<Thread> = OnceLock::new();
+static COPIES: OnceLock<PathBuf> = OnceLock::new();
 static NUDGED: AtomicBool = AtomicBool::new(false);
 
 pub fn distros() -> Vec<Distro> {
@@ -155,15 +156,13 @@ pub fn command(distro: &str, inside: &str) -> Command {
 }
 
 pub fn readable(database: &Path) -> PathBuf {
-    if split(database).is_none() {
-        return database.to_owned();
-    }
-    let mut hasher = DefaultHasher::new();
-    database.hash(&mut hasher);
-    let folder = env::temp_dir().join(format!("lattice-wsl-{:016x}", hasher.finish()));
-    let Some(name) = database.file_name() else {
+    let (Some(_), Some(copies), Some(name)) = (split(database), COPIES.get(), database.file_name())
+    else {
         return database.to_owned();
     };
+    let mut hasher = DefaultHasher::new();
+    database.hash(&mut hasher);
+    let folder = copies.join(format!("{:016x}", hasher.finish()));
     let copy = folder.join(name);
     let beside = |path: &Path| {
         let mut path = path.as_os_str().to_owned();
@@ -284,7 +283,8 @@ fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Ve
         .collect())
 }
 
-pub fn watch() -> Mailbox<()> {
+pub fn watch(copies: PathBuf) -> Mailbox<()> {
+    let _ = COPIES.set(copies);
     let changes = Mailbox::new();
     if cfg!(test) {
         return changes;

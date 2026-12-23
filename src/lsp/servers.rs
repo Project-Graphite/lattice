@@ -1,4 +1,5 @@
 use super::Config;
+use crate::agents::launch::quoted;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -432,7 +433,7 @@ fn powershell(places: &Places) -> Option<Command> {
     let modules = start.parent()?.parent()?;
     let shell = program("pwsh", places.path.iter().cloned())
         .or_else(|| program("powershell", places.path.iter().cloned()))?;
-    let quoted = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''"));
+    let quoted = |path: &Path| quoted(&path.to_string_lossy());
     let script = format!(
         "& {} -BundledModulesPath {} -LogPath {} -SessionDetailsPath {} -FeatureFlags @() -AdditionalModules @() -HostName Lattice -HostProfileId lattice -HostVersion 1.0.0 -Stdio -LogLevel Warning",
         quoted(&start),
