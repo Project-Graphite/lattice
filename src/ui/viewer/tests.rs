@@ -1,5 +1,6 @@
 use super::{FileTab, commands};
-use crate::settings::Autosave;
+use crate::features::FEATURES;
+use crate::settings::{Autosave, Settings};
 use crate::ui::desk::Desk;
 use crate::ui::{Hub, Paths};
 use gpui_kit::component::input::Position;
@@ -18,6 +19,15 @@ struct Opened<'a> {
 }
 
 fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> Opened<'a> {
+    open_with(cx, name, text, Settings::default())
+}
+
+fn open_with<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+    text: &str,
+    settings: Settings,
+) -> Opened<'a> {
     cx.executor().allow_parking();
     let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
@@ -41,16 +51,7 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> Opened<'a> {
     };
     let mut file = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let hub = cx.new(|cx| {
-            Hub::new(
-                paths,
-                Default::default(),
-                Default::default(),
-                false,
-                false,
-                cx,
-            )
-        });
+        let hub = cx.new(|cx| Hub::new(paths, settings, Default::default(), false, false, cx));
         let desk = cx.new(|_| Desk::new(hub));
         let view = cx.new(|cx| FileTab::new(desk, path, window, cx));
         file = Some(view.clone());
@@ -89,6 +90,17 @@ fn a_file_opens_at_a_line_and_column(cx: &mut TestAppContext) {
         let editor = file.code().unwrap().editor.read(cx);
         assert_eq!(editor.cursor_position(), Position::new(301, 2));
     });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_file_opens_with_every_feature_switched_off(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    for feature in FEATURES {
+        settings.custom.switch(feature.id, false);
+    }
+    let mut opened = open_with(cx, "bare.rs", "fn main() {}\n", settings);
+    assert_eq!(opened.text(), "fn main() {}\n");
     opened.done();
 }
 

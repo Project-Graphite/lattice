@@ -449,8 +449,8 @@ impl NotesPanel {
                         .bg(ink.raised)
                         .text_size(px(12.))
                         .child(format!(
-                            "Saving from here keeps only the text: formatting, images and tables \
-                             are lost. Strata keeps the earlier version in the {}'s history.",
+                            "Only the text is shown here. Strata keeps the {}'s formatting, images \
+                             and tables when you save.",
                             if page { "page" } else { "note" }
                         ))
                         .child(

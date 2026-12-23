@@ -59,12 +59,14 @@ impl Breakpoints {
         });
         let on = hub.read(cx).on("debug");
         let (lines, before) = editor.update(cx, |editor, cx| {
-            let lines = editor.create_line_decorations_collection(marks, cx);
-            if !on {
-                lines.clear(cx);
-            }
-            (lines, editor.value())
+            (
+                editor.create_line_decorations_collection(marks, cx),
+                editor.value(),
+            )
         });
+        if !on {
+            lines.clear(cx);
+        }
         Self {
             _marks: cx.subscribe(&debugger, |_, _, event, cx| {
                 if matches!(event, DebuggerEvent::Marks) {
