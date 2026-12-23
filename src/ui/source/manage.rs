@@ -1,6 +1,6 @@
 use super::{Line, Section, SourcePanel, dialogs};
+use crate::git::Change;
 use crate::git::manage::{self, Removal};
-use crate::git::{self, Change};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
 use crate::ui::{Open, tool};
@@ -70,19 +70,7 @@ impl SourcePanel {
                     } else {
                         status.unstaged
                     };
-                    let paths = files.into_iter().map(|file| file.path).collect::<Vec<_>>();
-                    this.work(
-                        "Staging",
-                        "",
-                        move |root| {
-                            if staged {
-                                git::unstage(&root, &paths)
-                            } else {
-                                git::stage(&root, &paths)
-                            }
-                        },
-                        cx,
-                    );
+                    this.stage(files, staged, cx);
                 }))
                 .into_any_element(),
         )
@@ -119,7 +107,7 @@ impl SourcePanel {
                 return self.pull_menu(line, window, cx);
             }
             Line::File(file, staged) => {
-                let path = root.join(file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let path = file.on_disk(&root);
                 PopupMenu::build(window, cx, move |menu, _, _| {
                     let menu = menu
                         .min_w(px(200.))
@@ -127,24 +115,12 @@ impl SourcePanel {
                         .item(open("Open the file", Open::File(path.clone())))
                         .item(open("File history", Open::History { path, lines: None }))
                         .separator();
-                    let paths = vec![file.path.clone()];
+                    let toggled = file.clone();
                     let menu = menu.item(entry(
                         &this,
                         if staged { "Unstage" } else { "Stage" },
                         move |this, _, cx| {
-                            let paths = paths.clone();
-                            this.work(
-                                "Staging",
-                                "",
-                                move |root| {
-                                    if staged {
-                                        git::unstage(&root, &paths)
-                                    } else {
-                                        git::stage(&root, &paths)
-                                    }
-                                },
-                                cx,
-                            );
+                            this.stage(vec![toggled.clone()], staged, cx);
                         },
                     ));
                     if staged || file.change == Change::Conflicted {
@@ -705,11 +681,13 @@ impl SourcePanel {
         cx: &mut Context<Self>,
     ) {
         let given = message.clone();
+        let recorded = root.clone();
         self.attempt(
             root,
             doing,
             move |root| job(&root, &given),
             move |this, (), window, cx| {
+                this.messages.remove(&recorded);
                 this.message.update(cx, |state, cx| {
                     if state.value().trim() == message {
                         state.set_value("", window, cx);

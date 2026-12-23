@@ -1,3 +1,4 @@
+use super::links::open_link;
 use super::request_body::{Body, facts, has_secrets};
 use super::{Hub, icon, now_ms, tool};
 use crate::beacon::ask;
@@ -13,6 +14,7 @@ use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -346,14 +348,24 @@ impl RequestCard {
                         .child("The plan is still loading. Read it in the session")
                         .into_any_element()
                 } else {
+                    let (hub, folder) = (
+                        self.hub.clone(),
+                        self.request.cwd.as_deref().map(PathBuf::from),
+                    );
                     div()
                         .id("plan")
                         .max_h(px(320.))
                         .overflow_y_scroll()
-                        .child(TextView::markdown(
-                            "plan-text",
-                            self.readable(self.request.plan.as_deref().unwrap_or_default()),
-                        ))
+                        .child(
+                            TextView::markdown(
+                                "plan-text",
+                                self.readable(self.request.plan.as_deref().unwrap_or_default()),
+                            )
+                            .on_link_click(move |link, _, _, cx| {
+                                let open = open_link(link, folder.as_deref());
+                                hub.update(cx, |hub, cx| hub.open(open, cx));
+                            }),
+                        )
                         .into_any_element()
                 })
                 .children(

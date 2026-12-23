@@ -138,6 +138,30 @@ fn same(open: &Subject, wanted: &Subject) -> bool {
     }
 }
 
+pub fn by_last_use(
+    used: &[Option<u64>],
+    active: Option<u64>,
+    tabs: &[u64],
+    overview: Option<Option<u64>>,
+) -> Vec<Option<u64>> {
+    let there = tabs
+        .iter()
+        .copied()
+        .map(Some)
+        .chain(overview)
+        .collect::<Vec<_>>();
+    let mut order = Vec::with_capacity(there.len());
+    for tab in std::iter::once(&active)
+        .chain(used.iter().rev())
+        .chain(&there)
+    {
+        if there.contains(tab) && !order.contains(tab) {
+            order.push(*tab);
+        }
+    }
+    order
+}
+
 pub fn after_closing(used: &[Option<u64>], tabs: &[u64], closing: u64) -> Option<u64> {
     let at = tabs.iter().position(|&tab| tab == closing);
     used.iter()

@@ -30,7 +30,7 @@ const RESOLVE: Duration = Duration::from_millis(800);
 const SUGGESTED: usize = 60;
 const RESOLVED: usize = 12;
 
-pub type Actions = Rc<RefCell<Vec<(Arc<Link>, Value)>>>;
+pub type Actions = Rc<RefCell<Vec<(Arc<Link>, Texts, Value)>>>;
 
 #[derive(Clone)]
 pub struct Provide {
@@ -123,7 +123,7 @@ impl Provide {
         document
             .links
             .iter()
-            .filter(|link| link.can(provider))
+            .filter(|link| link.can(provider) && link.shows(&document))
             .map(|link| {
                 let reply = link.connection.request(method, params(&document.uri));
                 (link.clone(), reply)
@@ -377,19 +377,23 @@ impl CodeActionProvider for Provide {
             })
             .map(|problem| problem.raw.clone())
             .collect::<Vec<_>>();
-        let asked = self.ask("codeActionProvider", "textDocument/codeAction", |uri| {
-            json!({
-                "textDocument": { "uri": uri },
-                "range": range,
-                "context": { "diagnostics": diagnostics },
+        let asked = self
+            .ask("codeActionProvider", "textDocument/codeAction", |uri| {
+                json!({
+                    "textDocument": { "uri": uri },
+                    "range": range,
+                    "context": { "diagnostics": diagnostics },
+                })
             })
-        });
+            .into_iter()
+            .map(|(link, reply)| (link.texts(), link, reply))
+            .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
         let actions = self.actions.clone();
         cx.spawn(async move |_| {
             let mut kept = Vec::new();
             let mut listed = Vec::new();
-            for (link, reply) in asked {
+            for (texts, link, reply) in asked {
                 let result = within(reply.receive(), ANSWER, executor.clone()).await;
                 let Ok(Value::Array(found)) = result else {
                     continue;
@@ -400,7 +404,7 @@ impl CodeActionProvider for Provide {
                         data: Some(json!(kept.len())),
                         ..Default::default()
                     });
-                    kept.push((link.clone(), action));
+                    kept.push((link.clone(), texts.clone(), action));
                 }
             }
             *actions.borrow_mut() = kept;
@@ -420,9 +424,9 @@ impl CodeActionProvider for Provide {
             .data
             .and_then(|at| at.as_u64())
             .and_then(|at| self.actions.borrow().get(at as usize).cloned());
-        if let Some((link, action)) = chosen {
+        if let Some((link, texts, action)) = chosen {
             self.view
-                .update(cx, |view, cx| view.perform(link, action, cx))
+                .update(cx, |view, cx| view.perform(link, texts, action, cx))
                 .ok();
         }
         Task::ready(Ok(()))

@@ -8,7 +8,7 @@ pub mod limits;
 pub mod text;
 pub mod transcript;
 
-pub use index::{Index, Indexer, Usage, UsageRow};
+pub use index::{FOLDERS_KEPT, Index, Indexer, Usage, UsageRow};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tally {
