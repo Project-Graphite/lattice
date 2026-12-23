@@ -35,7 +35,7 @@ pub struct Frame {
     blocks: Vec<Block>,
     batches: Vec<Batch>,
     cursor: Option<Cursor>,
-    marked: Option<ShapedLine>,
+    marked: Option<(Point<Pixels>, ShapedLine)>,
     thumb: Option<Bounds<Pixels>>,
 }
 
@@ -342,10 +342,10 @@ impl Element for TerminalElement {
             bounds.origin + point(cell.width * column as f32, cell.height * row as f32)
         };
         let shown = content.mode.contains(TermMode::SHOW_CURSOR) && terminal.exit_code.is_none();
-        let cursor = point_to_viewport(offset, content.cursor.point)
-            .filter(|at| {
-                shown && at.line < grid.lines && content.cursor.shape != CursorShape::Hidden
-            })
+        let place =
+            point_to_viewport(offset, content.cursor.point).filter(|at| at.line < grid.lines);
+        let cursor = place
+            .filter(|_| shown && content.cursor.shape != CursorShape::Hidden)
             .map(|place| {
                 let under = &term.grid()[content.cursor.point];
                 let wide = under.flags.contains(Flags::WIDE_CHAR);
@@ -370,8 +370,8 @@ impl Element for TerminalElement {
                     }),
                 }
             });
-        let marked = terminal.marked.as_ref().map(|marked| {
-            text.shape_line(
+        let marked = terminal.marked.as_ref().zip(place).map(|(marked, place)| {
+            let line = text.shape_line(
                 marked.clone().into(),
                 font_size,
                 &[TextRun {
@@ -387,7 +387,8 @@ impl Element for TerminalElement {
                     strikethrough: None,
                 }],
                 None,
-            )
+            );
+            (at(place.line, place.column.0), line)
         });
         let history = term.history_size();
         let thumb = (offset > 0).then(|| {
@@ -464,9 +465,9 @@ impl Element for TerminalElement {
             if let Some(line) = &cursor.text {
                 paint(line, cursor.bounds.origin, window, cx);
             }
-            if let Some(line) = &frame.marked {
-                paint(line, cursor.bounds.origin, window, cx);
-            }
+        }
+        if let Some((origin, line)) = &frame.marked {
+            paint(line, *origin, window, cx);
         }
         if let Some(thumb) = frame.thumb {
             window.paint_quad(fill(thumb, ink.outline_strong).corner_radii(px(2.)));
