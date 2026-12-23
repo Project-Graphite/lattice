@@ -18,7 +18,7 @@
 - **Layouts.** `Ctrl+Alt+L` shows every workspace as a small picture of its panes and swaps the whole window to the one you pick: tabs, panes and side panels together. Start a new one there with one to four panes, and each empty pane offers a new tab, a terminal or a recent session.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
 - **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together. Each group has a workspace of its own, so opening one from the Groups panel, the overview, search or `Ctrl+Shift+1` to `9` swaps the window to its panes, and swapping back finds everything where you left it. What already runs elsewhere moves along without stopping. You can also add a group's tabs to the workspace you are in, or make a group of the tabs you have open. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
-- **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop.
+- **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop. `Ctrl+F` finds text in everything it printed, and `Ctrl+Up` and `Ctrl+Down` go from one command to the next.
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice. You can answer Claude Code's permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. Codex and Antigravity show their progress here and ask their questions in their own terminal. If the Beacon app is open, Lattice joins it instead.
 - **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
 - **Layout.** Put any panel on the left, on the right or at the bottom by dragging its icon, and keep terminals at the bottom in their own row of tabs. Buttons in the title bar open and close each side, and **Reset the layout** brings the standard one back. Zoom the whole window with `Ctrl+=` and `Ctrl+-`.
@@ -160,6 +160,8 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Alt+Shift+N` | Open a workspace in a new window |
 | `Ctrl+Alt+M` | Move the workspace to its own window |
 | `Ctrl+Shift+U` | Groups |
+| `Ctrl+F` | In a terminal, find text in what it printed |
+| `Ctrl+Up`, `Ctrl+Down` | In a terminal, go to the command above or below |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Swap to a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the left side |
 | `Ctrl+Alt+B` | Show or hide the right side |

@@ -319,6 +319,20 @@ pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
     shortcut("input::Redo", "Redo", &["ctrl-shift-z"]),
 ];
 
+pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
+    shortcut("terminal::Find", "Find in the terminal", &["ctrl-f"]),
+    shortcut(
+        "terminal::PreviousCommand",
+        "Go to the command above",
+        &["ctrl-up"],
+    ),
+    shortcut(
+        "terminal::NextCommand",
+        "Go to the command below",
+        &["ctrl-down"],
+    ),
+];
+
 pub const FIXED: [&str; 9] = [
     "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
 ];

@@ -127,6 +127,9 @@ impl SessionTab {
             .terminal
             .as_ref()
             .map(|terminal| cx.subscribe_in(terminal, window, Self::heard));
+        if let Some(terminal) = &self.terminal {
+            terminal.update(cx, |terminal, _| terminal.forget_find());
+        }
         self.cards.clear();
         self.details = None;
     }

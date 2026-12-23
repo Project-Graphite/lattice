@@ -214,6 +214,14 @@ impl Element for TerminalElement {
         let mut blocks: Vec<Block> = Vec::new();
         let mut batches = Vec::new();
         let mut pending: Option<Pending> = None;
+        let first = -(offset as i32);
+        let mut matches = terminal
+            .finder
+            .as_ref()
+            .map(|finder| finder.shown(term.history_size(), first..first + grid.lines as i32))
+            .unwrap_or_default()
+            .into_iter()
+            .peekable();
         let flush = |pending: &mut Option<Pending>, batches: &mut Vec<Batch>| {
             if let Some(ready) = pending.take() {
                 batches.push(Batch {
@@ -251,6 +259,20 @@ impl Element for TerminalElement {
                 .is_some_and(|selection| selection.contains(item.point))
             {
                 look.bg = Some(ink.selection);
+            } else {
+                while matches
+                    .next_if(|(_, found)| *found.end() < item.point)
+                    .is_some()
+                {}
+                if let Some((current, found)) = matches.peek()
+                    && found.contains(&item.point)
+                {
+                    look.bg = Some(if *current {
+                        ink.warning.opacity(0.5)
+                    } else {
+                        ink.selection
+                    });
+                }
             }
             if let Some(color) = look.bg {
                 match blocks.last_mut() {

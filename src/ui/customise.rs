@@ -4,7 +4,8 @@ use super::{Hub, Open, heading, icon, segments, setting, tool};
 use crate::agents::{Agent, launch};
 use crate::ask::{self, Level};
 use crate::custom::{
-    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, WORKSPACES,
+    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, TERMINAL_SHORTCUTS,
+    WORKSPACES,
 };
 use crate::docks::Area;
 use crate::features::{self, Check, FEATURES, Feature};
@@ -446,6 +447,7 @@ impl Customise {
             .filter(|shortcut| {
                 features::of_action(shortcut.action).is_none_or(|feature| custom.on(feature))
             })
+            .chain(TERMINAL_SHORTCUTS)
             .chain(in_files)
             .map(|shortcut| {
                 (
@@ -518,24 +520,16 @@ impl Customise {
     fn shortcuts(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let rows = self.shortcut_rows(cx);
-        let in_files =
-            |action: &str| action.starts_with("editor::") || action.starts_with("input::");
-        let file_keys = rows
-            .iter()
-            .filter(|(action, _, _)| in_files(action))
-            .flat_map(|(_, label, keys)| {
-                keys.iter()
-                    .map(move |keys| (label.to_string(), keys.clone()))
-            })
-            .collect::<Vec<_>>();
-        let mut bound = rows
-            .iter()
-            .filter(|(action, _, _)| !in_files(action))
-            .flat_map(|(_, label, keys)| {
-                keys.iter()
-                    .map(move |keys| (label.to_string(), keys.clone()))
-            })
-            .collect::<Vec<_>>();
+        let place = |action: &str| match action.split_once("::") {
+            Some(("editor" | "input", _)) => 1,
+            Some(("terminal", _)) => 2,
+            _ => 0,
+        };
+        let mut placed = [const { Vec::new() }; 3];
+        for (action, label, keys) in &rows {
+            placed[place(action)].extend(keys.iter().map(|keys| (label.to_string(), keys.clone())));
+        }
+        let bound = &mut placed[0];
         bound.extend(FIXED.map(|keys| ("Go to a tab by its place".to_owned(), keys.to_owned())));
         bound.extend(
             WORKSPACES.map(|keys| ("Go to a workspace by its place".to_owned(), keys.to_owned())),
@@ -545,8 +539,7 @@ impl Customise {
                 GROUPS.map(|keys| ("Open a group by its place".to_owned(), keys.to_owned())),
             );
         }
-        let clashes = custom::clashes(&bound);
-        let file_clashes = custom::clashes(&file_keys);
+        let clashes = placed.map(|bound| custom::clashes(&bound));
         let changed = self.hub.read(cx).settings.custom.shortcuts.clone();
         let lines = rows
             .into_iter()
@@ -557,12 +550,8 @@ impl Customise {
                     .as_ref()
                     .is_some_and(|(known, _)| *known == action);
                 let clash = keys.iter().find_map(|keys| {
-                    let others = if in_files(&action) {
-                        file_clashes.get(keys)?
-                    } else {
-                        clashes.get(keys)?
-                    };
-                    let others = others
+                    let others = clashes[place(&action)]
+                        .get(keys)?
                         .iter()
                         .filter(|other| **other != *label)
                         .cloned()

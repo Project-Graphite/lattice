@@ -1,4 +1,5 @@
 mod element;
+mod find;
 mod keys;
 mod links;
 
@@ -18,7 +19,7 @@ use alacritty_terminal::tty::{self, Options, Shell};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use gpui_kit::*;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,6 +122,8 @@ pub struct Terminal {
     font_size: Pixels,
     _events: Option<Task<()>>,
     pub typed: bool,
+    finder: Option<find::Finder>,
+    commands: VecDeque<String>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -316,6 +319,8 @@ impl Terminal {
             font_size: px(font_size),
             _events: None,
             typed: false,
+            finder: None,
+            commands: VecDeque::new(),
         }
     }
 
@@ -328,6 +333,7 @@ impl Terminal {
                     for event in events {
                         this.handle(event, cx);
                     }
+                    this.find_in_new_output(cx);
                     cx.notify();
                 });
                 if handled.is_err() {
@@ -500,6 +506,9 @@ impl Terminal {
             _ if self.exit_code.is_some() => false,
             _ => match keys::escape_sequence(keystroke, self.mode()) {
                 Some(bytes) => {
+                    if keystroke.key == "enter" && !self.in_full_screen() {
+                        self.note_command();
+                    }
                     self.type_text(bytes, cx);
                     true
                 }
@@ -823,7 +832,7 @@ impl EntityInputHandler for Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let screen = div()
             .id("terminal")
             .key_context("Terminal")
             .track_focus(&self.focus)
@@ -843,7 +852,33 @@ impl Render for Terminal {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
             .on_drop(cx.listener(|this, paths, _, cx| this.drop_files(paths, cx)))
-            .child(TerminalElement::new(cx.entity()))
+            .child(TerminalElement::new(cx.entity()));
+        div()
+            .relative()
+            .size_full()
+            .on_action(cx.listener(|this, _: &find::Find, window, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.open_find(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::PreviousCommand, _, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.go_to_command(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::NextCommand, _, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.go_to_command(false, cx);
+                }
+            }))
+            .child(screen)
+            .children(self.find_bar(cx))
     }
 }
 
