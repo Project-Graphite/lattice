@@ -2600,6 +2600,7 @@ impl Workspace {
             wsl::set_away(!awake && !lattice);
             if awake {
                 hub.came_forward(handle);
+                hub.reread_settings(cx);
                 hub.indexer.refresh();
                 hub.look_for_groups(cx);
                 hub.look_for_agents(cx);

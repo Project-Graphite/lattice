@@ -1,5 +1,5 @@
 use super::preferences::wanted;
-use super::{Hub, icon, segments, setting, settings_section};
+use super::{Hub, Setting, icon, segments, setting, settings_section};
 use crate::away::{self, Service};
 use crate::beacon::{self, Source};
 use crate::live::Live;
@@ -17,21 +17,6 @@ use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
-
-const STALLED: [(&str, u64); 5] = [
-    ("5 min", 5),
-    ("10 min", 10),
-    ("20 min", 20),
-    ("30 min", 30),
-    ("1 hour", 60),
-];
-const CLEARED: [(&str, u64); 5] = [
-    ("5 min", 5),
-    ("10 min", 10),
-    ("30 min", 30),
-    ("1 hour", 60),
-    ("Never", 0),
-];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Who {
@@ -115,6 +100,7 @@ pub struct BeaconSettings {
     url: Entity<InputState>,
     token: Entity<InputState>,
     testing: bool,
+    setting_up: bool,
     _reading: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -147,7 +133,14 @@ impl BeaconSettings {
                 cx.subscribe(&url, |this, url, event, cx| {
                     if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         let typed = url.read(cx).value().trim().to_owned();
-                        this.change_away(|away| away.url = typed, cx);
+                        let turn_on = this.setting_up && !typed.is_empty();
+                        this.change_away(
+                            |away| {
+                                away.url = typed;
+                                away.enabled |= turn_on;
+                            },
+                            cx,
+                        );
                     }
                 }),
                 cx.subscribe(&token, |this, token, event, cx| {
@@ -167,6 +160,7 @@ impl BeaconSettings {
             url,
             token,
             testing: false,
+            setting_up: false,
             _reading: None,
         };
         this.read_agents(cx);
@@ -250,11 +244,6 @@ impl BeaconSettings {
             .ok();
         })
         .detach();
-    }
-
-    fn keep(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        self.hub
-            .update(cx, |hub, cx| hub.change_settings(change, cx));
     }
 
     fn change_away(&mut self, change: impl FnOnce(&mut away::Settings), cx: &mut Context<Self>) {
@@ -420,117 +409,86 @@ impl BeaconSettings {
             )
     }
 
-    fn engine(&self, config: LiveConfig, cx: &mut Context<Self>) -> Div {
-        let set = |change: fn(u64) -> Request| {
-            let hub = self.hub.clone();
-            move |minutes: u64, cx: &mut App| {
-                hub.update(cx, |hub, cx| hub.tell_beacon(change(minutes), cx));
-            }
-        };
-        v_flex()
-            .gap_3()
-            .child(setting("Call it stalled after").child(segments(
-                &STALLED,
-                config.stall_minutes,
-                cx,
-                set(|minutes| Request::SetConfig {
-                    stall_minutes: Some(minutes),
-                    answer_unattended: None,
-                    clear_finished_minutes: None,
-                }),
-            )))
-            .child(setting("Clear finished after").child(segments(
-                &CLEARED,
-                config.clear_finished_minutes,
-                cx,
-                set(|minutes| Request::SetConfig {
-                    stall_minutes: None,
-                    answer_unattended: None,
-                    clear_finished_minutes: Some(minutes),
-                }),
-            )))
-            .child(
-                setting("Headless sessions").child(
-                    Switch::new("headless")
-                        .small()
-                        .label("Hold their requests for you to answer")
-                        .checked(config.answer_unattended)
-                        .on_click(cx.listener(|this, on: &bool, _, cx| {
-                            let on = *on;
-                            this.hub.update(cx, |hub, cx| {
-                                hub.tell_beacon(
-                                    Request::SetConfig {
-                                        stall_minutes: None,
-                                        answer_unattended: Some(on),
-                                        clear_finished_minutes: None,
-                                    },
-                                    cx,
-                                );
-                            });
-                        })),
-                ),
-            )
+    fn headless(&self, config: LiveConfig, cx: &mut Context<Self>) -> Setting {
+        setting("Headless sessions").child(
+            Switch::new("headless")
+                .small()
+                .label("Hold their requests for you to answer")
+                .checked(config.answer_unattended)
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.hub.update(cx, |hub, cx| {
+                        hub.tell_beacon(
+                            Request::SetConfig {
+                                stall_minutes: None,
+                                answer_unattended: Some(on),
+                                clear_finished_minutes: None,
+                            },
+                            cx,
+                        );
+                    });
+                })),
+        )
     }
 
     fn away(&self, away: &away::Settings, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
         let entity = this.clone();
-        v_flex()
-            .gap_3()
-            .child(
-                setting("When I am away").child(
-                    Switch::new("away")
-                        .small()
-                        .label("Send what needs me to my phone")
-                        .checked(away.enabled)
-                        .on_click(cx.listener(|this, on: &bool, _, cx| {
-                            let on = *on;
-                            this.change_away(|away| away.enabled = on, cx);
-                        })),
-                ),
-            )
-            .child(
-                setting("Send it through")
-                    .child(segments(
-                        &[("ntfy", Service::Ntfy), ("Webhook", Service::Webhook)],
-                        away.service,
-                        cx,
-                        move |service, cx| {
-                            this.update(cx, |this, cx| {
-                                this.change_away(|away| away.service = service, cx);
+        let rows = v_flex().gap_3().child(
+            setting("When I am away").child(
+                Switch::new("away")
+                    .small()
+                    .label("Send what needs me to my phone")
+                    .checked(away.enabled)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.setting_up = on;
+                        this.change_away(|away| away.enabled = on, cx);
+                    })),
+            ),
+        );
+        if !(away.enabled || self.setting_up || wanted::searching(cx)) {
+            return rows;
+        }
+        rows.child(
+            setting("Send it through")
+                .child(segments(
+                    &[("ntfy", Service::Ntfy), ("Webhook", Service::Webhook)],
+                    away.service,
+                    cx,
+                    move |service, cx| {
+                        this.update(cx, |this, cx| {
+                            this.change_away(|away| away.service = service, cx);
+                        })
+                        .ok();
+                    },
+                ))
+                .child(div().flex_1().child(Input::new(&self.url).small())),
+        )
+        .child(setting("Access token").child(div().flex_1().child(Input::new(&self.token).small())))
+        .child(
+            setting("Away means idle for")
+                .child(segments(
+                    &away::IDLE_MINUTES,
+                    away.idle_minutes,
+                    cx,
+                    move |minutes, cx| {
+                        entity
+                            .update(cx, |this, cx| {
+                                this.change_away(|away| away.idle_minutes = minutes, cx);
                             })
                             .ok();
-                        },
-                    ))
-                    .child(div().flex_1().child(Input::new(&self.url).small())),
-            )
-            .child(
-                setting("Access token")
-                    .child(div().flex_1().child(Input::new(&self.token).small())),
-            )
-            .child(
-                setting("Away means idle for")
-                    .child(segments(
-                        &away::IDLE_MINUTES,
-                        away.idle_minutes,
-                        cx,
-                        move |minutes, cx| {
-                            entity
-                                .update(cx, |this, cx| {
-                                    this.change_away(|away| away.idle_minutes = minutes, cx);
-                                })
-                                .ok();
-                        },
-                    ))
-                    .child(
-                        Button::new("test-away")
-                            .small()
-                            .label("Send a test")
-                            .loading(self.testing)
-                            .disabled(away.problem().is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.test_away(cx))),
-                    ),
-            )
+                    },
+                ))
+                .child(
+                    Button::new("test-away")
+                        .small()
+                        .label("Send a test")
+                        .loading(self.testing)
+                        .disabled(away.problem().is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.test_away(cx))),
+                ),
+        )
     }
 }
 
@@ -587,29 +545,6 @@ impl Render for BeaconSettings {
                         .child(whereabouts),
                 ),
             )
-            .child(
-                setting("Without the app").child(
-                    Switch::new("inside")
-                        .small()
-                        .label("Run Beacon inside Lattice when its app is closed")
-                        .checked(settings.beacon_inside)
-                        .on_click(cx.listener(|this, on: &bool, _, cx| {
-                            let on = *on;
-                            this.keep(|settings| settings.beacon_inside = on, cx);
-                            let host = this.hub.read(cx).host.clone();
-                            this.hub.update(cx, |hub, cx| {
-                                hub.in_background(
-                                    move || {
-                                        host.want(on);
-                                        Ok(())
-                                    },
-                                    cx,
-                                );
-                                hub.watcher.wake();
-                            });
-                        })),
-                ),
-            )
             .children(agents.iter().enumerate().flat_map(|(at, agent)| {
                 let plan = self
                     .plan
@@ -629,7 +564,7 @@ impl Render for BeaconSettings {
                         .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 ),
             )
-            .children(config.map(|config| self.engine(config, cx)))
+            .children(config.map(|config| self.headless(config, cx)))
             .map(|this| match &self.away {
                 Ok(away) => this.child(self.away(away, cx)),
                 Err(problem) => this.child(

@@ -1,25 +1,17 @@
 use super::{Hub, Setting, segments, setting, settings_section};
 use crate::autostart::{self, Start};
 use crate::beacon::Source;
-use crate::settings::{PillOpens, PillSize, Settings, ShowPill};
+use crate::settings::{PillOpens, PillPlace, PillSize, Settings, ShowPill};
 use crate::shortcut;
 use crate::system;
 use crate::theme::ink;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-
-const REMIND: [(&str, u64); 5] = [
-    ("Once", 0),
-    ("Every minute", 1),
-    ("2 minutes", 2),
-    ("5 minutes", 5),
-    ("15 minutes", 15),
-];
-const UNUSED: [(&str, u64); 4] = [("5 min", 5), ("15 min", 15), ("1 hour", 60), ("Never", 0)];
 
 pub struct AlertSettings {
     hub: Entity<Hub>,
@@ -114,6 +106,71 @@ impl AlertSettings {
                 let on = *on;
                 this.keep(|settings| set(settings, on), cx);
             }))
+    }
+
+    fn place(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
+        let ink = ink(cx);
+        let dragged = self.hub.read(cx).state.pill.is_some();
+        let now = match settings.pill_place {
+            PillPlace::WhereDragged if !dragged => PillPlace::BottomRight,
+            place => place,
+        };
+        let name = PillPlace::ON_SCREEN
+            .iter()
+            .find(|(_, place)| *place == now)
+            .map_or("Where you dragged it", |(name, _)| *name);
+        let row = |places: &[(&'static str, PillPlace)]| {
+            h_flex()
+                .justify_between()
+                .children(places.iter().map(|&(name, place)| {
+                    div()
+                        .id(name)
+                        .p_1()
+                        .cursor_pointer()
+                        .role(Role::RadioButton)
+                        .aria_label(name)
+                        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                        .child(
+                            div()
+                                .w(px(26.))
+                                .h(px(9.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(ink.outline_strong)
+                                .when(place == now, |this| {
+                                    this.bg(ink.text).border_color(ink.text)
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.keep(|settings| settings.pill_place = place, cx);
+                        }))
+                }))
+        };
+        let (top, bottom) = PillPlace::ON_SCREEN.split_at(3);
+        let (top, bottom) = (row(top), row(bottom));
+        setting("Its place")
+            .items_start()
+            .child(
+                v_flex()
+                    .w(px(136.))
+                    .h(px(76.))
+                    .p_1()
+                    .justify_between()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(ink.outline_strong)
+                    .bg(ink.raised)
+                    .child(top)
+                    .child(bottom),
+            )
+            .child(
+                v_flex().flex_1().min_w_0().gap_1().child(name).child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(ink.muted)
+                        .child("Click a place, or drag the pill anywhere on any screen."),
+                ),
+            )
     }
 
     fn shortcut(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
@@ -211,12 +268,6 @@ impl Render for AlertSettings {
                         )),
                 ),
             )
-            .child(setting("While one waits, tell me").child(self.choice(
-                &REMIND,
-                settings.remind_minutes,
-                |settings, minutes| settings.remind_minutes = minutes,
-                cx,
-            )))
             .child(setting("Show the pill").child(self.choice(
                 &[
                     ("While agents work", ShowPill::WhileWorking),
@@ -250,18 +301,7 @@ impl Render for AlertSettings {
                         |settings, size| settings.pill_size = size,
                         cx,
                     )))
-                    .child(setting("While nothing needs me").child(self.choice(
-                        &[
-                            ("Solid", 100),
-                            ("80%", 80),
-                            ("60%", 60),
-                            ("40%", 40),
-                            ("20%", 20),
-                        ],
-                        settings.pill_idle_percent,
-                        |settings, percent| settings.pill_idle_percent = percent,
-                        cx,
-                    )))
+                    .child(self.place(&settings, cx))
             })
             .child(self.shortcut(&settings, cx))
             .child(setting("Start Lattice").child(segments(
@@ -277,14 +317,6 @@ impl Render for AlertSettings {
                         .ok();
                 },
             )))
-            .when(self.start == Start::WithSession, |section| {
-                section.child(setting("Close it when unused for").child(self.choice(
-                    &UNUSED,
-                    settings.quit_unused_minutes,
-                    |settings, minutes| settings.quit_unused_minutes = minutes,
-                    cx,
-                )))
-            })
             .child(
                 setting("When I close Lattice").child(v_flex().child(self.switch(
                     "keep",

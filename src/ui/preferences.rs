@@ -5,13 +5,16 @@ use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
-use super::{Hub, Open, Setting, empty, icon, segments, setting, settings_section, tool, updater};
+use super::{
+    Hub, HubEvent, Open, Setting, empty, icon, segments, setting, settings_section, tool, updater,
+};
 use crate::agents::{Agent, launch};
+use crate::ask::REPOSITORY;
 use crate::settings::{Appearance, Autosave, EditorSettings, Settings};
 use crate::system;
-use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
+use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
@@ -94,6 +97,22 @@ pub struct Preferences {
     _subscriptions: Vec<Subscription>,
 }
 
+fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
+    let args = Agent::ALL.map(|agent| {
+        settings
+            .agent_args
+            .get(agent.key())
+            .map(|args| args.join(" "))
+            .unwrap_or_default()
+    });
+    let typed = [
+        settings.shell.clone().unwrap_or_default(),
+        settings.home_page.clone(),
+        settings.strata_url.clone(),
+    ];
+    (typed, args)
+}
+
 impl Preferences {
     pub fn new(
         hub: Entity<Hub>,
@@ -101,8 +120,8 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = hub.read(cx).settings.clone();
         let home = hub.read(cx).paths.home.clone();
+        let (texts, arguments) = texts(&hub.read(cx).settings);
         let mut field = |placeholder: &'static str, value: String| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -111,28 +130,25 @@ impl Preferences {
             })
         };
         let search = field("Search settings", String::new());
-        let shell = field(system::USUAL_SHELL, settings.shell.unwrap_or_default());
-        let home_page = field("https://", settings.home_page);
-        let strata = field("https://", settings.strata_url);
-        let args = Agent::ALL.map(|agent| {
-            field(
-                "Extra arguments",
-                settings
-                    .agent_args
-                    .get(agent.key())
-                    .map(|args| args.join(" "))
-                    .unwrap_or_default(),
-            )
-        });
+        let [shell, home_page, strata] = texts;
+        let shell = field(system::USUAL_SHELL, shell);
+        let home_page = field("https://", home_page);
+        let strata = field("https://", strata);
+        let args = arguments.map(|arguments| field("Extra arguments", arguments));
         let mut subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&notes, |_, _, cx| cx.notify()),
             cx.observe(&search, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
+                if matches!(event, HubEvent::SettingsChanged) {
+                    this.refill(window, cx);
+                }
+            }),
         ];
         for input in [&shell, &home_page, &strata].into_iter().chain(&args) {
-            subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
+            subscriptions.push(cx.subscribe(input, |this, input, event, cx| {
                 if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    this.keep(cx);
+                    this.keep(&input, cx);
                 }
             }));
         }
@@ -157,33 +173,54 @@ impl Preferences {
         }
     }
 
-    fn keep(&mut self, cx: &mut Context<Self>) {
-        let typed = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let mut next = self.hub.read(cx).settings.clone();
-        next.shell = Some(typed(&self.shell)).filter(|shell| !shell.is_empty());
-        for (address, input) in [
-            (&mut next.home_page, &self.home_page),
-            (&mut next.strata_url, &self.strata),
-        ] {
-            let text = typed(input);
-            if text.starts_with("https://") || text.starts_with("http://") {
-                *address = text.trim_end_matches('/').to_owned();
+    fn keep(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let typed = input.read(cx).value().trim().to_owned();
+        let agent = self
+            .args
+            .iter()
+            .zip(Agent::ALL)
+            .find_map(|(args, agent)| (args == input).then_some(agent));
+        let (is_shell, is_home_page) = (*input == self.shell, *input == self.home_page);
+        self.hub.update(cx, |hub, cx| {
+            hub.reread_settings(cx);
+            let mut next = hub.settings.clone();
+            if let Some(agent) = agent {
+                let args = typed
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                if args.is_empty() {
+                    next.agent_args.remove(agent.key());
+                } else {
+                    next.agent_args.insert(agent.key().to_owned(), args);
+                }
+            } else if is_shell {
+                next.shell = Some(typed).filter(|shell| !shell.is_empty());
+            } else if typed.starts_with("https://") || typed.starts_with("http://") {
+                let address = typed.trim_end_matches('/').to_owned();
+                if is_home_page {
+                    next.home_page = address;
+                } else {
+                    next.strata_url = address;
+                }
             }
-        }
-        for (agent, input) in Agent::ALL.iter().zip(&self.args) {
-            let args = typed(input)
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            if args.is_empty() {
-                next.agent_args.remove(agent.key());
-            } else {
-                next.agent_args.insert(agent.key().to_owned(), args);
+            if next != hub.settings {
+                hub.change_settings(|now| *now = next, cx);
             }
-        }
-        if next != self.hub.read(cx).settings {
-            self.hub
-                .update(cx, |hub, cx| hub.change_settings(|now| *now = next, cx));
+        });
+    }
+
+    fn refill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (texts, arguments) = texts(&self.hub.read(cx).settings);
+        let inputs = [&self.shell, &self.home_page, &self.strata]
+            .into_iter()
+            .chain(&self.args);
+        for (input, text) in inputs.zip(texts.into_iter().chain(arguments)) {
+            input.update(cx, |input, cx| {
+                if !input.focus_handle(cx).is_focused(window) && input.value() != text {
+                    input.set_value(text, window, cx);
+                }
+            });
         }
     }
 
@@ -294,10 +331,10 @@ impl Preferences {
             Page::Agents => self.agents(cx),
             Page::Beacon => div().child(self.beacon.clone()),
             Page::Alerts => div().child(self.alerts.clone()),
-            Page::Browser => v_flex()
-                .gap_8()
-                .child(self.browser.clone())
-                .child(self.home_page(cx)),
+            Page::Browser => v_flex().gap_8().child(self.browser.clone()).when(
+                !self.hub.read(cx).settings.start_page || wanted::searching(cx),
+                |this| this.child(self.home_page(cx)),
+            ),
             Page::Strata => self.strata(cx),
             Page::Folders => self.folders(cx),
             Page::Customise => self.customise(cx),
@@ -311,14 +348,18 @@ impl Preferences {
             language,
             ..
         } = self.hub.read(cx).settings.clone();
-        let flags = EditorSettings::FLAGS.map(|(name, flag)| {
-            self.switch(
-                name,
-                *flag(&mut editor),
-                move |now, on| *flag(&mut now.editor) = on,
-                cx,
-            )
-        });
+        let flags = EditorSettings::FLAGS
+            .into_iter()
+            .filter(|(name, _)| !wanted::is_in_the_file(name))
+            .map(|(name, flag)| {
+                self.switch(
+                    name,
+                    *flag(&mut editor),
+                    move |now, on| *flag(&mut now.editor) = on,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
         let hub = self.hub.clone();
         v_flex()
             .gap_8()
@@ -375,115 +416,94 @@ impl Preferences {
     }
 
     fn general(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
         let page = v_flex()
             .gap_8()
-            .child(settings_section("Look", cx)
-                        .child(
-                            setting("Appearance").child(segments(
-                                &[
-                                    (system::LIKE_IT, Appearance::System),
-                                    ("Dark", Appearance::Dark),
-                                    ("Light", Appearance::Light),
-                                ],
-                                settings.appearance,
-                                cx,
-                                {
-                                    let hub = self.hub.clone();
-                                    move |appearance, cx| {
-                                        theme::set(appearance, cx);
-                                        hub.update(cx, |hub, cx| {
-                                            hub.change_settings(
-                                                |now| now.appearance = appearance,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            )),
-                        )
-                        .child(
-                            setting("Zoom").child(self.sizes(
-                                "zoom",
-                                format!("{}%", settings.zoom),
-                                Settings::zoom_by,
-                                cx,
-                            )),
-                        ))
-            .child(settings_section("Tabs", cx).child(
-                        setting("Reuse preview tabs")
-                            .child(
-                                Switch::new("reuse-previews")
-                                    .small()
-                                    .checked(settings.reuse_preview_tabs)
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        let on = *on;
-                                        this.hub.update(cx, |hub, cx| {
-                                            hub.change_settings(
-                                                |now| now.reuse_preview_tabs = on,
-                                                cx,
-                                            );
-                                        });
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.))
-                                    .text_color(ink.muted)
-                                    .child("Files, diffs, past sessions and links you only look at share a tab."),
-                            ),
-                    ),)
-            .child(settings_section("Terminal", cx)
-                .child(
-                    setting("Program")
-                        .child(div().flex_1().child(Input::new(&self.shell).small())),
-                )
-                .child(
-                            setting("Text size").child(self.sizes(
-                                "terminal-text",
-                                settings.terminal_font_size.to_string(),
-                                |now, by| {
-                                    now.terminal_font_size =
-                                        (now.terminal_font_size + by as f32).clamp(8., 28.);
-                                },
-                                cx,
-                            )),
-                        )
-                .child(
-                    setting("Lines kept")
-                        .child(segments(
-                            &[
-                                ("1,000", 1_000),
-                                ("5,000", 5_000),
-                                ("10,000", 10_000),
-                                ("50,000", 50_000),
-                            ],
-                            settings.terminal_history,
-                            cx,
-                            {
-                                let hub = self.hub.clone();
-                                move |lines, cx| {
-                                    hub.update(cx, |hub, cx| {
-                                        hub.change_settings(|now| now.terminal_history = lines, cx);
-                                    });
-                                }
-                            },
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.))
-                                .text_color(ink.muted)
-                                .child("What a terminal remembers after it scrolls away. More lines use more memory."),
-                        ),
-                ),);
+            .child(
+                settings_section("Look", cx)
+                    .child(setting("Appearance").child(segments(
+                        &[
+                            (system::LIKE_IT, Appearance::System),
+                            ("Dark", Appearance::Dark),
+                            ("Light", Appearance::Light),
+                        ],
+                        settings.appearance,
+                        cx,
+                        {
+                            let hub = self.hub.clone();
+                            move |appearance, cx| {
+                                hub.update(cx, |hub, cx| {
+                                    hub.change_settings(|now| now.appearance = appearance, cx);
+                                });
+                            }
+                        },
+                    )))
+                    .child(setting("Zoom").child(self.sizes(
+                        "zoom",
+                        format!("{}%", settings.zoom),
+                        Settings::zoom_by,
+                        cx,
+                    ))),
+            )
+            .child(
+                settings_section("Terminal", cx)
+                    .child(
+                        setting("Program")
+                            .child(div().flex_1().child(Input::new(&self.shell).small())),
+                    )
+                    .child(setting("Text size").child(self.sizes(
+                        "terminal-text",
+                        settings.terminal_font_size.to_string(),
+                        |now, by| {
+                            now.terminal_font_size =
+                                (now.terminal_font_size + by as f32).clamp(8., 28.);
+                        },
+                        cx,
+                    ))),
+            );
         #[cfg(windows)]
         let page = page.child(self.explorer(cx));
-        page
+        page.child(self.file(cx))
+    }
+
+    fn file(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        settings_section("Settings file", cx)
+            .child(div().text_size(px(12.5)).text_color(ink.muted).child(
+                "What few people change is in a file. Lattice uses it as soon as you save it.",
+            ))
+            .children(
+                wanted::found_in_the_file(cx)
+                    .into_iter()
+                    .map(|(name, key)| {
+                        setting(name)
+                            .child(div().font_family(MONO_FONT).text_size(px(12.)).child(key))
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("settings-file")
+                            .small()
+                            .label("Open the settings file")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hub.update(cx, |hub, cx| hub.open_settings_file(cx));
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-guide")
+                            .ghost()
+                            .small()
+                            .label("What each line does")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hub.update(cx, |hub, cx| {
+                                    let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
+                                    hub.open(Open::Web(guide), cx);
+                                });
+                            })),
+                    ),
+            )
     }
 
     #[cfg(windows)]
@@ -834,6 +854,7 @@ impl Render for Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme;
     use crate::ui::Paths;
     use crate::ui::desk::Desk;
     use gpui_kit::TestAppContext;

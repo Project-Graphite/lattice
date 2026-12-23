@@ -6,6 +6,7 @@ struct Known {
     section: &'static str,
     name: &'static str,
     words: &'static str,
+    key: Option<&'static str>,
 }
 
 const fn known(
@@ -19,10 +20,19 @@ const fn known(
         section,
         name,
         words,
+        key: None,
+    }
+}
+
+const fn filed(name: &'static str, words: &'static str, key: &'static str) -> Known {
+    Known {
+        key: Some(key),
+        ..known(Page::General, FILE, name, words)
     }
 }
 
 const ALERTS: &str = "Alerts and the pill";
+const FILE: &str = "Settings file";
 
 const KNOWN: &[Known] = &[
     known(
@@ -39,12 +49,6 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::General,
-        "Tabs",
-        "Reuse preview tabs",
-        "open files diffs links share",
-    ),
-    known(
-        Page::General,
         "Terminal",
         "Program",
         "shell powershell bash command prompt",
@@ -57,15 +61,76 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::General,
-        "Terminal",
-        "Lines kept",
-        "scrollback history memory",
-    ),
-    known(
-        Page::General,
         "Windows Explorer",
         "Open with Lattice",
         "right click context menu files folders",
+    ),
+    known(
+        Page::General,
+        FILE,
+        FILE,
+        "json config advanced more every option",
+    ),
+    filed(
+        "Reuse preview tabs",
+        "tabs open files diffs links share",
+        "reuse_preview_tabs",
+    ),
+    filed(
+        "Lines kept",
+        "terminal scrollback history memory",
+        "terminal_history",
+    ),
+    filed(
+        "Indent guides",
+        "editor indentation vertical lines",
+        "editor.indent_guides",
+    ),
+    filed(
+        "Sticky headers",
+        "editor scroll function class name stays top",
+        "editor.sticky_headers",
+    ),
+    filed("Line numbers", "editor gutter", "editor.line_numbers"),
+    filed(
+        "Close brackets and quotes",
+        "editor auto closing pairs typing",
+        "editor.auto_close",
+    ),
+    filed(
+        "Coloured brackets",
+        "editor bracket pair colors rainbow",
+        "editor.brackets",
+    ),
+    filed(
+        "Without the app",
+        "beacon inside lattice closed",
+        "beacon_inside",
+    ),
+    filed(
+        "Call it stalled after",
+        "beacon minutes stuck quiet",
+        "stall_minutes in Beacon's config.json",
+    ),
+    filed(
+        "Clear finished after",
+        "beacon minutes remove done sessions",
+        "clear_finished_minutes in Beacon's config.json",
+    ),
+    filed(
+        "While one waits, tell me",
+        "alerts remind again repeat minutes notifications",
+        "remind_minutes",
+    ),
+    filed(
+        "While nothing needs me",
+        "alerts pill transparent opacity solid idle",
+        "pill_idle_percent",
+    ),
+    filed(
+        "Close it when unused for",
+        "alerts start quit exit minutes idle",
+        "quit_unused_minutes",
     ),
     known(
         Page::Editor,
@@ -84,31 +149,6 @@ const KNOWN: &[Known] = &[
         "Text in files",
         "Whitespace",
         "spaces tabs dots invisible characters",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Indent guides",
-        "indentation vertical lines",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Sticky headers",
-        "scroll function class name stays top",
-    ),
-    known(Page::Editor, "Text in files", "Line numbers", "gutter"),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Close brackets and quotes",
-        "auto closing pairs typing",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Coloured brackets",
-        "bracket pair colors rainbow",
     ),
     known(
         Page::Editor,
@@ -179,12 +219,6 @@ const KNOWN: &[Known] = &[
     known(
         Page::Beacon,
         "Beacon",
-        "Without the app",
-        "inside lattice closed",
-    ),
-    known(
-        Page::Beacon,
-        "Beacon",
         "Connected agents",
         "connect disconnect repair hooks claude codex antigravity copilot",
     ),
@@ -193,18 +227,6 @@ const KNOWN: &[Known] = &[
         "Beacon",
         "Another Claude folder",
         "account config directory add",
-    ),
-    known(
-        Page::Beacon,
-        "Beacon",
-        "Call it stalled after",
-        "minutes stuck quiet",
-    ),
-    known(
-        Page::Beacon,
-        "Beacon",
-        "Clear finished after",
-        "minutes remove done sessions",
     ),
     known(
         Page::Beacon,
@@ -245,12 +267,6 @@ const KNOWN: &[Known] = &[
     known(
         Page::Alerts,
         ALERTS,
-        "While one waits, tell me",
-        "remind again repeat minutes notifications",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
         "Show the pill",
         "opens size transparent opacity overlay",
     ),
@@ -259,8 +275,8 @@ const KNOWN: &[Known] = &[
     known(
         Page::Alerts,
         ALERTS,
-        "While nothing needs me",
-        "pill transparent opacity solid idle",
+        "Its place",
+        "pill position location corner screen top bottom left right notification",
     ),
     known(
         Page::Alerts,
@@ -273,12 +289,6 @@ const KNOWN: &[Known] = &[
         ALERTS,
         "Start Lattice",
         "startup sign in login launch boot close unused",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "Close it when unused for",
-        "quit exit minutes idle",
     ),
     known(
         Page::Alerts,
@@ -383,6 +393,26 @@ fn is_wanted(is_it: impl Fn(&Known) -> bool, cx: &App) -> bool {
     }
 }
 
+pub fn searching(cx: &App) -> bool {
+    matches!(cx.try_global(), Some(Wanted(Some(_))))
+}
+
+pub fn is_in_the_file(name: &str) -> bool {
+    KNOWN
+        .iter()
+        .any(|known| known.name == name && known.key.is_some())
+}
+
+pub fn found_in_the_file(cx: &App) -> Vec<(&'static str, &'static str)> {
+    match cx.try_global() {
+        Some(Wanted(Some(found))) => found
+            .iter()
+            .filter_map(|known| Some((known.name, known.key?)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn section(title: &str, cx: &App) -> bool {
     is_wanted(|known| known.section == title, cx)
 }
@@ -395,7 +425,7 @@ pub fn setting(name: &str, cx: &App) -> bool {
 mod tests {
     use super::*;
     use crate::agents::Agent;
-    use crate::settings::EditorSettings;
+    use crate::settings::{EditorSettings, Settings};
 
     const PAGES: [&str; 5] = [
         include_str!("../preferences.rs"),
@@ -431,6 +461,29 @@ mod tests {
                 KNOWN.iter().any(|known| known.section == title),
                 "a search in Settings does not know the section {title}"
             );
+        }
+    }
+
+    #[test]
+    fn the_guide_to_the_settings_file_names_every_setting() {
+        let guide = include_str!("../../../docs/settings.md");
+        let described = |key: &str| guide.contains(&format!("| `{key}` |"));
+        let settings = serde_json::to_value(Settings::default()).unwrap();
+        for (name, value) in settings.as_object().unwrap() {
+            let inner = value
+                .as_object()
+                .filter(|_| ["editor", "language", "debug", "custom"].contains(&name.as_str()));
+            let keys = match inner {
+                Some(inner) => inner.keys().map(|key| format!("{name}.{key}")).collect(),
+                None => vec![name.clone()],
+            };
+            for key in keys {
+                assert!(described(&key), "docs/settings.md does not describe {key}");
+            }
+        }
+        for key in KNOWN.iter().filter_map(|known| known.key) {
+            let key = key.split(' ').next().unwrap();
+            assert!(described(key), "docs/settings.md does not describe {key}");
         }
     }
 

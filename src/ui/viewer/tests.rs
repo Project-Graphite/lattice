@@ -1,6 +1,6 @@
-use super::{FileTab, commands};
+use super::{FileTab, commands, text};
 use crate::features::FEATURES;
-use crate::settings::{Autosave, Settings};
+use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
 use crate::ui::{Hub, Paths};
 use gpui_kit::component::input::Position;
@@ -412,5 +412,42 @@ fn unsaved_text_comes_back_when_the_file_is_opened_again(cx: &mut TestAppContext
         let editor = file.code().unwrap().editor.read(cx);
         assert_eq!(editor.value(), "new one\n");
     });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn the_settings_file_counts_when_it_is_saved_and_is_never_overwritten(cx: &mut TestAppContext) {
+    let opened = open(cx, "settings.json", "{}");
+    let (file, path) = (opened.file.clone(), opened.folder.join("settings.json"));
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let mut save = |typed: &str| {
+        opened.cx.update(|window, cx| {
+            let editor = file.read(cx).code().unwrap().editor.clone();
+            text::replace_text(&editor, typed, window, cx);
+            file.update(cx, |file, cx| {
+                file.settle(cx);
+                file.save(cx);
+            });
+        });
+        opened.cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&path).unwrap(), typed);
+        hub.read_with(opened.cx, |hub, _| hub.settings.remind_minutes)
+    };
+    assert_eq!(save(r#"{"remind_minutes": 5}"#), 5);
+    let mistaken = r#"{"remind_minutes": 15"#;
+    assert_eq!(save(mistaken), 5);
+    let mut sounds = |on| {
+        hub.update(opened.cx, |hub, cx| {
+            hub.change_settings(|settings| settings.sounds = on, cx);
+        });
+        let kept = settings::load::<Settings>(&path).unwrap();
+        assert_eq!(kept.sounds, on);
+        kept.remind_minutes
+    };
+    assert_eq!(sounds(true), 5);
+    let aside = fs::read_to_string(path.with_extension("json.bad"));
+    assert_eq!(aside.unwrap(), mistaken);
+    fs::write(&path, r#"{"remind_minutes": 2, "sounds": true}"#).unwrap();
+    assert_eq!(sounds(false), 2);
     opened.done();
 }
