@@ -67,7 +67,7 @@ use crate::remote::{Ask, Remote};
 use crate::scopes::Scope;
 use crate::scripts::Script;
 use crate::settings::{self, Settings, State};
-use crate::terminal::Launch;
+use crate::terminal::{Launch, TerminalEvent};
 use crate::theme::{DISPLAY_FONT, ink};
 use crate::vscode;
 use beacon_core::Request;
@@ -180,6 +180,19 @@ pub enum Open {
         path: PathBuf,
         text: String,
     },
+}
+
+impl Open {
+    pub fn from_terminal(event: &TerminalEvent) -> Option<Self> {
+        Some(match event.clone() {
+            TerminalEvent::OpenUrl(url) => Self::Web(url),
+            TerminalEvent::OpenFile(path, Some((line, column))) => {
+                Self::FileAt { path, line, column }
+            }
+            TerminalEvent::OpenFile(path, None) => Self::File(path),
+            _ => return None,
+        })
+    }
 }
 
 pub enum HubEvent {

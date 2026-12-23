@@ -537,6 +537,11 @@ impl SessionTab {
                 self.heading = heading;
                 cx.emit(SessionEvent::Changed);
             }
+            TerminalEvent::OpenFile(..) => {
+                if let Some(open) = Open::from_terminal(event) {
+                    self.hub.update(cx, |hub, cx| hub.open(open, cx));
+                }
+            }
             TerminalEvent::Bell => {
                 if !self.shown || !window.is_window_active() {
                     self.rang = true;
