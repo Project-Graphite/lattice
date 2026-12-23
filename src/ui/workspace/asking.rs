@@ -1,4 +1,6 @@
 use super::{View, Workspace};
+use crate::agents::background::Start;
+use crate::files;
 use crate::ui::asker::{About, Asker, Target, To};
 use crate::ui::changes::What;
 use beacon_core::prompts::PromptPath;
@@ -114,6 +116,25 @@ impl Workspace {
     pub(super) fn ask_about(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
         let (hub, running) = (self.hub.clone(), self.running(cx));
         let asker = cx.new(|cx| Asker::new(hub, about, running, window, cx));
+        self.raise(asker, false, window, cx);
+    }
+
+    pub(super) fn ask_in_background(
+        &mut self,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hub = self.hub.clone();
+        let about = About {
+            label: format!("In {}", files::name(&start.cwd)),
+            text: String::new(),
+            folder: Some(start.cwd),
+        };
+        let asker = cx.new(|cx| Asker::new(hub, about, Vec::new(), window, cx));
+        asker.update(cx, |asker, cx| {
+            asker.in_background(start.name, start.account, window, cx)
+        });
         self.raise(asker, false, window, cx);
     }
 

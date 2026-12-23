@@ -1,6 +1,7 @@
 use super::requests::{RequestCard, press, sync};
 use super::session_details::SessionDetails;
-use super::{Hub, Open, agent_icon, context, empty, icon, state_mark, tool};
+use super::{Hub, Open, agent_icon, background, context, empty, icon, state_mark, tool};
+use crate::agents::background::{self as jobs, Job};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, launch};
 use crate::files;
@@ -26,6 +27,7 @@ pub struct SessionTab {
     pub cwd: Option<PathBuf>,
     account: Option<PathBuf>,
     prompt: Option<String>,
+    name: Option<String>,
     program: Option<(String, Launch)>,
     known: HashSet<String>,
     pub terminal: Option<Entity<Terminal>>,
@@ -85,6 +87,7 @@ impl SessionTab {
             cwd,
             account: None,
             prompt: None,
+            name: None,
             program: None,
             known: HashSet::new(),
             terminal: None,
@@ -133,6 +136,10 @@ impl SessionTab {
         let mut this = Self::new(hub, Some(agent), Some(cwd), window, cx);
         this.account = account;
         this.known = known;
+        this.name = this
+            .hub
+            .update(cx, |hub, _| hub.naming.take())
+            .filter(|_| agent == Agent::Claude);
         this
     }
 
@@ -163,7 +170,9 @@ impl SessionTab {
             match (hub.session(&id), hub.live_session(&id)) {
                 (Some(record), _) => (Some(record.agent), record.cwd.clone()),
                 (None, Some(live)) => (live.agent, live.cwd.clone()),
-                (None, None) => (None, None),
+                (None, None) => hub.job(&id).map_or((None, None), |job| {
+                    (Some(Agent::Claude), Some(job.cwd.clone()))
+                }),
             }
         };
         hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
@@ -179,28 +188,35 @@ impl SessionTab {
             hub.session(id)
                 .map(|session| session.title.clone())
                 .or_else(|| hub.live_session(id).map(|session| session.title.clone()))
+                .or_else(|| hub.job(id).map(|job| job.name.clone()))
         });
         let folder = || self.cwd.as_deref().map(files::name);
         if let Some((title, _)) = &self.program {
             return title.clone();
         }
-        known.unwrap_or_else(|| match self.agent {
-            Some(agent) => format!("New {} session", agent.name()),
-            None => self
-                .terminal
-                .as_ref()
-                .and_then(|terminal| running(terminal.read(cx).title()?))
-                .map(str::to_owned)
-                .or_else(folder)
-                .unwrap_or_else(|| "Terminal".to_owned()),
-        })
+        known
+            .or_else(|| self.name.clone())
+            .unwrap_or_else(|| match self.agent {
+                Some(agent) => format!("New {} session", agent.name()),
+                None => self
+                    .terminal
+                    .as_ref()
+                    .and_then(|terminal| running(terminal.read(cx).title()?))
+                    .map(str::to_owned)
+                    .or_else(folder)
+                    .unwrap_or_else(|| "Terminal".to_owned()),
+            })
     }
 
     pub fn activity(&self, cx: &App) -> Option<Activity> {
+        let hub = self.hub.read(cx);
         self.id
             .as_ref()
-            .and_then(|id| self.hub.read(cx).live_session(id))
-            .map(|session| session.activity)
+            .and_then(|id| {
+                hub.live_session(id)
+                    .map(|session| session.activity)
+                    .or_else(|| hub.job(id).map(|job| job.state.activity()))
+            })
             .or_else(|| self.rang.then_some(Activity::NeedsYou))
     }
 
@@ -215,7 +231,9 @@ impl SessionTab {
             return false;
         };
         let terminal = terminal.read(cx);
-        if self.program.is_some() {
+        if self.job(cx).is_some() {
+            false
+        } else if self.program.is_some() {
             true
         } else if self.agent.is_none() {
             terminal.is_busy()
@@ -228,6 +246,17 @@ impl SessionTab {
                 None => terminal.typed || self.prompt.is_some(),
             }
         }
+    }
+
+    fn job<'a>(&self, cx: &'a App) -> Option<&'a Job> {
+        self.hub.read(cx).job(self.id.as_ref()?)
+    }
+
+    pub fn stays(&self, cx: &App) -> Option<String> {
+        let job = self
+            .job(cx)
+            .filter(|job| job.running && self.is_running(cx))?;
+        Some(format!("{} keeps running in the background", job.name))
     }
 
     pub fn used(&self, cx: &App) -> bool {
@@ -291,6 +320,7 @@ impl SessionTab {
         match (self.agent, &self.id) {
             (None, _) if let Some((_, launch)) = &self.program => Ok(launch.clone()),
             (None, _) => Ok(launch::shell(self.cwd.clone(), &hub.settings)),
+            (_, Some(id)) if let Some(job) = hub.job(id) => jobs::attach(home, job),
             (_, Some(id)) => launch::resume(
                 hub.session(id)
                     .ok_or("Lattice has not read this session's history yet")?,
@@ -315,7 +345,11 @@ impl SessionTab {
     }
 
     fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = self.prepare(cx).and_then(|launch| {
+        let named = self.name.clone().filter(|_| self.id.is_none());
+        let opened = self.prepare(cx).and_then(|mut launch| {
+            if let Some(name) = named {
+                launch.args.extend(["--name".to_owned(), name]);
+            }
             let font_size = self.hub.read(cx).settings.terminal_font_size;
             Terminal::open(launch, font_size, cx)
                 .map_err(|error| format!("The terminal could not start: {error}"))
@@ -383,6 +417,9 @@ impl SessionTab {
             if let Some(record) = hub.session(&id) {
                 self.agent = Some(record.agent);
                 self.cwd = record.cwd.clone();
+            } else if let Some(job) = hub.job(&id) {
+                self.agent = Some(Agent::Claude);
+                self.cwd = Some(job.cwd.clone());
             }
         }
         if self.shown {
@@ -433,14 +470,31 @@ impl SessionTab {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let Some(record) = self.id.as_ref().and_then(|id| hub.session(id)) else {
+        let Some(id) = &self.id else {
             return;
         };
-        if self.read_ms == Some(record.updated_ms) {
+        let job = hub.job(id);
+        let Some((agent, path, updated_ms)) = hub
+            .session(id)
+            .map(|record| {
+                let written = job.map_or(0, |job| job.written_ms);
+                (
+                    record.agent,
+                    record.transcript.clone(),
+                    record.updated_ms.max(written),
+                )
+            })
+            .or_else(|| {
+                let job = job?;
+                Some((Agent::Claude, job.transcript.clone()?, job.written_ms))
+            })
+        else {
+            return;
+        };
+        if self.read_ms == Some(updated_ms) {
             return;
         }
-        self.read_ms = Some(record.updated_ms);
-        let (agent, path) = (record.agent, record.transcript.clone());
+        self.read_ms = Some(updated_ms);
         let reading = cx.background_spawn(async move { transcript::read(agent, &path) });
         self._reading = Some(cx.spawn(async move |this, cx| {
             let read = reading.await;
@@ -573,7 +627,8 @@ impl SessionTab {
         let hub = self.hub.read(cx);
         let record = self.id.as_ref().and_then(|id| hub.session(id));
         let live = self.id.as_ref().and_then(|id| hub.live_session(id));
-        let elsewhere = live.is_some() && self.terminal.is_none();
+        let job = self.job(cx).cloned();
+        let elsewhere = live.is_some() && job.is_none() && self.terminal.is_none();
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),
             live.and_then(|live| live.branch.clone())
@@ -586,7 +641,8 @@ impl SessionTab {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let can_continue = self.terminal.is_none() && record.is_some_and(launch::can_resume);
+        let can_continue =
+            self.terminal.is_none() && (job.is_some() || record.is_some_and(launch::can_resume));
         let fill = self.id.as_ref().and_then(|id| hub.fill(id));
         h_flex()
             .h(px(38.))
@@ -597,13 +653,23 @@ impl SessionTab {
             .border_color(ink.outline)
             .text_size(px(12.))
             .child(agent_icon(Some(agent), 14.))
-            .children(live.map(|live| {
-                h_flex()
-                    .gap_1p5()
-                    .flex_shrink_0()
-                    .child(state_mark(live.activity, cx))
-                    .child(live.activity.label())
-            }))
+            .children(
+                live.map(|live| (live.activity, live.activity.label()))
+                    .or_else(|| {
+                        job.as_ref()
+                            .map(|job| (job.state.activity(), job.state.label()))
+                    })
+                    .map(|(activity, label)| {
+                        h_flex()
+                            .gap_1p5()
+                            .flex_shrink_0()
+                            .child(state_mark(activity, cx))
+                            .child(label)
+                    }),
+            )
+            .when(job.is_some(), |this| {
+                this.child(background::chip("Background", cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -664,12 +730,34 @@ impl SessionTab {
                         this.hub.update(cx, |hub, cx| hub.show_window(key, cx));
                     }))
             }))
+            .children(job.clone().filter(|job| job.running).map(|job| {
+                tool("stop-job", IconName::CircleStop, "Stop it").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let job = job.clone();
+                        this.hub.update(cx, |hub, cx| hub.stop_job(job, cx));
+                    },
+                ))
+            }))
+            .children(job.clone().map(|job| {
+                tool(
+                    "remove-job",
+                    IconName::Trash,
+                    "Remove from background sessions",
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    background::confirm_removal(&this.hub, job.clone(), window, cx);
+                }))
+            }))
             .when(can_continue, |this| {
                 this.child(
                     Button::new("continue")
                         .xsmall()
                         .map(|button| if elsewhere { button } else { button.primary() })
-                        .label("Continue here")
+                        .label(if job.is_some() {
+                            "Attach"
+                        } else {
+                            "Continue here"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
                 )
             })
@@ -681,7 +769,7 @@ impl SessionTab {
             .live_session(self.id.as_ref()?)?
             .beacon
             .as_ref()
-            .filter(|_| self.terminal.is_none())
+            .filter(|_| self.terminal.is_none() && self.job(cx).is_none())
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,3 +1,4 @@
+use super::background;
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
 use super::{
@@ -82,6 +83,7 @@ enum Line {
     Live(usize),
     Hidden(usize),
     Past(usize),
+    Job(usize),
 }
 
 pub struct SessionsPanel {
@@ -179,8 +181,20 @@ impl SessionsPanel {
             ("My order", Vec::new()),
             ("Archived", Vec::new()),
         ];
+        let jobs = hub
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| {
+                !running.contains(job.session_id.as_str())
+                    && !hub.state.archived.contains(&job.session_id)
+                    && matches(&job.name, Some(&job.cwd), Some(Agent::Claude))
+            })
+            .map(|(index, _)| Line::Job(index))
+            .collect::<Vec<_>>();
         for (index, session) in hub.index.sessions.iter().enumerate() {
             if running.contains(session.id.as_str())
+                || (hub.job(&session.id).is_some() && !hub.state.archived.contains(&session.id))
                 || (!self.headless && session.origin == Origin::Headless)
                 || !matches(&session.title, session.cwd.as_deref(), Some(session.agent))
             {
@@ -218,6 +232,8 @@ impl SessionsPanel {
             lines.sort_by_key(|line| order.get(id(line)).copied());
         }
         self.lines.clear();
+        let mut groups = Vec::from(groups);
+        groups.insert(2, ("Background", jobs));
         for (name, lines) in groups {
             if !lines.is_empty() {
                 self.lines.push(Line::Header(name, lines.len()));
@@ -294,6 +310,7 @@ impl SessionsPanel {
                     .as_ref()
                     .and_then(|beacon| beacon.snoozed_until_ms);
                 let detail = [
+                    hub.job(&session.id).map(|_| "Background".to_owned()),
                     snoozed.map(|until_ms| format!("Quiet for {}", until(until_ms))),
                     session.cwd.as_deref().map(files::name),
                     session.doing.clone(),
@@ -309,6 +326,24 @@ impl SessionsPanel {
                     session.agent,
                     detail,
                     ago(session.since_ms),
+                    cx,
+                )
+            }
+            Line::Job(at) => {
+                let Some(job) = hub.jobs.get(at) else {
+                    return div().into_any_element();
+                };
+                self.session_row(
+                    job.session_id.clone(),
+                    state_mark(job.state.activity(), cx),
+                    job.name.clone(),
+                    Some(Agent::Claude),
+                    format!(
+                        "Background · {} · {}",
+                        job.state.label(),
+                        files::name(&job.cwd)
+                    ),
+                    ago(job.updated_ms),
                     cx,
                 )
             }
@@ -471,6 +506,8 @@ impl SessionsPanel {
         let finished = live.is_some_and(|live| live.activity == Activity::Finished);
         let beacon = live.and_then(|live| live.beacon.clone());
         let member = hub.read(cx).session_member(&id);
+        let job = hub.read(cx).job(&id).cloned();
+        let idle = job.is_none() && live.is_none();
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let item = |label: &str, name, act: HubAct| {
                 let hub = hub.clone();
@@ -479,13 +516,45 @@ impl SessionsPanel {
                     .on_click(move |_, _, cx| hub.update(cx, |hub, cx| act(hub, cx)))
             };
             let mut menu = menu.min_w(px(190.));
-            if record.as_ref().is_some_and(can_resume) {
+            if job.is_some() || record.as_ref().is_some_and(can_resume) {
                 let id = id.clone();
                 menu = menu.item(item(
-                    "Continue session",
+                    if job.is_some() {
+                        "Attach"
+                    } else {
+                        "Continue session"
+                    },
                     IconName::Play,
                     Box::new(move |hub, cx| hub.open(Open::Resume(id.clone()), cx)),
                 ));
+            }
+            if let Some(record) = record
+                .clone()
+                .filter(|record| idle && record.agent == Agent::Claude)
+            {
+                menu = menu.item(item(
+                    "Continue in the background",
+                    IconName::Layers,
+                    Box::new(move |hub, cx| hub.continue_in_background(&record, cx)),
+                ));
+            }
+            if let Some(job) = job.clone() {
+                if job.running {
+                    let job = job.clone();
+                    menu = menu.item(item(
+                        "Stop it",
+                        IconName::CircleStop,
+                        Box::new(move |hub, cx| hub.stop_job(job.clone(), cx)),
+                    ));
+                }
+                let hub = hub.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("Remove from background sessions")
+                        .icon(icon(IconName::Trash, 14.))
+                        .on_click(move |_, window, cx| {
+                            background::confirm_removal(&hub, job.clone(), window, cx);
+                        }),
+                );
             }
             if let Some(cwd) = record
                 .as_ref()

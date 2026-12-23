@@ -1,5 +1,6 @@
 mod alert_settings;
 pub mod asker;
+mod background;
 mod beacon_settings;
 mod browser_links;
 mod browser_settings;
@@ -44,6 +45,7 @@ mod workspace;
 
 pub use workspace::Workspace;
 
+use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
 use crate::agents::{Agent, Index, Indexer, Left, SessionRecord};
 use crate::alerts::{Entry, Log};
@@ -169,6 +171,8 @@ pub struct Hub {
     pub state: State,
     pub index: Index,
     pub live: Live,
+    pub jobs: Vec<Job>,
+    pub naming: Option<String>,
     pub indexer: Indexer,
     pub watcher: Watcher,
     remote: Option<Remote>,
@@ -242,6 +246,8 @@ impl Hub {
             state,
             index: Index::default(),
             live: Live::default(),
+            jobs: Vec::new(),
+            naming: None,
             indexer,
             watcher,
             remote: None,
@@ -314,6 +320,7 @@ impl Hub {
         this.pipe(cx);
         this.watch_mods(cx);
         this.watch_releases(cx);
+        this.follow_jobs(cx);
         this
     }
 

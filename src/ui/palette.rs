@@ -1,6 +1,7 @@
 use super::kinds::file_icon;
 use super::motion::glide;
 use super::{Hub, Open, agent_icon, ago, icon};
+use crate::agents::background::Start;
 use crate::agents::{Agent, Origin};
 use crate::files;
 use crate::finder::{self, Cache, Matcher};
@@ -38,6 +39,7 @@ pub enum Act {
     Folder(PathBuf),
     ChooseFolder,
     Type(u64, String),
+    Background(Start),
 }
 
 impl Clone for Act {
@@ -49,6 +51,7 @@ impl Clone for Act {
             Self::Folder(folder) => Self::Folder(folder.clone()),
             Self::ChooseFolder => Self::ChooseFolder,
             Self::Type(id, text) => Self::Type(*id, text.clone()),
+            Self::Background(start) => Self::Background(start.clone()),
         }
     }
 }

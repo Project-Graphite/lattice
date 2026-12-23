@@ -1757,7 +1757,14 @@ impl Workspace {
                 window,
                 cx,
             ),
-            None => self.drop_tab(id, window, cx),
+            None => {
+                if let View::Session(view) = &self.entry(id).view
+                    && let Some(said) = view.read(cx).stays(cx)
+                {
+                    self.say(said.into(), false, cx);
+                }
+                self.drop_tab(id, window, cx);
+            }
         }
     }
 
@@ -2388,6 +2395,7 @@ impl Workspace {
                     Act::Tab(id) => this.activate(Some(id), window, cx),
                     Act::Folder(folder) => this.work_in(folder, window, cx),
                     Act::ChooseFolder => this.choose_folder(launching, window, cx),
+                    Act::Background(start) => this.ask_in_background(start, window, cx),
                     Act::Type(id, text) => this.type_into(id, &text, window, cx),
                 }
             }

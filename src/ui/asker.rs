@@ -1,6 +1,7 @@
 use super::palette::{Act, PaletteEvent};
 use super::{Hub, Open, icon};
 use crate::agents::Agent;
+use crate::agents::background::Start;
 use crate::ask;
 use crate::files;
 use crate::live::InBeacon;
@@ -8,9 +9,9 @@ use crate::theme::{DISPLAY_FONT, ink};
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
-    IndentInline, InputEvent, OutdentInline, Textarea, TextareaState,
+    IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
 };
-use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
@@ -113,7 +114,11 @@ pub struct Asker {
     input: Entity<TextareaState>,
     targets: Vec<Target>,
     chosen: usize,
-    _subscription: Subscription,
+    background: bool,
+    worktree: bool,
+    account: Option<PathBuf>,
+    name: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<PaletteEvent> for Asker {}
@@ -133,10 +138,17 @@ impl Asker {
                 .placeholder("What should the agent do?")
         });
         input.update(cx, |state, cx| state.focus(window, cx));
-        let subscription = cx.subscribe(&input, |this, _, event, cx| match event {
-            InputEvent::PressEnter { shift: false, .. } => this.send(cx),
-            InputEvent::Blur => cx.emit(PaletteEvent::Closed),
-            InputEvent::Change => cx.notify(),
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.send(cx),
+                InputEvent::Blur => this.left(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            });
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name it (optional)"));
+        let naming = cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.send(cx),
+            InputEvent::Blur => this.left(window, cx),
             _ => {}
         });
         let known = hub.read(cx);
@@ -162,8 +174,47 @@ impl Asker {
             about,
             input,
             targets,
-            _subscription: subscription,
+            background: false,
+            worktree: false,
+            account: None,
+            name,
+            _subscriptions: [subscription, naming],
         }
+    }
+
+    pub fn in_background(
+        &mut self,
+        name: Option<String>,
+        account: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(name) = name {
+            self.name
+                .update(cx, |input, cx| input.set_value(name, window, cx));
+        }
+        self.account = account;
+        self.background = true;
+        self.chosen = self
+            .targets
+            .iter()
+            .position(|target| matches!(target.to, To::New(Agent::Claude)))
+            .unwrap_or(self.chosen);
+        cx.notify();
+    }
+
+    fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = self.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.name.read(cx).focus_handle(cx).is_focused(window);
+        if !inside {
+            cx.emit(PaletteEvent::Closed);
+        }
+    }
+
+    fn starts_claude(&self) -> bool {
+        self.targets
+            .get(self.chosen)
+            .is_some_and(|target| matches!(target.to, To::New(Agent::Claude)))
     }
 
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -216,12 +267,29 @@ impl Asker {
             .clone()
             .or_else(|| hub.state.folder.clone())
             .unwrap_or_else(|| hub.paths.home.clone());
+        let name = Some(self.name.read(cx).value().trim().to_owned())
+            .filter(|name| !name.is_empty() && agent == Agent::Claude);
+        let background = self.background && agent == Agent::Claude;
         match ask::for_agent(agent, &hub.paths.home, &hub.paths.data, text) {
             Ok(prompt) => {
                 self.hub.update(cx, |hub, cx| {
                     hub.state.last_started = Some(agent.key().to_owned());
                     hub.save_state(cx);
                 });
+                if background {
+                    let start = Start {
+                        prompt,
+                        cwd,
+                        name,
+                        worktree: self.worktree,
+                        account: self.account.clone(),
+                        ..Start::default()
+                    };
+                    self.hub
+                        .update(cx, |hub, cx| hub.start_in_background(start, cx));
+                    return cx.emit(PaletteEvent::Closed);
+                }
+                self.hub.update(cx, |hub, _| hub.naming = name);
                 cx.emit(PaletteEvent::Chosen(Act::Open(Open::Ask {
                     agent,
                     cwd,
@@ -255,6 +323,48 @@ impl Asker {
                         this.send(cx);
                     }))
             }))
+    }
+
+    fn claude(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            h_flex()
+                .id(id)
+                .h(px(28.))
+                .px_2p5()
+                .gap_1p5()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(ink.outline)
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(if on { ink.text } else { ink.muted })
+                .when(on, |this| this.bg(ink.overlay))
+                .hover(|style| style.text_color(ink.text))
+                .child(icon(if on { IconName::Check } else { IconName::Plus }, 12.))
+                .child(label)
+        };
+        h_flex()
+            .gap_1p5()
+            .child(
+                toggle("background", "Run in the background", self.background).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.background = !this.background;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when(self.background, |this| {
+                this.child(
+                    toggle("worktree", "In its own worktree", self.worktree).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.worktree = !this.worktree;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .child(div().flex_1().child(Input::new(&self.name).small()))
     }
 
     fn row(&self, at: usize, target: &Target, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -355,6 +465,7 @@ impl Render for Asker {
                         .map(|(at, target)| self.row(at, target, cx)),
                 ),
             )
+            .when(self.starts_claude(), |this| this.child(self.claude(cx)))
             .child(
                 div()
                     .pt_3()

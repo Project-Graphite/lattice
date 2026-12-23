@@ -5,8 +5,8 @@ use super::requests::{RequestCard, press, sync};
 use super::services::ServicesPanel;
 use super::usage::limits;
 use super::{
-    Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, row, state_mark, tool,
-    workspace,
+    Hub, Open, agent_icon, ago, background, context, empty, heading, icon, now_ms, row, state_mark,
+    tool, workspace,
 };
 use crate::agents::{Agent, Origin};
 use crate::council::{Mood, convening, sharing};
@@ -190,7 +190,11 @@ impl Home {
                     .text_size(px(12.))
                     .text_color(ink.muted)
                     .child(state_mark(session.activity, cx))
-                    .child(div().flex_1().child(session.activity.label()))
+                    .child(session.activity.label())
+                    .when(self.hub.read(cx).job(&session.id).is_some(), |this| {
+                        this.child(background::chip("Background", cx))
+                    })
+                    .child(div().flex_1())
                     .child(ago(session.since_ms))
                     .child(agent_icon(session.agent, 13.)),
             )
@@ -239,7 +243,7 @@ impl Home {
         title: String,
         folder: Option<PathBuf>,
         when: u64,
-        open: bool,
+        chip: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = ink(cx);
@@ -258,17 +262,7 @@ impl Home {
                     .min_w_0()
                     .gap_2()
                     .child(div().min_w_0().truncate().child(title))
-                    .when(open, |this| {
-                        this.child(
-                            div()
-                                .px_1p5()
-                                .rounded(px(4.))
-                                .bg(ink.overlay)
-                                .text_size(px(11.))
-                                .text_color(ink.muted)
-                                .child("Open"),
-                        )
-                    }),
+                    .children(chip.map(|chip| background::chip(chip, cx))),
             )
             .child(
                 div()
@@ -342,18 +336,23 @@ impl Home {
                     session.title,
                     session.cwd,
                     session.since_ms,
-                    true,
+                    Some("Open".to_owned()),
                     cx,
                 )
             }))
             .children(past.into_iter().map(|session| {
+                let chip = self
+                    .hub
+                    .read(cx)
+                    .job(&session.id)
+                    .map(|job| format!("Background · {}", job.state.label()));
                 self.line(
                     session.id,
                     Some(session.agent),
                     session.title,
                     session.cwd,
                     session.updated_ms,
-                    false,
+                    chip,
                     cx,
                 )
             }))

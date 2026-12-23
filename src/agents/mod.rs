@@ -1,4 +1,5 @@
 mod antigravity;
+pub mod background;
 mod claude;
 mod codex;
 mod index;

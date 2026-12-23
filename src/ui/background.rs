@@ -1,0 +1,173 @@
+use super::{Hub, Open};
+use crate::agents::SessionRecord;
+use crate::agents::background::{self, Job, Removal, Start};
+use crate::theme::ink;
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::*;
+
+impl Hub {
+    pub fn job(&self, session: &str) -> Option<&Job> {
+        self.jobs.iter().find(|job| job.session_id == session)
+    }
+
+    pub(super) fn follow_jobs(&mut self, cx: &mut Context<Self>) {
+        let watched = background::watch(self.paths.home.clone());
+        cx.spawn(async move |this, cx| {
+            loop {
+                let update = watched.receive().await.pop_back();
+                let applied = this.update(cx, |this, cx| {
+                    this.jobs = update.unwrap_or_default();
+                    if this.left.out(crate::agents::Agent::Claude) {
+                        this.jobs.clear();
+                    }
+                    this.indexer.refresh();
+                    cx.notify();
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_in_background(&mut self, start: Start, cx: &mut Context<Self>) {
+        let (home, settings) = (self.paths.home.clone(), self.settings.clone());
+        let starting =
+            cx.background_spawn(async move { background::start(&home, &start, &settings) });
+        self.say("Starting it in the background", cx);
+        cx.spawn(async move |this, cx| {
+            let started = starting.await;
+            this.update(cx, |this, cx| match started {
+                Ok(session) => {
+                    this.indexer.refresh();
+                    this.jobs = background::read(&this.paths.home);
+                    if this.job(&session).is_some() {
+                        this.open(Open::Session(session), cx);
+                    }
+                }
+                Err(problem) => this.fail(problem, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn continue_in_background(&mut self, session: &SessionRecord, cx: &mut Context<Self>) {
+        let start = Start {
+            cwd: session
+                .cwd
+                .clone()
+                .unwrap_or_else(|| self.paths.home.clone()),
+            resume: Some(session.id.clone()),
+            ..Start::default()
+        };
+        self.start_in_background(start, cx);
+    }
+
+    pub fn stop_job(&mut self, job: Job, cx: &mut Context<Self>) {
+        let home = self.paths.home.clone();
+        self.in_background(move || background::stop(&home, &job), cx);
+    }
+
+    fn remove_job(
+        &mut self,
+        job: Job,
+        discard: Option<[String; 2]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.paths.home.clone();
+        let removing = cx.background_spawn({
+            let job = job.clone();
+            async move { background::remove(&home, &job, discard.as_ref()) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let removal = removing.await;
+            this.update_in(cx, |this, window, cx| match removal {
+                Removal::Removed => this.say("Removed. The conversation is kept", cx),
+                Removal::Refused {
+                    why,
+                    discard: Some(discard),
+                } => ask(
+                    cx.entity(),
+                    "Discard the worktree too?",
+                    why,
+                    "Discard and remove",
+                    move |this, window, cx| {
+                        this.remove_job(job.clone(), Some(discard.clone()), window, cx);
+                    },
+                    window,
+                    cx,
+                ),
+                Removal::Refused { why, .. } => ask(
+                    cx.entity(),
+                    "Claude Code kept it",
+                    why,
+                    "OK",
+                    |_, _, _| {},
+                    window,
+                    cx,
+                ),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+fn ask(
+    hub: Entity<Hub>,
+    title: &'static str,
+    reason: String,
+    ok: &'static str,
+    then: impl Fn(&mut Hub, &mut Window, &mut Context<Hub>) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let (hub, then) = (hub.clone(), then.clone());
+        dialog
+            .title(title)
+            .description(reason.clone())
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(ok)
+                    .ok_variant(ButtonVariant::Danger)
+                    .show_cancel(true),
+            )
+            .on_ok(move |_, window, cx| {
+                hub.update(cx, |hub, cx| then(hub, window, cx));
+                true
+            })
+    });
+}
+
+pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
+    let ink = ink(cx);
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .rounded(px(4.))
+        .bg(ink.overlay)
+        .text_size(px(11.))
+        .text_color(ink.muted)
+        .child(text.into())
+}
+
+pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mut App) {
+    ask(
+        hub.clone(),
+        "Remove this background session?",
+        format!(
+            "{} leaves the list. Its conversation is kept and can be continued later.",
+            job.name
+        ),
+        "Remove",
+        move |this, window, cx| this.remove_job(job.clone(), None, window, cx),
+        window,
+        cx,
+    );
+}
