@@ -1132,33 +1132,7 @@ fn options_menu(
     this: &WeakEntity<FileTab>,
     settings: &EditorSettings,
 ) -> PopupMenu {
-    type Flag = fn(&mut EditorSettings) -> &mut bool;
-    let flags: [(&str, Flag, bool); 8] = [
-        ("Word wrap", |s| &mut s.word_wrap, settings.word_wrap),
-        ("Whitespace", |s| &mut s.whitespace, settings.whitespace),
-        (
-            "Indent guides",
-            |s| &mut s.indent_guides,
-            settings.indent_guides,
-        ),
-        (
-            "Sticky headers",
-            |s| &mut s.sticky_headers,
-            settings.sticky_headers,
-        ),
-        (
-            "Line numbers",
-            |s| &mut s.line_numbers,
-            settings.line_numbers,
-        ),
-        (
-            "Close brackets and quotes",
-            |s| &mut s.auto_close,
-            settings.auto_close,
-        ),
-        ("Coloured brackets", |s| &mut s.brackets, settings.brackets),
-        ("Who changed the line", |s| &mut s.blame, settings.blame),
-    ];
+    let mut now = settings.clone();
     let item = |label: &str, checked: bool, change: Box<dyn Fn(&mut EditorSettings)>| {
         let this = this.clone();
         let change = std::rc::Rc::new(change);
@@ -1173,7 +1147,8 @@ fn options_menu(
             })
     };
     let mut menu = menu.min_w(px(230.));
-    for (label, flag, on) in flags {
+    for (label, flag) in EditorSettings::FLAGS {
+        let on = *flag(&mut now);
         menu = menu.item(item(
             label,
             on,
@@ -1181,11 +1156,7 @@ fn options_menu(
         ));
     }
     menu = menu.separator();
-    for (label, autosave) in [
-        ("Save by hand", Autosave::Off),
-        ("Save after a pause", Autosave::AfterPause),
-        ("Save when leaving the tab", Autosave::OnLeave),
-    ] {
+    for (label, autosave) in Autosave::CHOICES {
         menu = menu.item(item(
             label,
             settings.autosave == autosave,
@@ -1199,17 +1170,15 @@ fn options_menu(
         }),
     );
     menu = menu.separator();
-    let size = settings.text_size;
-    for (label, next) in [
-        ("Bigger text", size + 1.),
-        ("Smaller text", size - 1.),
-        ("Standard text size", EditorSettings::default().text_size),
-    ] {
-        menu = menu.item(item(
-            label,
-            false,
-            Box::new(move |settings| settings.text_size = next.clamp(8., 32.)),
-        ));
+    let sizes: [(&str, fn(&mut EditorSettings)); 3] = [
+        ("Bigger text", |editor| editor.text_size_by(1.)),
+        ("Smaller text", |editor| editor.text_size_by(-1.)),
+        ("Standard text size", |editor| {
+            editor.text_size = EditorSettings::default().text_size;
+        }),
+    ];
+    for (label, change) in sizes {
+        menu = menu.item(item(label, false, Box::new(change)));
     }
     menu
 }

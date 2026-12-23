@@ -1,3 +1,4 @@
+use super::preferences::wanted;
 use super::{Hub, icon, segments, setting, settings_section};
 use crate::away::{self, Service};
 use crate::beacon::{self, Source};
@@ -563,6 +564,11 @@ impl Render for BeaconSettings {
         let config = hub.live.config;
         let running = hub.live.source != Source::Files;
         let whereabouts = whereabouts(&hub.live, &settings, &hub.paths.beacon);
+        let agents = if wanted::setting("Connected agents", cx) {
+            self.agents.as_slice()
+        } else {
+            &[]
+        };
         settings_section("Beacon", cx)
             .child(
                 setting("Beacon runs").child(
@@ -604,7 +610,7 @@ impl Render for BeaconSettings {
                         })),
                 ),
             )
-            .children(self.agents.iter().enumerate().flat_map(|(at, agent)| {
+            .children(agents.iter().enumerate().flat_map(|(at, agent)| {
                 let plan = self
                     .plan
                     .as_ref()

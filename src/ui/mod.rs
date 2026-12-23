@@ -78,6 +78,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use preferences::wanted;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -856,16 +857,47 @@ pub fn segments<T: Copy + PartialEq + 'static>(
         }))
 }
 
-pub fn setting(name: &'static str) -> Div {
-    h_flex()
-        .min_h(px(32.))
-        .gap_4()
-        .text_size(px(13.))
-        .child(div().w(px(190.)).flex_shrink_0().child(name))
+#[derive(IntoElement)]
+pub struct Setting {
+    name: &'static str,
+    row: Div,
+}
+
+impl ParentElement for Setting {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.row.extend(elements);
+    }
+}
+
+impl Styled for Setting {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.row.style()
+    }
+}
+
+impl RenderOnce for Setting {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let wanted = wanted::setting(self.name, cx);
+        self.row.when(!wanted, |row| row.hidden())
+    }
+}
+
+pub fn setting(name: &'static str) -> Setting {
+    Setting {
+        name,
+        row: h_flex()
+            .min_h(px(32.))
+            .gap_4()
+            .text_size(px(13.))
+            .child(div().w(px(190.)).flex_shrink_0().child(name)),
+    }
 }
 
 pub fn settings_section(title: &'static str, cx: &App) -> Div {
-    v_flex().gap_3().child(heading(title, cx))
+    v_flex()
+        .gap_3()
+        .when(!wanted::section(title, cx), |section| section.hidden())
+        .child(heading(title, cx))
 }
 
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {

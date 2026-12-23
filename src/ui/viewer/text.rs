@@ -487,12 +487,7 @@ impl FileTab {
                     if turned != px(0.) {
                         let step = if turned > px(0.) { 1. } else { -1. };
                         this.update(cx, |this, cx| {
-                            this.change_editor(
-                                move |settings| {
-                                    settings.text_size = (settings.text_size + step).clamp(8., 32.);
-                                },
-                                cx,
-                            );
+                            this.change_editor(move |settings| settings.text_size_by(step), cx);
                         })
                         .ok();
                     }

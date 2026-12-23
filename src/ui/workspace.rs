@@ -1958,6 +1958,10 @@ impl Workspace {
                 self.release_pages(cx);
                 window.focus(&view.focus_handle(cx), cx);
             }
+            Some(Some(View::Preferences(view))) => {
+                self.release_pages(cx);
+                window.focus(&view.focus_handle(cx), cx);
+            }
             Some(_) => {
                 self.release_pages(cx);
                 window.focus(&self.focus, cx);

@@ -57,6 +57,14 @@ pub enum Autosave {
     OnLeave,
 }
 
+impl Autosave {
+    pub const CHOICES: [(&str, Self); 3] = [
+        ("Save by hand", Self::Off),
+        ("Save after a pause", Self::AfterPause),
+        ("Save when leaving the tab", Self::OnLeave),
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
@@ -70,6 +78,25 @@ pub struct EditorSettings {
     pub autosave: Autosave,
     pub blame: bool,
     pub brackets: bool,
+}
+
+type EditorFlag = fn(&mut EditorSettings) -> &mut bool;
+
+impl EditorSettings {
+    pub const FLAGS: [(&str, EditorFlag); 8] = [
+        ("Word wrap", |editor| &mut editor.word_wrap),
+        ("Whitespace", |editor| &mut editor.whitespace),
+        ("Indent guides", |editor| &mut editor.indent_guides),
+        ("Sticky headers", |editor| &mut editor.sticky_headers),
+        ("Line numbers", |editor| &mut editor.line_numbers),
+        ("Close brackets and quotes", |editor| &mut editor.auto_close),
+        ("Coloured brackets", |editor| &mut editor.brackets),
+        ("Who changed the line", |editor| &mut editor.blame),
+    ];
+
+    pub fn text_size_by(&mut self, step: f32) {
+        self.text_size = (self.text_size + step).clamp(8., 32.);
+    }
 }
 
 impl Default for EditorSettings {
