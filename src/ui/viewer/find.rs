@@ -1,5 +1,6 @@
 use super::edit;
 use super::{Body, FileTab};
+use crate::search;
 use crate::theme::ink;
 use crate::ui::tool;
 use gpui_kit::assets::IconName;
@@ -58,13 +59,20 @@ fn pattern(query: &str, options: Options) -> Option<Regex> {
         .ok()
 }
 
-fn whole(text: &str, range: &Range<usize>) -> bool {
-    let word = |c: Option<char>| c.is_some_and(edit::is_word);
-    let before = text[..range.start].chars().next_back();
-    let after = text[range.end..].chars().next();
-    let first = text[range.clone()].chars().next();
-    let last = text[range.clone()].chars().next_back();
-    !(word(before) && word(first)) && !(word(last) && word(after))
+fn every<'a>(
+    pattern: &'a Regex,
+    text: &'a str,
+    word: bool,
+    within: Option<&'a Range<usize>>,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    pattern
+        .find_iter(text)
+        .map(|found| found.range())
+        .filter(|range| !range.is_empty())
+        .filter(move |range| {
+            within.is_none_or(|part| range.start >= part.start && range.end <= part.end)
+        })
+        .filter(move |range| !word || edit::whole(text, range))
 }
 
 fn matches(
@@ -73,16 +81,7 @@ fn matches(
     word: bool,
     within: Option<&Range<usize>>,
 ) -> Vec<Range<usize>> {
-    pattern
-        .find_iter(text)
-        .map(|found| found.range())
-        .filter(|range| !range.is_empty())
-        .filter(|range| {
-            within.is_none_or(|part| range.start >= part.start && range.end <= part.end)
-        })
-        .filter(|range| !word || whole(text, range))
-        .take(MOST)
-        .collect()
+    every(pattern, text, word, within).take(MOST).collect()
 }
 
 fn replaced(
@@ -92,6 +91,11 @@ fn replaced(
     replacement: &str,
     expand: bool,
 ) -> String {
+    let replacement = &if expand {
+        search::template(replacement, pattern.captures_len())
+    } else {
+        replacement.to_owned()
+    };
     let mut result = String::new();
     let mut copied = 0;
     for range in ranges {
@@ -298,10 +302,14 @@ impl FileTab {
         let Some(found) = pattern(&query, finder.options) else {
             return;
         };
+        let Some(editor) = self.editor() else {
+            return;
+        };
         let ranges = if all {
-            finder.matches.clone()
+            let text = editor.read(cx).value();
+            every(&found, &text, finder.options.word, finder.within.as_ref()).collect()
         } else {
-            let selected = self.editor().map(|editor| editor.read(cx).selected_range());
+            let selected = Some(editor.read(cx).selected_range());
             match finder
                 .matches
                 .iter()
@@ -517,7 +525,7 @@ impl FileTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, matches, pattern, place, replaced};
+    use super::{MOST, Options, every, matches, pattern, place, replaced};
     use std::ops::Range;
 
     fn found(query: &str, text: &str, options: Options) -> Vec<Range<usize>> {
@@ -566,6 +574,24 @@ mod tests {
             replaced(&regex, text, std::slice::from_ref(&(4..7)), "$2", false),
             "a=1 $2"
         );
+        assert_eq!(
+            replaced(
+                &regex,
+                text,
+                std::slice::from_ref(&(0..3)),
+                "$1st\\n${2}",
+                true
+            ),
+            "ast\n${2} b=2"
+        );
+    }
+
+    #[test]
+    fn replacing_everything_goes_past_what_is_marked() {
+        let text = "a ".repeat(MOST + 5);
+        let plain = pattern("a", Options::default()).unwrap();
+        assert_eq!(matches(&plain, &text, false, None).len(), MOST);
+        assert_eq!(every(&plain, &text, false, None).count(), MOST + 5);
     }
 
     #[test]

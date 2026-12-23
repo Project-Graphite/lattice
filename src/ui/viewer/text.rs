@@ -21,8 +21,10 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 const STICKY_LINES: usize = 5;
+const FOLLOWING: Duration = Duration::from_millis(50);
 
 pub struct Code {
     pub editor: Entity<EditorState>,
@@ -31,6 +33,8 @@ pub struct Code {
     pub rules: super::Rules,
     pub stamp: Stamp,
     pub writing: bool,
+    pub save_again: bool,
+    pub picked: Vec<Range<usize>>,
     pub disk: super::safety::Disk,
     pub converted: bool,
     pub tidied: Option<String>,
@@ -116,7 +120,7 @@ pub fn apply_change(
     editor: &Entity<EditorState>,
     change: Change,
     window: &mut Window,
-    cx: &mut Context<FileTab>,
+    cx: &mut App,
 ) {
     editor.update(cx, |editor, cx| {
         editor.begin_undo_group();
@@ -128,12 +132,7 @@ pub fn apply_change(
     });
 }
 
-pub fn replace_text(
-    editor: &Entity<EditorState>,
-    text: &str,
-    window: &mut Window,
-    cx: &mut Context<FileTab>,
-) {
+pub fn replace_text(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &mut App) {
     let state = editor.read(cx);
     let old = state.value();
     let scroll = state.scroll_offset();
@@ -143,29 +142,31 @@ pub fn replace_text(
         .iter()
         .map(|fold| fold.start_line)
         .collect();
-    let cursor = state.cursor_position();
     let Some(change) = edit::difference(&old, text, Vec::new()) else {
         return;
     };
-    let before = old[..change.range.start].matches('\n').count();
-    let removed = old[change.range.clone()].matches('\n').count();
-    let added = change.text.matches('\n').count();
-    let moved = |line: usize| {
-        if line <= before {
-            line
-        } else if line >= before + removed {
-            line - removed + added
-        } else {
-            line.min(before + added)
-        }
+    let hunks = lines::hunks_until(&old, text, Some(Instant::now() + FOLLOWING));
+    let place = |offset| {
+        let at = state.text().offset_to_position(offset);
+        Position::new(lines::moved(&hunks, at.line as usize) as u32, at.character)
     };
+    let places = state
+        .selections()
+        .into_iter()
+        .map(|(range, reversed)| (place(range.start), place(range.end), reversed))
+        .collect::<Vec<_>>();
     apply_change(editor, change, window, cx);
     editor.update(cx, |editor, cx| {
-        let position = Position::new(moved(cursor.line as usize) as u32, cursor.character);
-        let offset = editor.text().position_to_offset(&position);
-        editor.set_selected_range(offset..offset, cx);
+        let selections = places
+            .iter()
+            .map(|(start, end, reversed)| {
+                let offset = |at| editor.text().position_to_offset(at);
+                (offset(start)..offset(end), *reversed)
+            })
+            .collect();
+        editor.set_selections(selections, cx);
         for line in folded {
-            editor.set_folded(moved(line), true, cx);
+            editor.set_folded(lines::moved(&hunks, line), true, cx);
         }
         editor.set_scroll_offset(scroll, cx);
     });
@@ -311,6 +312,8 @@ impl FileTab {
             rules,
             stamp,
             writing: false,
+            save_again: false,
+            picked: Vec::new(),
             disk: Default::default(),
             converted,
             tidied: None,

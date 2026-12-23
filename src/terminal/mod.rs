@@ -7,6 +7,7 @@ use crate::agents::launch::powershell_quoted;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
+pub use find::palette_commands;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;

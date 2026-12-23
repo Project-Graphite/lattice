@@ -11,3 +11,7 @@ pub fn write(paths: &[PathBuf], cut: bool) -> Result<(), String> {
 pub fn read() -> Option<(Vec<PathBuf>, bool)> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
+
+pub fn clear() {
+    *HELD.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}

@@ -4,6 +4,7 @@ use crate::custom::is_plain_name;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Done {
@@ -19,6 +20,26 @@ impl Done {
             Self::Moved(pairs) => pairs.is_empty(),
         }
     }
+
+    pub fn is_inside(&self, folders: &[PathBuf]) -> bool {
+        let inside = |path: &PathBuf| folders.iter().any(|folder| path.starts_with(folder));
+        match self {
+            Self::Made(paths) | Self::Deleted(paths) => paths.iter().all(inside),
+            Self::Moved(pairs) => pairs.iter().all(|(_, to)| inside(to)),
+        }
+    }
+}
+
+pub fn edited_since(path: &Path, when: SystemTime) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|about| {
+        about.modified().is_ok_and(|edited| edited > when)
+            || about.is_dir()
+                && fs::read_dir(path).is_ok_and(|inside| {
+                    inside
+                        .flatten()
+                        .any(|entry| edited_since(&entry.path(), when))
+                })
+    })
 }
 
 pub fn told(path: &Path, error: io::Error) -> String {
@@ -254,6 +275,23 @@ mod tests {
         assert!(
             root.join("from").join("inner").join("a.txt").is_file() && !root.join("inner").exists()
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn paths_over_the_old_windows_limit_are_moved_and_copied() {
+        let root = scratch("long");
+        let deep = root.join("a folder with a long name ".repeat(9).trim());
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(root.join("a.txt"), "far").unwrap();
+        let (moved, problem) = move_into(&[root.join("a.txt")], &deep);
+        assert_eq!(problem, None);
+        assert!(deep.join("a.txt").as_os_str().len() > 260);
+        let (_, problem) = copy_into(&[deep.join("a.txt")], &deep);
+        assert_eq!(problem, None);
+        assert_eq!(fs::read_to_string(deep.join("a copy.txt")).unwrap(), "far");
+        undo(&moved).unwrap();
+        assert!(root.join("a.txt").is_file() && !deep.join("a.txt").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
