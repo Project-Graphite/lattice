@@ -1,7 +1,7 @@
 #[cfg(test)]
-pub use pretend::{read, write};
+pub use pretend::{clear, read, write};
 #[cfg(not(test))]
-pub use windows::{read, write};
+pub use windows::{clear, read, write};
 
 #[cfg(test)]
 mod pretend {
@@ -19,6 +19,10 @@ mod pretend {
 
     pub fn read() -> Option<(Vec<PathBuf>, bool)> {
         HELD.with_borrow(Clone::clone)
+    }
+
+    pub fn clear() {
+        HELD.set(None);
     }
 }
 
@@ -106,6 +110,12 @@ mod windows {
             put(effect_format(), &effect.to_le_bytes())
         })()
         .map_err(|error| format!("The clipboard could not be written: {error}"))
+    }
+
+    pub fn clear() {
+        if let Ok(_open) = Open::new() {
+            unsafe { EmptyClipboard() };
+        }
     }
 
     pub fn read() -> Option<(Vec<PathBuf>, bool)> {

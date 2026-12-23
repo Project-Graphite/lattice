@@ -14,20 +14,23 @@ use crate::watch;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ElementExt, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use marks::{Mark, Marks};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
 
 const ROW: Pixels = px(26.);
 const PAGE: isize = 12;
 const TYPING: Duration = Duration::from_secs(1);
 const BETWEEN_REFRESHES: Duration = Duration::from_secs(1);
+const UNFOLDED_KEPT: usize = 400;
 
 struct Line {
     item: Item,
@@ -54,12 +57,13 @@ pub struct Explorer {
     listed: HashMap<PathBuf, Result<Vec<Item>, String>>,
     lines: Vec<Line>,
     scroll: UniformListScrollHandle,
+    list_at: Rc<Cell<Point<Pixels>>>,
     selected: Option<PathBuf>,
     picked: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
     reveal: Option<PathBuf>,
     naming: Option<Naming>,
-    done: Option<Done>,
+    done: Option<(Done, SystemTime)>,
     cut: Vec<PathBuf>,
     dragging: Option<PathBuf>,
     typed: Option<(String, Instant)>,
@@ -71,8 +75,6 @@ pub struct Explorer {
 
 pub enum ExplorerEvent {
     Menu(Point<Pixels>, Entity<PopupMenu>),
-    Moved(Vec<(PathBuf, PathBuf)>),
-    Removed(Vec<PathBuf>),
     Find(String),
 }
 
@@ -132,15 +134,16 @@ impl Explorer {
                     }
                 }),
             ],
+            open: hub.read(cx).state.unfolded.iter().cloned().collect(),
             hub,
             desk,
             focus: cx.focus_handle(),
             roots: Vec::new(),
             hubs: Vec::new(),
-            open: HashSet::new(),
             listed: HashMap::new(),
             lines: Vec::new(),
             scroll: UniformListScrollHandle::new(),
+            list_at: Rc::default(),
             selected: None,
             picked: BTreeSet::new(),
             anchor: None,
@@ -170,17 +173,56 @@ impl Explorer {
                 self.hubs.push(hub);
             }
         }
-        self.open = self.roots.iter().cloned().collect();
-        self.listed.clear();
+        self.open.extend(self.roots.iter().cloned());
         self.marks = Marks::default();
         if self.watching.take().is_some() {
             self.set_watching(true, cx);
         }
-        self.read(self.roots.clone(), cx);
+        self.refresh(cx);
+    }
+
+    fn unfolded(&self) -> Vec<PathBuf> {
+        self.open
+            .iter()
+            .filter(|folder| {
+                self.roots
+                    .iter()
+                    .chain(&self.hubs)
+                    .any(|root| folder.starts_with(root))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn set_open(&mut self, folders: Vec<PathBuf>, open: bool, cx: &mut Context<Self>) {
+        for folder in &folders {
+            if open {
+                self.open.insert(folder.clone());
+            } else {
+                self.open.remove(folder);
+            }
+        }
+        self.hub.update(cx, |hub, cx| {
+            let kept = &mut hub.state.unfolded;
+            let changed = folders
+                .into_iter()
+                .filter(|folder| kept.contains(folder) != open)
+                .collect::<Vec<_>>();
+            if changed.is_empty() {
+                return;
+            }
+            if open {
+                kept.extend(changed);
+                kept.drain(..kept.len().saturating_sub(UNFOLDED_KEPT));
+            } else {
+                kept.retain(|folder| !changed.contains(folder));
+            }
+            hub.save_state(cx);
+        });
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read(self.open.iter().cloned().collect(), cx);
+        self.read(self.unfolded(), cx);
     }
 
     pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
@@ -219,6 +261,12 @@ impl Explorer {
         cx.spawn(async move |this, cx| {
             let found = reading.await;
             this.update(cx, |this, cx| {
+                let gone = found
+                    .iter()
+                    .filter(|(folder, items)| items.is_err() && !this.roots.contains(folder))
+                    .map(|(folder, _)| folder.clone())
+                    .collect();
+                this.set_open(gone, false, cx);
                 this.listed.extend(found);
                 this.arrange(cx);
             })
@@ -234,7 +282,7 @@ impl Explorer {
             self.marks = Marks::default();
             return;
         }
-        let folders = self.open.iter().cloned().collect::<Vec<_>>();
+        let folders = self.unfolded();
         let reading = cx.background_spawn(async move { Marks::read(&folders) });
         self._marking = Some(cx.spawn(async move |this, cx| {
             let marks = reading.await;
@@ -352,10 +400,10 @@ impl Explorer {
             .collect::<Vec<_>>();
         let unread = above
             .iter()
-            .filter(|folder| !self.listed.contains_key(*folder))
+            .filter(|folder| !self.open.contains(*folder) || !self.listed.contains_key(*folder))
             .cloned()
             .collect::<Vec<_>>();
-        self.open.extend(above);
+        self.set_open(above, true, cx);
         self.reveal = Some(path.to_owned());
         if unread.is_empty() {
             self.arrange(cx);
@@ -439,11 +487,12 @@ impl Explorer {
     }
 
     fn unfold(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.open.remove(&path) {
-            self.arrange(cx);
-        } else {
-            self.open.insert(path.clone());
+        let open = !self.open.contains(&path);
+        self.set_open(vec![path.clone()], open, cx);
+        if open {
             self.read(vec![path], cx);
+        } else {
+            self.arrange(cx);
         }
     }
 
@@ -580,21 +629,21 @@ impl Explorer {
         job: impl FnOnce() -> (Done, Option<String>) + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let working = cx.background_spawn(async move { job() });
+        let working = cx.background_spawn(async move { (job(), SystemTime::now()) });
         cx.spawn(async move |this, cx| {
-            let (done, problem) = working.await;
+            let ((done, problem), when) = working.await;
             this.update(cx, |this, cx| {
                 let first = match &done {
                     Done::Made(paths) => paths.first().cloned(),
                     Done::Moved(pairs) => {
                         if !pairs.is_empty() {
-                            cx.emit(ExplorerEvent::Moved(pairs.clone()));
+                            this.tell(HubEvent::FilesMoved(pairs.clone()), cx);
                         }
-                        this.keep_open(pairs);
+                        this.keep_open(pairs, cx);
                         pairs.first().map(|(_, to)| to.clone())
                     }
                     Done::Deleted(paths) => {
-                        cx.emit(ExplorerEvent::Removed(paths.clone()));
+                        this.tell(HubEvent::FilesRemoved(paths.clone()), cx);
                         paths
                             .first()
                             .and_then(|path| path.parent())
@@ -602,7 +651,7 @@ impl Explorer {
                     }
                 };
                 if !done.is_empty() {
-                    this.done = Some(done);
+                    this.done = Some((done, when));
                 }
                 if let Some(problem) = problem {
                     this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
@@ -620,21 +669,64 @@ impl Explorer {
         .detach();
     }
 
-    fn keep_open(&mut self, moved: &[(PathBuf, PathBuf)]) {
-        for (from, to) in moved {
-            let inside = self
-                .open
-                .iter()
-                .filter_map(|folder| Some(to.join(folder.strip_prefix(from).ok()?)))
-                .collect::<Vec<_>>();
-            self.open.extend(inside);
-        }
+    fn tell(&self, event: HubEvent, cx: &mut Context<Self>) {
+        self.hub.update(cx, |_, cx| cx.emit(event));
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(done) = self.done.take() else {
+    fn keep_open(&mut self, moved: &[(PathBuf, PathBuf)], cx: &mut Context<Self>) {
+        let inside = moved
+            .iter()
+            .flat_map(|(from, to)| {
+                self.open
+                    .iter()
+                    .filter_map(move |folder| Some(to.join(folder.strip_prefix(from).ok()?)))
+            })
+            .collect();
+        self.set_open(inside, true, cx);
+    }
+
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = [&self.roots[..], &self.hubs].concat();
+        let Some((done, when)) = self.done.take_if(|(done, _)| done.is_inside(&shown)) else {
             return;
         };
+        let Done::Made(made) = &done else {
+            self.take_back(done, cx);
+            return;
+        };
+        let title = match made.as_slice() {
+            [one] => format!("Undo making {}?", files::name(one)),
+            many => format!("Undo making {} items?", many.len()),
+        };
+        let made = made.clone();
+        let looking = cx
+            .background_spawn(async move { made.iter().any(|path| ops::edited_since(path, when)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let edited = looking.await;
+            this.update_in(cx, |this, window, cx| {
+                if !edited {
+                    this.take_back(done, cx);
+                    return;
+                }
+                this.done = Some((done.clone(), when));
+                this.confirm(
+                    title,
+                    "The changes made since then go to the recycle bin too.",
+                    "Move to recycle bin",
+                    move |this, cx| {
+                        this.done = None;
+                        this.take_back(done.clone(), cx);
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn take_back(&mut self, done: Done, cx: &mut Context<Self>) {
         let undone = done.clone();
         let working = cx.background_spawn(async move { ops::undo(&undone) });
         cx.spawn(async move |this, cx| {
@@ -643,14 +735,16 @@ impl Explorer {
                 match result {
                     Ok(()) => {
                         match done {
-                            Done::Made(paths) => cx.emit(ExplorerEvent::Removed(paths)),
+                            Done::Made(paths) => {
+                                this.tell(HubEvent::FilesRemoved(paths), cx);
+                            }
                             Done::Moved(pairs) => {
                                 let back = pairs
                                     .into_iter()
                                     .map(|(from, to)| (to, from))
                                     .collect::<Vec<_>>();
-                                this.keep_open(&back);
-                                cx.emit(ExplorerEvent::Moved(back));
+                                this.keep_open(&back, cx);
+                                this.tell(HubEvent::FilesMoved(back), cx);
                             }
                             Done::Deleted(_) => {}
                         }
@@ -685,11 +779,14 @@ impl Explorer {
         self.act(
             false,
             move || {
-                if cut {
-                    ops::move_into(&sources, &folder)
-                } else {
-                    ops::copy_into(&sources, &folder)
+                if !cut {
+                    return ops::copy_into(&sources, &folder);
                 }
+                let moved = ops::move_into(&sources, &folder);
+                if moved.1.is_none() && clipboard::read() == Some((sources, true)) {
+                    clipboard::clear();
+                }
+                moved
             },
             cx,
         );
@@ -727,7 +824,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity();
-        let run = std::rc::Rc::new(run);
+        let run = Rc::new(run);
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (this, run) = (this.clone(), run.clone());
             dialog
@@ -790,6 +887,10 @@ impl Explorer {
             vec![path]
         };
         sources.retain(|source| source.parent() != Some(&folder) && *source != folder);
+        if window.modifiers().control && !sources.is_empty() {
+            self.copy_in(sources, folder, cx);
+            return;
+        }
         let title = match sources.as_slice() {
             [] => return,
             [_] => format!("Move {} into {}?", dragged.title, files::name(&folder)),
@@ -848,7 +949,8 @@ impl Explorer {
     }
 
     fn collapse(&mut self, cx: &mut Context<Self>) {
-        self.open = self.roots.iter().cloned().collect();
+        self.set_open(self.unfolded(), false, cx);
+        self.open.extend(self.roots.iter().cloned());
         self.arrange(cx);
     }
 
@@ -916,7 +1018,25 @@ impl Explorer {
             ("c", true, false, false) => self.clip(false, cx),
             ("x", true, false, false) => self.clip(true, cx),
             ("v", true, false, false) => self.paste(cx),
-            ("z", true, false, false) => self.undo(cx),
+            ("z", true, false, false) => self.undo(window, cx),
+            ("a", true, false, false) => {
+                self.picked = self
+                    .lines
+                    .iter()
+                    .map(|line| line.item.path.clone())
+                    .collect();
+                cx.notify();
+            }
+            ("menu", false, false, false) | ("f10", false, false, true) => {
+                if let Some(at) = self.cursor() {
+                    let (item, root) = (self.lines[at].item.clone(), self.lines[at].root);
+                    let scrolled = self.scroll.0.borrow().base_handle.offset().y;
+                    let place =
+                        self.list_at.get() + point(px(24.), ROW * (at + 1) as f32 + scrolled);
+                    let menu = self.menu(&item, root, window, cx);
+                    cx.emit(ExplorerEvent::Menu(place, menu));
+                }
+            }
             ("c", false, true, true) => self.copy_paths(false, cx),
             ("c", true, true, true) => self.copy_paths(true, cx),
             ("r", false, true, true) => {
@@ -1414,6 +1534,10 @@ impl Render for Explorer {
                         v_flex()
                             .flex_1()
                             .min_h_0()
+                            .on_prepaint({
+                                let list_at = self.list_at.clone();
+                                move |bounds, _, _| list_at.set(bounds.origin)
+                            })
                             .child(
                                 uniform_list(
                                     "files",

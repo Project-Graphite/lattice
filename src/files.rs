@@ -36,8 +36,24 @@ pub fn list(folder: &Path) -> io::Result<Vec<Item>> {
             }
         })
         .collect::<Vec<_>>();
-    items.sort_by_cached_key(|item| (!item.folder, item.name.to_lowercase()));
+    items.sort_by_cached_key(|item| (!item.folder, counted(&item.name), item.name.clone()));
     Ok(items)
+}
+
+fn counted(name: &str) -> String {
+    let letters = name.to_lowercase().chars().collect::<Vec<_>>();
+    letters
+        .chunk_by(|one, next| one.is_ascii_digit() == next.is_ascii_digit())
+        .flat_map(|run| {
+            let zeros = run.iter().take_while(|&&letter| letter == '0').count();
+            let length = run[0]
+                .is_ascii_digit()
+                .then(|| char::from_u32('0' as u32 + (run.len() - zeros) as u32))
+                .flatten();
+            let skipped = if length.is_some() { zeros } else { 0 };
+            length.into_iter().chain(run[skipped..].iter().copied())
+        })
+        .collect()
 }
 
 pub fn stem_end(name: &str, folder: bool) -> usize {
@@ -135,6 +151,36 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, [".agents", "src", "a.txt"]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn numbers_in_names_are_counted() {
+        let mut names = [
+            "file10.txt",
+            "File2.txt",
+            "file.txt",
+            "file1.txt",
+            "a10b2",
+            "a2b10",
+            "a2b9",
+            "007",
+            "8",
+        ];
+        names.sort_by_cached_key(|name| counted(name));
+        assert_eq!(
+            names,
+            [
+                "007",
+                "8",
+                "a2b9",
+                "a2b10",
+                "a10b2",
+                "file.txt",
+                "file1.txt",
+                "File2.txt",
+                "file10.txt",
+            ]
+        );
     }
 
     #[test]

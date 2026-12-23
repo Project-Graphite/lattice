@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE;
 use windows_sys::Win32::Storage::FileSystem::{CopyFileW, GetLongPathNameW, MoveFileExW};
 use windows_sys::Win32::UI::Shell::{
@@ -25,6 +26,26 @@ impl Done {
             Self::Moved(pairs) => pairs.is_empty(),
         }
     }
+
+    pub fn is_inside(&self, folders: &[PathBuf]) -> bool {
+        let inside = |path: &PathBuf| folders.iter().any(|folder| path.starts_with(folder));
+        match self {
+            Self::Made(paths) | Self::Deleted(paths) => paths.iter().all(inside),
+            Self::Moved(pairs) => pairs.iter().all(|(_, to)| inside(to)),
+        }
+    }
+}
+
+pub fn edited_since(path: &Path, when: SystemTime) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|about| {
+        about.modified().is_ok_and(|edited| edited > when)
+            || about.is_dir()
+                && fs::read_dir(path).is_ok_and(|inside| {
+                    inside
+                        .flatten()
+                        .any(|entry| edited_since(&entry.path(), when))
+                })
+    })
 }
 
 pub fn wide(path: &Path) -> Vec<u16> {

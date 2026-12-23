@@ -159,6 +159,67 @@ fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
 }
 
 #[gpui_kit::test]
+fn the_tree_stays_open_and_undoing_an_edited_file_asks_first(cx: &mut TestAppContext) {
+    let root = project("explorer-kept");
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    let (workspace, cx) = open(&root, cx);
+    let select = |path: PathBuf, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| {
+            this.explorer.update(cx, |explorer, cx| {
+                explorer.show(&path, cx);
+                window.focus(&explorer.focus_handle(cx), cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let go = |folder: &Path, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| {
+            this.desk
+                .update(cx, |desk, cx| desk.set_folder(folder.to_owned(), cx));
+        });
+        cx.run_until_parked();
+    };
+    let asks = |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+    let alpha = root.join(r"src\alpha.rs");
+    cx.simulate_keystrokes("ctrl-shift-e");
+    select(alpha.clone(), cx);
+    select(root.join("beta.txt"), cx);
+    cx.simulate_keystrokes("ctrl-c ctrl-v");
+    let copy = root.join("beta copy.txt");
+    until(cx, |_| copy.is_file());
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(&copy, "mine").unwrap();
+    go(&other, cx);
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    assert!(copy.is_file() && !asks(cx));
+    go(&root, cx);
+    cx.simulate_keystrokes("ctrl-z");
+    until(cx, asks);
+    assert!(copy.is_file());
+    cx.dispatch_action(Confirm { secondary: false });
+    until(cx, |_| !copy.exists());
+
+    cx.simulate_keystrokes("end up enter");
+    until(cx, |cx| shown(&workspace, cx) == Some(alpha.clone()));
+    workspace.read_with(cx, |this, cx| {
+        assert!(this.hub.read(cx).state.unfolded.contains(&root.join("src")));
+    });
+
+    select(alpha.clone(), cx);
+    cx.simulate_keystrokes("ctrl-x");
+    select(root.join("beta.txt"), cx);
+    cx.simulate_keystrokes("ctrl-v");
+    until(cx, |_| root.join("alpha.rs").is_file());
+    assert_eq!(crate::files::clipboard::read(), None);
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, _| assert!(this.menu.is_some()));
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
 fn a_file_is_opened_by_name_at_a_line_and_column(cx: &mut TestAppContext) {
     let root = project("quick");
     let (workspace, cx) = open(&root, cx);

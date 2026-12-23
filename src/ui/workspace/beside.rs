@@ -188,6 +188,7 @@ mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::settings::State;
+    use crate::ui::HubEvent;
     use crate::ui::windows::Screen;
     use crate::ui::workspace::saved::Spaces;
     use gpui_kit::component::WindowExt;
@@ -273,6 +274,36 @@ mod tests {
             assert!(this.hub.read(cx).screens.recent.is_empty());
         });
         drop((workspace, terminal));
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_renamed_or_deleted_file_is_followed_in_every_window(cx: &mut TestAppContext) {
+        let rig = Rig::new("beside-renamed", cx);
+        let (workspace, mut window) = rig.open(started(&rig), cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.open(Open::Workspace(rig.at("two")), window, cx);
+            this.open(Open::File(rig.at(r"two\b.md")), window, cx);
+            this.move_out(this.spaces[1].id, window, cx);
+        });
+        window.run_until_parked();
+        let (other, mut beside) = enter(&screens(&workspace, cx)[1], cx);
+        let (from, to) = (rig.at(r"two\b.md"), rig.at(r"two\new.md"));
+        std::fs::rename(&from, &to).unwrap();
+        let tell = |event: HubEvent, cx: &mut VisualTestContext| {
+            workspace.update(cx, |this, cx| {
+                this.hub.update(cx, |_, cx| cx.emit(event));
+            });
+            cx.run_until_parked();
+        };
+        tell(HubEvent::FilesMoved(vec![(from, to.clone())]), &mut window);
+        other.read_with(cx, |this, cx| assert_eq!(files(this, 0, cx), ["new.md"]));
+        tell(HubEvent::FilesRemoved(vec![to]), &mut window);
+        other.read_with(cx, |this, _| assert!(this.tabs.is_empty()));
+        workspace.read_with(cx, |this, cx| assert_eq!(files(this, 0, cx), ["a.md"]));
+        drop((workspace, other));
+        shut(&mut beside);
         shut(&mut window);
         rig.remove();
     }
