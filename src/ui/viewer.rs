@@ -128,6 +128,7 @@ pub struct FileTab {
 
 pub enum FileEvent {
     Changed,
+    Moved,
     Key(String),
 }
 
@@ -436,18 +437,19 @@ impl FileTab {
         }
     }
 
+    pub fn at(&self, cx: &App) -> Option<(u32, u32)> {
+        self.going_to.or_else(|| {
+            let editor = self.editor().filter(|_| self.shown != Shown::Preview)?;
+            let at = editor.read(cx).cursor_position();
+            Some((at.line + 1, at.character + 1))
+        })
+    }
+
     pub fn place(&self, cx: &App) -> Open {
         let path = self.path.clone();
-        match self.editor() {
-            Some(editor) if self.shown != Shown::Preview => {
-                let at = editor.read(cx).cursor_position();
-                Open::FileAt {
-                    path,
-                    line: at.line + 1,
-                    column: at.character + 1,
-                }
-            }
-            _ => Open::File(path),
+        match self.at(cx) {
+            Some((line, column)) => Open::FileAt { path, line, column },
+            None => Open::File(path),
         }
     }
 

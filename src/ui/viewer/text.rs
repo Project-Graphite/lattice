@@ -7,7 +7,7 @@ use super::language::{self, Language, Offered};
 use super::lines;
 use super::preview::{Preview, Rich};
 use super::safety::Stamp;
-use super::{Body, Conflict, FileTab, Loaded, Shown};
+use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::ink;
 use crate::ui::workspace::AskAgent;
@@ -363,6 +363,7 @@ impl FileTab {
                 .collect();
             code.brackets.set(marks, cx);
             self.blame(window, cx);
+            cx.emit(FileEvent::Moved);
         }
         self.follow_preview(cx);
         cx.notify();

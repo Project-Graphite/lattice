@@ -15,7 +15,7 @@
 - **How full it is.** Each session shows how much of its context window is used, and turns yellow and then red as it nears the point where the agent summarises older conversation. Its details add the lines it changed and its pull request, and its menu copies the command that resumes it or opens it in Windows Terminal.
 - **WSL.** Sessions, folders, files, search, terminals, scripts and Git work inside your running Linux distributions, and each one is offered when you start something new. Lattice does not start a stopped one just to look.
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it.
-- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. `Ctrl+Shift+T` brings back what you closed, whatever kind of tab it was, and a tab's menu closes the ones beside it or copies its path. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
+- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. `Ctrl+Shift+T` brings back what you closed, whatever kind of tab it was, and a tab's menu closes the ones beside it or copies its path. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward through every file and place you visited, and open a file again if you closed it. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
 - **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs. The same list offers the windows you have in VS Code, with their Claude sessions, files and split.
 - **A window for each workspace.** Work on one project in one window, another in a second, and try things out in a third. Each window has its own tabs and side panels, and its lists, searches, groups and permission requests are only those of the workspace it shows, so an agent in one project never appears among another's. A session belongs where you started it, or else to the workspace that holds its folder. **Show all** under a list brings the rest in, and the overview names other workspaces where something works or waits for you. `Ctrl+Alt+M` moves a workspace to a window of its own and its menu moves it back, while its terminals and agents keep running. **New scratch workspace** makes an empty folder in `Scratch` in your user folder. Every window comes back after **Quit Lattice**. Closing one of several windows closes its workspaces, and the last ten closed can be reopened.
 - **Layouts.** `Ctrl+Alt+L` shows every workspace as a small picture of its panes and swaps the whole window to the one you pick: tabs, panes and side panels together. Start a new one there with one to four panes, and each empty pane offers a new tab, a terminal or a recent session.
@@ -185,7 +185,8 @@ choose **Edit as text** to change one, which drops its formatting, images and ta
 
 ## Shortcuts
 
-Inside a terminal, plain `Ctrl` keys go to the program, so use the second form shown.
+Inside a terminal, plain `Ctrl` keys go to the program, so use the second form shown. `Alt+Left` and
+`Alt+Right` go to the program too, and in a web page they go through that page's own history.
 
 | Keys | Action |
 |---|---|
@@ -197,6 +198,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+W`, `Ctrl+Shift+W` | Close the tab |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Go through tabs in the order you used them |
 | `Ctrl+PageDown`, `Ctrl+PageUp`, `Ctrl+1` to `Ctrl+9` | Move between tabs in the order they stand |
+| `Alt+Left`, `Alt+Right`, or the side buttons of the mouse | Go back and forward through the files and places you visited |
 | `Ctrl+\`, `Ctrl+Alt+\` | Split right |
 | `Ctrl+Shift+\` | Split down |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
@@ -242,7 +244,7 @@ In a file:
 | `Alt+F5`, `Shift+Alt+F5` | Next or previous change since the last commit |
 | `F12`, `Shift+F12`, `F2` | Go to definition, references, rename |
 | `Ctrl+.`, `Shift+Alt+F` | Quick fixes, format |
-| `Ctrl+Space`, `Alt+Left`, `Alt+Right` | Suggestions, back and forward |
+| `Ctrl+Space` | Suggestions |
 | `F8`, `Shift+F8`, `Ctrl+Shift+M` | Next, previous and all problems |
 | `Ctrl+Shift+O`, `Ctrl+Alt+O` | Symbols in the file, in the project |
 

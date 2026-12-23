@@ -14,6 +14,7 @@ pub mod saved;
 mod spaces;
 mod switcher;
 mod tabs;
+mod trail;
 
 use crate::wsl;
 use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything};
@@ -112,6 +113,8 @@ actions!(
         PreviousTab,
         RecentTab,
         EarlierTab,
+        GoBack,
+        GoForward,
         RunCommand,
         ShowOverview,
         ShowSessions,
@@ -276,6 +279,8 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::ArrowRight, "Next tab", Box::new(NextTab)),
         (IconName::ArrowLeft, "Previous tab", Box::new(PreviousTab)),
+        (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
+        (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
         (IconName::Save, "Save the open file", Box::new(Save)),
         (IconName::Columns2, "Even out panes", Box::new(EvenPanes)),
         (
@@ -768,6 +773,7 @@ pub struct Workspace {
     palette: Option<(AnyView, Subscription)>,
     searching: Option<Mode>,
     switching: Option<Switching>,
+    trail: trail::Trail,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
     messages: usize,
@@ -1009,6 +1015,7 @@ impl Workspace {
             palette: None,
             searching: None,
             switching: None,
+            trail: trail::Trail::default(),
             menu: None,
             message: None,
             messages: 0,
@@ -1253,6 +1260,7 @@ impl Workspace {
                     this.source.update(cx, |source, cx| source.refresh(cx));
                     cx.notify();
                 }
+                FileEvent::Moved => this.note_visit(cx),
                 FileEvent::Key(key) => {
                     let id = this.tabs.iter().find_map(|tab| match &tab.view {
                         View::File(known) if known == view => Some(tab.id),
@@ -1327,7 +1335,7 @@ impl Workspace {
             "previous" => self.step(-1, window, cx),
             "recent" => self.step_recent(1, window, cx),
             "earlier" => self.step_recent(-1, window, cx),
-            "released" => self.end_switching(),
+            "released" => self.end_switching(cx),
             "panel" => self.toggle_area(Area::Left, window, cx),
             "rightside" => self.toggle_area(Area::Right, window, cx),
             "bottom" => self.toggle_area(Area::Bottom, window, cx),
@@ -1619,6 +1627,7 @@ impl Workspace {
             }
             (View::File(view), Open::FileAt { line, column, .. }) => {
                 view.update(cx, |view, cx| view.go_to(line, column, window, cx));
+                self.note_jump(id, cx);
             }
             _ => {}
         }
@@ -1862,6 +1871,7 @@ impl Workspace {
         if self.focused != pane {
             self.visit(pane);
             self.follow_focus(cx);
+            self.arrived(cx);
             self.remember(cx);
             cx.notify();
         }
@@ -1891,7 +1901,7 @@ impl Workspace {
     }
 
     fn activate(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_switching();
+        self.end_switching(cx);
         if let Some(at) = id.and_then(|id| self.space_of(id)) {
             self.show_space(at, window, cx);
         }
@@ -1934,6 +1944,7 @@ impl Workspace {
             let shown = shown.contains(&tab.id) && !(self.covered && tab.view.is_page(cx));
             tab.view.show(shown, window, cx);
         }
+        self.arrived(cx);
         self.watch(window, cx);
     }
 
@@ -2223,7 +2234,7 @@ impl Workspace {
         self.switching = Some(Switching { pane, order, at });
     }
 
-    fn end_switching(&mut self) {
+    fn end_switching(&mut self, cx: &App) {
         let Some(Switching {
             pane,
             mut order,
@@ -2237,6 +2248,7 @@ impl Workspace {
             order.reverse();
             self.pane_mut(pane).used = order;
         }
+        self.note_visit(cx);
     }
 
     fn go_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -3210,7 +3222,7 @@ impl Render for Workspace {
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
         let element = Self::beside_actions(v_flex(), cx);
-        Self::space_actions(element, cx)
+        Self::side_buttons(Self::space_actions(element, cx), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
             .size_full()
@@ -3272,10 +3284,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &EarlierTab, window, cx| {
                 this.step_recent(-1, window, cx);
             }))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 if !event.modifiers.control {
-                    this.end_switching();
+                    this.end_switching(cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                this.travel(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                this.travel(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RunCommand, window, cx| {
                 this.show_palette(Mode::Commands, window, cx);

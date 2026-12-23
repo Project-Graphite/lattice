@@ -41,7 +41,6 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(10);
 const LONG_ANSWER: Duration = Duration::from_secs(30);
 const OUTLINE_AFTER: Duration = Duration::from_millis(600);
-const PLACES_KEPT: usize = 50;
 const ASKED_ABOUT: usize = 40;
 
 actions!(
@@ -58,8 +57,6 @@ actions!(
         Problems,
         FileSymbols,
         ProjectSymbols,
-        GoBack,
-        GoForward,
         ToggleFormatOnSave,
         ToggleInlayHints,
     ]
@@ -94,8 +91,6 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Go to symbol in project",
             Box::new(ProjectSymbols),
         ),
-        (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
-        (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
         (
             IconName::Code,
             "Turn format on save on or off",
@@ -173,8 +168,6 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
     let element = on!(element, Problems, show_problems);
     let element = on!(element, FileSymbols, file_symbols);
     let element = on!(element, ProjectSymbols, project_symbols);
-    let element = on!(element, GoBack, back);
-    let element = on!(element, GoForward, forward);
     let element = on!(element, ToggleFormatOnSave, toggle_format_on_save);
     on!(element, ToggleInlayHints, toggle_inlay_hints)
 }
@@ -855,16 +848,6 @@ impl Language {
         cx.notify();
     }
 
-    fn here(&self, cx: &App) -> Spot {
-        let editor = self.editor.read(cx);
-        let at = text::chars_position(&editor.value(), editor.cursor());
-        Spot {
-            path: self.path(),
-            line: at.line + 1,
-            column: at.character + 1,
-        }
-    }
-
     fn open(&self, spot: Spot, cx: &mut Context<Self>) {
         let open = Open::FileAt {
             path: spot.path,
@@ -875,47 +858,16 @@ impl Language {
     }
 
     fn go(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let here = self.here(cx);
         let outside = self
             .folder
             .as_ref()
             .is_some_and(|folder| !spot.path.starts_with(folder));
-        let key = self.keys.first().cloned().filter(|_| outside);
-        self.pool.update(cx, |pool, _| {
-            if let Some(key) = key {
+        if let Some(key) = self.keys.first().cloned().filter(|_| outside) {
+            self.pool.update(cx, |pool, _| {
                 pool.reached.insert(spot.path.clone(), key);
-            }
-            pool.back.push(here);
-            if pool.back.len() > PLACES_KEPT {
-                pool.back.remove(0);
-            }
-            pool.forward.clear();
-        });
+            });
+        }
         self.open(spot, cx);
-    }
-
-    fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let here = self.here(cx);
-        let spot = self.pool.update(cx, |pool, _| {
-            let spot = pool.back.pop()?;
-            pool.forward.push(here);
-            Some(spot)
-        });
-        if let Some(spot) = spot {
-            self.open(spot, cx);
-        }
-    }
-
-    fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let here = self.here(cx);
-        let spot = self.pool.update(cx, |pool, _| {
-            let spot = pool.forward.pop()?;
-            pool.back.push(here);
-            Some(spot)
-        });
-        if let Some(spot) = spot {
-            self.open(spot, cx);
-        }
     }
 
     fn in_editor(&self, action: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {

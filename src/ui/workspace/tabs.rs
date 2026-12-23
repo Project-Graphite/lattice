@@ -385,7 +385,7 @@ impl Workspace {
             });
         fade(
             ("tab-in", cell),
-            Self::lands(div(), cx)
+            Self::side_buttons(Self::lands(div(), cx), cx)
                 .id(("tab", id))
                 .group("tab")
                 .absolute()
