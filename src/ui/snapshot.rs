@@ -1,6 +1,6 @@
 use super::usage::summarise;
 use super::{Hub, now_ms};
-use crate::agents::launch::{binary, can_resume};
+use crate::agents::launch::can_resume;
 use crate::agents::{Agent, Origin};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -86,11 +86,7 @@ impl Hub {
         json!({
             "sessions": sessions,
             "folders": folders,
-            "agents": Agent::ALL
-                .into_iter()
-                .filter(|agent| self.on(agent.key()) && binary(*agent, &self.paths.home).is_some())
-                .map(Agent::key)
-                .collect::<Vec<_>>(),
+            "agents": self.agents().map(Agent::key).collect::<Vec<_>>(),
             "days": used.bars.iter().map(|(_, tokens)| tokens).collect::<Vec<_>>(),
             "models": used.models.iter().take(MODELS).map(|(agent, model, usage)| json!({
                 "agent": agent.key(),

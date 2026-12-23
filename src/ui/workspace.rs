@@ -60,7 +60,7 @@ use super::windows::{self, Contents, Screen};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::TITLE;
 use crate::agents::Agent;
-use crate::beacon::Source;
+use crate::beacon::{self, Source};
 use crate::docks::{Area, Docks};
 use crate::features;
 use crate::files;
@@ -2382,6 +2382,7 @@ impl Workspace {
                 hub.came_forward(handle);
                 hub.indexer.refresh();
                 hub.look_for_groups(cx);
+                hub.look_for_agents(cx);
                 hub.reload_mods(cx);
             }
         });
@@ -2998,6 +2999,7 @@ impl Workspace {
                     }))
             }))
             .children(hub.on("beacon").then(|| {
+                let home = hub.paths.beacon.clone();
                 item("status-beacon")
                     .cursor_default()
                     .child(icon(
@@ -3007,8 +3009,10 @@ impl Workspace {
                     .tooltip(move |window, cx| {
                         Tooltip::new(if beacon {
                             "Connected to Beacon"
-                        } else {
+                        } else if beacon::is_connected(&home) {
                             "Beacon is not running, so only Claude Code sessions show live and requests cannot be answered here"
+                        } else {
+                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings, Beacon, to answer its requests here"
                         })
                         .build(window, cx)
                     })
