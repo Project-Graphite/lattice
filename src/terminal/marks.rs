@@ -1,6 +1,7 @@
 use super::{Terminal, TerminalEvent, tail};
 use crate::theme::ink;
 use crate::ui::asker::{About, LINES_SENT};
+use crate::ui::list::counted_problems;
 use crate::ui::{icon, lasted};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable;
@@ -101,6 +102,8 @@ impl Terminal {
                             )
                         };
                     let terminal = this.read(cx);
+                    let problems = terminal.problem_count(Some(number));
+                    let shows = this.clone();
                     menu.action_context(terminal.focus.clone())
                         .label(said.clone())
                         .item(item("Copy its output", IconName::Copy, Self::copy_output))
@@ -108,6 +111,17 @@ impl Terminal {
                             item("Run it again", IconName::Play, Self::run_again)
                                 .disabled(!terminal.can_run()),
                         )
+                        .when(problems > 0, |menu| {
+                            menu.item(
+                                PopupMenuItem::new(format!("Show {}", counted_problems(problems)))
+                                    .icon(icon(IconName::TriangleAlert, 14.))
+                                    .on_click(move |_, window, cx| {
+                                        shows.update(cx, |this, cx| {
+                                            this.show_problems(Some(number), window, cx);
+                                        });
+                                    }),
+                            )
+                        })
                         .when(!passed, |menu| {
                             menu.item(item(
                                 "Ask an agent why",

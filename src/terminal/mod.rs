@@ -3,6 +3,7 @@ mod find;
 mod keys;
 mod links;
 mod marks;
+mod problems;
 mod shells;
 mod tags;
 
@@ -16,6 +17,7 @@ pub use shells::tagged;
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
 use crate::ui::asker::About;
+use crate::ui::list::List;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -140,6 +142,8 @@ pub struct Terminal {
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
     tags: tags::Tags,
+    problems: Option<(Entity<List>, Subscription)>,
+    _listing: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -326,6 +330,8 @@ impl Terminal {
             sender: None,
             replay: None,
             tags: tags::Tags::new(&launch),
+            problems: None,
+            _listing: None,
             launch,
             size: FIRST_SIZE,
             bounds: Bounds::default(),
@@ -1036,6 +1042,9 @@ impl Render for Terminal {
                     this.run_again(last, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &find::ShowProblems, window, cx| {
+                this.show_problems(None, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &find::Clear, _, cx| {
                 if this.in_full_screen() {
@@ -1047,6 +1056,7 @@ impl Render for Terminal {
             .child(screen)
             .children(self.command_marks(cx))
             .children(self.find_bar(cx))
+            .children(self.problem_list())
     }
 }
 

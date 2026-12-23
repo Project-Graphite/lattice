@@ -1,4 +1,5 @@
 use super::desk::Desk;
+use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
 use super::{Hub, Open, icon};
 use crate::agents::Agent;
@@ -23,6 +24,7 @@ const WIDTH: f32 = 620.;
 const ROW: f32 = 32.;
 const MOST_ROWS: usize = 7;
 pub const LINES_SENT: usize = 120;
+const PROBLEMS_SENT: usize = 40;
 const READY: [(&str, &str); 4] = [
     ("Explain", "Explain this."),
     ("Fix", "Fix this."),
@@ -76,6 +78,18 @@ impl About {
             label,
             text: format!("{about}\n\n{}", items.join("\n")),
             folder: None,
+        }
+    }
+
+    pub fn problems(mut items: Vec<String>, folder: Option<PathBuf>) -> Self {
+        items.truncate(PROBLEMS_SENT);
+        Self {
+            folder,
+            ..Self::list(
+                counted_problems(items.len()),
+                "These problems were found:",
+                items.into_iter(),
+            )
         }
     }
 

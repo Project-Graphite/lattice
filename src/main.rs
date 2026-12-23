@@ -8,6 +8,7 @@ mod autostart;
 mod away;
 mod beacon;
 mod browsers;
+mod build_output;
 mod council;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;

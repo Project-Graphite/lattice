@@ -350,6 +350,11 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("terminal::RunAgain", "Run the last command again", &[]),
     shortcut(
+        "terminal::ShowProblems",
+        "Show the problems in the output",
+        &["ctrl-shift-m"],
+    ),
+    shortcut(
         "terminal::SelectAll",
         "Select everything in the terminal",
         &["ctrl-shift-a"],
