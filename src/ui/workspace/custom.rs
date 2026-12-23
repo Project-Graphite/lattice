@@ -173,9 +173,11 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
 impl Workspace {
     pub(super) fn turned_off(&mut self, open: &Open, cx: &mut Context<Self>) -> bool {
         let feature = match open {
-            Open::File(_) | Open::FileAt { .. } | Open::History { .. } | Open::Restore { .. } => {
-                "files"
-            }
+            Open::File(_)
+            | Open::FileAt { .. }
+            | Open::Place(_)
+            | Open::History { .. }
+            | Open::Restore { .. } => "files",
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Script(_) => "scripts",

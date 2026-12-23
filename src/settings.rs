@@ -69,6 +69,7 @@ pub struct EditorSettings {
     pub auto_close: bool,
     pub autosave: Autosave,
     pub blame: bool,
+    pub brackets: bool,
 }
 
 impl Default for EditorSettings {
@@ -83,6 +84,7 @@ impl Default for EditorSettings {
             auto_close: true,
             autosave: Autosave::Off,
             blame: false,
+            brackets: true,
         }
     }
 }

@@ -1,3 +1,4 @@
+use super::brackets::Brackets;
 use super::commands::*;
 use super::edit::{self, Change};
 use super::format::{Indent, Shape, language};
@@ -42,6 +43,7 @@ pub struct Code {
     pub indent: Indent,
     pub finds: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
+    pub colours: Brackets,
     cursor: usize,
     followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
@@ -288,6 +290,7 @@ impl FileTab {
             )
         });
         let history = History::new(&editor, cx);
+        let colours = Brackets::new(&editor, cx);
         let help = language::attach(&editor, &self.path, &self.desk, window, cx);
         let changes = [
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
@@ -320,12 +323,14 @@ impl FileTab {
             indent,
             finds,
             brackets,
+            colours,
             cursor: usize::MAX,
             followed: 0,
             area: Rc::default(),
             _changes: changes,
         }));
         self.load_history(window, cx);
+        self.colour_brackets(cx);
         std::mem::replace(&mut self.body, Body::Waiting)
     }
 

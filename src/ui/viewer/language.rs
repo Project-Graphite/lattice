@@ -17,17 +17,18 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity, SyntaxHighlighter};
 use gpui_kit::component::input::{
     self, CodeActionProvider, EditorState, GoToDefinition, Input, InputEvent, InputState,
-    OverviewRulerDecoration, OverviewRulerDecorationCollection, Rope, ShowCompletions, ShowHover,
-    ToggleCodeActions,
+    OverviewRulerDecoration, OverviewRulerDecorationCollection, Rope, RopeExt, ShowCompletions,
+    ShowHover, ToggleCodeActions,
 };
 use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use list::{Kind, List, Picked, Row};
 use lsp_types::TextEdit;
 use pool::{Document, Key, Link, Pool, PoolEvent, Status, same, within};
-use providers::{Provide, triggers};
+use providers::{Provide, Snippets, triggers};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -360,6 +361,7 @@ impl Language {
         let text = editor.read(cx).value().to_string();
         let provide = Provide {
             document: Rc::new(RefCell::new(Document::new(path, text, config.inlay_hints))),
+            snippets: Snippets::new(&hub, &desk),
             pool: pool.clone(),
             view: cx.weak_entity(),
             stops: Rc::default(),
@@ -1424,13 +1426,8 @@ impl Language {
 
     fn crumbs(&self, cx: &App) -> Vec<String> {
         let mut crumbs = Vec::new();
-        let line = self
-            .editor
-            .read(cx)
-            .text()
-            .to_string()
-            .get(..self.cursor)
-            .map_or(1, |before| before.matches('\n').count() as u32 + 1);
+        let text = self.editor.read(cx).text();
+        let line = text.offset_to_point(self.cursor.min(text.len())).row as u32 + 1;
         let mut deeper = 0;
         for symbol in &self.symbols {
             if symbol.depth >= deeper && (symbol.lines.0..=symbol.lines.1).contains(&line) {
@@ -1441,16 +1438,19 @@ impl Language {
         crumbs
     }
 
-    pub fn status(&mut self, cx: &mut Context<Self>) -> (Div, Vec<AnyElement>) {
+    pub fn chain(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let ink = ink(cx);
         let crumbs = self.crumbs(cx);
-        let last = crumbs.len().saturating_sub(1);
-        let chain = (!crumbs.is_empty()).then(|| {
+        let last = crumbs.len().checked_sub(1)?;
+        Some(
             h_flex()
                 .id("symbol-chain")
                 .flex_shrink_0()
+                .px_1()
                 .gap_1()
+                .rounded(px(4.))
                 .cursor_pointer()
+                .hover(|style| style.bg(ink.soft))
                 .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
                     let text = div()
                         .when(at == last, |this| this.text_color(ink.text))
@@ -1460,18 +1460,17 @@ impl Language {
                         (at < last).then(|| icon(IconName::ChevronRight, 11.).into_any_element());
                     std::iter::once(text).chain(mark)
                 }))
-                .on_click(cx.listener(|this, _, window, cx| this.file_symbols(window, cx)))
-        });
-        let place = h_flex()
+                .tooltip(|window, cx| Tooltip::new("Everything in this file").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.file_symbols(window, cx))),
+        )
+    }
+
+    pub fn status(&mut self, cx: &mut Context<Self>) -> (Div, Vec<AnyElement>) {
+        let place = div()
             .flex_1()
             .min_w_0()
-            .gap_2()
-            .overflow_hidden()
-            .children(chain)
-            .children(
-                self.here_problem(cx)
-                    .map(|problem| div().min_w_0().truncate().child(problem)),
-            );
+            .truncate()
+            .children(self.here_problem(cx));
         (place, self.note(cx))
     }
 

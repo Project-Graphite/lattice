@@ -67,6 +67,7 @@ use crate::scripts::Script;
 use crate::settings::{self, Settings, State};
 use crate::terminal::Launch;
 use crate::theme::{DISPLAY_FONT, ink};
+use crate::vscode;
 use beacon_core::Request;
 use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
@@ -157,6 +158,8 @@ pub enum Open {
     Workspace(PathBuf),
     About(asker::About),
     Script(Box<Script>),
+    Place(PathBuf),
+    Vscode(Box<vscode::Window>),
     FileAt {
         path: PathBuf,
         line: u32,

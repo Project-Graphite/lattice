@@ -1149,6 +1149,8 @@ impl Workspace {
             | Open::GroupHere { .. }
             | Open::Workspace(_)
             | Open::Script(_)
+            | Open::Place(_)
+            | Open::Vscode(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
                 let root = right.parent().map(Path::to_owned).unwrap_or_default();
@@ -1330,6 +1332,16 @@ impl Workspace {
                 self.show_panel(Some(Panel::Files), window, cx);
                 None
             }
+            Open::Vscode(found) => {
+                self.open_vscode(*found, window, cx);
+                None
+            }
+            Open::Place(path) => {
+                self.show_panel(Some(Panel::Files), window, cx);
+                self.explorer
+                    .update(cx, |explorer, cx| explorer.show(&path, cx));
+                None
+            }
             Open::Page(url) => Some(self.page_tab(url, target, window, cx)),
             Open::Member(member) => self.member_tab(member, target, window, cx),
             Open::Group(id) => {
@@ -1465,6 +1477,8 @@ impl Workspace {
             | Open::GroupHere { .. }
             | Open::Workspace(_)
             | Open::Script(_)
+            | Open::Place(_)
+            | Open::Vscode(_)
             | Open::About(_) => {
                 unreachable!()
             }

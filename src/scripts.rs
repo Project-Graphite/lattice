@@ -436,7 +436,7 @@ fn tasks(text: &str, folder: &Path) -> Option<Vec<Script>> {
     Some(file["tasks"].as_array()?.iter().filter_map(read).collect())
 }
 
-fn without_comments(text: &str) -> String {
+pub fn without_comments(text: &str) -> String {
     static PARTS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?s)("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/|,(\s*(?:(?://[^\n]*|/\*.*?\*/)\s*)*[}\]])"#)
             .unwrap()

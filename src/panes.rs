@@ -83,7 +83,7 @@ impl<L> Tree<L> {
         }
     }
 
-    fn joined(across: bool, mut parts: Vec<(f32, Self)>) -> Option<Self> {
+    pub fn joined(across: bool, mut parts: Vec<(f32, Self)>) -> Option<Self> {
         if parts.len() < 2 {
             return parts.pop().map(|(_, part)| part);
         }

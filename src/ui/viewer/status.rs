@@ -79,6 +79,7 @@ impl FileTab {
             code.language = language;
             code.editor
                 .update(cx, |editor, cx| editor.set_highlighter(language, cx));
+            self.colour_brackets(cx);
             cx.notify();
         }
     }
