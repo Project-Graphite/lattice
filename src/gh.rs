@@ -1,14 +1,13 @@
 use crate::git::{self, manage};
+use crate::system::Quietly;
 use crate::wsl;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Write as _;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const EVERY: Duration = Duration::from_secs(60);
 const SIGNED_OUT: i32 = 4;
@@ -79,7 +78,7 @@ fn output(program: &Path, root: &Path, args: &[&str], input: &str) -> std::io::R
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .creation_flags(CREATE_NO_WINDOW)
+        .quietly()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -342,12 +341,23 @@ mod tests {
         ] {
             git::run(&root, args).unwrap();
         }
-        let program = base.join("gh.cmd");
+        let program = base.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
         (base, root, program)
     }
 
-    fn fake(program: &Path, lines: &[&str]) {
+    #[cfg(windows)]
+    fn fake(program: &Path, lines: &[&str], _: &str) {
         fs::write(program, format!("@echo off\r\n{}\r\n", lines.join("\r\n"))).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn fake(program: &Path, _: &[&str], script: &str) {
+        fs::write(
+            program,
+            format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
 
     #[test]
@@ -370,6 +380,7 @@ mod tests {
                 "if \"%2\"==\"list\" type \"%~dp0list.json\"",
                 "if \"%2\"==\"view\" type \"%~dp0view.json\"",
             ],
+            r#"echo "$1 $2" >> "$here/calls"; cat "$here/$2.json""#,
         );
         assert_eq!(remembered(&program, &root, Some("main"), false), None);
         git::run(
@@ -414,7 +425,7 @@ mod tests {
             board(&base.join("no such gh.exe"), &root, Some("main")),
             None
         );
-        fake(&program, &["exit /b 4"]);
+        fake(&program, &["exit /b 4"], "exit 4");
         assert_eq!(board(&program, &root, Some("main")), None);
         fake(
             &program,
@@ -423,6 +434,8 @@ mod tests {
                 "if \"%2\"==\"view\" echo no pull requests found for branch 1>&2",
                 "if \"%2\"==\"view\" exit /b 1",
             ],
+            r#"[ "$2" = list ] && echo '[]' && exit
+            echo 'no pull requests found for branch' >&2; exit 1"#,
         );
         assert_eq!(
             board(&program, &root, Some("main")),
@@ -434,7 +447,11 @@ mod tests {
     #[test]
     fn nothing_is_created_for_a_branch_that_was_not_pushed() {
         let (base, root, program) = repository("create");
-        fake(&program, &["echo made>\"%~dp0made\""]);
+        fake(
+            &program,
+            &["echo made>\"%~dp0made\""],
+            r#"echo made > "$here/made""#,
+        );
         assert_eq!(
             create(&program, &root, "Title", "Body", false),
             Err("Push this branch first".to_owned())
@@ -455,13 +472,21 @@ mod tests {
             forked: false,
             url: String::new(),
         };
-        fake(&program, &["echo refused 1>&2", "exit /b 1"]);
+        fake(
+            &program,
+            &["echo refused 1>&2", "exit /b 1"],
+            "echo refused >&2; exit 1",
+        );
         assert_eq!(
             worktree(&program, &root, &root, &pull),
             Err("refused".to_owned())
         );
         assert!(!manage::worktree_folder(&root, "topic").exists());
-        fake(&program, &["git switch -q -c topic"]);
+        fake(
+            &program,
+            &["git switch -q -c topic"],
+            "git switch -q -c topic",
+        );
         let folder = worktree(&program, &root, &root, &pull).unwrap();
         assert!(folder.is_dir());
         assert_eq!(

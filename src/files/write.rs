@@ -1,24 +1,7 @@
-use super::ops::wide;
+use super::disk::{links, replace};
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, ReplaceFileW,
-};
-
-fn links(path: &Path) -> u32 {
-    let Ok(file) = fs::File::open(path) else {
-        return 0;
-    };
-    let mut information = BY_HANDLE_FILE_INFORMATION::default();
-    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
-    if read == 0 {
-        0
-    } else {
-        information.nNumberOfLinks
-    }
-}
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -37,22 +20,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             if !target.exists() {
                 return fs::rename(&temporary, &target);
             }
-            let (old, new) = (wide(&target), wide(&temporary));
-            let replaced = unsafe {
-                ReplaceFileW(
-                    old.as_ptr(),
-                    new.as_ptr(),
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
-            };
-            if replaced == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
+            replace(&target, &temporary)
         });
     if written.is_err() {
         fs::remove_file(&temporary).ok();

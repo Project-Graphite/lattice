@@ -48,15 +48,17 @@ mod tests {
     fn a_script_runs_in_one_tab_and_its_failure_goes_to_an_agent(cx: &mut TestAppContext) {
         let rig = Rig::new("running", cx);
         std::fs::write(
-            rig.at(r"one\package.json"),
+            rig.at("one/package.json"),
             r#"{"scripts":{"test":"x","wait":"y"}}"#,
         )
         .unwrap();
         let tasks = r#"{"tasks":[
-            {"label":"test","type":"process","command":"cmd","args":["/c","echo broken& exit 3"]},
-            {"label":"wait","type":"process","command":"cmd","args":["/k"]}]}"#;
-        std::fs::create_dir_all(rig.at(r"one\.vscode")).unwrap();
-        std::fs::write(rig.at(r"one\.vscode\tasks.json"), tasks).unwrap();
+            {"label":"test","type":"process","command":"cmd","args":["/c","echo broken& exit 3"],
+                "linux":{"command":"sh","args":["-c","echo broken; exit 3"]}},
+            {"label":"wait","type":"process","command":"cmd","args":["/k"],
+                "linux":{"command":"cat","args":[]}}]}"#;
+        std::fs::create_dir_all(rig.at("one/.vscode")).unwrap();
+        std::fs::write(rig.at("one/.vscode/tasks.json"), tasks).unwrap();
         let state = State {
             folder: Some(rig.at("one")),
             ..State::default()

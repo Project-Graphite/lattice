@@ -9,6 +9,7 @@ use crate::strata::{
     Branch, CREDENTIAL, Client, Note, Page, Pins, Problem, Space, TOKEN_PREFIX, Task as Todo,
     Written,
 };
+use crate::system;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -193,7 +194,9 @@ impl NotesPanel {
         }
         match credentials::read(CREDENTIAL) {
             Ok(token) => self.client = token.map(|token| Client::new(&url, &token)),
-            Err(error) => self.problem = Some(format!("Windows kept the token back: {error}")),
+            Err(error) => {
+                self.problem = Some(format!("{} kept the token back: {error}", system::NAME))
+            }
         }
         self.refresh(cx);
     }
@@ -218,8 +221,10 @@ impl NotesPanel {
                 match result {
                     Ok(notes) => {
                         if let Err(error) = credentials::write(CREDENTIAL, &token) {
-                            this.problem =
-                                Some(format!("Windows could not keep the token: {error}"));
+                            this.problem = Some(format!(
+                                "{} could not keep the token: {error}",
+                                system::NAME
+                            ));
                         }
                         this.token
                             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -354,11 +359,16 @@ impl NotesPanel {
                     .text_size(px(13.))
                     .child("Connect Strata"),
             )
-            .child(div().text_size(px(12.5)).text_color(ink.muted).child(
-                "Create an access token in Strata with items:read, items:write, \
-                         spaces:read and account:read, then paste it here. Windows keeps it in \
-                         Credential Manager.",
-            ))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(ink.muted)
+                    .child(format!(
+                        "Create an access token in Strata with items:read, items:write, \
+                         spaces:read and account:read, then paste it here. {}",
+                        system::KEEPS_SECRETS
+                    )),
+            )
             .child(Input::new(&self.token).small())
             .child(
                 h_flex()

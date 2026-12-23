@@ -5,9 +5,7 @@
     {
       "name": "Graphite Dark",
       "mode": "dark",
-      "font.family": "Segoe UI Variable Text",
       "font.size": 15,
-      "mono_font.family": "Cascadia Mono",
       "mono_font.size": 13,
       "radius": 6,
       "radius.lg": 10,
@@ -258,9 +256,7 @@
     {
       "name": "Graphite Light",
       "mode": "light",
-      "font.family": "Segoe UI Variable Text",
       "font.size": 15,
-      "mono_font.family": "Cascadia Mono",
       "mono_font.size": 13,
       "radius": 6,
       "radius.lg": 10,

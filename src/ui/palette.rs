@@ -376,7 +376,7 @@ impl Palette {
             .filter_map(|path| {
                 roots.iter().enumerate().find_map(|(at, (root, _))| {
                     let inside = path.strip_prefix(root).ok()?;
-                    Some((at, inside.to_str()?.replace('\\', "/")))
+                    Some((at, inside.to_str()?.replace(std::path::MAIN_SEPARATOR, "/")))
                 })
             })
             .collect::<Vec<_>>();
@@ -402,12 +402,12 @@ impl Palette {
                 .into_iter()
                 .filter_map(|found| {
                     let root = &roots[found.root].0;
-                    let path = root.join(found.path.replace('/', "\\"));
+                    let path = root.join(found.path.replace('/', std::path::MAIN_SEPARATOR_STR));
                     if skipped.contains(&path) || !path.is_file() {
                         return None;
                     }
                     let (folder, name) = found.path.rsplit_once('/').unwrap_or(("", found.path));
-                    let mut detail = folder.replace('/', "\\");
+                    let mut detail = folder.replace('/', std::path::MAIN_SEPARATOR_STR);
                     if roots.len() > 1 {
                         detail = format!("{}  {detail}", files::name(root));
                     }

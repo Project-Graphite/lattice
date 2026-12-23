@@ -1,6 +1,6 @@
 use lsp_types::{Position, Range, TextEdit};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 fn line_at(text: &str, line: u32) -> Option<(usize, &str)> {
     let start = match line.checked_sub(1) {
@@ -116,8 +116,8 @@ pub fn apply(text: &str, edits: &[TextEdit]) -> String {
 }
 
 pub fn uri(path: &Path) -> String {
-    let mut uri = "file:///".to_owned();
-    for byte in path.to_string_lossy().replace('\\', "/").bytes() {
+    let mut uri = if cfg!(windows) { "file:///" } else { "file://" }.to_owned();
+    for byte in path.to_string_lossy().replace(MAIN_SEPARATOR, "/").bytes() {
         match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
                 uri.push(char::from(byte));
@@ -140,7 +140,11 @@ pub fn path(uri: &str) -> Option<PathBuf> {
             bytes.push(byte);
         }
     }
-    let mut path = String::from_utf8(bytes).ok()?.replace('/', "\\");
+    let path = String::from_utf8(bytes).ok()?;
+    if cfg!(unix) {
+        return Some(PathBuf::from(path));
+    }
+    let mut path = path.replace('/', "\\");
     match path.strip_prefix('\\') {
         Some(local) => {
             path = local.to_owned();
@@ -239,6 +243,16 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_path_survives_the_trip_to_an_address_and_back() {
+        let made = Path::new("/made up/ü#%/a.rs");
+        assert_eq!(uri(made), "file:///made%20up/%C3%BC%23%25/a.rs");
+        assert_eq!(path(&uri(made)), Some(made.to_owned()));
+        assert_eq!(path("untitled:one"), None);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_path_survives_the_trip_to_an_address_and_back() {
         let made = Path::new(r"C:\made up\ü#%\a.rs");

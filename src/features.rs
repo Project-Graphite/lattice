@@ -1,4 +1,5 @@
 use crate::agents::Agent;
+use crate::system;
 use gpui_kit::assets::IconName;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,7 +131,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Web tabs",
         about: "Web pages inside Lattice. When off, links open in your browser.",
         icon: IconName::Globe,
-        needs: "The WebView2 runtime of Windows",
+        needs: system::WEB_ENGINE,
         check: Check::Nothing,
         actions: &["lattice::NewWebTab"],
     },

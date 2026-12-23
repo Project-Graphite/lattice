@@ -83,7 +83,7 @@ fn inside_of(root: &Path, path: &Path) -> Option<String> {
         path.strip_prefix(root)
             .ok()?
             .to_string_lossy()
-            .replace('\\', "/"),
+            .replace(std::path::MAIN_SEPARATOR, "/"),
     )
 }
 

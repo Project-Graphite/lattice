@@ -1,10 +1,10 @@
 use crate::agents::{Agent, launch};
+use crate::system::Quietly;
+use crate::versions::PROGRAM;
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const MOD_BRIEF: &str = include_str!("../assets/briefs/mod.md");
@@ -81,7 +81,7 @@ pub fn is_source(folder: &Path) -> bool {
 }
 
 pub fn built(source: &Path) -> PathBuf {
-    source.join(r"target\release\lattice.exe")
+    source.join("target").join("release").join(PROGRAM)
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
@@ -90,7 +90,7 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
         .arg(folder)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .creation_flags(CREATE_NO_WINDOW)
+        .quietly()
         .output()
         .map_err(|error| format!("Git did not start: {error}"))?;
     if output.status.success() {
