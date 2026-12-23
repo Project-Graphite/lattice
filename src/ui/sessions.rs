@@ -7,6 +7,7 @@ use super::{
     until,
 };
 use crate::agents::launch::{self, can_resume, resume_command, windows_terminal};
+use crate::agents::said::{self, Found, Hit, Within};
 use crate::agents::{Agent, Origin, SessionRecord};
 use crate::custom;
 use crate::files;
@@ -22,14 +23,18 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 const HEADER_HEIGHT: Pixels = px(30.);
 const SESSION_HEIGHT: Pixels = px(46.);
+const SAID_HEIGHT: Pixels = px(80.);
+const TYPING_RESTS: Duration = Duration::from_millis(120);
+const LETTERS_NEEDED: usize = 2;
 const DAY_MS: u64 = 86_400_000;
 const FOLDED: [&str; 2] = ["Hidden", "Archived"];
 
@@ -100,6 +105,7 @@ enum Line {
     Hidden(usize),
     Past(usize),
     Job(usize),
+    Said(usize),
 }
 
 pub struct SessionsPanel {
@@ -116,6 +122,9 @@ pub struct SessionsPanel {
     sizes: Rc<Vec<Size<Pixels>>>,
     scroll: VirtualListScrollHandle,
     pub selected: Option<String>,
+    asked: Option<(String, u64, Vec<Within>)>,
+    found: Found,
+    _searching: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -128,7 +137,8 @@ impl EventEmitter<SessionsEvent> for SessionsPanel {}
 impl SessionsPanel {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and messages"));
         Self {
             _subscriptions: [
                 cx.observe(&hub, |this, _, cx| this.changed(cx)),
@@ -152,6 +162,9 @@ impl SessionsPanel {
             sizes: Rc::default(),
             scroll: VirtualListScrollHandle::new(),
             selected: None,
+            asked: None,
+            found: Found::default(),
+            _searching: None,
         }
     }
 
@@ -160,12 +173,59 @@ impl SessionsPanel {
         cx.notify();
     }
 
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().trim().to_owned();
+        if query.chars().count() < LETTERS_NEEDED {
+            self.asked = None;
+            self.found = Found::default();
+            self._searching = None;
+            return;
+        }
+        let hub = self.hub.read(cx);
+        let sight = self.desk.read(cx).sight(hub);
+        let sessions = hub
+            .index
+            .sessions
+            .iter()
+            .filter(|session| self.agent.is_none_or(|agent| agent == session.agent))
+            .filter(|session| self.headless || session.origin != Origin::Headless)
+            .map(|session| Within {
+                session: session.id.clone(),
+                agent: session.agent,
+                transcript: session.transcript.clone(),
+                here: sight.has(&session.id, session.cwd.as_deref()),
+            })
+            .collect::<Vec<_>>();
+        let asked = (query, hub.index.said.edition, sessions);
+        if self.asked.as_ref() == Some(&asked) {
+            return;
+        }
+        self.asked = Some(asked.clone());
+        let (database, (query, _, sessions)) = (hub.paths.index(), asked);
+        self._searching = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_RESTS).await;
+            let found = cx
+                .background_spawn(async move { said::search(&database, &query, sessions) })
+                .await;
+            this.update(cx, |this, cx| {
+                match found {
+                    Ok(found) => this.found = found,
+                    Err(error) => this.hub.update(cx, |hub, cx| {
+                        hub.fail(format!("Could not search the messages: {error}"), cx);
+                    }),
+                }
+                this.changed(cx);
+            })
+            .ok();
+        }));
+    }
+
     fn arrange(&mut self, cx: &App) {
         let hub = self.hub.read(cx);
         self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
         let sight = self.desk.read(cx).sight(hub);
-        let away = Cell::new(0);
+        let away = RefCell::new(self.found.elsewhere.iter().cloned().collect::<HashSet<_>>());
         let matches = |id: &str, title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
             let wanted = self.agent.is_none_or(|wanted| agent == Some(wanted))
                 && (search.is_empty()
@@ -174,7 +234,7 @@ impl SessionsPanel {
                         .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)));
             let here = sight.has(id, cwd);
             if wanted && !here {
-                away.set(away.get() + 1);
+                away.borrow_mut().insert(id.to_owned());
             }
             wanted && here
         };
@@ -275,7 +335,7 @@ impl SessionsPanel {
                 .collect::<HashMap<_, _>>();
             lines.sort_by_key(|line| order.get(id(line)).copied());
         }
-        self.away = away.get();
+        self.away = away.into_inner().len();
         self.lines.clear();
         let mut groups = Vec::from(groups);
         groups.insert(2, ("Background", jobs));
@@ -287,6 +347,12 @@ impl SessionsPanel {
                 }
             }
         }
+        if !self.found.hits.is_empty() {
+            self.lines
+                .push(Line::Header("In conversations", self.found.count));
+            self.lines
+                .extend((0..self.found.hits.len()).map(Line::Said));
+        }
         self.sizes = Rc::new(
             self.lines
                 .iter()
@@ -295,6 +361,7 @@ impl SessionsPanel {
                         px(0.),
                         match line {
                             Line::Header(..) => HEADER_HEIGHT,
+                            Line::Said(_) => SAID_HEIGHT,
                             _ => SESSION_HEIGHT,
                         },
                     )
@@ -373,6 +440,10 @@ impl SessionsPanel {
                     cx,
                 )
             }
+            Line::Said(at) => match self.found.hits.get(at) {
+                Some(hit) => self.said_row(hit, cx),
+                None => div().into_any_element(),
+            },
             Line::Job(at) => {
                 let Some(job) = hub.jobs.get(at) else {
                     return div().into_any_element();
@@ -419,6 +490,83 @@ impl SessionsPanel {
                 )
             }
         }
+    }
+
+    fn said_row(&self, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
+        let ink = ink(cx);
+        let Some(session) = self.hub.read(cx).session(&hit.session) else {
+            return div().into_any_element();
+        };
+        let open = Open::Message {
+            session: hit.session.clone(),
+            query: self.search.read(cx).value().trim().to_owned(),
+            place: hit.place,
+        };
+        let marked = HighlightStyle {
+            color: Some(ink.text),
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let who = if hit.by_you {
+            "You"
+        } else {
+            session.agent.name()
+        };
+        row(
+            SharedString::from(format!("said-{}", hit.session)),
+            false,
+            cx,
+        )
+        .h(SAID_HEIGHT)
+        .items_start()
+        .pt(px(5.))
+        .cursor_pointer()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.))
+                        .child(session.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .line_clamp(2)
+                        .text_color(ink.muted)
+                        .child(
+                            StyledText::new(hit.excerpt.clone()).with_highlights(
+                                hit.marks.iter().map(|mark| (mark.clone(), marked)),
+                            ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_size(px(11.5))
+                        .text_color(ink.muted)
+                        .child(agent_icon(Some(session.agent), 12.))
+                        .child(div().flex_1().min_w_0().truncate().child(if hit.times > 1 {
+                            format!("{who} · {} messages", hit.times)
+                        } else {
+                            who.to_owned()
+                        }))
+                        .children(hit.at_ms.map(ago)),
+                ),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            let open = if event.modifiers().control || event.click_count() > 1 {
+                Open::Kept(Box::new(open.clone()))
+            } else {
+                open.clone()
+            };
+            this.hub.update(cx, |hub, cx| hub.open(open, cx));
+        }))
+        .into_any_element()
     }
 
     fn place_of(&self, id: &str, cx: &App) -> Option<usize> {
@@ -933,6 +1081,7 @@ impl SessionsPanel {
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.stale) {
+            self.listen(cx);
             self.arrange(cx);
         }
         let ink = ink(cx);
@@ -944,6 +1093,8 @@ impl Render for SessionsPanel {
             .filter(|root| !root.folders.is_empty())
             .map(|root| root.name.clone());
         let reading = hub.index.reading;
+        let unread = hub.index.said.unread;
+        let searching = self.asked.is_some();
         let own_order = hub.state.own_order;
         let agents = Agent::ALL
             .into_iter()
@@ -1121,5 +1272,84 @@ impl Render for SessionsPanel {
                         .child(format!("Reading history, {done} of {total} files")),
                 )
             })
+            .when(searching && unread > 0, |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(ink.outline)
+                        .text_size(px(11.5))
+                        .text_color(ink.muted)
+                        .child(if unread == 1 {
+                            "One conversation is still being read".to_owned()
+                        } else {
+                            format!("{unread} conversations are still being read")
+                        }),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::HubEvent;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn what_was_said_is_listed_and_opens_at_the_message(cx: &mut TestAppContext) {
+        let mut told = Told::new("found-list", cx);
+        let hub = told.hub.clone();
+        let panel = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub.clone()));
+            cx.new(|cx| SessionsPanel::new(desk, window, cx))
+        });
+        told.show(&panel);
+        let search = panel.read_with(told.cx, |panel, _| panel.search.clone());
+        let look_for = |told: &mut Told, query: &str| {
+            told.cx.update(|window, cx| {
+                search.update(cx, |search, cx| {
+                    search.set_value(query.to_owned(), window, cx);
+                });
+                panel.update(cx, |panel, cx| panel.changed(cx));
+            });
+        };
+        look_for(&mut told, "paint");
+        told.until(|cx| panel.read_with(cx, |panel, _| panel.lines.len() == 2));
+        let place = panel.read_with(told.cx, |panel, _| {
+            assert!(matches!(
+                panel.lines[..],
+                [Line::Header("In conversations", 1), Line::Said(0)]
+            ));
+            assert!(panel.found.hits[0].by_you);
+            panel.found.hits[0].place
+        });
+
+        let opened = Rc::new(RefCell::new(None));
+        let _heard = told.cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+                if let HubEvent::Open(open) = event {
+                    *opened.borrow_mut() = Some(open.clone());
+                }
+            })
+        });
+        let row = panel.read_with(told.cx, |panel, _| {
+            panel.scroll.base_handle().bounds().origin + point(px(60.), HEADER_HEIGHT + px(20.))
+        });
+        told.cx.simulate_click(row, Modifiers::default());
+        assert!(matches!(
+            opened.take(),
+            Some(Open::Message { session, query, place: at })
+                if session == "gate" && query == "paint" && at == place
+        ));
+
+        look_for(&mut told, "p");
+        told.until(|cx| panel.read_with(cx, |panel, _| panel.found == Found::default()));
+        drop((panel, search, hub));
+        told.end();
     }
 }

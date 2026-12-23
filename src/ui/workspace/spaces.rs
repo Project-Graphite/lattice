@@ -740,7 +740,7 @@ impl Workspace {
         let hub = self.hub.read(cx);
         let cwd = match open {
             Open::Kept(open) => return self.route(open, window, cx),
-            Open::Session(id) | Open::Resume(id) => {
+            Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
                 let cwd = hub.cwd_of(id).map(Path::to_owned);
                 if let Some(at) = self.parked_session(id, cx) {
                     return self.show_space(at, window, cx);

@@ -51,7 +51,7 @@ not add to it.
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions and of the words said in them, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager, or your keyring on Linux | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |

@@ -1,4 +1,5 @@
 use super::limits::{self, Limits};
+use super::said::{Listener, Progress};
 use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
 use crate::wsl;
@@ -8,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -16,6 +17,8 @@ pub const FOLDERS_KEPT: usize = 40;
 const WORKERS: usize = 4;
 const REPORT_EVERY: Duration = Duration::from_millis(250);
 const READ_BUFFER: usize = 1 << 20;
+const LISTENS: Duration = Duration::from_secs(1);
+const LISTENS_FIRST: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -64,6 +67,7 @@ pub struct Index {
     pub today: i64,
     pub limits: Vec<Limits>,
     pub reading: Option<(usize, usize)>,
+    pub said: Progress,
     pub problem: Option<String>,
 }
 
@@ -100,12 +104,25 @@ fn run(home: &Path, database: &Path, left: Left, inbox: &Receiver<()>, outbox: &
         }
     };
     let mut last = Index::default();
-    while inbox.recv().is_ok() {
+    loop {
+        let asked = if last.said.unread == 0 {
+            inbox.recv().map_err(|_| TryRecvError::Disconnected)
+        } else {
+            inbox.try_recv()
+        };
+        if asked == Err(TryRecvError::Disconnected) {
+            break;
+        }
         while inbox.try_recv().is_ok() {}
-        let next = library.refresh(outbox).unwrap_or_else(|error| Index {
-            problem: Some(error.to_string()),
-            ..last.clone()
-        });
+        let mut next = if asked.is_ok() {
+            library.refresh(outbox).unwrap_or_else(|error| Index {
+                problem: Some(error.to_string()),
+                ..last.clone()
+            })
+        } else {
+            last.clone()
+        };
+        library.listen(&mut next, asked.is_ok());
         if next != last {
             outbox.replace(next.clone());
             last = next;
@@ -147,6 +164,7 @@ struct Library {
     connection: Connection,
     files: HashMap<PathBuf, FileState>,
     codex_limits: Option<Limits>,
+    listener: Listener,
     left: Left,
 }
 
@@ -206,14 +224,46 @@ impl Library {
                     windows: serde_json::from_str(&windows).ok()?,
                 })
             });
+        let listener = Listener::open(&connection)?;
         Ok(Self {
             home,
             shares: HashMap::new(),
             connection,
             files,
             codex_limits,
+            listener,
             left,
         })
+    }
+
+    fn listen(&mut self, index: &mut Index, asked: bool) {
+        let Self {
+            files,
+            listener,
+            connection,
+            ..
+        } = self;
+        let sessions = &index.sessions;
+        let heard = thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    crate::system::run_at_low_priority();
+                    if !asked {
+                        return listener.listen(connection, LISTENS);
+                    }
+                    listener.follow(connection, sessions, |path| {
+                        files.get(path).map(|file| file.offset)
+                    })?;
+                    listener.listen(connection, LISTENS_FIRST)
+                })
+                .join()
+                .expect("reading what was said does not panic")
+        });
+        index.said = listener.progress;
+        if let Err(error) = heard {
+            index.problem = Some(error.to_string());
+            index.said.unread = 0;
+        }
     }
 
     fn refresh(&mut self, outbox: &Mailbox<Index>) -> rusqlite::Result<Index> {
@@ -549,6 +599,7 @@ impl Library {
             )?,
             limits,
             reading,
+            said: self.listener.progress,
             problem,
         })
     }
