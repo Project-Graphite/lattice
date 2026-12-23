@@ -554,6 +554,18 @@ pub fn dropped(order: &[&str], key: &str, onto: Option<&str>) -> Vec<String> {
     }
 }
 
+pub fn landing<'a>(order: &[&'a str], key: &str, onto: &str, after: bool) -> Option<&'a str> {
+    let place = |wanted: &str| order.iter().position(|&known| known == wanted);
+    let (from, to) = (place(key)?, place(onto)?);
+    order
+        .get(match (from < to, after) {
+            (true, false) => to - 1,
+            (false, true) if from != to => to + 1,
+            _ => to,
+        })
+        .copied()
+}
+
 pub fn arranged<'a>(mut ids: Vec<&'a str>, saved: &[String]) -> Vec<&'a str> {
     let places = saved
         .iter()
@@ -725,6 +737,11 @@ mod tests {
         assert_eq!(dropped(&order, "a", Some("c")), ["b", "c", "a"]);
         assert_eq!(dropped(&order, "c", Some("a")), ["c", "a", "b"]);
         assert_eq!(dropped(&order, "a", None), ["b", "c", "a"]);
+        assert_eq!(landing(&order, "a", "c", true), Some("c"));
+        assert_eq!(landing(&order, "a", "c", false), Some("b"));
+        assert_eq!(landing(&order, "c", "a", false), Some("a"));
+        assert_eq!(landing(&order, "c", "a", true), Some("b"));
+        assert_eq!(landing(&order, "a", "gone", true), None);
         let saved = ["c", "gone", "a"].map(str::to_owned);
         assert_eq!(
             arranged(vec!["a", "b", "c", "d"], &saved),
