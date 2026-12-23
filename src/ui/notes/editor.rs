@@ -489,6 +489,7 @@ mod tests {
     use crate::settings::{Settings, State};
     use crate::strata::Client;
     use crate::theme;
+    use crate::ui::desk::Desk;
     use crate::ui::{Hub, Paths};
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
@@ -581,7 +582,8 @@ mod tests {
         let mut panel = None;
         let (_, window) = cx.add_window_view(|window, cx| {
             let hub = cx.new(|cx| Hub::new(paths, settings, State::default(), false, false, cx));
-            let view = cx.new(|cx| NotesPanel::new(hub, window, cx));
+            let desk = cx.new(|_| Desk::new(hub));
+            let view = cx.new(|cx| NotesPanel::new(desk, window, cx));
             panel = Some(view.clone());
             Root::new(view, window, cx)
         });

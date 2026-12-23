@@ -14,6 +14,7 @@
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
 - **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs.
+- **A window for each workspace.** Work on one project in one window, another in a second, and try things out in a third. Each window has its own tabs and side panels, and its lists, searches, groups and permission requests are only those of the workspace it shows, so an agent in one project never appears among another's. A session belongs where you started it, or else to the workspace that holds its folder. **Show all** under a list brings the rest in, and the overview names other workspaces where something works or waits for you. `Ctrl+Alt+M` moves a workspace to a window of its own and its menu moves it back, while its terminals and agents keep running. **New scratch workspace** makes an empty folder in `Scratch` in your user folder. Every window comes back after **Quit Lattice**. Closing one of several windows closes its workspaces, which you can reopen.
 - **Layouts.** `Ctrl+Alt+L` shows every workspace as a small picture of its panes and swaps the whole window to the one you pick: tabs, panes and side panels together. Start a new one there with one to four panes, and each empty pane offers a new tab, a terminal or a recent session.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
 - **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together. Each group has a workspace of its own, so opening one from the Groups panel, the overview, search or `Ctrl+Shift+1` to `9` swaps the window to its panes, and swapping back finds everything where you left it. What already runs elsewhere moves along without stopping. You can also add a group's tabs to the workspace you are in, or make a group of the tabs you have open. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
@@ -156,6 +157,8 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Alt+N` | Open a workspace. `Ctrl+Enter` on a folder in search does the same |
 | `Ctrl+Alt+PageDown`, `Ctrl+Alt+PageUp`, `Ctrl+Alt+1` to `Ctrl+Alt+9` | Move between workspaces |
 | `Ctrl+Alt+W` | Close the workspace |
+| `Ctrl+Alt+Shift+N` | Open a workspace in a new window |
+| `Ctrl+Alt+M` | Move the workspace to its own window |
 | `Ctrl+Shift+U` | Groups |
 | `Ctrl+Shift+1` to `Ctrl+Shift+9` | Swap to a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the left side |
@@ -223,6 +226,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/lsp/` | Finds language servers, starts them and talks to them |
 | `src/files/`, `src/finder.rs`, `src/search.rs` | File operations and safe writing, finding files by name, searching inside them |
 | `src/ui/workspace/`, `src/docks.rs` | What a workspace keeps, and which panel sits where |
+| `src/scopes.rs`, `src/ui/windows.rs`, `src/ui/desk.rs` | Which workspace a session belongs to, the open windows, and what each window shows |
 | `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
 | `src/council.rs` | Which agents sit together: delegated jobs, subagents and shared rules |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |

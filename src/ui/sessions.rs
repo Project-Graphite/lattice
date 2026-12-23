@@ -1,3 +1,4 @@
+use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
 use super::{
@@ -18,6 +19,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -85,8 +87,9 @@ enum Line {
 
 pub struct SessionsPanel {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     search: Entity<InputState>,
-    here: bool,
+    away: usize,
     headless: bool,
     agent: Option<Agent>,
     unfolded: HashSet<&'static str>,
@@ -95,7 +98,7 @@ pub struct SessionsPanel {
     sizes: Rc<Vec<Size<Pixels>>>,
     scroll: VirtualListScrollHandle,
     pub selected: Option<String>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub enum SessionsEvent {
@@ -105,11 +108,13 @@ pub enum SessionsEvent {
 impl EventEmitter<SessionsEvent> for SessionsPanel {}
 
 impl SessionsPanel {
-    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
         let mut this = Self {
             _subscriptions: [
                 cx.observe(&hub, |this, _, cx| this.arrange(cx)),
+                cx.observe(&desk, |this, _, cx| this.arrange(cx)),
                 cx.subscribe(&search, |this, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.arrange(cx);
@@ -117,8 +122,9 @@ impl SessionsPanel {
                 }),
             ],
             hub,
+            desk,
             search,
-            here: false,
+            away: 0,
             headless: false,
             agent: None,
             unfolded: HashSet::new(),
@@ -136,15 +142,19 @@ impl SessionsPanel {
         let hub = self.hub.read(cx);
         self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
-        let folders = if self.here { hub.here() } else { Vec::new() };
-        let matches = |title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
-            self.agent.is_none_or(|wanted| agent == Some(wanted))
-                && (folders.is_empty()
-                    || cwd.is_some_and(|cwd| folders.iter().any(|folder| cwd.starts_with(folder))))
+        let sight = self.desk.read(cx).sight(hub);
+        let away = Cell::new(0);
+        let matches = |id: &str, title: &str, cwd: Option<&Path>, agent: Option<Agent>| {
+            let wanted = self.agent.is_none_or(|wanted| agent == Some(wanted))
                 && (search.is_empty()
                     || title.to_lowercase().contains(&search)
                     || cwd
-                        .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)))
+                        .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)));
+            let here = sight.has(id, cwd);
+            if wanted && !here {
+                away.set(away.get() + 1);
+            }
+            wanted && here
         };
         let of = |sessions: &[LiveSession], line: fn(usize) -> Line| {
             sessions
@@ -152,7 +162,12 @@ impl SessionsPanel {
                 .enumerate()
                 .filter(|(_, session)| {
                     (self.headless || !session.headless)
-                        && matches(&session.title, session.cwd.as_deref(), session.agent)
+                        && matches(
+                            &session.id,
+                            &session.title,
+                            session.cwd.as_deref(),
+                            session.agent,
+                        )
                 })
                 .map(|(index, _)| line(index))
                 .collect::<Vec<_>>()
@@ -181,7 +196,12 @@ impl SessionsPanel {
         for (index, session) in hub.index.sessions.iter().enumerate() {
             if running.contains(session.id.as_str())
                 || (!self.headless && session.origin == Origin::Headless)
-                || !matches(&session.title, session.cwd.as_deref(), Some(session.agent))
+                || !matches(
+                    &session.id,
+                    &session.title,
+                    session.cwd.as_deref(),
+                    Some(session.agent),
+                )
             {
                 continue;
             }
@@ -216,6 +236,7 @@ impl SessionsPanel {
                 .collect::<HashMap<_, _>>();
             lines.sort_by_key(|line| order.get(id(line)).copied());
         }
+        self.away = away.get();
         self.lines.clear();
         for (name, lines) in groups {
             if !lines.is_empty() {
@@ -791,11 +812,12 @@ impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let folder = match &hub.here()[..] {
-            [] => None,
-            [folder] => Some(files::name(folder)),
-            folders => Some(format!("{} folders", folders.len())),
-        };
+        let sight = self.desk.read(cx).sight(hub);
+        let everything = sight.everything();
+        let own = sight
+            .root()
+            .filter(|root| !root.folders.is_empty())
+            .map(|root| root.name.clone());
         let reading = hub.index.reading;
         let own_order = hub.state.own_order;
         let agents = Agent::ALL
@@ -879,14 +901,20 @@ impl Render for SessionsPanel {
                                 }))
                         }))
                         .child(div().flex_1())
-                        .when_some(folder, |this, folder| {
+                        .when_some(own, |this, own| {
+                            let tip = format!("Only the sessions of {own}");
                             this.child(
-                                filter("here", self.here)
+                                filter("here", !everything)
                                     .max_w(px(120.))
-                                    .child(div().truncate().child(folder))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.here = !this.here;
-                                        this.arrange(cx);
+                                    .child(div().truncate().child(own))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.desk.update(cx, |desk, cx| {
+                                            desk.show_everything(!everything, cx);
+                                        });
                                     })),
                             )
                         })
@@ -952,6 +980,9 @@ impl Render for SessionsPanel {
                     .flex_1()
                     .into_any_element()
                 })
+            })
+            .when(!self.alerts_open, |this| {
+                this.children(elsewhere(self.away, &self.desk, cx))
             })
             .when_some(reading, |this, (done, total)| {
                 this.child(

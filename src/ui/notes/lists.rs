@@ -51,7 +51,7 @@ impl NotesPanel {
     }
 
     pub(super) fn folder_here(&self, cx: &App) -> Option<Here> {
-        let folder = self.hub.read(cx).state.folder.as_ref()?;
+        let folder = self.desk.read(cx).folder.as_ref()?;
         Some(Here {
             key: format!("folder:{}", folder.display()),
             what: "folder",

@@ -160,6 +160,27 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("lattice::NewWorkspace", "Open a workspace", &["ctrl-alt-n"]),
     shortcut(
+        "lattice::NewWindow",
+        "Open a workspace in a new window",
+        &["ctrl-alt-shift-n"],
+    ),
+    shortcut(
+        "lattice::MoveWorkspaceOut",
+        "Move the workspace to its own window",
+        &["ctrl-alt-m"],
+    ),
+    shortcut("lattice::NewScratch", "New scratch workspace", &[]),
+    shortcut(
+        "lattice::QuitLattice",
+        "Quit, and bring every window back next time",
+        &[],
+    ),
+    shortcut(
+        "lattice::ShowEverything",
+        "Show only this workspace's sessions, or every session",
+        &[],
+    ),
+    shortcut(
         "lattice::NextWorkspace",
         "Next workspace",
         &["ctrl-alt-pagedown"],

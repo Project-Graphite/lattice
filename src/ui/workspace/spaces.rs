@@ -1,10 +1,12 @@
 use super::layouts::{NewLayout, SwitchWorkspace};
+use super::packing::Packed;
 use super::saved::{self, SavedSpace, Spaces};
-use super::{BOTTOM, Pane, View, Workspace};
+use super::{BOTTOM, Pane, View, Workspace, fresh};
 use crate::docks::Docks;
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::panes::Tree;
+use crate::scopes::{Scope, homes};
 use crate::settings::{self, SavedPane, State};
 use crate::theme::ink;
 use crate::ui::Open;
@@ -17,6 +19,7 @@ use std::mem::swap;
 use std::path::{Path, PathBuf};
 
 const RECENT_KEPT: usize = 10;
+const OWN_KEPT: usize = 300;
 
 actions!(
     lattice,
@@ -49,7 +52,7 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    fn empty(pane: u64) -> Self {
+    pub(super) fn empty(pane: u64) -> Self {
         Self {
             panes: Tree::Pane(Pane::new(pane)),
             focused: pane,
@@ -70,6 +73,9 @@ pub(super) struct Space {
     pub arranged: bool,
     pub group: Option<u64>,
     pub members: Vec<Member>,
+    pub parent: Option<u64>,
+    own: Vec<String>,
+    pub everything: Option<bool>,
 }
 
 impl Space {
@@ -79,21 +85,13 @@ impl Space {
 }
 
 impl Workspace {
-    fn spaces_file(&self, cx: &App) -> PathBuf {
-        self.hub
-            .read(cx)
-            .paths
-            .state
-            .with_file_name("workspaces.json")
-    }
-
     pub(super) fn restore_spaces(
         &mut self,
         state: &State,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = self.spaces_file(cx);
+        let path = self.hub.read(cx).spaces_file();
         let mut file = settings::load::<Spaces>(&path).unwrap_or_else(|error| {
             let kept = settings::set_aside(&path);
             self.hub.update(cx, |hub, cx| {
@@ -110,7 +108,7 @@ impl Workspace {
             });
             Spaces::default()
         });
-        self.written = file.clone();
+        self.hub.update(cx, |hub, _| hub.screens.start(&file));
         if file.open.is_empty() {
             file.open.push(SavedSpace {
                 id: 1,
@@ -123,7 +121,6 @@ impl Workspace {
             .flatten()
             .find(|id| file.open.iter().any(|space| space.id == *id))
             .unwrap_or(file.open[0].id);
-        self.recent = file.recent;
         let mut shown = 0;
         for mut saved in file.open {
             if saved.id == current {
@@ -149,24 +146,47 @@ impl Workspace {
                     ..saved
                 };
             }
-            let space = self.build_space(saved, window, cx);
+            let space = self.build_space(saved.into(), window, cx);
             self.spaces.push(space);
         }
+        self.adopt_layouts();
         self.enter_space(shown, window, cx);
     }
 
-    fn build_space(
+    fn adopt_layouts(&mut self) {
+        let leads = self
+            .spaces
+            .iter()
+            .filter(|space| !space.arranged)
+            .map(|space| (space.id, space.folders.clone()))
+            .collect::<Vec<_>>();
+        for space in &mut self.spaces {
+            if space.arranged && space.parent.is_none() {
+                space.parent = leads
+                    .iter()
+                    .find(|(_, folders)| {
+                        space
+                            .folders
+                            .first()
+                            .is_some_and(|main| folders.contains(main))
+                    })
+                    .map(|(id, _)| *id);
+            }
+        }
+    }
+
+    pub(super) fn build_space(
         &mut self,
-        saved: SavedSpace,
+        packed: Packed,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Space {
-        self.next_id += 1;
-        let mut layout = Layout::empty(self.next_id);
+        let mut layout = Layout::empty(fresh());
+        let saved = packed.space;
         self.trade(&mut layout);
         self.docks = saved.docks.unwrap_or_else(Docks::standard);
-        self.restore(BOTTOM, &saved.bottom, window, cx);
-        if let Some(panes) = saved.panes {
+        self.restore(BOTTOM, packed.bottom, window, cx);
+        if let Some(panes) = packed.panes {
             self.load(panes, saved.focused_pane, window, cx);
         }
         self.normalize();
@@ -180,10 +200,13 @@ impl Workspace {
             arranged: saved.arranged,
             group: saved.group,
             members: saved.members,
+            parent: saved.parent,
+            own: saved.own,
+            everything: saved.everything,
         }
     }
 
-    fn trade(&mut self, layout: &mut Layout) {
+    pub(super) fn trade(&mut self, layout: &mut Layout) {
         swap(&mut self.panes, &mut layout.panes);
         swap(&mut self.focused, &mut layout.focused);
         swap(&mut self.visited, &mut layout.visited);
@@ -218,16 +241,19 @@ impl Workspace {
         }
     }
 
-    pub(super) fn tabs_of(&self, at: usize) -> Vec<u64> {
-        let bottom = if at == self.shown {
+    pub(super) fn bottom_of(&self, at: usize) -> &Pane {
+        if at == self.shown {
             &self.bottom
         } else {
             &self.spaces[at].layout.bottom
-        };
+        }
+    }
+
+    pub(super) fn tabs_of(&self, at: usize) -> Vec<u64> {
         self.panes_of(at)
             .leaves()
             .into_iter()
-            .chain([bottom])
+            .chain([self.bottom_of(at)])
             .flat_map(|pane| pane.tabs.iter().copied())
             .collect()
     }
@@ -250,11 +276,11 @@ impl Workspace {
             .flatten()
     }
 
-    fn saved_space(&self, at: usize, cx: &App) -> SavedSpace {
+    pub(super) fn saved_space(&self, at: usize, cx: &App) -> SavedSpace {
         let space = &self.spaces[at];
         let (folder, panes, focused, visited, bottom, docks) = if at == self.shown {
             (
-                &self.hub.read(cx).state.folder,
+                &self.desk.read(cx).folder,
                 &self.panes,
                 self.focused,
                 &self.visited,
@@ -292,36 +318,99 @@ impl Workspace {
             arranged: space.arranged,
             group: space.group,
             members: space.members.clone(),
+            parent: space.parent,
+            own: space.own.clone(),
+            everything: space.everything,
+        }
+    }
+
+    fn scopes(&self, cx: &App) -> Vec<Scope> {
+        (0..self.spaces.len())
+            .map(|at| {
+                let space = &self.spaces[at];
+                let held = self.tabs_of(at);
+                Scope {
+                    space: space.id,
+                    parent: space.parent,
+                    name: space.name(),
+                    folders: space.folders.clone(),
+                    own: space.own.clone(),
+                    open: self
+                        .tabs
+                        .iter()
+                        .filter(|tab| !tab.preview && held.contains(&tab.id))
+                        .filter_map(|tab| match &tab.view {
+                            View::Session(view) => view.read(cx).id.clone(),
+                            _ => None,
+                        })
+                        .collect(),
+                    everything: space.everything,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn lead_of(&self, at: usize) -> usize {
+        self.spaces[at]
+            .parent
+            .and_then(|parent| self.space_at(parent))
+            .unwrap_or(at)
+    }
+
+    fn own(&mut self, at: usize, id: String) {
+        for space in &mut self.spaces {
+            space.own.retain(|known| *known != id);
+        }
+        let lead = self.lead_of(at);
+        let own = &mut self.spaces[lead].own;
+        own.push(id);
+        if own.len() > OWN_KEPT {
+            own.remove(0);
+        }
+    }
+
+    fn claim_started(&mut self, cx: &App) {
+        let hub = self.hub.read(cx);
+        let started = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.view {
+                View::Session(view) if view.read(cx).started_here() => {
+                    let view = view.read(cx);
+                    Some((tab.id, view.id.clone()?, view.cwd.clone()))
+                }
+                _ => None,
+            })
+            .filter_map(|(tab, id, cwd)| {
+                let at = self.lead_of(self.space_of(tab)?);
+                let known = homes(&hub.scopes, &id, cwd.as_deref());
+                (!known.is_empty() && !known.contains(&self.spaces[at].id)).then_some((at, id))
+            })
+            .collect::<Vec<_>>();
+        for (at, id) in started {
+            self.own(at, id);
         }
     }
 
     pub(super) fn remember_spaces(&mut self, cx: &mut Context<Self>) -> SavedSpace {
+        self.claim_started(cx);
         let open = (0..self.spaces.len())
             .map(|at| self.saved_space(at, cx))
             .collect::<Vec<_>>();
         let shown = open[self.shown].clone();
-        let file = Spaces {
-            current: shown.id,
-            open,
-            recent: self.recent.clone(),
-        };
-        if file != self.written {
-            if let Err(error) = settings::save(&self.spaces_file(cx), &file) {
-                self.hub.update(cx, |hub, cx| {
-                    hub.fail(format!("Could not save the workspaces: {error}"), cx);
-                });
-            }
-            self.written = file;
-        }
+        let (window, scopes) = (self.window, self.scopes(cx));
+        self.hub.update(cx, |hub, cx| {
+            hub.keep_screen(window, shown.id, open, scopes, cx);
+        });
         shown
     }
 
     fn park(&mut self, cx: &App) {
-        self.spaces[self.shown].folder = self.hub.read(cx).state.folder.clone();
+        self.spaces[self.shown].folder = self.desk.read(cx).folder.clone();
         self.trade_with(self.shown);
     }
 
-    fn enter_space(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn enter_space(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = at;
         self.trade_with(at);
         for pane in self.panes.leaves_mut() {
@@ -330,8 +419,9 @@ impl Workspace {
         self.aim = None;
         self.held = None;
         let space = &self.spaces[at];
-        let (roots, folder) = (space.folders.clone(), space.folder.clone());
-        self.hub.update(cx, |hub, cx| hub.enter(roots, folder, cx));
+        let (id, roots, folder) = (space.id, space.folders.clone(), space.folder.clone());
+        self.desk
+            .update(cx, |desk, cx| desk.enter(id, roots, folder, cx));
         for key in self.shown_panels(window, cx) {
             self.refresh_panel(&key, cx);
         }
@@ -356,18 +446,12 @@ impl Workspace {
         self.show_space(next as usize, window, cx);
     }
 
-    fn space_at(&self, id: u64) -> Option<usize> {
+    pub(super) fn space_at(&self, id: u64) -> Option<usize> {
         self.spaces.iter().position(|space| space.id == id)
     }
 
-    pub(super) fn free_id(&self) -> u64 {
-        self.spaces
-            .iter()
-            .map(|space| space.id)
-            .chain(self.recent.iter().map(|space| space.id))
-            .max()
-            .unwrap_or_default()
-            + 1
+    pub(super) fn free_id(&self, cx: &mut Context<Self>) -> u64 {
+        self.hub.update(cx, |hub, _| hub.screens.next_space())
     }
 
     pub(super) fn add_space(
@@ -376,9 +460,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let space = self.build_space(saved, window, cx);
+        let space = self.build_space(saved.into(), window, cx);
         self.spaces.push(space);
         self.show_space(self.spaces.len() - 1, window, cx);
+        if std::mem::take(&mut self.apart) {
+            self.move_out(self.spaces[self.shown].id, window, cx);
+        }
     }
 
     pub(super) fn open_space(
@@ -390,6 +477,9 @@ impl Workspace {
         if let Some(at) = self.space_for(&folder) {
             self.show_space(at, window, cx);
         } else if let Some(id) = self
+            .hub
+            .read(cx)
+            .screens
             .recent
             .iter()
             .find(|space| !space.arranged && space.folders.first() == Some(&folder))
@@ -400,7 +490,7 @@ impl Workspace {
             let mut docks = self.docks.clone();
             docks.bottom.open &= docks.bottom.shows.is_some();
             let saved = SavedSpace {
-                id: self.free_id(),
+                id: self.free_id(cx),
                 folders: vec![folder.clone()],
                 folder: Some(folder),
                 docks: Some(docks),
@@ -410,15 +500,19 @@ impl Workspace {
         }
     }
 
-    fn space_for(&self, folder: &PathBuf) -> Option<usize> {
+    pub(super) fn space_for(&self, folder: &PathBuf) -> Option<usize> {
         self.spaces
             .iter()
             .position(|space| !space.arranged && space.folders.contains(folder))
     }
 
     pub(super) fn reopen_space(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(at) = self.recent.iter().position(|space| space.id == id) {
-            let saved = self.recent.remove(at);
+        let saved = self.hub.update(cx, |hub, _| {
+            let recent = &mut hub.screens.recent;
+            let at = recent.iter().position(|space| space.id == id)?;
+            Some(recent.remove(at))
+        });
+        if let Some(saved) = saved {
             self.add_space(saved, window, cx);
         }
     }
@@ -445,7 +539,7 @@ impl Workspace {
             ),
         };
         self.confirm(
-            "Close this workspace?",
+            ("Close this workspace?", "Close it"),
             reason,
             move |this, window, cx| this.drop_space(id, window, cx),
             window,
@@ -463,7 +557,7 @@ impl Workspace {
         let Some(at) = self.space_at(id) else {
             return;
         };
-        let saved = self.saved_space(at, cx);
+        self.keep_recent(at, cx);
         let gone = self.tabs_of(at);
         for tab in &self.tabs {
             if gone.contains(&tab.id) {
@@ -478,15 +572,23 @@ impl Workspace {
         if at < self.shown {
             self.shown -= 1;
         }
-        if !saved.arranged || !gone.is_empty() {
-            self.recent.retain(|known| {
-                known.arranged || saved.arranged || known.folders.first() != saved.folders.first()
-            });
-            self.recent.insert(0, saved);
-            self.recent.truncate(RECENT_KEPT);
-        }
         self.remember(cx);
         cx.notify();
+    }
+
+    pub(super) fn keep_recent(&self, at: usize, cx: &mut Context<Self>) {
+        let saved = self.saved_space(at, cx);
+        if saved.arranged && self.tabs_of(at).is_empty() {
+            return;
+        }
+        self.hub.update(cx, |hub, _| {
+            let recent = &mut hub.screens.recent;
+            recent.retain(|known| {
+                known.arranged || saved.arranged || known.folders.first() != saved.folders.first()
+            });
+            recent.insert(0, saved);
+            recent.truncate(RECENT_KEPT);
+        });
     }
 
     pub(super) fn move_space(&mut self, id: u64, onto: u64, cx: &mut Context<Self>) {
@@ -517,6 +619,11 @@ impl Workspace {
         self.detach(tab);
         self.tidy(from);
         self.entry_mut(tab).preview = false;
+        if let View::Session(view) = &self.entry(tab).view
+            && let Some(session) = view.read(cx).id.clone()
+        {
+            self.own(to, session);
+        }
         self.entry(tab).view.clone().show(false, window, cx);
         self.within(to, |this| {
             let pane = this.pane_mut(this.vacancy().unwrap_or(this.focused));
@@ -569,10 +676,7 @@ impl Workspace {
         let cwd = match open {
             Open::Kept(open) => return self.route(open, window, cx),
             Open::Session(id) | Open::Resume(id) => {
-                let cwd = hub
-                    .session(id)
-                    .and_then(|session| session.cwd.clone())
-                    .or_else(|| hub.live_session(id)?.cwd.clone());
+                let cwd = hub.cwd_of(id).map(Path::to_owned);
                 if let Some(at) = self.parked_session(id, cx) {
                     return self.show_space(at, window, cx);
                 }
@@ -613,8 +717,10 @@ impl Workspace {
     }
 
     fn show_folders(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
-        let roots = self.spaces[self.shown].folders.clone();
-        self.hub.update(cx, |hub, cx| hub.enter(roots, folder, cx));
+        let space = &self.spaces[self.shown];
+        let (id, roots) = (space.id, space.folders.clone());
+        self.desk
+            .update(cx, |desk, cx| desk.enter(id, roots, folder, cx));
         self.remember(cx);
         cx.notify();
     }
@@ -674,7 +780,7 @@ impl Workspace {
             folders.push(folder);
         }
         if at == self.shown {
-            let current = self.hub.read(cx).state.folder.clone();
+            let current = self.desk.read(cx).folder.clone();
             self.show_folders(current, cx);
         } else {
             self.remember(cx);
@@ -694,7 +800,7 @@ impl Workspace {
                 .is_some_and(|current| current.starts_with(folder))
         };
         if at == self.shown {
-            let mut current = self.hub.read(cx).state.folder.clone();
+            let mut current = self.desk.read(cx).folder.clone();
             if inside(&current) {
                 current = main;
             }
@@ -829,14 +935,14 @@ impl Workspace {
                             cx,
                         );
                     });
-                    this.open_space(folder, window, cx);
+                    this.open(Open::Workspace(folder), window, cx);
                 });
             }))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::settings::{SavedTab, Settings};
@@ -848,13 +954,13 @@ mod tests {
     use std::prelude::v1::test;
     use std::time::{Duration, Instant};
 
-    struct Rig {
+    pub struct Rig {
         folder: PathBuf,
-        paths: Paths,
+        pub paths: Paths,
     }
 
     impl Rig {
-        fn new(name: &str, cx: &mut TestAppContext) -> Self {
+        pub fn new(name: &str, cx: &mut TestAppContext) -> Self {
             cx.executor().allow_parking();
             let folder =
                 std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
@@ -879,17 +985,17 @@ mod tests {
             Self { folder, paths }
         }
 
-        fn at(&self, path: &str) -> PathBuf {
+        pub fn at(&self, path: &str) -> PathBuf {
             self.folder.join(path)
         }
 
-        fn file(&self, path: &str) -> SavedTab {
+        pub fn file(&self, path: &str) -> SavedTab {
             SavedTab::File {
                 path: self.at(path),
             }
         }
 
-        fn open(
+        pub fn open(
             &self,
             state: State,
             cx: &mut TestAppContext,
@@ -919,7 +1025,7 @@ mod tests {
             (workspace.unwrap(), window.clone())
         }
 
-        fn remove(self) {
+        pub fn remove(self) {
             let started = Instant::now();
             while std::fs::remove_dir_all(&self.folder).is_err() {
                 assert!(started.elapsed() < Duration::from_secs(10));
@@ -928,23 +1034,23 @@ mod tests {
         }
     }
 
-    fn shut(window: &mut VisualTestContext) {
+    pub fn shut(window: &mut VisualTestContext) {
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
     }
 
-    fn names(this: &Workspace) -> Vec<String> {
+    pub fn names(this: &Workspace) -> Vec<String> {
         this.spaces.iter().map(Space::name).collect()
     }
 
-    fn files(this: &Workspace, at: usize, cx: &App) -> Vec<String> {
+    pub fn files(this: &Workspace, at: usize, cx: &App) -> Vec<String> {
         this.tabs_of(at)
             .into_iter()
             .map(|id| this.entry(id).view.title(cx))
             .collect()
     }
 
-    fn run(
+    pub fn run(
         workspace: &Entity<Workspace>,
         folder: &Path,
         window: &mut VisualTestContext,
@@ -1077,7 +1183,7 @@ mod tests {
             this.open(Open::Workspace(rig.at("one")), window, cx);
             assert_eq!(names(this), ["two", "one"]);
             assert_eq!(this.spaces[1].id, first);
-            assert!(this.recent.is_empty());
+            assert!(this.hub.read(cx).screens.recent.is_empty());
         });
         drop((workspace, view));
         shut(&mut window);
@@ -1129,7 +1235,7 @@ mod tests {
             this.work_in(rig.at("three"), window, cx);
             assert_eq!(names(this), ["two", "three"]);
             this.add_to_space(first, rig.at("one"), cx);
-            assert_eq!(this.hub.read(cx).here(), [rig.at("three"), rig.at("one")]);
+            assert_eq!(this.desk.read(cx).here(), [rig.at("three"), rig.at("one")]);
             this.remove_folder(first, &rig.at("three"), cx);
             assert_eq!(this.hub.read(cx).state.folder, Some(rig.at("one")));
             assert_eq!(names(this), ["two", "one"]);
@@ -1244,7 +1350,7 @@ mod tests {
             assert_eq!(held(this, 0, cx), [["a.md"]]);
             assert_eq!(held(this, 1, cx), [["one"], ["two"], ["three"], ["four"]]);
             assert_eq!(this.active(), Some(this.tabs_of(1)[0]));
-            assert_eq!(this.hub.read(cx).grouping.shown, Some(first));
+            assert_eq!(this.desk.read(cx).group, Some(first));
         });
         swap_to("ctrl-shift-2", &workspace, &mut window);
         workspace.update_in(&mut window, |this, window, cx| {

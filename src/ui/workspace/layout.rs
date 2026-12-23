@@ -1,4 +1,4 @@
-use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace};
+use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace, fresh};
 use crate::panes::{self, GAP, Rect, Side, Tree};
 use crate::theme::ink;
 use crate::ui::motion::{fade, glide, slide_in};
@@ -90,8 +90,7 @@ impl Workspace {
     }
 
     fn add_pane(&mut self, beside: u64, side: Side) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
+        let id = fresh();
         self.panes
             .split(&|pane: &Pane| pane.id == beside, side, Pane::new(id));
         id
@@ -165,7 +164,7 @@ impl Workspace {
                     Some(View::Session(view)) => view.read(cx).cwd.clone(),
                     _ => None,
                 };
-                let cwd = cwd.or_else(|| self.hub.read(cx).state.folder.clone());
+                let cwd = cwd.or_else(|| self.desk.read(cx).folder.clone());
                 let (view, subscription) = self.make(Open::Shell(cwd), window, cx);
                 self.insert(new, view, subscription, None)
             }

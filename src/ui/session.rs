@@ -28,6 +28,7 @@ pub struct SessionTab {
     prompt: Option<String>,
     program: Option<(String, Launch)>,
     known: HashSet<String>,
+    started: bool,
     pub terminal: Option<Entity<Terminal>>,
     reading: bool,
     entries: Vec<Entry>,
@@ -66,13 +67,9 @@ impl SessionTab {
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(FollowMode::Tail);
-        let message = cx.new(|cx| InputState::new(window, cx).placeholder("Write a message"));
+        let (message, writing) = Self::message_field(window, cx);
         Self {
-            _message: cx.subscribe_in(&message, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.send(window, cx),
-                InputEvent::Change => cx.emit(SessionEvent::Changed),
-                _ => {}
-            }),
+            _message: writing,
             message,
             sending: false,
             details: None,
@@ -87,6 +84,7 @@ impl SessionTab {
             prompt: None,
             program: None,
             known: HashSet::new(),
+            started: false,
             terminal: None,
             reading: false,
             entries: Vec::new(),
@@ -102,6 +100,39 @@ impl SessionTab {
             _reading: None,
             _terminal: None,
         }
+    }
+
+    fn message_field(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let message = cx.new(|cx| InputState::new(window, cx).placeholder("Write a message"));
+        let writing = cx.subscribe_in(&message, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.send(window, cx),
+            InputEvent::Change => cx.emit(SessionEvent::Changed),
+            _ => {}
+        });
+        (message, writing)
+    }
+
+    pub fn settle_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.message.read(cx).value();
+        (self.message, self._message) = Self::message_field(window, cx);
+        self.message
+            .update(cx, |message, cx| message.set_value(text, window, cx));
+        self._observation = cx.observe_in(&self.hub, window, |this, _, window, cx| {
+            this.follow(window, cx);
+        });
+        self._terminal = self
+            .terminal
+            .as_ref()
+            .map(|terminal| cx.subscribe_in(terminal, window, Self::heard));
+        self.cards.clear();
+        self.details = None;
+    }
+
+    pub fn started_here(&self) -> bool {
+        self.started
     }
 
     pub fn shell(
@@ -133,6 +164,7 @@ impl SessionTab {
         let mut this = Self::new(hub, Some(agent), Some(cwd), window, cx);
         this.account = account;
         this.known = known;
+        this.started = true;
         this
     }
 
@@ -389,7 +421,7 @@ impl SessionTab {
             sync(
                 &mut self.cards,
                 &self.hub.clone(),
-                Some(&id),
+                |_, asking| asking == id,
                 self.reading,
                 window,
                 cx,

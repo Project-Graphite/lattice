@@ -151,7 +151,7 @@ impl Workspace {
             }
             Member::Folder { path } => {
                 let path = path.clone();
-                self.hub.update(cx, |hub, cx| hub.set_folder(path, cx));
+                self.desk.update(cx, |desk, cx| desk.set_folder(path, cx));
                 self.show_panel(Some(Panel::Files), window, cx);
                 return None;
             }
@@ -214,7 +214,7 @@ impl Workspace {
                 self.member_tab(Member::Folder { path }, None, window, cx);
                 return;
             }
-            self.hub.update(cx, |hub, cx| hub.set_folder(path, cx));
+            self.desk.update(cx, |desk, cx| desk.set_folder(path, cx));
         } else if tabs.is_empty() && parked == 0 {
             self.hub.update(cx, |hub, cx| {
                 hub.say(format!("{name} has nothing to open"), cx)
@@ -226,15 +226,13 @@ impl Workspace {
     }
 
     pub(super) fn open_group_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self
-            .hub
+        let id = self
+            .desk
             .read(cx)
-            .state
-            .groups
-            .all()
-            .get(at - 1)
-            .map(|group| group.id)
-        {
+            .groups(self.hub.read(cx))
+            .nth(at - 1)
+            .map(|group| group.id);
+        if let Some(id) = id {
             self.show_group(id, window, cx);
         }
     }

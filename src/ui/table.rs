@@ -1,4 +1,5 @@
 use super::cast::{self, Pen, Persona, Tones, along, model_name};
+use super::desk::Desk;
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::council::{self, History, Mood, Past, Scan, Scene, Seat};
@@ -361,6 +362,7 @@ fn scenery(
 
 pub struct TableTab {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     shown: bool,
     time: Duration,
     width: f32,
@@ -374,7 +376,8 @@ pub struct TableTab {
 }
 
 impl TableTab {
-    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         Self {
             _subscriptions: [
                 cx.observe(&hub, |this, _, cx| {
@@ -384,6 +387,7 @@ impl TableTab {
                 cx.observe_window_activation(window, |this, window, cx| this.pace(window, cx)),
             ],
             hub,
+            desk,
             shown: false,
             time: Duration::ZERO,
             width: 0.,
@@ -484,10 +488,19 @@ impl TableTab {
 
     fn scene(&self, cx: &App) -> Scene {
         let hub = self.hub.read(cx);
+        let sight = self.desk.read(cx).sight(hub);
+        let live = hub.live.sessions.iter();
         council::scene(
-            &hub.live.sessions,
+            &live
+                .filter(|session| sight.has(&session.id, session.cwd.as_deref()))
+                .cloned()
+                .collect::<Vec<_>>(),
             &hub.index.sessions,
-            |record| record.archived || hub.state.archived.contains(&record.id),
+            |record| {
+                record.archived
+                    || hub.state.archived.contains(&record.id)
+                    || !sight.has(&record.id, record.cwd.as_deref())
+            },
             &self.scan,
             now_ms(),
         )

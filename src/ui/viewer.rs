@@ -14,6 +14,7 @@ mod status;
 mod text;
 
 use super::asker::About;
+use super::desk::Desk;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::files;
 use crate::office::{Office, is_office};
@@ -92,6 +93,7 @@ struct Conflict {
 
 pub struct FileTab {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     pub path: PathBuf,
     focus: FocusHandle,
     drafts: Drafts,
@@ -175,11 +177,12 @@ fn read(path: &Path, drafts: &Drafts) -> io::Result<Read> {
 
 impl FileTab {
     pub fn new(
-        hub: Entity<Hub>,
+        desk: Entity<Desk>,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let drafts = Drafts::new(&hub.read(cx).paths.data, &path);
         let subscriptions = [
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
@@ -202,6 +205,7 @@ impl FileTab {
         ];
         let mut this = Self {
             hub,
+            desk,
             focus: cx.focus_handle(),
             drafts,
             body: Body::Waiting,
@@ -400,6 +404,21 @@ impl FileTab {
                     .update(cx, |editor, cx| editor.focus(window, cx));
             }
             _ => window.focus(&self.focus, cx),
+        }
+    }
+
+    pub fn place(&self, cx: &App) -> Open {
+        let path = self.path.clone();
+        match self.editor() {
+            Some(editor) if self.shown != Shown::Preview => {
+                let at = editor.read(cx).cursor_position();
+                Open::FileAt {
+                    path,
+                    line: at.line + 1,
+                    column: at.character + 1,
+                }
+            }
+            _ => Open::File(path),
         }
     }
 

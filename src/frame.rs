@@ -1,16 +1,38 @@
+use crate::wide;
 use gpui_kit::{Bounds, Pixels, Window};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    WM_DPICHANGED,
+    EnumWindows, GetClientRect, GetPropW, GetWindowRect, IsIconic, IsWindowVisible, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
+    SetWindowPos, ShowWindow, WM_DPICHANGED,
 };
+use windows_sys::core::BOOL;
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+type Search = (Vec<u16>, Option<Frame>);
+
+pub fn mark() -> String {
+    format!(
+        "Project-Graphite.Lattice{}",
+        std::env::var("LATTICE_DATA")
+            .unwrap_or_default()
+            .replace('\\', "/")
+    )
+}
+
+unsafe extern "system" fn find_marked(window: HWND, search: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(search as *mut Search) };
+    if unsafe { GetPropW(window, search.0.as_ptr()) }.is_null() {
+        return 1;
+    }
+    search.1 = Some(Frame(window as isize));
+    0
+}
 
 #[derive(Clone, Copy)]
 pub struct Frame(isize);
@@ -27,8 +49,14 @@ impl Frame {
         Self::of(window).map_or(1., |frame| window.scale_factor() / frame.scale(100))
     }
 
-    pub fn from_raw(window: HWND) -> Option<Self> {
-        (!window.is_null()).then_some(Self(window as isize))
+    pub fn mark(self) {
+        unsafe { SetPropW(self.0 as HWND, wide(&mark()).as_ptr(), 1 as HANDLE) };
+    }
+
+    pub fn marked() -> Option<Self> {
+        let mut search: Search = (wide(&mark()), None);
+        unsafe { EnumWindows(Some(find_marked), &raw mut search as LPARAM) };
+        search.1
     }
 
     pub fn bring_forward(self) {
