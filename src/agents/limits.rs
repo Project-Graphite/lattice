@@ -159,7 +159,12 @@ fn read_claude(account: Option<String>, config: &Value) -> Option<Limits> {
 pub fn antigravity(home: &Path, now_ms: u64) -> Option<Limits> {
     let args = ["usage", "--output-format", "json"].map(str::to_owned);
     let program = launch::binary(Agent::Antigravity, home)?;
-    let (running, _, mut output) = process::start(&program, &args, home).ok()?;
+    let text = said(&program, &args, home)?;
+    read_antigravity(&serde_json::from_slice(&text).ok()?, now_ms)
+}
+
+pub(super) fn said(program: &Path, args: &[String], folder: &Path) -> Option<Vec<u8>> {
+    let (running, _, mut output) = process::start(program, args, folder).ok()?;
     let (said, heard) = mpsc::channel();
     thread::spawn(move || {
         let mut text = Vec::new();
@@ -168,7 +173,7 @@ pub fn antigravity(home: &Path, now_ms: u64) -> Option<Limits> {
     });
     let text = heard.recv_timeout(PATIENCE);
     drop(running);
-    read_antigravity(&serde_json::from_slice(&text.ok()?).ok()?, now_ms)
+    text.ok()
 }
 
 fn read_antigravity(reply: &Value, now_ms: u64) -> Option<Limits> {

@@ -1,0 +1,535 @@
+use super::{Agent, launch, limits};
+use crate::settings::Settings;
+use crate::system::Quietly;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use std::process::Command;
+
+const ENTRY_INDENT: usize = 6;
+const SHORT: [(&str, &str); 4] = [
+    ("-m", "--model"),
+    ("-s", "--sandbox"),
+    ("-a", "--ask-for-approval"),
+    ("--yolo", "--dangerously-bypass-approvals-and-sandbox"),
+];
+const UNCHECKED: [&str; 4] = [
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "bypassPermissions",
+    "danger-full-access",
+];
+
+struct Mode {
+    key: &'static str,
+    name: &'static str,
+    about: &'static str,
+    flags: &'static [(&'static str, &'static str)],
+}
+
+const CLAUDE: [Mode; 6] = [
+    Mode {
+        key: "manual",
+        name: "Ask first",
+        about: "Asks before it edits a file or runs a command",
+        flags: &[("--permission-mode", "manual")],
+    },
+    Mode {
+        key: "acceptEdits",
+        name: "Accept edits",
+        about: "Edits files without asking, asks before commands",
+        flags: &[("--permission-mode", "acceptEdits")],
+    },
+    Mode {
+        key: "plan",
+        name: "Plan",
+        about: "Reads and makes a plan, changes nothing before you agree",
+        flags: &[("--permission-mode", "plan")],
+    },
+    Mode {
+        key: "auto",
+        name: "Auto",
+        about: "A safety check looks at each action instead of asking you",
+        flags: &[("--permission-mode", "auto")],
+    },
+    Mode {
+        key: "dontAsk",
+        name: "Never ask",
+        about: "Refuses everything your rules don't already allow",
+        flags: &[("--permission-mode", "dontAsk")],
+    },
+    Mode {
+        key: "skip",
+        name: "Skip all checks",
+        about: "Runs every edit and command without asking",
+        flags: &[("--dangerously-skip-permissions", "")],
+    },
+];
+
+const CODEX: [Mode; 4] = [
+    Mode {
+        key: "read-only",
+        name: "Read only",
+        about: "Reads files, asks before it changes anything",
+        flags: &[
+            ("--sandbox", "read-only"),
+            ("--ask-for-approval", "on-request"),
+        ],
+    },
+    Mode {
+        key: "workspace-write",
+        name: "Edit this folder",
+        about: "Edits and runs commands in the folder, asks for anything beyond it",
+        flags: &[
+            ("--sandbox", "workspace-write"),
+            ("--ask-for-approval", "on-request"),
+        ],
+    },
+    Mode {
+        key: "approve-for-me",
+        name: "Auto",
+        about: "Edits the folder, and a review answers what goes beyond it",
+        flags: &[("--approve-for-me", "")],
+    },
+    Mode {
+        key: "skip",
+        name: "Skip all checks",
+        about: "Runs every command without asking and without a sandbox",
+        flags: &[("--dangerously-bypass-approvals-and-sandbox", "")],
+    },
+];
+
+const ANTIGRAVITY: [Mode; 4] = [
+    Mode {
+        key: "accept-edits",
+        name: "Accept edits",
+        about: "Edits files without asking",
+        flags: &[("--mode", "accept-edits")],
+    },
+    Mode {
+        key: "plan",
+        name: "Plan",
+        about: "Reads and makes a plan, changes nothing before you agree",
+        flags: &[("--mode", "plan")],
+    },
+    Mode {
+        key: "auto",
+        name: "Auto",
+        about: "A safety check looks at each command instead of asking you",
+        flags: &[("--mode", "auto")],
+    },
+    Mode {
+        key: "skip",
+        name: "Skip all checks",
+        about: "Runs every tool without asking",
+        flags: &[("--dangerously-skip-permissions", "")],
+    },
+];
+
+fn modes(agent: Agent) -> &'static [Mode] {
+    match agent {
+        Agent::Claude => &CLAUDE,
+        Agent::Codex => &CODEX,
+        Agent::Antigravity => &ANTIGRAVITY,
+    }
+}
+
+fn is_unchecked(arg: &str) -> bool {
+    UNCHECKED.contains(&long(arg.rsplit('=').next().unwrap_or(arg)))
+}
+
+fn long(flag: &str) -> &str {
+    SHORT
+        .iter()
+        .find(|(short, _)| *short == flag)
+        .map_or(flag, |(_, long)| long)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Model,
+    Permissions,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub key: String,
+    pub name: String,
+    pub about: String,
+    pub unchecked: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picks {
+    pub model: Option<String>,
+    pub permissions: Option<String>,
+}
+
+impl Picks {
+    fn mode(&self, agent: Agent) -> Option<&'static Mode> {
+        let key = self.permissions.as_deref()?;
+        modes(agent).iter().find(|mode| mode.key == key)
+    }
+
+    pub fn shown(&self, agent: Agent, own: &[String]) -> (String, bool) {
+        match self.mode(agent) {
+            Some(mode) => (
+                mode.name.to_owned(),
+                mode.flags.iter().any(|(flag, _)| is_unchecked(flag)),
+            ),
+            None if own.iter().any(|arg| is_unchecked(arg)) => {
+                ("Default, skips all checks".to_owned(), true)
+            }
+            None => ("Default".to_owned(), false),
+        }
+    }
+
+    pub fn kept(&self, agent: Agent) -> Self {
+        Self {
+            model: self.model.clone(),
+            permissions: self
+                .permissions
+                .clone()
+                .filter(|_| !self.shown(agent, &[]).1),
+        }
+    }
+
+    pub fn over(&self, agent: Agent, own: &[String]) -> Vec<String> {
+        let mut replaced = Vec::new();
+        let mut added = Vec::new();
+        if let Some(model) = &self.model {
+            replaced.push(("--model", true));
+            added.extend(["--model", model]);
+        }
+        if let Some(mode) = self.mode(agent) {
+            replaced.extend(
+                modes(agent)
+                    .iter()
+                    .flat_map(|mode| mode.flags)
+                    .map(|(flag, value)| (*flag, !value.is_empty())),
+            );
+            added.extend(
+                mode.flags
+                    .iter()
+                    .flat_map(|(flag, value)| [*flag, *value])
+                    .filter(|arg| !arg.is_empty()),
+            );
+        }
+        let mut args = Vec::new();
+        let mut own = own.iter();
+        while let Some(arg) = own.next() {
+            let (flag, joined) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
+            match replaced.iter().find(|(known, _)| *known == long(flag)) {
+                Some((_, true)) if !joined => drop(own.next()),
+                Some(_) => {}
+                None => args.push(arg.clone()),
+            }
+        }
+        args.extend(added.into_iter().map(str::to_owned));
+        args
+    }
+
+    pub fn settings(&self, agent: Agent, settings: &Settings) -> Settings {
+        let mut settings = settings.clone();
+        let own = settings
+            .agent_args
+            .entry(agent.key().to_owned())
+            .or_default();
+        *own = self.over(agent, own);
+        settings
+    }
+}
+
+fn section<'a>(help: &'a str, flag: &str) -> Option<&'a str> {
+    let named = |line: &'a str| {
+        let entry = line.trim_start();
+        (line.len() - entry.len() <= ENTRY_INDENT).then(|| {
+            entry
+                .split(|letter: char| letter.is_whitespace() || letter == ',')
+                .filter(|word| !word.is_empty())
+                .take_while(|word| word.starts_with('-') && word.len() > 1)
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut start = None;
+    let mut at = 0;
+    for line in help.split_inclusive('\n') {
+        let names = named(line).unwrap_or_default();
+        match start {
+            None if names.contains(&flag) => start = Some(at),
+            Some(start) if !names.is_empty() => return Some(&help[start..at]),
+            _ => {}
+        }
+        at += line.len();
+    }
+    start.map(|start| &help[start..])
+}
+
+fn permissions(agent: Agent, help: &str) -> Vec<Choice> {
+    let known = |(flag, value): &(&str, &str)| {
+        section(help, flag).is_some_and(|text| {
+            value.is_empty()
+                || text
+                    .split(|letter: char| !letter.is_alphanumeric() && letter != '-')
+                    .any(|word| word == *value)
+        })
+    };
+    modes(agent)
+        .iter()
+        .filter(|mode| mode.flags.iter().all(known))
+        .map(|mode| Choice {
+            key: mode.key.to_owned(),
+            name: mode.name.to_owned(),
+            about: mode.about.to_owned(),
+            unchecked: mode.flags.iter().any(|(flag, _)| is_unchecked(flag)),
+        })
+        .collect()
+}
+
+fn models(agent: Agent, said: &str) -> Vec<Choice> {
+    let model = |key: &str, name: &str, about: &str| Choice {
+        key: key.to_owned(),
+        name: name.to_owned(),
+        about: about.to_owned(),
+        unchecked: false,
+    };
+    match agent {
+        Agent::Claude => {
+            let quoted = Regex::new("'([a-z0-9.-]+)'").expect("the pattern is right");
+            quoted
+                .captures_iter(section(said, "--model").unwrap_or_default())
+                .map(|found| model(&found[1], &found[1], "The latest one"))
+                .collect()
+        }
+        Agent::Codex => serde_json::from_str::<Value>(said)
+            .ok()
+            .and_then(|catalogue| catalogue["models"].as_array().cloned())
+            .into_iter()
+            .flatten()
+            .filter(|known| known["visibility"] == "list")
+            .filter_map(|known| {
+                let key = known["slug"].as_str()?;
+                Some(model(
+                    key,
+                    known["display_name"].as_str().unwrap_or(key),
+                    known["description"].as_str().unwrap_or_default(),
+                ))
+            })
+            .collect(),
+        Agent::Antigravity => said
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(key, name)| model(key, name.trim(), key))
+            .collect(),
+    }
+}
+
+pub fn offered(
+    agent: Agent,
+    what: What,
+    folder: &Path,
+    home: &Path,
+) -> Result<Vec<Choice>, String> {
+    let ask = |args: &[&str]| {
+        let args = args.iter().map(|&arg| arg.to_owned()).collect();
+        launch::call(agent, args, Some(folder.to_owned()), home)
+    };
+    let choices = match (what, agent) {
+        (What::Model, Agent::Codex | Agent::Antigravity) => {
+            let launch = ask(match agent {
+                Agent::Codex => &["debug", "models"],
+                _ => &["models"],
+            })?;
+            let said = limits::said(Path::new(&launch.program), &launch.args, home);
+            models(agent, &String::from_utf8_lossy(&said.unwrap_or_default()))
+        }
+        _ => {
+            let launch = ask(&["--help"])?;
+            let output = Command::new(launch.program)
+                .args(launch.args)
+                .current_dir(home)
+                .quietly()
+                .output()
+                .map_err(|error| format!("{} could not start: {error}", agent.name()))?;
+            let help = [output.stdout, output.stderr].concat();
+            let help = String::from_utf8_lossy(&help);
+            match what {
+                What::Model => models(agent, &help),
+                What::Permissions => permissions(agent, &help),
+            }
+        }
+    };
+    if choices.is_empty() {
+        return Err(format!("{} did not name any", agent.name()));
+    }
+    Ok(choices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const CLAUDE_HELP: &str = "Options:
+  --dangerously-skip-permissions        Bypass all permission checks.
+  --model <model>                       Model for the current session. Use an
+                                        alias for the latest model (e.g.
+                                        'fable', 'opus', or 'sonnet') or a
+                                        model's full name.
+  -n, --name <name>                     Set a 'display' name for this session
+  --permission-mode <mode>              Permission mode to use for the session
+                                        (choices: \"acceptEdits\", \"auto\",
+                                        \"bypassPermissions\", \"plan\")
+  --permission-prompts <target>         Who answers, \"manual\" or not
+";
+
+    const CODEX_HELP: &str = "Options:
+  -m, --model <MODEL>
+          Model the agent should use
+
+  -s, --sandbox <SANDBOX_MODE>
+          Select the sandbox policy
+
+          [possible values: read-only, workspace-write, danger-full-access]
+
+  -a, --ask-for-approval <APPROVAL_POLICY>
+          Possible values:
+          - on-request: The model decides when to ask
+          - never:      Never ask
+
+      --dangerously-bypass-approvals-and-sandbox
+          Skip all confirmation prompts
+";
+
+    fn keys(choices: &[Choice]) -> Vec<&str> {
+        choices.iter().map(|choice| choice.key.as_str()).collect()
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|&arg| arg.to_owned()).collect()
+    }
+
+    fn picks(model: Option<&str>, permissions: Option<&str>) -> Picks {
+        Picks {
+            model: model.map(str::to_owned),
+            permissions: permissions.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn only_what_the_installed_program_names_is_offered() {
+        let claude = permissions(Agent::Claude, CLAUDE_HELP);
+        assert_eq!(keys(&claude), ["acceptEdits", "plan", "auto", "skip"]);
+        let codex = permissions(Agent::Codex, CODEX_HELP);
+        assert_eq!(keys(&codex), ["read-only", "workspace-write", "skip"]);
+        for choices in [&claude, &codex] {
+            let unchecked = choices.iter().filter(|choice| choice.unchecked);
+            assert_eq!(
+                unchecked.map(|choice| &choice.key).collect::<Vec<_>>(),
+                ["skip"]
+            );
+        }
+        let antigravity = "  --mode      Set the mode (accept-edits, plan)\n  --model     Model";
+        assert_eq!(
+            keys(&permissions(Agent::Antigravity, antigravity)),
+            ["accept-edits", "plan"]
+        );
+        assert_eq!(permissions(Agent::Claude, "").len(), 0);
+    }
+
+    #[test]
+    fn models_come_from_each_agents_own_list() {
+        assert_eq!(
+            keys(&models(Agent::Claude, CLAUDE_HELP)),
+            ["fable", "opus", "sonnet"]
+        );
+        let catalogue = json!({ "models": [
+            { "slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list" },
+            { "slug": "codex-auto-review", "visibility": "hide" },
+        ] });
+        let codex = models(Agent::Codex, &catalogue.to_string());
+        assert_eq!(
+            (keys(&codex), codex[0].name.as_str()),
+            (vec!["gpt-6.3-astra"], "GPT-6.3-Astra")
+        );
+        let said = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\r\n";
+        let antigravity = models(Agent::Antigravity, said);
+        assert_eq!(antigravity[0].key, "gemini-4-neon-high");
+        assert_eq!(antigravity[0].name, "Gemini Neon (High)");
+        assert_eq!(models(Agent::Codex, "not signed in").len(), 0);
+    }
+
+    #[test]
+    fn a_pick_replaces_the_same_option_in_the_settings() {
+        let own = args(&[
+            "--verbose",
+            "--model",
+            "opus",
+            "--dangerously-skip-permissions",
+        ]);
+        assert_eq!(picks(None, None).over(Agent::Claude, &own), own);
+        assert_eq!(
+            picks(Some("sonnet"), None).over(Agent::Claude, &own),
+            [
+                "--verbose",
+                "--dangerously-skip-permissions",
+                "--model",
+                "sonnet"
+            ]
+        );
+        assert_eq!(
+            picks(None, Some("plan")).over(Agent::Claude, &own),
+            ["--verbose", "--model", "opus", "--permission-mode", "plan"]
+        );
+        let own = args(&[
+            "-m",
+            "gpt-6-sol",
+            "--sandbox=danger-full-access",
+            "-a",
+            "never",
+            "--search",
+        ]);
+        assert_eq!(
+            picks(Some("gpt-6.3-astra"), Some("read-only")).over(Agent::Codex, &own),
+            [
+                "--search",
+                "--model",
+                "gpt-6.3-astra",
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "on-request"
+            ]
+        );
+        assert_eq!(
+            picks(None, Some("skip")).over(Agent::Codex, &args(&["--yolo"])),
+            ["--dangerously-bypass-approvals-and-sandbox"]
+        );
+    }
+
+    #[test]
+    fn skipping_the_checks_is_always_marked_and_never_kept() {
+        let skip = picks(Some("opus"), Some("skip"));
+        for agent in Agent::ALL {
+            assert_eq!(skip.shown(agent, &[]), ("Skip all checks".to_owned(), true));
+            assert_eq!(skip.kept(agent), picks(Some("opus"), None));
+        }
+        let plan = picks(None, Some("plan"));
+        assert_eq!(plan.kept(Agent::Claude), plan);
+        let none = Picks::default();
+        assert!(!none.shown(Agent::Claude, &args(&["--verbose"])).1);
+        for (agent, own) in [
+            (Agent::Claude, "--permission-mode=bypassPermissions"),
+            (Agent::Claude, "bypassPermissions"),
+            (Agent::Codex, "--yolo"),
+            (Agent::Antigravity, "--dangerously-skip-permissions"),
+        ] {
+            assert!(none.shown(agent, &args(&[own])).1, "{own}");
+            assert!(!plan.shown(Agent::Claude, &args(&[own])).1);
+        }
+    }
+}

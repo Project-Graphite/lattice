@@ -50,6 +50,8 @@ icon_assets!(
         ScrollText,
         Send,
         ServerCog,
+        Shield,
+        ShieldAlert,
         Square,
         SquarePen,
         Star,

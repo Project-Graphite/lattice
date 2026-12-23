@@ -14,7 +14,7 @@
 - **Background sessions.** Let a Claude Code session run in the background, in its own worktree if you like: it keeps going when you close its tab or Lattice. Attach to it, stop it or remove it from the session list, or send one you already have there.
 - **How full it is.** Each session shows how much of its context window is used, and turns yellow and then red as it nears the point where the agent summarises older conversation. Its details add the lines it changed and its pull request, and its menu copies the command that resumes it or opens it in Windows Terminal.
 - **WSL.** Sessions, folders, files, search, terminals, scripts and Git work inside your running Linux distributions, and each one is offered when you start something new. Lattice does not start a stopped one just to look.
-- **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it.
+- **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it. Type `@` to name files and folders, and pick the model and what a new session may do without asking you. The choices are the ones the agent you have installed knows, and one that skips the permission checks is marked in red and never remembered.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
 - **Workspaces.** Keep several projects open at once, each with its own folders, tabs, split panes and side panels. Terminals and agents keep running in the ones you are not looking at, and each shows when something in it works or waits for you. Open a folder as a workspace from the status bar, search, the new tab page or the file list, drag a tab onto another workspace to move it, and reopen a closed one with its tabs. The same list offers the windows you have in VS Code, with their Claude sessions, files and split.
 - **A window for each workspace.** Work on one project in one window, another in a second, and try things out in a third. Each window has its own tabs and side panels, and its lists, searches, groups and permission requests are only those of the workspace it shows, so an agent in one project never appears among another's. A session belongs where you started it, or else to the workspace that holds its folder. **Show all** under a list brings the rest in, and the overview names other workspaces where something works or waits for you. `Ctrl+Alt+M` moves a workspace to a window of its own and its menu moves it back, while its terminals and agents keep running. **New scratch workspace** makes an empty folder in `Scratch` in your user folder. Every window comes back after **Quit Lattice**. Closing one of several windows closes its workspaces, and the last ten closed can be reopened.
@@ -195,7 +195,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | Keys | Action |
 |---|---|
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
-| `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected |
+| `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected. There, `Alt+M` picks the model and `Alt+P` the permissions |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page, then the folder |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
@@ -287,7 +287,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 
 | Path | What it is |
 |---|---|
-| `src/agents/` | Reads each agent's sessions, conversations, usage and limits, and starts them |
+| `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
 | `src/terminal/` | The terminal: ConPTY, screen, keys and links |
 | `src/ui/` | The window, panels and tabs |
 | `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |

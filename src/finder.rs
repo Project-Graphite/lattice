@@ -1,7 +1,7 @@
 use crate::{files, git};
 use gpui_kit::Global;
-use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
@@ -54,6 +54,24 @@ fn walked(root: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+pub fn folders(files: &[String]) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for file in files {
+        let mut path = file.as_str();
+        while let Some((folder, _)) = path.rsplit_once('/')
+            && found.insert(folder)
+        {
+            path = folder;
+        }
+    }
+    found.into_iter().map(str::to_owned).collect()
+}
+
+pub fn relative(root: &Path, path: &Path) -> Option<String> {
+    let inside = path.strip_prefix(root).ok()?.to_str()?;
+    Some(inside.replace(MAIN_SEPARATOR, "/"))
 }
 
 pub fn split_position(query: &str) -> (&str, Option<(u32, u32)>) {
@@ -330,6 +348,12 @@ mod tests {
     }
 
     #[test]
+    fn every_folder_above_a_file_is_named_once() {
+        let files = paths(&["a.md", "src/main.rs", "src/ui/list.rs", "src/ui/row.rs"]);
+        assert_eq!(folders(&files), ["src", "src/ui"]);
+    }
+
+    #[test]
     fn a_plain_folder_is_walked_without_the_heavy_folders() {
         let root = std::env::temp_dir().join(format!("lattice-finder-{}", std::process::id()));
         for folder in ["src", "node_modules"] {
@@ -337,6 +361,8 @@ mod tests {
             std::fs::write(root.join(folder).join("a.js"), "").unwrap();
         }
         assert_eq!(files(&root), ["src/a.js"]);
+        let inside = root.join("src").join("a.js");
+        assert_eq!(relative(&root, &inside).as_deref(), Some("src/a.js"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -5,6 +5,7 @@ mod codex;
 mod index;
 pub mod launch;
 pub mod limits;
+pub mod options;
 pub mod said;
 pub mod text;
 pub mod transcript;

@@ -1,3 +1,4 @@
+use super::options::Picks;
 use super::{Agent, launch, limits, text};
 use crate::live::Activity;
 use crate::mailbox::Mailbox;
@@ -217,6 +218,7 @@ pub struct Start {
     pub worktree: bool,
     pub resume: Option<String>,
     pub account: Option<PathBuf>,
+    pub picks: Picks,
 }
 
 impl Start {
@@ -299,13 +301,11 @@ pub fn start(home: &Path, start: &Start, settings: &Settings) -> Result<String, 
         return Err("Background sessions cannot be started inside WSL yet".to_owned());
     }
     let mut args = start.args();
+    let own = settings.agent_args.get(Agent::Claude.key());
     args.extend(
-        settings
-            .agent_args
-            .get(Agent::Claude.key())
-            .into_iter()
-            .flatten()
-            .cloned(),
+        start
+            .picks
+            .over(Agent::Claude, own.map_or(&[], Vec::as_slice)),
     );
     let said = run(home, &start.cwd, start.account.as_deref(), &args)?;
     let id = started(&said).ok_or_else(|| said.clone())?;
