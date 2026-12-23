@@ -17,8 +17,8 @@ pub enum Comment {
 
 pub fn comment(language: &str) -> Option<Comment> {
     Some(match language {
-        "rust" | "javascript" | "typescript" | "tsx" | "c" | "cpp" | "csharp" | "java" | "go"
-        | "php" => Comment::Line("//"),
+        "rust" | "javascript" | "typescript" | "tsx" | "c" | "cpp" | "csharp" | "java"
+        | "kotlin" | "go" | "php" => Comment::Line("//"),
         "python" | "bash" | "ruby" | "toml" | "yaml" | "make" | "cmake" | "powershell"
         | "dockerfile" => Comment::Line("#"),
         "lua" => Comment::Line("--"),
