@@ -3,6 +3,7 @@ use crate::agents::Agent;
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
 use crate::docks::Area;
+use crate::handed;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
@@ -151,6 +152,33 @@ impl Hub {
             }
             Err(error) => fail_later(format!("Slate cannot reach Lattice: {error}"), cx),
         }
+    }
+
+    pub fn follow_handed(&mut self, cx: &mut Context<Self>) {
+        let data = self.paths.data.clone();
+        let folder = handed::folder(&data);
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            fail_later(format!("{}: {error}", folder.display()), cx);
+            return;
+        }
+        let left = watch::folder(&folder);
+        self._handed = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let data = data.clone();
+                let taking = cx.background_spawn(async move { handed::take(&data) });
+                for handed in taking.await {
+                    let open = if handed.folder {
+                        Open::Workspace(handed.path)
+                    } else {
+                        Open::Handed(handed)
+                    };
+                    if this.update(cx, |this, cx| this.open(open, cx)).is_err() {
+                        return;
+                    }
+                }
+                left.changes.receive().await;
+            }
+        }));
     }
 
     pub(super) fn watch_mods(&mut self, cx: &mut Context<Self>) {
