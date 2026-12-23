@@ -427,10 +427,10 @@ impl Palette {
         let recent = used
             .into_iter()
             .filter_map(|path| {
-                roots.iter().enumerate().find_map(|(at, (root, _))| {
-                    let inside = path.strip_prefix(root).ok()?;
-                    Some((at, inside.to_str()?.replace(std::path::MAIN_SEPARATOR, "/")))
-                })
+                roots
+                    .iter()
+                    .enumerate()
+                    .find_map(|(at, (root, _))| Some((at, finder::relative(root, path)?)))
             })
             .collect::<Vec<_>>();
         if commands || self.mode == Mode::Everything && name.is_empty() {

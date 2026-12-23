@@ -1,0 +1,437 @@
+use super::manage::entry;
+use super::{EVERY, ROW, SourceEvent, SourcePanel};
+use crate::git::{self, Status};
+use crate::system::REVEAL;
+use crate::theme::ink;
+use crate::ui::{Open, heading, icon, row};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::path::PathBuf;
+use std::time::Instant;
+
+const RESTS: u32 = 30;
+const ALL_SHOWN: usize = 6;
+const ROWS: f32 = 8.5;
+
+#[derive(Default)]
+pub struct Nearby {
+    known: Vec<(PathBuf, Option<Status>)>,
+    looked: bool,
+    all: bool,
+    due: Option<Instant>,
+    reading: Option<Task<()>>,
+}
+
+fn changes(status: &Status) -> usize {
+    status.staged.len() + status.unstaged.len()
+}
+
+fn is_quiet(status: &Status) -> bool {
+    changes(status) == 0 && status.ahead == 0 && status.behind == 0
+}
+
+impl SourcePanel {
+    pub fn own(&self) -> Option<&Status> {
+        self.status_of(self.own.as_ref()?)
+    }
+
+    fn status_of(&self, root: &PathBuf) -> Option<&Status> {
+        if self.root.as_ref() == Some(root)
+            && let Some(repository) = &self.repository
+        {
+            return Some(&repository.status);
+        }
+        self.nearby
+            .known
+            .iter()
+            .find(|(known, _)| known == root)
+            .and_then(|(_, status)| status.as_ref())
+    }
+
+    pub(super) fn has_looked(&self) -> bool {
+        self.nearby.looked
+    }
+
+    pub(super) fn read_again(&mut self, root: &PathBuf, cx: &mut Context<Self>) {
+        if self.root.as_ref() != Some(root) {
+            self.look_again(cx);
+        }
+        self.refresh(cx);
+    }
+
+    pub(super) fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.nearby.due = None;
+        self.nearby.reading = None;
+        self.look_around(cx);
+    }
+
+    pub(super) fn look_around(&mut self, cx: &mut Context<Self>) {
+        let waits = self.nearby.due.is_some_and(|due| Instant::now() < due);
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        if waits || self.nearby.reading.is_some() {
+            return;
+        }
+        let mut folders = self.desk.read(cx).here();
+        if !folders.contains(&folder) {
+            folders.push(folder.clone());
+        }
+        let shown = self.root.clone();
+        let looking = cx.background_spawn(async move {
+            let began = Instant::now();
+            let own = git::root(&folder);
+            let known = git::repositories(&folders)
+                .into_iter()
+                .map(|root| {
+                    let status = if shown.as_ref() == Some(&root) {
+                        None
+                    } else {
+                        git::status(&root).ok()
+                    };
+                    (root, status)
+                })
+                .collect::<Vec<_>>();
+            (own, known, began.elapsed())
+        });
+        let window = self.window;
+        self.nearby.reading = Some(cx.spawn(async move |this, cx| {
+            let (own, known, took) = looking.await;
+            window
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.nearby.reading = None;
+                        this.nearby.due = Some(Instant::now() + (EVERY * 3).max(took * RESTS));
+                        if this.own != own || this.nearby.known != known || !this.nearby.looked {
+                            this.own = own;
+                            this.nearby.known = known;
+                            this.nearby.looked = true;
+                            cx.notify();
+                        }
+                        let known = &this.nearby.known;
+                        let left = known.iter().all(|(at, _)| Some(at) != this.root.as_ref());
+                        let changed = known
+                            .iter()
+                            .find(|(_, status)| status.as_ref().is_some_and(|at| !is_quiet(at)));
+                        let first = changed.or(known.first()).map(|(root, _)| root);
+                        let next = this.own.as_ref().or(first).cloned();
+                        if left && next.is_some() && !window.has_active_dialog(cx) {
+                            this.show(next, window, cx);
+                        }
+                    })
+                })
+                .ok();
+        }));
+    }
+
+    fn pick_repository(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root.as_ref() == Some(&root) {
+            return;
+        }
+        if let (Some(left), Some(repository)) = (&self.root, &self.repository)
+            && let Some((_, status)) = self.nearby.known.iter_mut().find(|(at, _)| at == left)
+        {
+            *status = Some(repository.status.clone());
+        }
+        self.show(Some(root), window, cx);
+        cx.notify();
+    }
+
+    fn repository_menu(
+        &self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PopupMenu> {
+        let this = cx.entity();
+        let status = self.status_of(&root).cloned().unwrap_or_default();
+        let hub = self.hub.clone();
+        PopupMenu::build(window, cx, move |menu, _, _| {
+            let sync = |label, doing, done, job: fn(&PathBuf, &Status) -> Result<(), String>| {
+                let (root, status) = (root.clone(), status.clone());
+                entry(&this, label, move |this, _, cx| {
+                    let status = status.clone();
+                    this.work_at(
+                        root.clone(),
+                        doing,
+                        done,
+                        move |root| job(&root, &status),
+                        cx,
+                    );
+                })
+            };
+            let open = |label, open: Open| {
+                let hub = hub.clone();
+                entry(&this, label, move |_, _, cx| {
+                    let open = open.clone();
+                    hub.update(cx, |hub, cx| hub.open(open, cx));
+                })
+            };
+            let revealed = root.clone();
+            menu.min_w(px(200.))
+                .item(sync("Fetch", "Fetching", "Fetched", |root, _| {
+                    git::fetch(root)
+                }))
+                .when(status.upstream.is_some(), |menu| {
+                    menu.item(sync("Pull", "Pulling", "Pulled", |root, _| git::pull(root)))
+                })
+                .when(status.ahead > 0, |menu| {
+                    menu.item(sync("Push", "Pushing", "Pushed", |root, status| {
+                        git::push(root, status)
+                    }))
+                })
+                .separator()
+                .item(open("Open as a workspace", Open::Workspace(root.clone())))
+                .item(open("Terminal here", Open::Shell(Some(root.clone()))))
+                .item(entry(&this, REVEAL, move |_, _, cx| {
+                    cx.reveal_path(&revealed)
+                }))
+        })
+    }
+
+    pub(super) fn repositories(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let known = &self.nearby.known;
+        if known
+            .iter()
+            .all(|(root, _)| Some(root) == self.own.as_ref())
+        {
+            return None;
+        }
+        let ink = ink(cx);
+        let mut quiet = 0;
+        let shown = known
+            .iter()
+            .enumerate()
+            .filter(|(_, (root, _))| {
+                let hides = known.len() > ALL_SHOWN
+                    && Some(root) != self.own.as_ref()
+                    && Some(root) != self.root.as_ref()
+                    && self.status_of(root).is_some_and(is_quiet);
+                quiet += usize::from(hides);
+                !hides || self.nearby.all
+            })
+            .map(|(at, (root, _))| self.repository_row(at, root.clone(), cx))
+            .collect::<Vec<_>>();
+        let count = known.len();
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .pb_2()
+                .child(
+                    h_flex()
+                        .h(ROW)
+                        .px_3()
+                        .gap_1p5()
+                        .child(heading("Repositories", cx))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(ink.muted)
+                                .child(count.to_string()),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .id("repositories")
+                        .max_h(ROW * ROWS)
+                        .overflow_y_scroll()
+                        .children(shown)
+                        .when(quiet > 0, |this| {
+                            this.child(
+                                row("quiet-repositories", false, cx)
+                                    .h(ROW)
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(ink.muted)
+                                    .child(if self.nearby.all {
+                                        "Show only those with changes".to_owned()
+                                    } else {
+                                        format!("{quiet} more without changes")
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.nearby.all = !this.nearby.all;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
+        )
+    }
+
+    fn repository_row(&self, at: usize, root: PathBuf, cx: &mut Context<Self>) -> AnyElement {
+        let ink = ink(cx);
+        let status = self.status_of(&root);
+        let aside = |text: String| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.5))
+                .text_color(ink.muted)
+                .child(text)
+        };
+        let counts = status.map(|status| {
+            [("↑", status.ahead as usize), ("↓", status.behind as usize)]
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(arrow, count)| aside(format!("{arrow}{count}")))
+                .collect::<Vec<_>>()
+        });
+        let changed = status.map(changes).filter(|count| *count > 0);
+        let shown = self.root.as_ref() == Some(&root);
+        let branch = match status {
+            Some(status) => status.branch.as_str(),
+            None if shown => "",
+            None => "cannot be read",
+        };
+        let told = root.display().to_string();
+        let (picked, asked) = (root.clone(), root.clone());
+        row(("repository", at), shown, cx)
+            .h(ROW)
+            .flex_shrink_0()
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .child(icon(IconName::FolderGit2, 13.).text_color(ink.muted))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(160.))
+                    .truncate()
+                    .child(crate::files::name(&root)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(ink.muted)
+                    .child(branch.to_owned()),
+            )
+            .children(counts.into_iter().flatten())
+            .children(changed.map(|count| {
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .rounded_full()
+                    .bg(ink.overlay)
+                    .text_size(px(11.))
+                    .child(count.to_string())
+            }))
+            .tooltip(move |window, cx| Tooltip::new(told.clone()).build(window, cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let menu = this.repository_menu(asked.clone(), window, cx);
+                    cx.emit(SourceEvent::Menu(event.position, menu));
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick_repository(picked.clone(), window, cx);
+            }))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Settings, State};
+    use crate::ui::desk::Desk;
+    use crate::ui::{Hub, Paths};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Root;
+    use std::fs;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn each_repository_in_a_folder_keeps_its_own_changes_and_message(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-nearby-{}", std::process::id()));
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for root in [&first, &second] {
+            fs::create_dir_all(root).unwrap();
+            let made = git::command(root)
+                .args(["init", "-q", "-b", "main"])
+                .status();
+            assert!(made.unwrap().success());
+        }
+        fs::write(second.join("new.md"), "# New").unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let paths = Paths {
+            home: folder.clone(),
+            beacon: folder.join("beacon"),
+            data: folder.clone(),
+            settings: folder.join("settings.json"),
+            state: folder.join("state.json"),
+        };
+        let settings = Settings {
+            strata_url: "none".to_owned(),
+            ..Settings::default()
+        };
+        let mut made = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let hub = cx.new(|cx| Hub::new(paths, settings, State::default(), false, false, cx));
+            let desk = cx.new(|_| Desk::new(hub));
+            let panel = cx.new(|cx| SourcePanel::new(desk.clone(), window, cx));
+            made = Some((desk, panel.clone()));
+            Root::new(panel, window, cx)
+        });
+        let (desk, panel) = made.unwrap();
+        panel.update(window, |panel, cx| panel.set_watching(true, cx));
+        desk.update(window, |desk, cx| desk.set_folder(folder.clone(), cx));
+        window.run_until_parked();
+
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.root.as_ref(), Some(&second));
+                assert!(panel.own().is_none());
+                assert_eq!(panel.status_of(&first).map(changes), Some(0));
+                assert_eq!(panel.status_of(&second).map(changes), Some(1));
+                assert!(panel.repositories(cx).is_some());
+                let message = panel.message.clone();
+                message.update(cx, |message, cx| message.set_value("half", window, cx));
+                panel.pick_repository(first.clone(), window, cx);
+                assert_eq!(message.read(cx).value(), "");
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.repository.is_some());
+                assert_eq!(panel.status_of(&first).map(changes), Some(0));
+                assert_eq!(panel.status_of(&second).map(changes), Some(1));
+                panel.pick_repository(second.clone(), window, cx);
+                assert_eq!(panel.message.read(cx).value(), "half");
+            });
+        });
+
+        fs::remove_dir_all(&second).unwrap();
+        panel.update(window, |panel, cx| panel.look_again(cx));
+        window.run_until_parked();
+        panel.update(window, |panel, _| {
+            assert_eq!(panel.root.as_ref(), Some(&first));
+        });
+        desk.update(window, |desk, cx| desk.set_folder(first.clone(), cx));
+        window.run_until_parked();
+        panel.update(window, |panel, cx| {
+            assert_eq!(panel.own().map(changes), Some(0));
+            assert!(panel.repositories(cx).is_none());
+            panel.set_watching(false, cx);
+        });
+        drop((desk, panel));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        let started = Instant::now();
+        while fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+    }
+}

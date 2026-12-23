@@ -1,11 +1,13 @@
+pub mod wanted;
+
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
-use super::{Hub, Open, icon, segments, setting, settings_section, tool, updater};
+use super::{Hub, Open, Setting, empty, icon, segments, setting, settings_section, tool, updater};
 use crate::agents::{Agent, launch};
-use crate::settings::{Appearance, Settings};
+use crate::settings::{Appearance, Autosave, EditorSettings, Settings};
 use crate::system;
 use crate::theme::{self, DISPLAY_FONT, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
@@ -23,6 +25,7 @@ const NARROW: f32 = 640.;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
+    Editor,
     Agents,
     Beacon,
     Alerts,
@@ -34,8 +37,9 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::General,
+        Self::Editor,
         Self::Agents,
         Self::Beacon,
         Self::Alerts,
@@ -49,6 +53,7 @@ impl Page {
     fn shown(self) -> (&'static str, IconName) {
         match self {
             Self::General => ("General", IconName::Settings),
+            Self::Editor => ("Editor", IconName::TextCursor),
             Self::Agents => ("Agents", IconName::Bot),
             Self::Beacon => ("Beacon", IconName::RadioTower),
             Self::Alerts => ("Alerts", IconName::Bell),
@@ -72,6 +77,7 @@ impl Page {
 
 pub struct Preferences {
     page: Page,
+    search: Entity<InputState>,
     width: f32,
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
@@ -83,6 +89,8 @@ pub struct Preferences {
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
+    #[cfg(windows)]
+    in_explorer: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,6 +110,7 @@ impl Preferences {
                     .default_value(value)
             })
         };
+        let search = field("Search settings", String::new());
         let shell = field(system::USUAL_SHELL, settings.shell.unwrap_or_default());
         let home_page = field("https://", settings.home_page);
         let strata = field("https://", settings.strata_url);
@@ -118,6 +127,7 @@ impl Preferences {
         let mut subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&notes, |_, _, cx| cx.notify()),
+            cx.observe(&search, |_, _, cx| cx.notify()),
         ];
         for input in [&shell, &home_page, &strata].into_iter().chain(&args) {
             subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
@@ -128,6 +138,7 @@ impl Preferences {
         }
         Self {
             page: Page::General,
+            search,
             width: 0.,
             beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
             alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
@@ -140,6 +151,8 @@ impl Preferences {
             args,
             found: Agent::ALL
                 .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
+            #[cfg(windows)]
+            in_explorer: crate::explorer_menu::is_on(),
             _subscriptions: subscriptions,
         }
     }
@@ -235,15 +248,136 @@ impl Preferences {
 }
 
 impl Preferences {
-    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        self.stop_searching(window, cx);
         cx.notify();
+    }
+
+    fn stop_searching(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = &event.keystroke;
+        if pressed.key == "f" && pressed.modifiers.secondary(cx) {
+            window.focus(&self.focus_handle(cx), cx);
+        } else if pressed.key == "escape" && !self.search.read(cx).value().is_empty() {
+            self.stop_searching(window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    fn switch(
+        &self,
+        name: &'static str,
+        on: bool,
+        set: impl Fn(&mut Settings, bool) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Setting {
+        setting(name).child(Switch::new(name).small().checked(on).on_click(cx.listener(
+            move |this, on: &bool, _, cx| {
+                this.hub.update(cx, |hub, cx| {
+                    hub.change_settings(|now| set(now, *on), cx);
+                });
+            },
+        )))
+    }
+
+    fn body(&self, page: Page, cx: &mut Context<Self>) -> Div {
+        match page {
+            Page::General => self.general(cx),
+            Page::Editor => self.editor(cx),
+            Page::Agents => self.agents(cx),
+            Page::Beacon => div().child(self.beacon.clone()),
+            Page::Alerts => div().child(self.alerts.clone()),
+            Page::Browser => v_flex()
+                .gap_8()
+                .child(self.browser.clone())
+                .child(self.home_page(cx)),
+            Page::Strata => self.strata(cx),
+            Page::Folders => self.folders(cx),
+            Page::Customise => self.customise(cx),
+            Page::About => updater::about(&self.hub, cx),
+        }
+    }
+
+    fn editor(&self, cx: &mut Context<Self>) -> Div {
+        let Settings {
+            mut editor,
+            language,
+            ..
+        } = self.hub.read(cx).settings.clone();
+        let flags = EditorSettings::FLAGS.map(|(name, flag)| {
+            self.switch(
+                name,
+                *flag(&mut editor),
+                move |now, on| *flag(&mut now.editor) = on,
+                cx,
+            )
+        });
+        let hub = self.hub.clone();
+        v_flex()
+            .gap_8()
+            .child(
+                settings_section("Text in files", cx)
+                    .child(setting("Size of the text").child(self.sizes(
+                        "editor-text",
+                        editor.text_size.to_string(),
+                        |now, by| now.editor.text_size_by(by as f32),
+                        cx,
+                    )))
+                    .children(flags),
+            )
+            .child(
+                settings_section("Saving", cx)
+                    .child(setting("Save files").child(segments(
+                        &Autosave::CHOICES,
+                        editor.autosave,
+                        cx,
+                        move |autosave, cx| {
+                            hub.update(cx, |hub, cx| {
+                                hub.change_settings(|now| now.editor.autosave = autosave, cx);
+                            });
+                        },
+                    )))
+                    .child(self.switch(
+                        "Format on save",
+                        language.format_on_save,
+                        |now, on| now.language.format_on_save = on,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "Organise imports on save",
+                        language.organise_on_save,
+                        |now, on| now.language.organise_on_save = on,
+                        cx,
+                    )),
+            )
+            .child(
+                settings_section("Code help", cx)
+                    .child(self.switch(
+                        "Types and names in the code",
+                        language.inlay_hints,
+                        |now, on| now.language.inlay_hints = on,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "Code lens",
+                        language.code_lens,
+                        |now, on| now.language.code_lens = on,
+                        cx,
+                    )),
+            )
     }
 
     fn general(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
-        v_flex()
+        let page = v_flex()
             .gap_8()
             .child(settings_section("Look", cx)
                         .child(
@@ -317,7 +451,77 @@ impl Preferences {
                                 },
                                 cx,
                             )),
-                        ),)
+                        )
+                .child(
+                    setting("Lines kept")
+                        .child(segments(
+                            &[
+                                ("1,000", 1_000),
+                                ("5,000", 5_000),
+                                ("10,000", 10_000),
+                                ("50,000", 50_000),
+                            ],
+                            settings.terminal_history,
+                            cx,
+                            {
+                                let hub = self.hub.clone();
+                                move |lines, cx| {
+                                    hub.update(cx, |hub, cx| {
+                                        hub.change_settings(|now| now.terminal_history = lines, cx);
+                                    });
+                                }
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(ink.muted)
+                                .child("What a terminal remembers after it scrolls away. More lines use more memory."),
+                        ),
+                ),);
+        #[cfg(windows)]
+        let page = page.child(self.explorer(cx));
+        page
+    }
+
+    #[cfg(windows)]
+    fn explorer(&self, cx: &mut Context<Self>) -> Div {
+        settings_section("Windows Explorer", cx).child(
+            setting("Open with Lattice")
+                .child(
+                    Switch::new("in-explorer")
+                        .small()
+                        .checked(self.in_explorer)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            let program = crate::versions::program();
+                            let changed = match program {
+                                Ok(_) if !crate::versions::is_installed() => {
+                                    Err("Only an installed Lattice can be added to Explorer".to_owned())
+                                }
+                                Ok(program) => {
+                                    crate::explorer_menu::set(on.then_some(program.as_path()))
+                                        .map_err(|error| error.to_string())
+                                }
+                                Err(error) => Err(error.to_string()),
+                            };
+                            if let Err(problem) = changed {
+                                this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                            }
+                            this.in_explorer = crate::explorer_menu::is_on();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_color(ink(cx).muted)
+                        .child("Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options."),
+                ),
+        )
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Div {
@@ -444,7 +648,13 @@ impl Preferences {
                         )
     }
 
-    fn side(&self, pages: &[Page], window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn side(
+        &self,
+        pages: &[Page],
+        searching: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ink = ink(cx);
         let narrow = self.is_narrow();
         let at = pages
@@ -482,11 +692,11 @@ impl Preferences {
                             .h(px(PAGE - 2.))
                             .top(glide("page", at as f32 * PAGE, true, window, cx))
                             .rounded(px(7.))
-                            .bg(ink.overlay),
+                            .when(!searching, |this| this.bg(ink.overlay)),
                     )
                     .children(pages.iter().enumerate().map(|(at, &page)| {
                         let (name, glyph) = page.shown();
-                        let on = page == self.page;
+                        let on = page == self.page && !searching;
                         h_flex()
                             .id(name)
                             .absolute()
@@ -511,13 +721,21 @@ impl Preferences {
                                     this.child(name)
                                 }
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.go(page, window, cx);
+                            }))
                     })),
             )
     }
 
     fn is_narrow(&self) -> bool {
         self.width > 0. && self.width < NARROW
+    }
+}
+
+impl Focusable for Preferences {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
     }
 }
 
@@ -531,19 +749,32 @@ impl Render for Preferences {
         if !pages.contains(&self.page) {
             self.page = Page::General;
         }
-        let body = match self.page {
-            Page::General => self.general(cx),
-            Page::Agents => self.agents(cx),
-            Page::Beacon => div().child(self.beacon.clone()),
-            Page::Alerts => div().child(self.alerts.clone()),
-            Page::Browser => v_flex()
+        let typed = self.search.read(cx).value();
+        let found = wanted::look_for(&typed, cx);
+        let searching = found.is_some();
+        let (shown, at) = match found {
+            Some(found) => (
+                pages
+                    .iter()
+                    .copied()
+                    .filter(|page| found.contains(page))
+                    .collect(),
+                Page::ALL.len(),
+            ),
+            None => (vec![self.page], self.page as usize),
+        };
+        let body = if shown.is_empty() {
+            empty(
+                IconName::Search,
+                "No setting matches",
+                "Try another word for it.",
+                None,
+                cx,
+            )
+        } else {
+            v_flex()
                 .gap_8()
-                .child(self.browser.clone())
-                .child(self.home_page(cx)),
-            Page::Strata => self.strata(cx),
-            Page::Folders => self.folders(cx),
-            Page::Customise => self.customise(cx),
-            Page::About => updater::about(&self.hub, cx),
+                .children(shown.into_iter().map(|page| self.body(page, cx)))
         };
         let this = cx.weak_entity();
         let known = self.width;
@@ -551,6 +782,7 @@ impl Render for Preferences {
             .relative()
             .size_full()
             .items_start()
+            .capture_key_down(cx.listener(Self::key))
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -571,18 +803,96 @@ impl Render for Preferences {
                 .absolute()
                 .size_full(),
             )
-            .child(self.side(&pages, window, cx))
+            .child(self.side(&pages, searching, window, cx))
             .child(
-                div()
-                    .id(("preferences", self.page as usize))
+                v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .child(fade(
-                        ("page-in", self.page as usize),
-                        div().max_w(px(760.)).p_8().child(body),
-                    )),
+                    .child(
+                        div().flex_shrink_0().max_w(px(760.)).px_8().pt_6().child(
+                            Input::new(&self.search)
+                                .cleanable(true)
+                                .prefix(icon(IconName::Search, 14.).text_color(ink(cx).muted)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id(("preferences", at))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(fade(
+                                ("page-in", at),
+                                div().max_w(px(760.)).px_8().py_6().child(body),
+                            )),
+                    ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::Paths;
+    use crate::ui::desk::Desk;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Root;
+    use std::fs;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_search_shows_matching_settings_from_every_page_until_escape(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-prefs-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(Default::default(), cx);
+        });
+        let paths = Paths {
+            home: folder.clone(),
+            beacon: folder.join("beacon"),
+            data: folder.clone(),
+            settings: folder.join("settings.json"),
+            state: folder.join("state.json"),
+        };
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let settings = Settings {
+                strata_url: "none".to_owned(),
+                ..Settings::default()
+            };
+            let hub = cx.new(|cx| Hub::new(paths, settings, Default::default(), false, false, cx));
+            let desk = cx.new(|_| Desk::new(hub.clone()));
+            let notes = cx.new(|cx| NotesPanel::new(desk, window, cx));
+            let view = cx.new(|cx| Preferences::new(hub, notes, window, cx));
+            made = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = made.unwrap();
+        for page in Page::ALL {
+            view.update_in(cx, |view, window, cx| view.go(page, window, cx));
+            cx.run_until_parked();
+        }
+        view.update_in(cx, |view, window, cx| {
+            window.focus(&view.focus_handle(cx), cx);
+        });
+        cx.simulate_input("wrap");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(wanted::section("Text in files", cx) && wanted::setting("Word wrap", cx));
+            assert!(!wanted::section("About", cx) && !wanted::setting("Whitespace", cx));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(view.read(cx).search.read(cx).value().is_empty());
+            assert!(wanted::section("About", cx) && wanted::setting("Whitespace", cx));
+        });
+        drop(view);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        fs::remove_dir_all(folder).ok();
     }
 }

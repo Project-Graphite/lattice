@@ -5,7 +5,8 @@ use super::{
 };
 use crate::council::convening;
 use crate::custom::{
-    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut, TERMINAL_SHORTCUTS,
+    self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut,
+    TERMINAL_SHORTCUTS,
 };
 use crate::devsuite::ServiceState;
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
@@ -13,6 +14,7 @@ use crate::features;
 use crate::frame::{Frame, ZOOMS_LIVE};
 use crate::live::Activity;
 use crate::theme::{self, ink};
+use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::links::runs;
 use crate::ui::motion::{fade, glide};
@@ -28,6 +30,7 @@ const ANY: &str = "Workspace";
 const IN_FILE: &str = "FileTab";
 const IN_EDITOR: &str = "FileEditor > Input";
 const IN_TERMINAL: &str = "Terminal";
+const IN_DEBUG: &str = "Debug";
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -103,6 +106,11 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
             .map(|shortcut| (shortcut, IN_EDITOR));
         inside.extend(file.chain(editor).chain(panes));
     }
+    if custom.on("debug") {
+        inside.extend(DEBUG_SHORTCUTS.iter().flat_map(|shortcut| {
+            [IN_FILE, IN_EDITOR, IN_DEBUG].map(|context| (shortcut, context))
+        }));
+    }
     for (shortcut, context) in inside {
         for keys in custom::keys_of(shortcut, custom) {
             if let Ok(action) = cx.build_action(shortcut.action, None) {
@@ -150,6 +158,7 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::File(_) => "files",
         View::Web(_) => "web",
         View::Strata(_) => "strata",
+        View::Changes(view) if matches!(view.read(cx).what, What::Session(_)) => return None,
         View::Changes(_) => "git",
         View::History(_) => "files",
         View::Log(_) | View::Suite(_) => "devsuite",
@@ -161,13 +170,17 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
 
 pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
     Some(match saved {
-        SavedTab::File { .. } => "files",
+        SavedTab::File { .. } | SavedTab::History { .. } => "files",
+        SavedTab::Commit { .. } | SavedTab::Compare { .. } => "git",
         SavedTab::Web { .. } => "web",
         SavedTab::Strata => "strata",
         SavedTab::Usage => "usage",
         SavedTab::Table => "table",
         SavedTab::Suite => "devsuite",
-        SavedTab::Session { .. } | SavedTab::Shell { .. } => return None,
+        SavedTab::Session { .. }
+        | SavedTab::Shell { .. }
+        | SavedTab::Settings
+        | SavedTab::Customise => return None,
     })
 }
 

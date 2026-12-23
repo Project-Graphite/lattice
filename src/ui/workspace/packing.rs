@@ -22,6 +22,7 @@ pub struct PackedPane {
     pub tabs: Vec<Parcel>,
     pub active: usize,
     pub preview: Vec<usize>,
+    pub pinned: Vec<usize>,
 }
 
 pub struct Packed {
@@ -36,6 +37,7 @@ impl From<SavedPane> for PackedPane {
             tabs: saved.tabs.into_iter().map(Parcel::Saved).collect(),
             active: saved.active,
             preview: saved.preview,
+            pinned: saved.pinned,
         }
     }
 }
@@ -83,6 +85,7 @@ impl View {
                         subject,
                     },
                     What::Compare { left, right } => Open::Compare { left, right },
+                    What::Session(id) => Open::Review { root, id },
                     What::Stash { hash, message } => Open::Stash {
                         root,
                         hash,
@@ -103,6 +106,18 @@ impl View {
             view => Parcel::Saved(view.saved(cx)?),
         })
     }
+
+    pub(super) fn reopens(&self, tab: u64, cx: &App) -> Option<Open> {
+        match self {
+            Self::Session(_) => Some(self.saved(cx)?.into()),
+            Self::Web(view) if view.read(cx).private => None,
+            view => Some(match view.parcel(tab, cx)? {
+                Parcel::Open(open) => open,
+                Parcel::Saved(saved) => saved.into(),
+                Parcel::Session(..) => unreachable!(),
+            }),
+        }
+    }
 }
 
 impl Workspace {
@@ -117,6 +132,9 @@ impl Workspace {
                 }
                 if tab.preview {
                     packed.preview.push(packed.tabs.len() - 1);
+                }
+                if tab.pinned {
+                    packed.pinned.push(packed.tabs.len() - 1);
                 }
             }
         }

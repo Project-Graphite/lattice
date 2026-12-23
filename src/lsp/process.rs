@@ -2,7 +2,7 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -23,6 +23,12 @@ pub struct Running {
 
 unsafe impl Send for Running {}
 
+impl Running {
+    pub fn errors(&mut self) -> Option<ChildStderr> {
+        self.child.stderr.take()
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.job) };
@@ -34,6 +40,15 @@ pub fn start(
     program: &Path,
     args: &[String],
     folder: &Path,
+) -> io::Result<(Running, ChildStdin, ChildStdout)> {
+    start_with(program, args, folder, Stdio::null())
+}
+
+pub fn start_with(
+    program: &Path,
+    args: &[String],
+    folder: &Path,
+    errors: Stdio,
 ) -> io::Result<(Running, ChildStdin, ChildStdout)> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
@@ -58,7 +73,7 @@ pub fn start(
             .env("NoDefaultCurrentDirectoryInExePath", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(errors)
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()
     };

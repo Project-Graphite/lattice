@@ -1,4 +1,4 @@
-use super::Config;
+use super::{Config, prettier};
 use crate::agents::launch::powershell_quoted;
 use crate::system::{candidates, is_program};
 use serde_json::{Value, json};
@@ -344,6 +344,16 @@ pub fn wanted(file: &Path, folder: &Path, config: &Config) -> Vec<Wanted> {
             });
         }
     }
+    if !found.iter().any(|wanted| wanted.id == prettier::ID)
+        && let Some(root) = prettier::project(file, folder, &end)
+    {
+        found.push(Wanted {
+            id: prettier::ID.to_owned(),
+            language: end,
+            root,
+            extra: true,
+        });
+    }
     found
 }
 
@@ -376,7 +386,7 @@ fn is_empty_rustup_stub(program: &Path) -> bool {
         .any(|toolchain| toolchain.path().join("bin").join(&analyzer).is_file())
 }
 
-fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<PathBuf> {
+pub fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<PathBuf> {
     let near = root
         .ancestors()
         .take_while(|at| at.starts_with(folder))
@@ -391,7 +401,7 @@ fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<Path
     program(name, near.chain(shared))
 }
 
-fn extensions(prefix: &str, inside: &str, home: &Path) -> Option<PathBuf> {
+pub fn extensions(prefix: &str, inside: &str, home: &Path) -> Option<PathBuf> {
     EDITORS
         .iter()
         .flat_map(|editor| fs::read_dir(home.join(editor).join("extensions")))
@@ -487,6 +497,10 @@ pub fn command(
             args: args.to_vec(),
         });
     }
+    if wanted.id == prettier::ID {
+        let node = program("node", places.path.iter().cloned())?;
+        return Some(prettier::command(node, &wanted.root));
+    }
     let known = KNOWN.iter().find(|known| known.id == wanted.id)?;
     known.ways.iter().find_map(|way| match *way {
         Way::Program(name, args) => {
@@ -530,6 +544,19 @@ pub fn configuration(id: &str, root: &Path) -> Value {
                 "name": crate::files::name(root),
             },
         }),
+        "rust-analyzer" => json!({ "rust-analyzer": { "lens": { "references": {
+            "adt": { "enable": true },
+            "enumVariant": { "enable": true },
+            "method": { "enable": true },
+            "trait": { "enable": true },
+        } } } }),
+        "typescript" => {
+            let counted = json!({
+                "referencesCodeLens": { "enabled": true },
+                "implementationsCodeLens": { "enabled": true },
+            });
+            json!({ "typescript": counted, "javascript": counted })
+        }
         _ => Value::Null,
     }
 }
@@ -578,6 +605,40 @@ mod tests {
             bin.join(&analyzer)
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn prettier_joins_only_where_it_is_installed_and_the_project_chose_it() {
+        let folder = std::env::temp_dir().join(format!("lattice-prettier-{}", std::process::id()));
+        let inner = folder.join("packages").join("inner");
+        let installed = |at: &Path, name| at.join("node_modules").join(name).join("package.json");
+        let root = |file: &str| {
+            wanted(&inner.join(file), &folder, &Config::default())
+                .into_iter()
+                .find(|wanted| wanted.id == prettier::ID)
+                .map(|wanted| wanted.root)
+        };
+        put(&installed(&folder, "prettier"));
+        assert_eq!(root("a.md"), None);
+        fs::write(folder.join("package.json"), r#"{ "devDependencies": {} }"#).unwrap();
+        assert_eq!(root("a.md"), None);
+        fs::write(
+            folder.join("package.json"),
+            r#"{ "devDependencies": { "prettier": "3" } }"#,
+        )
+        .unwrap();
+        assert_eq!(root("a.md"), Some(folder.clone()));
+        assert_eq!(root("a.rs"), None);
+        assert_eq!(root("a.svelte"), None);
+        put(&installed(&folder, "prettier-plugin-svelte"));
+        assert_eq!(root("a.svelte"), Some(folder.clone()));
+        put(&installed(&inner, "prettier"));
+        assert_eq!(root("a.md"), Some(inner.clone()));
+        fs::remove_file(folder.join("package.json")).unwrap();
+        assert_eq!(root("a.md"), None);
+        put(&inner.join(".prettierrc.json"));
+        assert_eq!(root("a.md"), Some(inner.clone()));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

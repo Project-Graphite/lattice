@@ -31,6 +31,9 @@ impl View {
                 About {
                     label: format!("Changes in {}", view.title()),
                     text: match &view.what {
+                        What::Session(id) => {
+                            format!("This is about the files the agent session {id} changed.")
+                        }
                         What::File { file, staged } => format!(
                             "This is about the {} changes in {}.",
                             if *staged { "staged" } else { "uncommitted" },
@@ -114,7 +117,8 @@ impl Workspace {
         targets
             .into_iter()
             .map(|(_, cwd, agent, name, to)| Target {
-                detail: cwd.map(|cwd| hub.short(&cwd)).unwrap_or_default(),
+                detail: cwd.as_deref().map(|cwd| hub.short(cwd)).unwrap_or_default(),
+                cwd,
                 to,
                 agent,
                 name,

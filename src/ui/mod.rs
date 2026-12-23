@@ -9,6 +9,8 @@ mod changes;
 mod context;
 mod customise;
 mod customised;
+mod debug_panel;
+pub mod debugger;
 mod desk;
 mod drag;
 mod explorer;
@@ -49,11 +51,15 @@ mod work;
 mod workspace;
 
 use crate::wsl;
+pub use scripts::lasted;
+pub use viewer::language::list;
 pub use windows::options as window_options;
 pub use workspace::Workspace;
 
 use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
+use crate::agents::options::Picks;
+use crate::agents::review::Kept;
 use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
@@ -67,7 +73,7 @@ use crate::remote::{Ask, Remote};
 use crate::scopes::Scope;
 use crate::scripts::Script;
 use crate::settings::{self, Settings, State};
-use crate::terminal::Launch;
+use crate::terminal::{Launch, TerminalEvent};
 use crate::theme::{DISPLAY_FONT, ink};
 use crate::vscode;
 use beacon_core::Request;
@@ -78,6 +84,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use preferences::wanted;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -100,10 +107,21 @@ pub struct Paths {
     pub state: PathBuf,
 }
 
+impl Paths {
+    pub fn index(&self) -> PathBuf {
+        self.data.join("index.db")
+    }
+}
+
 #[derive(Clone)]
 pub enum Open {
     Session(String),
     Resume(String),
+    Message {
+        session: String,
+        query: String,
+        place: u64,
+    },
     NewSession {
         agent: Agent,
         cwd: PathBuf,
@@ -132,6 +150,7 @@ pub enum Open {
         agent: Agent,
         cwd: PathBuf,
         prompt: String,
+        picks: Picks,
     },
     Diff {
         root: PathBuf,
@@ -147,6 +166,10 @@ pub enum Open {
         root: PathBuf,
         hash: String,
         message: String,
+    },
+    Review {
+        root: PathBuf,
+        id: String,
     },
     ServiceLog(String),
     Kept(Box<Open>),
@@ -182,6 +205,20 @@ pub enum Open {
     },
 }
 
+impl Open {
+    pub fn from_terminal(event: &TerminalEvent) -> Option<Self> {
+        Some(match event.clone() {
+            TerminalEvent::OpenUrl(url) => Self::Web(url),
+            TerminalEvent::OpenFile(path, Some((line, column))) => {
+                Self::FileAt { path, line, column }
+            }
+            TerminalEvent::OpenFile(path, None) => Self::File(path),
+            TerminalEvent::Asked(about) => Self::About(about),
+            _ => return None,
+        })
+    }
+}
+
 pub enum HubEvent {
     Open(Open),
     Raise,
@@ -192,6 +229,7 @@ pub enum HubEvent {
     FilesMoved(Vec<(PathBuf, PathBuf)>),
     FilesRemoved(Vec<PathBuf>),
     Customised,
+    Staged,
     Restart,
 }
 
@@ -231,6 +269,7 @@ pub struct Hub {
     pub runs: HashMap<String, scripts::Run>,
     _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
+    pub debugger: Option<Entity<debugger::Debugger>>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -252,11 +291,7 @@ impl Hub {
         };
         let left = Left::default();
         left.set(|agent| !custom.on(agent.key()));
-        let (indexer, indexed) = Indexer::start(
-            paths.home.clone(),
-            paths.data.join("index.db"),
-            left.clone(),
-        );
+        let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.index(), left.clone());
         let host = Host::new(
             paths.beacon.clone(),
             settings.beacon_inside && custom.on("beacon"),
@@ -309,6 +344,7 @@ impl Hub {
             scopes: Vec::new(),
             _closing: windows::follow_closing(cx),
             language: None,
+            debugger: None,
             grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {
@@ -703,6 +739,14 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    pub fn keep_changes(&mut self, id: &str, keep: impl FnOnce(&mut Kept), cx: &mut Context<Self>) {
+        let mut kept = std::mem::take(&mut self.state.kept);
+        keep(kept.entry(id.to_owned()).or_default());
+        kept.retain(|id, _| self.session(id).is_some());
+        self.state.kept = kept;
+        self.save_state(cx);
+    }
+
     pub fn toggle_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.state.pinned.remove(id) {
             self.state.pinned.insert(id.to_owned());
@@ -845,16 +889,47 @@ pub fn segments<T: Copy + PartialEq + 'static>(
         }))
 }
 
-pub fn setting(name: &'static str) -> Div {
-    h_flex()
-        .min_h(px(32.))
-        .gap_4()
-        .text_size(px(13.))
-        .child(div().w(px(190.)).flex_shrink_0().child(name))
+#[derive(IntoElement)]
+pub struct Setting {
+    name: &'static str,
+    row: Div,
+}
+
+impl ParentElement for Setting {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.row.extend(elements);
+    }
+}
+
+impl Styled for Setting {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.row.style()
+    }
+}
+
+impl RenderOnce for Setting {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let wanted = wanted::setting(self.name, cx);
+        self.row.when(!wanted, |row| row.hidden())
+    }
+}
+
+pub fn setting(name: &'static str) -> Setting {
+    Setting {
+        name,
+        row: h_flex()
+            .min_h(px(32.))
+            .gap_4()
+            .text_size(px(13.))
+            .child(div().w(px(190.)).flex_shrink_0().child(name)),
+    }
 }
 
 pub fn settings_section(title: &'static str, cx: &App) -> Div {
-    v_flex().gap_3().child(heading(title, cx))
+    v_flex()
+        .gap_3()
+        .when(!wanted::section(title, cx), |section| section.hidden())
+        .child(heading(title, cx))
 }
 
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {

@@ -8,14 +8,18 @@ mod autostart;
 mod away;
 mod beacon;
 mod browsers;
+mod build_output;
 mod council;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;
+mod debug;
 mod devsuite;
 mod docks;
 #[cfg_attr(target_os = "linux", path = "linux/engine.rs")]
 mod engine;
+#[cfg(windows)]
+mod explorer_menu;
 mod features;
 mod files;
 mod finder;

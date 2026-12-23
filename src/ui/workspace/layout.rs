@@ -161,7 +161,7 @@ impl Workspace {
             }
             None => {
                 let cwd = match active.and_then(|id| self.view(id)) {
-                    Some(View::Session(view)) => view.read(cx).cwd.clone(),
+                    Some(View::Session(view)) => view.read(cx).folder(cx),
                     _ => None,
                 };
                 let cwd = cwd.or_else(|| self.desk.read(cx).folder.clone());
@@ -189,6 +189,10 @@ impl Workspace {
             return;
         }
         if order.len() == 1 {
+            if self.pane(order[0]).tabs.len() == 1 {
+                self.say("There is no other side to move it to".into(), false, cx);
+                return;
+            }
             self.activate(Some(id), window, cx);
             self.split(Side::Right, window, cx);
             return;

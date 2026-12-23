@@ -2,15 +2,22 @@ mod element;
 mod find;
 mod keys;
 mod links;
+mod marks;
+mod problems;
+mod shells;
+mod tags;
 
 use crate::agents::launch::powershell_quoted;
+use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
-pub use find::palette_commands;
+pub use shells::tagged;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
+use crate::ui::asker::About;
+use crate::ui::list::List;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -27,8 +34,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-const SCROLLBACK: usize = 10_000;
 
 #[derive(Clone)]
 pub struct Launch {
@@ -87,11 +92,20 @@ impl Dimensions for GridSize {
     }
 }
 
+#[derive(Clone)]
 pub enum TerminalEvent {
     TitleChanged,
     Bell,
     Exited,
     OpenUrl(String),
+    OpenFile(PathBuf, Option<(u32, u32)>),
+    Asked(About),
+}
+
+#[derive(Clone, PartialEq)]
+enum Target {
+    Url(String),
+    File(PathBuf, Option<(u32, u32)>),
 }
 
 struct Replay {
@@ -119,12 +133,17 @@ pub struct Terminal {
     pointed: Option<GridPoint>,
     in_front: bool,
     watching: Option<(AnyWindowHandle, [Subscription; 3])>,
-    hovered_link: Option<(GridPoint, GridPoint, String)>,
+    hovered_link: Option<(GridPoint, GridPoint, Target)>,
+    looked_at: Option<(links::Names, Task<()>)>,
     font_size: Pixels,
     _events: Option<Task<()>>,
     pub typed: bool,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
+    folder: Option<PathBuf>,
+    tags: tags::Tags,
+    problems: Option<(Entity<List>, Subscription)>,
+    _listing: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -143,26 +162,30 @@ struct Session {
     woken: Arc<AtomicBool>,
 }
 
-fn screen(listener: Listener, size: GridSize) -> Arc<FairMutex<Term<Listener>>> {
-    Arc::new(FairMutex::new(Term::new(
-        Config {
-            scrolling_history: SCROLLBACK,
-            osc52: Osc52::OnlyCopy,
-            ..Config::default()
-        },
-        &size,
-        listener,
-    )))
+fn config(settings: &Settings) -> Config {
+    Config {
+        scrolling_history: settings.terminal_history,
+        osc52: Osc52::OnlyCopy,
+        ..Config::default()
+    }
 }
 
-fn start(launch: &Launch, size: GridSize) -> std::io::Result<Session> {
+fn screen(
+    listener: Listener,
+    size: GridSize,
+    settings: &Settings,
+) -> Arc<FairMutex<Term<Listener>>> {
+    Arc::new(FairMutex::new(Term::new(config(settings), &size, listener)))
+}
+
+fn start(launch: &Launch, size: GridSize, settings: &Settings) -> std::io::Result<Session> {
     let events = Mailbox::new();
     let woken = Arc::<AtomicBool>::default();
     let listener = Listener {
         events: Some(events.clone()),
         woken: woken.clone(),
     };
-    let term = screen(listener.clone(), size);
+    let term = screen(listener.clone(), size, settings);
     let mut env = launch.env.clone();
     env.extend(
         [
@@ -208,11 +231,18 @@ const FIRST_SIZE: GridSize = GridSize {
 
 const LINES_READ: i32 = 600;
 
+fn tail(text: &str, most: usize) -> String {
+    let lines = text.trim_end().lines().collect::<Vec<_>>();
+    lines[lines.len().saturating_sub(most)..].join("\n")
+}
+
+fn shell_name(program: &str) -> Option<String> {
+    let name = Path::new(program).file_stem()?;
+    Some(name.to_string_lossy().to_lowercase())
+}
+
 fn quoted(path: &Path, program: &str) -> String {
-    let shell = Path::new(program)
-        .file_stem()
-        .map(|name| name.to_string_lossy().to_lowercase());
-    match shell.as_deref() {
+    match shell_name(program).as_deref() {
         Some("wsl") => format!("'{}'", wsl::inside(path).replace('\'', r"'\''")),
         Some("powershell" | "pwsh") => powershell_quoted(&path.to_string_lossy()),
         _ if cfg!(windows) => format!("\"{}\"", path.display()),
@@ -221,16 +251,20 @@ fn quoted(path: &Path, program: &str) -> String {
 }
 
 impl Terminal {
-    pub fn open(launch: Launch, font_size: f32, cx: &mut App) -> std::io::Result<Entity<Self>> {
+    pub fn open(
+        launch: Launch,
+        settings: &Settings,
+        cx: &mut App,
+    ) -> std::io::Result<Entity<Self>> {
         if let Some(cwd) = launch.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
             return Err(std::io::Error::other(format!(
                 "{} no longer exists",
                 cwd.display()
             )));
         }
-        let session = start(&launch, FIRST_SIZE)?;
+        let session = start(&launch, FIRST_SIZE, settings)?;
         Ok(cx.new(|cx| {
-            let mut this = Self::new(session.term, launch, font_size, cx);
+            let mut this = Self::new(session.term, launch, settings, cx);
             this._events = Some(Self::listen(session.events, session.woken, cx));
             this.sender = Some(session.sender);
             this.pid = session.pid;
@@ -238,7 +272,11 @@ impl Terminal {
         }))
     }
 
-    pub fn replay((columns, lines): (usize, usize), font_size: f32, cx: &mut App) -> Entity<Self> {
+    pub fn replay(
+        (columns, lines): (usize, usize),
+        settings: &Settings,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx| {
             let listener = Listener {
                 events: None,
@@ -251,7 +289,12 @@ impl Terminal {
                 env: HashMap::new(),
                 image_paste: b"",
             };
-            let mut this = Self::new(screen(listener, FIRST_SIZE), nothing, font_size, cx);
+            let mut this = Self::new(
+                screen(listener, FIRST_SIZE, settings),
+                nothing,
+                settings,
+                cx,
+            );
             this.replay = Some(Replay {
                 parser: Processor::new(),
                 columns,
@@ -279,13 +322,16 @@ impl Terminal {
     fn new(
         term: Arc<FairMutex<Term<Listener>>>,
         launch: Launch,
-        font_size: f32,
+        settings: &Settings,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             term,
             sender: None,
             replay: None,
+            tags: tags::Tags::new(&launch),
+            problems: None,
+            _listing: None,
             launch,
             size: FIRST_SIZE,
             bounds: Bounds::default(),
@@ -302,11 +348,13 @@ impl Terminal {
             in_front: false,
             watching: None,
             hovered_link: None,
-            font_size: px(font_size),
+            looked_at: None,
+            font_size: px(settings.terminal_font_size),
             _events: None,
             typed: false,
             finder: None,
             commands: VecDeque::new(),
+            folder: None,
         }
     }
 
@@ -319,6 +367,7 @@ impl Terminal {
                     for event in events {
                         this.handle(event, cx);
                     }
+                    this.tags.notice(&this.term.lock());
                     this.find_in_new_output(cx);
                     cx.notify();
                 });
@@ -401,16 +450,17 @@ impl Terminal {
             GridPoint::new(first, Column(0)),
             GridPoint::new(last, term.last_column()),
         );
-        let lines = text.trim_end().lines().collect::<Vec<_>>();
-        lines[lines.len().saturating_sub(most)..].join("\n")
+        tail(&text, most)
     }
 
     pub fn is_busy(&self) -> bool {
         self.exit_code.is_none() && self.pid.is_some_and(has_children)
     }
 
-    pub fn set_font_size(&mut self, font_size: f32, cx: &mut Context<Self>) {
-        self.font_size = px(font_size);
+    pub fn follow(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        self.font_size = px(settings.terminal_font_size);
+        self.term.lock().set_options(config(settings));
+        self.find_again(cx);
         cx.notify();
     }
 
@@ -632,9 +682,12 @@ impl Terminal {
             MouseButton::Navigate(_) => return,
         };
         if event.modifiers.control
-            && let Some((_, _, url)) = &self.hovered_link
+            && let Some((_, _, target)) = self.hovered_link.clone()
         {
-            cx.emit(TerminalEvent::OpenUrl(url.clone()));
+            cx.emit(match target {
+                Target::Url(url) => TerminalEvent::OpenUrl(url),
+                Target::File(path, position) => TerminalEvent::OpenFile(path, position),
+            });
             return;
         }
         if self.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
@@ -699,17 +752,59 @@ impl Terminal {
         {
             self.report_mouse(code, true, event.position, event.modifiers);
         }
-        let link = if event.modifiers.control {
+        let (link, names) = if event.modifiers.control {
             let term = self.term.lock();
             let (point, _) = self.grid_point(event.position, term.grid().display_offset());
-            links::link_at(&term, point)
+            match links::link_at(&term, point) {
+                Some((start, end, url)) => (Some((start, end, Target::Url(url))), None),
+                None => {
+                    let reported = self.tags.folder_above(&term, point.line);
+                    let folder = reported.as_ref().or(self.launch.cwd.as_ref());
+                    (
+                        None,
+                        links::names_at(&term, point, folder.map(PathBuf::as_path)),
+                    )
+                }
+            }
         } else {
-            None
+            (None, None)
         };
+        match names {
+            Some(names) => self.look_for_file(names, cx),
+            None => {
+                self.looked_at = None;
+                self.hover(link, cx);
+            }
+        }
+    }
+
+    fn hover(&mut self, link: Option<(GridPoint, GridPoint, Target)>, cx: &mut Context<Self>) {
         if link != self.hovered_link {
             self.hovered_link = link;
             cx.notify();
         }
+    }
+
+    fn look_for_file(&mut self, names: links::Names, cx: &mut Context<Self>) {
+        if self
+            .looked_at
+            .as_ref()
+            .is_some_and(|(known, _)| *known == names)
+        {
+            return;
+        }
+        let looked = names.clone();
+        let looking = cx.background_spawn(async move { looked.file() });
+        let telling = cx.spawn(async move |this, cx| {
+            let found = looking.await;
+            this.update(cx, |this, cx| {
+                let link = found
+                    .map(|(start, end, path, position)| (start, end, Target::File(path, position)));
+                this.hover(link, cx);
+            })
+            .ok();
+        });
+        self.looked_at = Some((names, telling));
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -937,8 +1032,31 @@ impl Render for Terminal {
                     this.go_to_command(false, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &find::CopyOutput, _, cx| {
+                if let Some(last) = this.tags.last() {
+                    this.copy_output(last, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::RunAgain, _, cx| {
+                if let Some(last) = this.tags.last() {
+                    this.run_again(last, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::ShowProblems, window, cx| {
+                this.show_problems(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &find::Clear, _, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.clear(cx);
+                }
+            }))
             .child(screen)
+            .children(self.command_marks(cx))
             .children(self.find_bar(cx))
+            .children(self.problem_list())
     }
 }
 
@@ -998,7 +1116,13 @@ pub mod tests {
         };
         std::fs::create_dir_all(&folder).unwrap();
         let terminal = cx
-            .update(|cx| Terminal::open(command(ends, Some(folder.clone())), 13., cx))
+            .update(|cx| {
+                Terminal::open(
+                    command(ends, Some(folder.clone())),
+                    &Settings::default(),
+                    cx,
+                )
+            })
             .unwrap();
         wait_for(&terminal, cx, |terminal| terminal.exit_code() == Some(3));
         terminal.read_with(cx, |terminal, _| {
@@ -1020,7 +1144,7 @@ pub mod tests {
             (&["-c", "echo '>'; exec sh"], '>', "echo $((40+2))\r")
         };
         let terminal = cx
-            .update(|cx| Terminal::open(command(args, None), 13., cx))
+            .update(|cx| Terminal::open(command(args, None), &Settings::default(), cx))
             .unwrap();
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains(prompt)
@@ -1034,10 +1158,61 @@ pub mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_shell_says_how_its_commands_ended_and_where_it_is(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-tagged-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (program, args, fails): (_, &[&str], _) = if cfg!(windows) {
+            (
+                "powershell.exe",
+                &["-NoLogo", "-NoProfile"],
+                "cmd /c exit 3",
+            )
+        } else {
+            ("bash", &[], "(exit 3)")
+        };
+        let shell = Launch {
+            program: program.to_owned(),
+            ..command(args, None)
+        };
+        let terminal = cx
+            .update(|cx| Terminal::open(tagged(shell, &folder), &Settings::default(), cx))
+            .unwrap();
+        for (number, command, code) in [
+            (1, fails.to_owned(), 3),
+            (2, format!("cd '{}'", std::env::temp_dir().display()), 0),
+        ] {
+            wait_for(&terminal, cx, |terminal| {
+                terminal.tags.is_waiting(&terminal.term.lock())
+            });
+            terminal.update(cx, |terminal, cx| {
+                terminal.paste_text(&command, cx);
+                terminal.type_text(b"\r".as_slice(), cx);
+            });
+            wait_for(&terminal, cx, |terminal| {
+                terminal.tags.ended(number).is_some()
+            });
+            terminal.read_with(cx, |terminal, _| {
+                let ended = terminal.tags.ended(number).unwrap();
+                assert_eq!((ended.code, &ended.command), (code, &command));
+            });
+        }
+        terminal.read_with(cx, |terminal, _| {
+            assert_eq!(
+                terminal.folder().unwrap().canonicalize().unwrap(),
+                std::env::temp_dir().canonicalize().unwrap()
+            );
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_folder_that_is_gone_is_an_error(cx: &mut TestAppContext) {
         let gone = PathBuf::from(r"C:\lattice-no-such-folder");
         let error = cx
-            .update(|cx| Terminal::open(command(&["/c", "cd"], Some(gone)), 13., cx).err())
+            .update(|cx| {
+                Terminal::open(command(&["/c", "cd"], Some(gone)), &Settings::default(), cx).err()
+            })
             .unwrap();
         assert_eq!(
             error.to_string(),
@@ -1046,8 +1221,33 @@ pub mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_terminal_keeps_as_many_lines_as_settings_say_and_follows_a_change(
+        cx: &mut TestAppContext,
+    ) {
+        let keeping = |lines| Settings {
+            terminal_history: lines,
+            ..Settings::default()
+        };
+        let terminal = cx.update(|cx| Terminal::replay((40, 32), &keeping(100), cx));
+        let kept = |terminal: &mut Terminal, cx: &mut Context<Terminal>| {
+            for line in 0..200 {
+                terminal.feed(format!("line {line}\r\n").as_bytes(), cx);
+            }
+            terminal.term.lock().history_size()
+        };
+        terminal.update(cx, |terminal, cx| {
+            assert_eq!(kept(terminal, cx), 100);
+            terminal.follow(&keeping(20), cx);
+            assert_eq!(terminal.term.lock().history_size(), 20);
+            assert!(terminal.screen_text().contains("line 199"));
+            terminal.follow(&keeping(150), cx);
+            assert_eq!(kept(terminal, cx), 150);
+        });
+    }
+
+    #[gpui_kit::test]
     fn recorded_output_is_shown_without_a_program(cx: &mut TestAppContext) {
-        let terminal = cx.update(|cx| Terminal::replay((40, 5), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((40, 5), &Settings::default(), cx));
         terminal.update(cx, |terminal, cx| {
             terminal.feed(b"first\r\n\x1b[31msecond\x1b[0m", cx);
         });
@@ -1059,7 +1259,7 @@ pub mod tests {
 
     #[gpui_kit::test]
     fn an_address_that_wraps_opens_whole(cx: &mut TestAppContext) {
-        let terminal = cx.update(|cx| Terminal::replay((120, 32), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), &Settings::default(), cx));
         let address = format!("https://a.test/{}", "0123456789".repeat(20));
         let after = "\u{4f60}\u{597d} http://b.test/\u{4f60}\u{597d}/c next";
         terminal.update(cx, |terminal, cx| {
@@ -1082,8 +1282,38 @@ pub mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_file_name_opens_from_the_folder_the_prompt_shows(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-named-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src").join("main.rs"), "").unwrap();
+        let terminal = cx.update(|cx| Terminal::replay((160, 32), &Settings::default(), cx));
+        terminal.update(cx, |terminal, cx| {
+            let printed = format!(
+                "src/main.rs:1\r\nPS {}> cargo check\r\n --> src/main.rs:12:4\r\nsrc/gone.rs:1",
+                folder.display()
+            );
+            terminal.feed(printed.as_bytes(), cx);
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let term = terminal.term.lock();
+            let file = |line: i32, cwd: Option<&Path>| {
+                let point = GridPoint::new(Line(line), Column(8));
+                links::names_at(&term, point, cwd)?.file()
+            };
+            let (start, end, path, position) = file(2, None).unwrap();
+            assert_eq!(path, folder.join("src/main.rs"));
+            assert_eq!(position, Some((12, 4)));
+            assert_eq!((start.column, end.column), (Column(5), Column(20)));
+            assert_eq!(file(0, None), None);
+            assert_eq!(file(0, Some(&folder)).unwrap().3, Some((1, 1)));
+            assert_eq!(file(3, Some(&folder)), None);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui_kit::test]
     fn the_wheel_moves_the_lines_windows_asks_for_with_and_without_shift(cx: &mut TestAppContext) {
-        let terminal = cx.update(|cx| Terminal::replay((120, 32), 13., cx));
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), &Settings::default(), cx));
         terminal.update(cx, |terminal, cx| {
             terminal.feed("line\r\n".repeat(100).as_bytes(), cx);
             for (delta, modifiers, seen) in [

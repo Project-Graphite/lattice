@@ -118,6 +118,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("lattice::NextTab", "Next tab", &["ctrl-pagedown"]),
     shortcut("lattice::PreviousTab", "Previous tab", &["ctrl-pageup"]),
+    shortcut("lattice::GoBack", "Go back", &["alt-left"]),
+    shortcut("lattice::GoForward", "Go forward", &["alt-right"]),
     shortcut(
         "lattice::TogglePanel",
         "Show or hide the left side",
@@ -149,6 +151,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
     shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
     shortcut("lattice::ShowScripts", "Scripts", &["ctrl-shift-r"]),
+    shortcut("lattice::ShowDebug", "Debug", &[]),
     shortcut("lattice::ShowServices", "Dev suite", &["ctrl-shift-d"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
@@ -171,7 +174,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::FocusDown", "Pane below", &["ctrl-alt-down"]),
     shortcut("lattice::MoveAcross", "Move the tab to the other side", &[]),
     shortcut("lattice::EvenPanes", "Even out the panes", &[]),
+    shortcut("lattice::PinTab", "Pin or unpin the tab", &[]),
     shortcut("lattice::CloseOthers", "Close other tabs", &[]),
+    shortcut("lattice::CloseRight", "Close tabs to the right", &[]),
+    shortcut("lattice::CloseAll", "Close every tab in the pane", &[]),
     shortcut("lattice::ShowGroups", "Groups", &["ctrl-shift-u"]),
     shortcut("lattice::NewGroup", "New group", &[]),
     shortcut("lattice::GroupOpenTabs", "Group the open tabs", &[]),
@@ -282,9 +288,22 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("editor::FormatJson", "Format file", &["shift-alt-f"]),
     shortcut("lattice::Definition", "Go to definition", &["f12"]),
+    shortcut("lattice::PeekDefinition", "Peek definition", &["alt-f12"]),
+    shortcut("lattice::TypeDefinition", "Go to type definition", &[]),
+    shortcut(
+        "lattice::Implementation",
+        "Go to implementation",
+        &["ctrl-f12"],
+    ),
     shortcut("lattice::References", "Find references", &["shift-f12"]),
+    shortcut("lattice::PeekReferences", "Peek references", &[]),
     shortcut("lattice::Rename", "Rename symbol", &["f2"]),
     shortcut("lattice::QuickFix", "Quick fix", &["ctrl-."]),
+    shortcut(
+        "lattice::OrganiseImports",
+        "Organise imports",
+        &["shift-alt-o"],
+    ),
     shortcut("lattice::Suggest", "Suggest here", &["ctrl-space"]),
     shortcut("lattice::NextProblem", "Next problem", &["f8"]),
     shortcut(
@@ -303,8 +322,35 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         "Go to symbol in project",
         &["ctrl-alt-o"],
     ),
-    shortcut("lattice::GoBack", "Go back", &["alt-left"]),
-    shortcut("lattice::GoForward", "Go forward", &["alt-right"]),
+];
+
+pub const DEBUG_SHORTCUTS: &[Shortcut] = &[
+    shortcut(
+        "editor::ToggleBreakpoint",
+        "Add or remove a breakpoint",
+        &["f9"],
+    ),
+    shortcut(
+        "editor::BreakpointCondition",
+        "Breakpoint with a condition",
+        &["shift-f9"],
+    ),
+    shortcut(
+        "lattice::DebugStart",
+        "Start debugging, or continue",
+        &["f5"],
+    ),
+    shortcut("lattice::DebugFile", "Debug this file", &[]),
+    shortcut("lattice::DebugStop", "Stop debugging", &["shift-f5"]),
+    shortcut(
+        "lattice::DebugRestart",
+        "Restart debugging",
+        &["ctrl-shift-f5"],
+    ),
+    shortcut("lattice::DebugPause", "Pause the program", &["f6"]),
+    shortcut("lattice::StepOver", "Step over", &["f10"]),
+    shortcut("lattice::StepInto", "Step into", &["f11"]),
+    shortcut("lattice::StepOut", "Step out", &["shift-f11"]),
 ];
 
 pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
@@ -349,6 +395,17 @@ pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("editor::ToggleComment", "Comment or uncomment", &["ctrl-/"]),
     shortcut("editor::SelectLine", "Select the line", &["ctrl-l"]),
+    shortcut(
+        "editor::SelectMore",
+        "Select more around the cursor",
+        &["shift-alt-right"],
+    ),
+    shortcut(
+        "editor::SelectLess",
+        "Select less around the cursor",
+        &["shift-alt-left"],
+    ),
+    shortcut("editor::JoinLines", "Join lines", &[]),
     shortcut("editor::JumpToBracket", "Jump to the bracket", &["ctrl-m"]),
     shortcut("editor::Fold", "Fold", &["ctrl-shift-[", "ctrl-{"]),
     shortcut("editor::Unfold", "Unfold", &["ctrl-shift-]", "ctrl-}"]),
@@ -369,6 +426,23 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
         "Go to the command below",
         &["ctrl-down"],
     ),
+    shortcut(
+        "terminal::CopyOutput",
+        "Copy the output of the last command",
+        &[],
+    ),
+    shortcut("terminal::RunAgain", "Run the last command again", &[]),
+    shortcut(
+        "terminal::ShowProblems",
+        "Show the problems in the output",
+        &["ctrl-shift-m"],
+    ),
+    shortcut(
+        "terminal::SelectAll",
+        "Select everything in the terminal",
+        &["ctrl-shift-a"],
+    ),
+    shortcut("terminal::Clear", "Clear the terminal", &["ctrl-shift-l"]),
 ];
 
 pub const FIXED: [&str; 9] = [
@@ -426,7 +500,7 @@ pub fn valid_keys(keys: &str) -> bool {
 }
 
 pub fn reaches_the_terminal(keys: &str) -> bool {
-    matches!(keys, "f4" | "shift-f4")
+    matches!(keys, "f4" | "shift-f4" | "alt-left" | "alt-right")
         || keys.strip_prefix("ctrl-").is_some_and(|key| {
             key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic() || c == '\\')
         })
@@ -614,6 +688,15 @@ mod tests {
         assert!(!valid_keys("u") && !valid_keys("shift-u") && !valid_keys("ctrl-a ctrl-b"));
         for keys in ["ctrl-shift-k", "ctrl-tab", "ctrl-1", "alt-k", "f5"] {
             assert!(!reaches_the_terminal(keys), "{keys}");
+        }
+    }
+
+    #[test]
+    fn going_back_and_forward_leaves_its_keys_to_a_terminal() {
+        for action in ["lattice::GoBack", "lattice::GoForward"] {
+            let shortcut = SHORTCUTS.iter().find(|known| known.action == action);
+            let keys = keys_of(shortcut.unwrap(), &Custom::default());
+            assert!(keys.iter().all(|keys| reaches_the_terminal(keys)));
         }
     }
 

@@ -19,12 +19,12 @@ pub enum Event {
     Exited,
 }
 
-type Answer = Result<Value, String>;
+pub type Answer = Result<Value, String>;
 
 #[derive(Default)]
-struct Pending {
-    waiting: HashMap<i64, Mailbox<Answer>>,
-    closed: bool,
+pub struct Pending {
+    pub waiting: HashMap<i64, Mailbox<Answer>>,
+    pub closed: bool,
 }
 
 struct Shared {
@@ -38,7 +38,7 @@ struct Shared {
     folder: Value,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -106,6 +106,7 @@ impl Shared {
             }
             "workspace/semanticTokens/refresh"
             | "workspace/inlayHint/refresh"
+            | "workspace/codeLens/refresh"
             | "workspace/diagnostic/refresh" => {
                 self.events.send(Event::Refresh);
                 Value::Null
@@ -283,14 +284,14 @@ impl Connection {
     }
 }
 
-fn write(writer: &mut impl Write, message: &Value) -> io::Result<()> {
+pub fn write(writer: &mut impl Write, message: &Value) -> io::Result<()> {
     let body = serde_json::to_vec(message)?;
     write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
     writer.write_all(&body)?;
     writer.flush()
 }
 
-fn read(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
+pub fn read(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut length = None;
     loop {
         let mut line = String::new();
@@ -366,7 +367,7 @@ pub mod tests {
         (connection, server, events)
     }
 
-    fn wait<T>(future: impl Future<Output = T>) -> T {
+    pub fn wait<T>(future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
         let mut cx = Context::from_waker(Waker::noop());
         let started = Instant::now();

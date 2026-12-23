@@ -1,13 +1,15 @@
 use super::brackets::Brackets;
+use super::breakpoints::Breakpoints;
 use super::commands::*;
-use super::edit::{self, Change};
+use super::edit::{self, Change, Selections};
 use super::format::{Indent, Shape, language};
 use super::history::History;
 use super::language::{self, Language, Offered};
 use super::lines;
+use super::minimap::Minimap;
 use super::preview::{Preview, Rich};
 use super::safety::Stamp;
-use super::{Body, Conflict, FileTab, Loaded, Shown};
+use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::ink;
 use crate::ui::workspace::AskAgent;
@@ -17,14 +19,16 @@ use gpui_kit::component::input::{
     RangeDecorationStyle, Rope, RopeExt, TabSize,
 };
 use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::component::{ActiveTheme, Theme, h_flex};
 use gpui_kit::*;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const STICKY_LINES: usize = 5;
-const FOLLOWING: Duration = Duration::from_millis(50);
+pub const FOLLOWING: Duration = Duration::from_millis(50);
 
 pub struct Code {
     pub editor: Entity<EditorState>,
@@ -35,6 +39,7 @@ pub struct Code {
     pub writing: bool,
     pub save_again: bool,
     pub picked: Vec<Range<usize>>,
+    pub grown: Vec<Selections>,
     pub disk: super::safety::Disk,
     pub converted: bool,
     pub tidied: Option<String>,
@@ -42,16 +47,18 @@ pub struct Code {
     pub comparing: Option<Entity<DiffState>>,
     pub preview: Option<Preview>,
     pub history: History,
+    pub breakpoints: Breakpoints,
     pub language: &'static str,
     pub help: Entity<Language>,
     pub indent: Indent,
     pub finds: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
     pub colours: Brackets,
+    pub minimap: Minimap,
     cursor: usize,
     followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
-    _changes: [Subscription; 2],
+    _changes: [Subscription; 3],
 }
 
 impl Code {
@@ -128,7 +135,6 @@ pub fn apply_change(
         editor.replace(change.text, window, cx);
         editor.set_selections(change.selections, cx);
         editor.end_undo_group();
-        cx.emit(InputEvent::Change);
     });
 }
 
@@ -196,7 +202,13 @@ pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorStat
     }
 }
 
-fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> NativeMenu {
+fn menu(
+    menu: NativeMenu,
+    language: &str,
+    in_git: bool,
+    debugs: bool,
+    offered: Offered,
+) -> NativeMenu {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
         .menu("Ask an agent", Box::new(AskAgent))
@@ -207,6 +219,13 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
         .menu("Select all", Box::new(SelectAll))
         .separator();
     let menu = offered.add(menu);
+    let menu = if debugs {
+        menu.menu("Add or remove a breakpoint", Box::new(ToggleBreakpoint))
+            .menu("Breakpoint with a condition", Box::new(BreakpointCondition))
+            .separator()
+    } else {
+        menu
+    };
     let menu = menu
         .menu("Select every match", Box::new(SelectAllMatches))
         .menu("Comment or uncomment", Box::new(ToggleComment))
@@ -291,6 +310,7 @@ impl FileTab {
             )
         });
         let history = History::new(&editor, cx);
+        let breakpoints = Breakpoints::new(&self.hub, self.path.clone(), &editor, cx);
         let colours = Brackets::new(&editor, cx);
         let help = language::attach(&editor, &self.path, &self.desk, window, cx);
         let changes = [
@@ -302,6 +322,7 @@ impl FileTab {
             cx.observe_in(&editor, window, |this, _, window, cx| {
                 this.moved(window, cx)
             }),
+            cx.observe_global::<Theme>(Self::draw_minimap),
         ];
         let preview = Rich::of(&self.path)
             .map(|rich| Preview::new(rich, self.hub.clone(), &self.path, &editor, window, cx));
@@ -314,6 +335,7 @@ impl FileTab {
             writing: false,
             save_again: false,
             picked: Vec::new(),
+            grown: Vec::new(),
             disk: Default::default(),
             converted,
             tidied: None,
@@ -321,12 +343,14 @@ impl FileTab {
             comparing: None,
             preview,
             history,
+            breakpoints,
             language,
             help,
             indent,
             finds,
             brackets,
             colours,
+            minimap: Minimap::default(),
             cursor: usize::MAX,
             followed: 0,
             area: Rc::default(),
@@ -334,6 +358,7 @@ impl FileTab {
         }));
         self.load_history(window, cx);
         self.colour_brackets(cx);
+        self.draw_minimap(cx);
         std::mem::replace(&mut self.body, Body::Waiting)
     }
 
@@ -363,6 +388,7 @@ impl FileTab {
                 .collect();
             code.brackets.set(marks, cx);
             self.blame(window, cx);
+            cx.emit(FileEvent::Moved);
         }
         self.follow_preview(cx);
         cx.notify();
@@ -452,23 +478,84 @@ impl FileTab {
                 .bg(ink.background)
                 .border_b_1()
                 .border_color(ink.outline)
-                .font_family(
-                    gpui_kit::component::ActiveTheme::theme(&**cx)
-                        .mono_font_family
-                        .clone(),
-                )
+                .font_family(cx.theme().mono_font_family.clone())
                 .text_size(px(self.settings(cx).text_size))
                 .text_color(ink.muted)
                 .children(rows),
         )
     }
 
+    fn line_ends(&self, code: &Code, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let ink = ink(cx);
+        let (editor, help) = (code.editor.read(cx), code.help.read(cx));
+        let mut ends: BTreeMap<usize, Vec<AnyElement>> = BTreeMap::new();
+        for (at, line, title) in help.lenses() {
+            if editor.row_bounds(line).is_some() {
+                let help = code.help.clone();
+                ends.entry(line).or_default().push(
+                    div()
+                        .id(("lens", at))
+                        .flex_shrink_0()
+                        .occlude()
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(ink.text))
+                        .child(title.to_owned())
+                        .on_click(move |_, window, cx| {
+                            help.update(cx, |help, cx| help.follow_lens(at, window, cx));
+                        })
+                        .into_any_element(),
+                );
+            }
+        }
+        if let Some((line, note)) = &code.history.note
+            && *line < editor.text().lines_len()
+        {
+            ends.entry(*line).or_default().push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(note.clone())
+                    .into_any_element(),
+            );
+        }
+        let area = code.area.get();
+        let fonts = window.text_system();
+        let font = fonts.resolve_font(&font(cx.theme().mono_font_family.clone()));
+        let letter = fonts
+            .em_advance(font, px(self.settings(cx).text_size))
+            .unwrap_or_default();
+        ends.into_iter()
+            .filter_map(|(line, notes)| {
+                let end = editor.text().line_end_offset(line);
+                let at = editor.range_to_bounds(&(end..end))?;
+                let top = at.origin.y - area.origin.y;
+                if top < px(0.) || top + at.size.height > area.size.height {
+                    return None;
+                }
+                let hinted = letter * help.hinted(line) as f32;
+                Some(
+                    h_flex()
+                        .absolute()
+                        .top(top)
+                        .left(at.origin.x - area.origin.x + hinted + px(32.))
+                        .right(px(16.))
+                        .h(at.size.height)
+                        .gap_4()
+                        .overflow_hidden()
+                        .text_size(px(11.5))
+                        .text_color(ink.faint)
+                        .children(notes),
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn code_area(
         &self,
         code: &Code,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let size = self.settings(cx).text_size;
         let area = code.area.clone();
         let this = cx.weak_entity();
@@ -487,12 +574,7 @@ impl FileTab {
                     if turned != px(0.) {
                         let step = if turned > px(0.) { 1. } else { -1. };
                         this.update(cx, |this, cx| {
-                            this.change_editor(
-                                move |settings| {
-                                    settings.text_size = (settings.text_size + step).clamp(8., 32.);
-                                },
-                                cx,
-                            );
+                            this.change_editor(move |settings| settings.text_size_by(step), cx);
                         })
                         .ok();
                     }
@@ -502,30 +584,47 @@ impl FileTab {
         .absolute()
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
-        let offered = code.help.read(cx).offered();
-        div()
+        let debugs = self.hub.read(cx).on("debug");
+        let offered = code.help.read(cx).offered(cx);
+        let text = div()
             .id("code")
             .key_context("FileEditor")
             .relative()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .capture_key_down(cx.listener(Self::typed))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.clicked_gutter(event.position, cx);
+                    if !this.clicked_breakpoint(event.position, cx) {
+                        this.clicked_gutter(event.position, cx);
+                    }
                 }),
             )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.point_at_gutter(event.position, cx);
+            }))
             .child(watch)
             .child(
                 Editor::new(&code.editor)
                     .h_full()
                     .appearance(false)
                     .text_size(px(size))
-                    .context_menu(move |empty, _, _| menu(empty, language, in_git, offered)),
+                    .context_menu(move |empty, _, _| {
+                        menu(empty, language, in_git, debugs, offered)
+                    }),
             )
+            .children(self.paused_strip(code, cx))
+            .children(self.line_ends(code, window, cx))
             .children(self.sticky(code, cx))
-            .children(self.blame_note(code, cx))
             .children(self.change_popover(code, cx))
+            .children(self.condition_popover(code, cx));
+        div()
+            .flex()
+            .size_full()
+            .child(text)
+            .children(self.minimap(code, cx))
     }
 
     pub(super) fn follow_preview(&mut self, cx: &mut Context<Self>) {

@@ -7,7 +7,7 @@ use gpui_kit::{TestAppContext, VisualTestContext};
 use std::fs;
 use std::prelude::v1::test;
 
-fn project(name: &str) -> PathBuf {
+pub(super) fn project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src").join("alpha.rs"), "one\ntwo needle\n").unwrap();
@@ -15,7 +15,7 @@ fn project(name: &str) -> PathBuf {
     root
 }
 
-fn open<'a>(
+pub(super) fn open<'a>(
     folder: &Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -62,7 +62,7 @@ fn open<'a>(
 }
 
 #[track_caller]
-fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+pub(super) fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
     let started = std::time::Instant::now();
     loop {
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -75,7 +75,7 @@ fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bo
     }
 }
 
-fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestContext) {
+pub(super) fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestContext) {
     drop(workspace);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -86,7 +86,7 @@ fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestConte
     }
 }
 
-fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+pub(super) fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PathBuf> {
     workspace.read_with(cx, |this, cx| {
         match this.active().and_then(|id| this.view(id)) {
             Some(View::File(view)) => Some(view.read(cx).path.clone()),
@@ -155,6 +155,62 @@ fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
     cx.simulate_keystrokes("ctrl-z");
     until(cx, |_| renamed.is_file());
     assert_eq!(fs::read_to_string(&renamed).unwrap(), "kept");
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn every_kind_of_closed_tab_comes_back_and_several_close_at_once(cx: &mut TestAppContext) {
+    let root = project("reopened");
+    let (workspace, cx) = open(&root, cx);
+    let beta = root.join("beta.txt");
+    let titles = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| {
+            let pane = this.pane(this.focused);
+            pane.tabs
+                .iter()
+                .map(|&id| this.entry(id).view.title(cx))
+                .collect::<Vec<_>>()
+        })
+    };
+    workspace.update_in(cx, |this, window, cx| {
+        for open in [
+            Open::File(beta.clone()),
+            Open::History {
+                path: beta.clone(),
+                lines: None,
+            },
+            Open::Compare {
+                left: Some(beta.clone()),
+                right: root.join("src").join("alpha.rs"),
+            },
+            Open::Customise,
+        ] {
+            this.open(Open::Kept(Box::new(open)), window, cx);
+        }
+    });
+    cx.run_until_parked();
+    let all = titles(cx);
+    assert_eq!(all.len(), 4);
+    let saved = workspace.update(cx, |this, cx| {
+        this.remember(cx);
+        this.hub.read(cx).state.panes.clone().unwrap()
+    });
+    assert_eq!(saved.leaves()[0].tabs.len(), 4);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("ctrl-shift-w");
+    }
+    assert_eq!(titles(cx), all[..1]);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("ctrl-shift-t");
+    }
+    cx.run_until_parked();
+    assert_eq!(titles(cx), all);
+    cx.simulate_keystrokes("ctrl-2");
+    cx.dispatch_action(CloseRight);
+    assert_eq!(titles(cx), all[..2]);
+    cx.dispatch_action(CloseAll);
+    assert!(titles(cx).is_empty());
+    cx.executor().advance_clock(Duration::from_secs(2));
     close(root, workspace, cx);
 }
 
@@ -319,5 +375,99 @@ fn results_are_stepped_through_replaced_and_put_back(cx: &mut TestAppContext) {
         fs::read_to_string(root.join("beta.txt")).unwrap(),
         "needle\r\nother\r\n"
     );
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn back_and_forward_go_through_every_file_and_place(cx: &mut TestAppContext) {
+    let root = project("trail");
+    let (alpha, beta) = (root.join("src").join("alpha.rs"), root.join("beta.txt"));
+    let long = root.join("long.txt");
+    fs::write(&long, "line\n".repeat(100)).unwrap();
+    let (workspace, cx) = open(&root, cx);
+    let go = |open: Open, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| this.open(open, window, cx));
+    };
+    let line = |line: u32| {
+        let path = long.clone();
+        Open::Kept(Box::new(Open::FileAt {
+            path,
+            line,
+            column: 1,
+        }))
+    };
+    let arrives = |path: &Path, line: u32, cx: &mut VisualTestContext| {
+        until(cx, |cx| {
+            workspace.read_with(cx, |this, cx| {
+                match this.active().and_then(|id| this.view(id)) {
+                    Some(View::File(view)) => {
+                        let view = view.read(cx);
+                        view.path == path && view.cursor(cx) == Some((line, 1))
+                    }
+                    _ => false,
+                }
+            })
+        });
+    };
+    let on_overview =
+        |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.active().is_none());
+    go(Open::File(beta.clone()), cx);
+    arrives(&beta, 1, cx);
+    go(Open::File(alpha.clone()), cx);
+    arrives(&alpha, 1, cx);
+    workspace.read_with(cx, |this, _| assert_eq!(this.tabs.len(), 1));
+    go(line(60), cx);
+    arrives(&long, 60, cx);
+    go(line(63), cx);
+    arrives(&long, 63, cx);
+
+    cx.simulate_keystrokes("alt-left");
+    arrives(&long, 60, cx);
+    cx.simulate_keystrokes("alt-left");
+    arrives(&alpha, 1, cx);
+    cx.simulate_keystrokes("alt-left");
+    arrives(&beta, 1, cx);
+    cx.simulate_keystrokes("alt-left");
+    assert!(on_overview(cx));
+    cx.simulate_keystrokes("alt-left");
+    assert!(on_overview(cx));
+    for (path, line) in [(&beta, 1), (&alpha, 1), (&long, 60), (&long, 63)] {
+        cx.simulate_keystrokes("alt-right");
+        arrives(path, line, cx);
+    }
+    cx.simulate_keystrokes("ctrl-home");
+    arrives(&long, 1, cx);
+    let press = |direction: NavigationDirection, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(
+            point(px(900.), px(400.)),
+            MouseButton::Navigate(direction),
+            Modifiers::none(),
+        );
+    };
+    press(NavigationDirection::Back, cx);
+    arrives(&long, 63, cx);
+    press(NavigationDirection::Forward, cx);
+    arrives(&long, 1, cx);
+
+    let launch = crate::terminal::tests::waiting(&root);
+    let title = "Program".to_owned();
+    go(Open::Run { title, launch }, cx);
+    until(cx, |_| root.join("started").is_file());
+    cx.simulate_keystrokes("alt-left");
+    let program = workspace.read_with(cx, |this, _| {
+        assert!(matches!(
+            this.active().and_then(|id| this.view(id)),
+            Some(View::Session(_))
+        ));
+        this.active().unwrap()
+    });
+    press(NavigationDirection::Back, cx);
+    arrives(&long, 1, cx);
+    workspace.update_in(cx, |this, window, cx| this.drop_tab(program, window, cx));
+    cx.simulate_keystrokes("alt-right");
+    arrives(&long, 1, cx);
+    fs::remove_file(&beta).unwrap();
+    cx.simulate_keystrokes("alt-left alt-left alt-left alt-left");
+    until(cx, |cx| on_overview(cx));
     close(root, workspace, cx);
 }

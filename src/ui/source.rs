@@ -1,7 +1,11 @@
-mod dialogs;
+mod combining;
+pub mod dialogs;
 mod graph;
-mod manage;
+pub mod manage;
+mod nearby;
+mod picker;
 mod pulls;
+mod writing;
 
 use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
@@ -11,7 +15,7 @@ use crate::theme::{MONO_FONT, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, ElementExt, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -21,7 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use writing::Writer;
 
 const ROW: Pixels = px(26.);
 const EVERY: Duration = Duration::from_secs(5);
@@ -70,10 +75,15 @@ enum Line {
 pub struct SourcePanel {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
+    window: AnyWindowHandle,
+    folder: Option<PathBuf>,
+    own: Option<PathBuf>,
+    nearby: nearby::Nearby,
     root: Option<PathBuf>,
-    pub repository: Option<Repository>,
+    repository: Option<Repository>,
     problem: Option<String>,
     message: Entity<TextareaState>,
+    writer: Entity<Writer>,
     messages: HashMap<PathBuf, SharedString>,
     lines: Vec<Line>,
     graph: Vec<Row>,
@@ -87,10 +97,11 @@ pub struct SourcePanel {
     pulls: pulls::Pulls,
     busy: Option<&'static str>,
     again: bool,
+    fetched: Option<(PathBuf, Instant)>,
     _reading: Option<Task<()>>,
     _working: Option<Task<()>>,
     _watching: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub enum SourceEvent {
@@ -102,12 +113,28 @@ impl EventEmitter<SourceEvent> for SourcePanel {}
 impl SourcePanel {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
+        let message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Commit message (Ctrl+Enter commits)")
+                .auto_grow(2, 8)
+        });
         let mut this = Self {
             _subscriptions: [
-                cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
-                    if matches!(event, HubEvent::Customised) {
-                        this.show_folder(window, cx);
+                cx.subscribe_in(&message, window, |this, _, event, window, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: true,
+                            ..
+                        }
+                    ) {
+                        this.commit(window, cx);
                     }
+                }),
+                cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
+                    HubEvent::Customised => this.show_folder(window, cx),
+                    HubEvent::Staged => this.refresh(cx),
+                    _ => {}
                 }),
                 cx.subscribe_in(&desk, window, |this, _, event, window, cx| {
                     if matches!(event, DeskEvent::FolderChanged) {
@@ -115,16 +142,17 @@ impl SourcePanel {
                     }
                 }),
             ],
+            writer: cx.new(|_| Writer::new(hub.clone())),
             hub,
             desk,
+            window: window.window_handle(),
+            folder: None,
+            own: None,
+            nearby: nearby::Nearby::default(),
             root: None,
             repository: None,
             problem: None,
-            message: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .placeholder("Commit message")
-                    .auto_grow(2, 8)
-            }),
+            message,
             messages: HashMap::new(),
             lines: Vec::new(),
             graph: Vec::new(),
@@ -138,6 +166,7 @@ impl SourcePanel {
             pulls: pulls::Pulls::default(),
             busy: None,
             again: false,
+            fetched: None,
             _reading: None,
             _working: None,
             _watching: None,
@@ -148,16 +177,23 @@ impl SourcePanel {
 
     fn show_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let root = self
-            .desk
-            .read(cx)
-            .folder
-            .as_deref()
-            .filter(|_| hub.on("git"))
-            .and_then(git::root);
-        if root.is_some() && root == self.root {
-            return;
+        let folder = self.desk.read(cx).folder.clone();
+        let folder = folder.filter(|_| hub.on("git"));
+        let own = folder.as_deref().and_then(git::root);
+        let moved = own.is_none() && folder != self.folder;
+        self.folder = folder;
+        if moved || own != self.own {
+            self.own = own.clone();
+            self.nearby = nearby::Nearby::default();
+            self.show(own, window, cx);
         }
+        if self._watching.is_some() {
+            self.look_again(cx);
+        }
+    }
+
+    fn show(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.writer.update(cx, |writer, _| writer.stop());
         let typed = self.message.read(cx).value();
         if let Some(left) = self.root.take()
             && !typed.trim().is_empty()
@@ -195,6 +231,8 @@ impl SourcePanel {
                             seen = now;
                             this.refresh(cx);
                         }
+                        this.look_around(cx);
+                        this.fetch_by_itself(cx);
                     })
                     .is_ok()
                 {
@@ -209,6 +247,9 @@ impl SourcePanel {
             cx.notify();
             return;
         };
+        if self.root != self.own {
+            self.look_around(cx);
+        }
         if self._reading.is_some() {
             self.again = true;
             return;
@@ -343,6 +384,7 @@ impl SourcePanel {
         }
         self.busy = Some(doing);
         cx.notify();
+        let at = root.clone();
         let working = cx.background_spawn(async move { job(root) });
         self._working = Some(cx.spawn_in(window, async move |this, cx| {
             let result = working.await;
@@ -352,7 +394,7 @@ impl SourcePanel {
                     Ok(done) => then(this, done, window, cx),
                     Err(error) => this.hub.update(cx, |hub, cx| hub.fail(error, cx)),
                 }
-                this.refresh(cx);
+                this.read_again(&at, cx);
                 cx.notify();
             })
             .ok();
@@ -372,6 +414,7 @@ impl SourcePanel {
         }
         self.busy = Some(doing);
         cx.notify();
+        let at = root.clone();
         let working = cx.background_spawn(async move { job(root) });
         self._working = Some(cx.spawn(async move |this, cx| {
             let result = working.await;
@@ -382,7 +425,7 @@ impl SourcePanel {
                     Ok(()) => hub.say(done, cx),
                     Err(error) => hub.fail(error, cx),
                 });
-                this.refresh(cx);
+                this.read_again(&at, cx);
                 cx.notify();
             })
             .ok();
@@ -409,10 +452,10 @@ impl SourcePanel {
         let (Some(root), Some(repository)) = (self.root.clone(), &self.repository) else {
             return;
         };
-        if message.is_empty() {
+        let status = &repository.status;
+        if message.is_empty() || status.staged.is_empty() && status.unstaged.is_empty() {
             return;
         }
-        let status = &repository.status;
         let all = status.staged.is_empty().then(|| status.unstaged.clone());
         self.record(
             root,
@@ -427,6 +470,28 @@ impl SourcePanel {
             window,
             cx,
         );
+    }
+
+    fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let message = self.message.clone();
+        let started = message.read(cx).value();
+        self.writer.update(cx, |writer, cx| {
+            writer.write(
+                move || git::brief::commit(&root, &started),
+                move |text, window, cx| {
+                    message.update(cx, |state, cx| {
+                        state.set_disabled(false, cx);
+                        state.replace_all(text.to_owned(), window, cx);
+                        state.focus(window, cx);
+                    });
+                },
+                window,
+                cx,
+            );
+        });
     }
 
     fn branch_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
@@ -463,11 +528,16 @@ impl SourcePanel {
                     )
                 },
             );
-            let menu =
-                menu.separator()
-                    .item(manage::entry(&this, "New branch…", |this, window, cx| {
-                        this.new_branch(None, window, cx)
-                    }));
+            let menu = menu
+                .separator()
+                .item(manage::entry(
+                    &this,
+                    "Find a branch, remote ones too…",
+                    |this, window, cx| this.switch_branch(window, cx),
+                ))
+                .item(manage::entry(&this, "New branch…", |this, window, cx| {
+                    this.new_branch(None, window, cx)
+                }));
             let menu = if named {
                 let current = current.clone();
                 menu.item(manage::entry(
@@ -897,7 +967,9 @@ impl SourcePanel {
         let ink = ink(cx);
         let status = &repository.status;
         let changes = status.staged.len() + status.unstaged.len();
-        let ready = !self.message.read(cx).value().trim().is_empty() && changes > 0;
+        let writing = self.writer.read(cx).is_writing();
+        let ready = !writing && !self.message.read(cx).value().trim().is_empty() && changes > 0;
+        let this = cx.entity();
         let push_status = status.clone();
         v_flex()
             .px_3()
@@ -961,8 +1033,13 @@ impl SourcePanel {
                             })
                             .tooltip("Pull")
                             .disabled(self.busy.is_some() || status.upstream.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.work("Pulling", "Pulled", |root| git::pull(&root), cx);
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if this.both_sides().is_some() {
+                                    let menu = this.pull_menu_for_both(window, cx);
+                                    cx.emit(SourceEvent::Menu(event.position(), menu));
+                                } else {
+                                    this.work("Pulling", "Pulled", |root| git::pull(&root), cx);
+                                }
                             })),
                     )
                     .child(
@@ -986,7 +1063,16 @@ impl SourcePanel {
                             })),
                     ),
             )
-            .child(Textarea::new(&self.message).text_size(px(13.)))
+            .children(
+                repository
+                    .underway
+                    .map(|underway| self.waiting(underway, repository, cx)),
+            )
+            .child(
+                Textarea::new(&self.message)
+                    .text_size(px(13.))
+                    .disabled(writing),
+            )
             .child(
                 h_flex()
                     .gap_1()
@@ -996,23 +1082,38 @@ impl SourcePanel {
                             .small()
                             .flex_1()
                             .label(match self.busy {
+                                _ if writing => "Writing the message".to_owned(),
                                 Some(doing) => doing.to_owned(),
                                 None if status.staged.is_empty() && changes > 0 => {
                                     "Commit all changes".to_owned()
                                 }
                                 None => "Commit".to_owned(),
                             })
-                            .loading(self.busy.is_some())
+                            .loading(self.busy.is_some() || writing)
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                     )
+                    .children(writing::button(
+                        &self.writer,
+                        "Let an agent write the message",
+                        changes > 0,
+                        move |window, cx| {
+                            this.update(cx, |this, cx| this.write_message(window, cx));
+                        },
+                        cx,
+                    ))
                     .child(
-                        tool("more-git", IconName::Ellipsis, "Amend, undo and stash").on_click(
-                            cx.listener(|this, event: &ClickEvent, window, cx| {
+                        tool(
+                            "more-git",
+                            IconName::Ellipsis,
+                            "Amend, undo, stash, merge and rebase",
+                        )
+                        .on_click(cx.listener(
+                            |this, event: &ClickEvent, window, cx| {
                                 let menu = this.more_menu(window, cx);
                                 cx.emit(SourceEvent::Menu(event.position(), menu));
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
     }
@@ -1067,11 +1168,13 @@ impl Render for SourcePanel {
                 ),
                 cx,
             ))
+            .children(self.repositories(cx))
             .map(|this| match (repository, &self.root) {
+                (_, None) if self.folder.is_some() && !self.has_looked() => this,
                 (_, None) => this.child(empty(
                     IconName::GitBranch,
                     "Not a git repository",
-                    "The current folder is not inside a repository.",
+                    "The current folder is not inside a repository and has none in it.",
                     None,
                     cx,
                 )),

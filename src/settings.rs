@@ -1,6 +1,9 @@
 use crate::agents::limits::Window;
+use crate::agents::options::Picks;
+use crate::agents::review::Kept;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
+use crate::debug::Breakpoint;
 use crate::docks::Docks;
 use crate::groups::Groups;
 use crate::panes::Tree;
@@ -57,6 +60,14 @@ pub enum Autosave {
     OnLeave,
 }
 
+impl Autosave {
+    pub const CHOICES: [(&str, Self); 3] = [
+        ("Save by hand", Self::Off),
+        ("Save after a pause", Self::AfterPause),
+        ("Save when leaving the tab", Self::OnLeave),
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
@@ -70,6 +81,27 @@ pub struct EditorSettings {
     pub autosave: Autosave,
     pub blame: bool,
     pub brackets: bool,
+    pub minimap: bool,
+}
+
+type EditorFlag = fn(&mut EditorSettings) -> &mut bool;
+
+impl EditorSettings {
+    pub const FLAGS: [(&str, EditorFlag); 9] = [
+        ("Word wrap", |editor| &mut editor.word_wrap),
+        ("Whitespace", |editor| &mut editor.whitespace),
+        ("Indent guides", |editor| &mut editor.indent_guides),
+        ("Sticky headers", |editor| &mut editor.sticky_headers),
+        ("Line numbers", |editor| &mut editor.line_numbers),
+        ("Close brackets and quotes", |editor| &mut editor.auto_close),
+        ("Coloured brackets", |editor| &mut editor.brackets),
+        ("Who changed the line", |editor| &mut editor.blame),
+        ("Minimap", |editor| &mut editor.minimap),
+    ];
+
+    pub fn text_size_by(&mut self, step: f32) {
+        self.text_size = (self.text_size + step).clamp(8., 32.);
+    }
 }
 
 impl Default for EditorSettings {
@@ -85,6 +117,7 @@ impl Default for EditorSettings {
             autosave: Autosave::Off,
             blame: false,
             brackets: true,
+            minimap: false,
         }
     }
 }
@@ -94,6 +127,7 @@ impl Default for EditorSettings {
 pub struct Settings {
     pub appearance: Appearance,
     pub terminal_font_size: f32,
+    pub terminal_history: usize,
     pub shell: Option<String>,
     pub folders: Vec<PathBuf>,
     pub dev_suite: Option<PathBuf>,
@@ -119,9 +153,11 @@ pub struct Settings {
     pub suggest_from: BTreeSet<PathBuf>,
     pub start_page: bool,
     pub check_updates: bool,
+    pub fetch_by_itself: bool,
     pub zoom: u32,
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
+    pub debug: crate::debug::Config,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -142,6 +178,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             terminal_font_size: 13.,
+            terminal_history: 5_000,
             shell: None,
             folders: Vec::new(),
             dev_suite: None,
@@ -166,9 +203,11 @@ impl Default for Settings {
             suggest_from: BTreeSet::new(),
             start_page: true,
             check_updates: true,
+            fetch_by_itself: false,
             zoom: 100,
             editor: EditorSettings::default(),
             language: Default::default(),
+            debug: Default::default(),
         }
     }
 }
@@ -176,14 +215,37 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedTab {
-    Session { id: String },
-    Shell { cwd: Option<PathBuf> },
-    File { path: PathBuf },
-    Web { url: String },
+    Session {
+        id: String,
+    },
+    Shell {
+        cwd: Option<PathBuf>,
+    },
+    File {
+        path: PathBuf,
+    },
+    Web {
+        url: String,
+    },
     Strata,
     Usage,
     Table,
     Suite,
+    Settings,
+    Customise,
+    History {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+    },
+    Commit {
+        root: PathBuf,
+        hash: String,
+        subject: String,
+    },
+    Compare {
+        left: Option<PathBuf>,
+        right: PathBuf,
+    },
 }
 
 impl From<SavedTab> for crate::ui::Open {
@@ -197,6 +259,19 @@ impl From<SavedTab> for crate::ui::Open {
             SavedTab::Usage => Self::Usage,
             SavedTab::Table => Self::Table,
             SavedTab::Suite => Self::Suite,
+            SavedTab::Settings => Self::Preferences,
+            SavedTab::Customise => Self::Customise,
+            SavedTab::History { path, lines } => Self::History { path, lines },
+            SavedTab::Commit {
+                root,
+                hash,
+                subject,
+            } => Self::Commit {
+                root,
+                hash,
+                subject,
+            },
+            SavedTab::Compare { left, right } => Self::Compare { left, right },
         }
     }
 }
@@ -207,6 +282,7 @@ pub struct SavedPane {
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     pub preview: Vec<usize>,
+    pub pinned: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -250,6 +326,11 @@ pub struct State {
     pub recent_commands: Vec<String>,
     pub reveal_off: bool,
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
+    pub kept: BTreeMap<String, Kept>,
+    pub split_diffs: bool,
+    pub prompt_picks: BTreeMap<String, Picks>,
+    pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
+    pub debugged: BTreeMap<PathBuf, Option<String>>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

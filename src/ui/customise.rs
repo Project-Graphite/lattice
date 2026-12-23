@@ -2,10 +2,11 @@ use super::customised::{ModPart, mod_icon};
 use super::workspace::ResetLayout;
 use super::{Hub, Open, heading, icon, segments, setting, tool};
 use crate::agents::Agent;
+use crate::agents::options::Picks;
 use crate::ask::{self, Level};
 use crate::custom::{
-    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, TERMINAL_SHORTCUTS,
-    WORKSPACES,
+    self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS,
+    TERMINAL_SHORTCUTS, WORKSPACES,
 };
 use crate::docks::Area;
 use crate::features::{self, Check, FEATURES, Feature};
@@ -497,6 +498,7 @@ impl Customise {
             })
             .chain(TERMINAL_SHORTCUTS)
             .chain(in_files)
+            .chain(DEBUG_SHORTCUTS.iter().filter(|_| custom.on("debug")))
             .map(|shortcut| {
                 (
                     shortcut.action.into(),
@@ -1142,7 +1144,15 @@ impl Customise {
             this.update(cx, |this, cx| {
                 this.preparing = false;
                 this.hub.update(cx, |hub, cx| match prepared {
-                    Ok((cwd, prompt)) => hub.open(Open::Ask { agent, cwd, prompt }, cx),
+                    Ok((cwd, prompt)) => hub.open(
+                        Open::Ask {
+                            agent,
+                            cwd,
+                            prompt,
+                            picks: Picks::default(),
+                        },
+                        cx,
+                    ),
                     Err(problem) => hub.fail(problem, cx),
                 });
                 cx.notify();

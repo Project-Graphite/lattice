@@ -49,6 +49,10 @@ pub fn gone(name: &str) -> bool {
     !distros().is_empty() && find(name).is_none()
 }
 
+pub fn asleep(path: &Path) -> bool {
+    split(path).is_some_and(|(name, _)| find(&name).is_none_or(|distro| !distro.running))
+}
+
 pub fn generation(path: &Path) -> Option<u64> {
     let (name, _) = split(path)?;
     Some(find(&name).map_or(0, |distro| distro.generation))
@@ -359,6 +363,14 @@ mod tests {
         assert_eq!(split(Path::new(r"C:\work")), None);
         assert_eq!(inside(Path::new(r"C:\work\app")), "/mnt/c/work/app");
         assert_eq!(inside(project), "/home/me/project");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_distribution_that_is_not_running_is_asleep() {
+        assert!(asleep(Path::new(r"\\wsl.localhost\Nowhere\home\me")));
+        assert!(!asleep(Path::new(r"C:\work")));
+        assert!(!asleep(Path::new(r"\\server\share\folder")));
     }
 
     #[test]

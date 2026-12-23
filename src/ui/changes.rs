@@ -1,13 +1,26 @@
-use super::{Hub, Open, empty, tool};
+mod session;
+
+pub use session::review;
+
+use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
-use crate::git::{self, FileChange};
+use crate::git::part::{self, Patch, Place};
+use crate::git::{self, Change, FileChange};
 use crate::theme::{MONO_FONT, ink};
+use crate::wsl;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::diff::{
+    Diff, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffMode, DiffSide, DiffState,
+};
+use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, PartialEq)]
 pub enum What {
@@ -27,6 +40,7 @@ pub enum What {
         hash: String,
         message: String,
     },
+    Session(String),
 }
 
 pub struct ChangesTab {
@@ -37,20 +51,44 @@ pub struct ChangesTab {
     counts: (usize, usize),
     mode: DiffMode,
     problem: Option<String>,
+    conflicted: Option<String>,
+    patch: Patch,
+    parts: Vec<(DiffLinePosition, Vec<usize>)>,
+    session: Option<session::Session>,
+    seen: Option<Vec<Option<SystemTime>>>,
     _reading: Option<Task<()>>,
+    _watching: Option<Task<()>>,
+    _choosing: Option<Subscription>,
+}
+
+fn conflicts(root: &Path, file: &FileChange) -> Option<(DiffFile, String)> {
+    let text = fs::read_to_string(file.on_disk(root)).ok()?;
+    let parsed = DiffFile::parse_conflicts(file.path.clone(), &text).ok()?;
+    (!parsed.conflicts().is_empty()).then_some((parsed, text))
 }
 
 impl ChangesTab {
     pub fn new(hub: Entity<Hub>, root: PathBuf, what: What, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            mode: if hub.read(cx).state.split_diffs {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            },
             hub,
             root,
             what,
             shown: None,
             counts: (0, 0),
-            mode: DiffMode::Unified,
             problem: None,
+            conflicted: None,
+            patch: Patch::default(),
+            parts: Vec::new(),
+            session: None,
+            seen: None,
             _reading: None,
+            _watching: None,
+            _choosing: None,
         };
         this.refresh(cx);
         this
@@ -67,45 +105,133 @@ impl ChangesTab {
             What::Commit { subject, .. } => subject.clone(),
             What::Stash { message, .. } => message.clone(),
             What::Compare { right, .. } => files::name(right),
+            What::Session(_) => self
+                .session
+                .as_ref()
+                .map(session::Session::title)
+                .unwrap_or_default(),
         }
+    }
+
+    fn places(&self, cx: &App) -> Vec<PathBuf> {
+        match &self.what {
+            What::File { file, .. } => std::iter::once(file.on_disk(&self.root))
+                .chain(git::combine::folder(&self.root).map(|git| git.join("index")))
+                .collect(),
+            What::Compare { left, right } => left.iter().chain([right]).cloned().collect(),
+            What::Session(id) => {
+                let record = self.hub.read(cx).session(id);
+                record
+                    .map(|record| record.transcript.clone())
+                    .into_iter()
+                    .chain(self.session.iter().flat_map(session::Session::paths))
+                    .collect()
+            }
+            What::Commit { .. } | What::Stash { .. } => Vec::new(),
+        }
+    }
+
+    pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self._watching.is_some() {
+            return;
+        }
+        self._watching = (shown && !self.places(cx).is_empty()).then(|| {
+            cx.spawn(async move |this, cx| {
+                let mut share = None;
+                while let Ok(places) = this.read_with(cx, |this, cx| this.places(cx)) {
+                    let now = places.first().and_then(|place| wsl::generation(place));
+                    if now.is_none() || now != share {
+                        share = now;
+                        let looking = cx.background_spawn(async move {
+                            places
+                                .iter()
+                                .map(|path| fs::metadata(path).and_then(|found| found.modified()))
+                                .map(Result::ok)
+                                .collect::<Vec<_>>()
+                        });
+                        let found = looking.await;
+                        let alive = this.update(cx, |this, cx| {
+                            if this.seen.as_ref() != Some(&found)
+                                && this.seen.replace(found).is_some()
+                            {
+                                this.refresh(cx);
+                            }
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                    cx.background_executor().timer(LOOK_EVERY).await;
+                }
+            })
+        });
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let (root, what) = (self.root.clone(), self.what.clone());
+        if let What::Session(id) = &what {
+            return self.look_at_session(id, cx);
+        }
         let reading = cx.background_spawn(async move {
+            if let What::File {
+                file,
+                staged: false,
+            } = &what
+                && file.change == Change::Conflicted
+                && let Some((parsed, text)) = conflicts(&root, file)
+            {
+                return Ok((vec![parsed], Some(text), Patch::default()));
+            }
             let patch = match &what {
                 What::File { file, staged } => git::diff(&root, file, *staged),
                 What::Commit { hash, .. } => git::commit_diff(&root, hash),
                 What::Stash { hash, .. } => git::manage::stash_diff(&root, hash),
+                What::Session(_) => return Ok(Default::default()),
                 What::Compare { left: None, right } => git::since_commit(right),
                 What::Compare {
                     left: Some(left),
                     right,
                 } => git::compare(left, right),
             }?;
-            DiffFile::parse(&patch).map_err(|error| error.to_string())
+            let files = DiffFile::parse(&patch).map_err(|error| error.to_string())?;
+            let parts = match &what {
+                What::File { file, .. }
+                    if !matches!(
+                        file.change,
+                        Change::Untracked | Change::Deleted | Change::Conflicted
+                    ) =>
+                {
+                    Patch::read(&patch)
+                }
+                _ => Patch::default(),
+            };
+            Ok((files, None, parts))
         });
         self._reading = Some(cx.spawn(async move |this, cx| {
             let read = reading.await;
             this.update(cx, |this, cx| {
                 match read {
-                    Ok(files) => {
-                        this.counts = files.iter().fold((0, 0), |(added, deleted), file| {
-                            (added + file.additions(), deleted + file.deletions())
+                    Ok((files, conflicted, patch)) => {
+                        this.conflicted = conflicted;
+                        this.parts = files.first().map_or_else(Vec::new, |file| {
+                            patch
+                                .changes()
+                                .into_iter()
+                                .map(|(place, lines)| {
+                                    let (side, line) = match place {
+                                        Place::Old(line) => (DiffSide::Original, line),
+                                        Place::New(line) => (DiffSide::Modified, line),
+                                    };
+                                    let at = DiffLinePosition::new(file.path().clone(), side, line);
+                                    (at, lines)
+                                })
+                                .collect()
                         });
+                        this.patch = patch;
                         this.problem = files
                             .is_empty()
                             .then(|| "There is nothing to show".to_owned());
-                        let mode = this.mode;
-                        match &this.shown {
-                            Some(shown) => {
-                                shown.update(cx, |state, cx| state.set_files(files, cx));
-                            }
-                            None => {
-                                this.shown =
-                                    Some(cx.new(|cx| DiffState::new(files, cx).with_mode(mode)));
-                            }
-                        }
+                        this.display(files, cx);
                     }
                     Err(problem) => this.problem = Some(problem),
                 }
@@ -113,6 +239,30 @@ impl ChangesTab {
             })
             .ok();
         }));
+    }
+
+    fn display(&mut self, files: Vec<DiffFile>, cx: &mut Context<Self>) {
+        self.counts = files.iter().fold((0, 0), |(added, deleted), file| {
+            (added + file.additions(), deleted + file.deletions())
+        });
+        let mode = self.mode;
+        match &self.shown {
+            Some(shown) => {
+                shown.update(cx, |state, cx| state.set_files(files, cx));
+            }
+            None => {
+                let shown = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
+                self._choosing = Some(cx.subscribe(&shown, |_, _, event: &DiffEvent, cx| {
+                    if matches!(
+                        event,
+                        DiffEvent::ConflictResolved(..) | DiffEvent::SelectionChanged(_)
+                    ) {
+                        cx.notify();
+                    }
+                }));
+                self.shown = Some(shown);
+            }
+        }
     }
 
     fn turn(&mut self, cx: &mut Context<Self>) {
@@ -125,7 +275,120 @@ impl ChangesTab {
             let mode = self.mode;
             shown.update(cx, |state, cx| state.set_mode(mode, cx));
         }
+        let split = self.mode == DiffMode::Split;
+        self.hub.update(cx, |hub, cx| {
+            hub.state.split_diffs = split;
+            hub.save_state(cx);
+        });
         cx.notify();
+    }
+
+    fn step(&self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(shown) = &self.shown {
+            shown.update(cx, |state, cx| {
+                if forward {
+                    state.next_change(cx);
+                } else {
+                    state.previous_change(cx);
+                }
+            });
+        }
+    }
+
+    fn chosen(&self, cx: &App) -> Vec<usize> {
+        let range = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.read(cx).selected_lines());
+        range.map_or_else(Vec::new, |range| {
+            let place = |side, line| match side {
+                DiffSide::Original => Place::Old(line),
+                DiffSide::Modified => Place::New(line),
+            };
+            self.patch.between(
+                place(range.side(), range.start()),
+                place(range.end_side(), range.end()),
+            )
+        })
+    }
+
+    fn move_lines(&mut self, lines: Vec<usize>, cx: &mut Context<Self>) {
+        let What::File { file, staged } = &self.what else {
+            return;
+        };
+        let (root, path, staged, patch) = (
+            self.root.clone(),
+            file.path.clone(),
+            *staged,
+            self.patch.clone(),
+        );
+        let moving =
+            cx.background_spawn(async move { part::stage(&root, &path, &patch, &lines, staged) });
+        cx.spawn(async move |this, cx| {
+            let moved = moving.await;
+            this.update(cx, |this, cx| {
+                match (moved, &this.shown) {
+                    (Ok(()), Some(shown)) => {
+                        shown.update(cx, |state, cx| state.set_selected_lines(None, cx));
+                        this.hub.update(cx, |_, cx| cx.emit(HubEvent::Staged));
+                    }
+                    (Err(problem), _) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                    _ => {}
+                }
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn left(&self, cx: &App) -> Option<usize> {
+        self.conflicted.as_ref()?;
+        let state = self.shown.as_ref()?.read(cx);
+        let file = state.files().first()?;
+        let unsolved = (0..file.conflicts().len())
+            .filter(|&at| state.conflict_resolution(file.path(), at).is_none())
+            .count();
+        Some(unsolved)
+    }
+
+    fn solve(&mut self, cx: &mut Context<Self>) {
+        let What::File { file, .. } = &self.what else {
+            return;
+        };
+        let (Some(known), Some(text)) = (
+            self.conflicted.clone(),
+            self.shown
+                .as_ref()
+                .and_then(|shown| shown.read(cx).resolved_text(&file.path)),
+        ) else {
+            return;
+        };
+        let (root, file) = (self.root.clone(), file.clone());
+        let saving = cx.background_spawn(async move {
+            let place = file.on_disk(&root);
+            if fs::read_to_string(&place).ok() != Some(known) {
+                return Err("This file has changed since. Look at it again, then save".to_owned());
+            }
+            files::write(&place, text.as_bytes())
+                .map_err(|error| format!("{}: {error}", place.display()))?;
+            git::stage(&root, &[file.path])
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            this.update(cx, |this, cx| {
+                this.hub.update(cx, |hub, cx| match saved {
+                    Ok(()) => {
+                        hub.say("Conflicts solved and the file is staged", cx);
+                        cx.emit(HubEvent::Staged);
+                    }
+                    Err(problem) => hub.fail(problem, cx),
+                });
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -146,10 +409,34 @@ impl Render for ChangesTab {
                     None => "Compared with the last commit".to_owned(),
                 },
             ),
+            What::Session(_) => (self.title(), String::new()),
+        };
+        let left = self.left(cx);
+        let chosen = self.chosen(cx);
+        let staged = matches!(self.what, What::File { staged: true, .. });
+        let (sign, one, several) = if staged {
+            (IconName::Minus, "Unstage this change", "Unstage lines")
+        } else {
+            (IconName::Plus, "Stage this change", "Stage lines")
+        };
+        let view = cx.entity().downgrade();
+        let markers = self
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(at, (place, _))| {
+                DiffGutterMarker::new(("part", at), place.clone()).with_label(one)
+            })
+            .collect::<Vec<_>>();
+        let detail = match left {
+            Some(0) => "Every conflict is solved".to_owned(),
+            Some(1) => "1 conflict left".to_owned(),
+            Some(left) => format!("{left} conflicts left"),
+            None => detail,
         };
         let file = match &self.what {
             What::File { file, .. } => Some(self.root.join(&file.path)),
-            What::Commit { .. } | What::Stash { .. } => None,
+            What::Commit { .. } | What::Stash { .. } | What::Session(_) => None,
             What::Compare { right, .. } => Some(right.clone()),
         };
         v_flex()
@@ -165,6 +452,7 @@ impl Render for ChangesTab {
                     .text_size(px(12.5))
                     .child(div().min_w_0().truncate().child(title))
                     .child(div().flex_1().text_color(ink.muted).child(detail))
+                    .children(self.session_tools(cx))
                     .child(
                         h_flex()
                             .gap_2()
@@ -180,6 +468,35 @@ impl Render for ChangesTab {
                                     .text_color(ink.danger)
                                     .child(format!("-{}", self.counts.1)),
                             ),
+                    )
+                    .when_some(left, |this, left| {
+                        this.child(
+                            Button::new("solve")
+                                .primary()
+                                .xsmall()
+                                .label("Save and stage")
+                                .disabled(left > 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.solve(cx))),
+                        )
+                    })
+                    .when(!chosen.is_empty(), |this| {
+                        this.child(
+                            Button::new("move-lines")
+                                .outline()
+                                .xsmall()
+                                .label(several)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_lines(chosen.clone(), cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        tool("diff-previous", IconName::ChevronUp, "Previous change")
+                            .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                    )
+                    .child(
+                        tool("diff-next", IconName::ChevronDown, "Next change")
+                            .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                     )
                     .child(
                         tool(
@@ -211,12 +528,35 @@ impl Render for ChangesTab {
                     None,
                     cx,
                 )),
-                (None, Some(shown)) => this.child(div().flex_1().min_h_0().child(
-                    Diff::new(shown).header_visible(matches!(
-                        self.what,
-                        What::Commit { .. } | What::Stash { .. }
-                    )),
-                )),
+                (None, Some(shown)) => this.child(
+                    div().flex_1().min_h_0().child(
+                        self.session_diff(Diff::new(shown), cx)
+                            .header_visible(matches!(
+                                self.what,
+                                What::Commit { .. } | What::Stash { .. } | What::Session(_)
+                            ))
+                            .gutter_markers(markers)
+                            .render_gutter_marker(move |marker, _, _| {
+                                let (this, place) = (view.clone(), marker.position().clone());
+                                tool(marker.id().clone(), sign, one)
+                                    .with_variant(ButtonVariant::Default)
+                                    .size_4()
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            let lines = this
+                                                .parts
+                                                .iter()
+                                                .find(|(known, _)| *known == place)
+                                                .map(|(_, lines)| lines.clone());
+                                            if let Some(lines) = lines {
+                                                this.move_lines(lines, cx);
+                                            }
+                                        })
+                                        .ok();
+                                    })
+                            }),
+                    ),
+                ),
                 (None, None) => this,
             })
     }

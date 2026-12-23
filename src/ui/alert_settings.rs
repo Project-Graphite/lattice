@@ -1,4 +1,4 @@
-use super::{Hub, segments, setting, settings_section};
+use super::{Hub, Setting, segments, setting, settings_section};
 use crate::autostart::{self, Start};
 use crate::beacon::Source;
 use crate::settings::{PillOpens, PillSize, Settings, ShowPill};
@@ -116,7 +116,7 @@ impl AlertSettings {
             }))
     }
 
-    fn shortcut(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+    fn shortcut(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let about = match &hub.shortcut_problem {

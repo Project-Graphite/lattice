@@ -200,6 +200,7 @@ impl Workspace {
             Panel::Search => self.search.clone().into_any_element(),
             Panel::Git => self.source.clone().into_any_element(),
             Panel::Scripts => self.scripts.clone().into_any_element(),
+            Panel::Debug => self.debugging.clone().into_any_element(),
             Panel::Services => self.services.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
             Panel::Mods => self.mod_panel(key, cx).into_any_element(),
@@ -271,6 +272,9 @@ impl Workspace {
             Some(Panel::Files) => self
                 .explorer
                 .update(cx, |explorer, cx| explorer.refresh(cx)),
+            Some(Panel::Debug) => self
+                .debugging
+                .update(cx, |debugging, cx| debugging.refresh(cx)),
             Some(Panel::Groups) => self.hub.update(cx, |hub, cx| hub.look_for_groups(cx)),
             Some(Panel::Notes) => self.notes.update(cx, |notes, cx| notes.refresh(cx)),
             _ => {}
@@ -1061,7 +1065,7 @@ mod tests {
         Settings {
             strata_url: "none".to_owned(),
             custom: Custom {
-                off: ["scripts".to_owned()].into(),
+                off: ["scripts", "debug"].map(str::to_owned).into(),
                 ..Custom::before_mods()
             },
             ..Settings::default()

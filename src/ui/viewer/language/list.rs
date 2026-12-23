@@ -1,4 +1,4 @@
-use super::answers::Spot;
+pub use super::answers::Spot;
 use crate::theme::ink;
 use crate::ui::row;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -18,10 +18,34 @@ pub struct Row {
     pub spot: Option<Spot>,
 }
 
+impl Row {
+    pub fn problem(is_error: bool, message: String, place: String, spot: Option<Spot>) -> Self {
+        Self {
+            label: if is_error {
+                format!("Error: {message}")
+            } else {
+                message
+            },
+            detail: place,
+            depth: 0,
+            spot,
+        }
+    }
+}
+
+pub fn counted_problems(count: usize) -> String {
+    match count {
+        1 => "1 problem".to_owned(),
+        _ => format!("{count} problems"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Outline,
     References,
+    Types,
+    Implementations,
     Problems,
     Symbols,
     Rename,
@@ -32,6 +56,8 @@ impl Kind {
         match self {
             Self::Outline => "Go to a symbol in this file",
             Self::References => "References",
+            Self::Types => "Type definitions",
+            Self::Implementations => "Implementations",
             Self::Problems => "Problems",
             Self::Symbols => "Go to a symbol in this project",
             Self::Rename => "These lines change",
@@ -42,7 +68,7 @@ impl Kind {
 pub enum Picked {
     Row(Spot),
     Apply,
-    Ask(Vec<(Spot, String)>),
+    Ask(Vec<String>),
     Typed(String),
     Closed,
 }
@@ -134,9 +160,13 @@ impl List {
         let items = self
             .shown
             .iter()
-            .filter_map(|at| {
+            .map(|at| {
                 let row = &self.rows[*at];
-                Some((row.spot.clone()?, row.label.clone()))
+                let place = row.spot.as_ref().map_or_else(
+                    || row.detail.clone(),
+                    |spot| format!("{}:{}", spot.path.display(), spot.line),
+                );
+                format!("{place}: {}", row.label)
             })
             .collect();
         cx.emit(Picked::Ask(items));

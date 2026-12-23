@@ -1,13 +1,16 @@
 mod brackets;
+mod breakpoints;
 mod commands;
 mod crumbs;
 mod edit;
 mod find;
 mod format;
+mod grow;
 mod history;
 pub mod language;
 mod lines;
 mod media;
+mod minimap;
 mod office;
 mod paged;
 mod preview;
@@ -18,7 +21,9 @@ mod text;
 
 use super::asker::About;
 use super::desk::Desk;
+use super::workspace::DebugFile;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
+use crate::debug::adapters::for_file;
 use crate::files;
 use crate::local_history::{self, Why};
 use crate::office::{Office, is_office};
@@ -128,6 +133,7 @@ pub struct FileTab {
 
 pub enum FileEvent {
     Changed,
+    Moved,
     Key(String),
 }
 
@@ -316,6 +322,7 @@ impl FileTab {
                 let path = self.path.clone();
                 help.update(cx, |help, cx| help.moved(path, cx));
             }
+            self.show_breakpoints(cx);
             self.keep_draft(cx);
             self.load_history(window, cx);
             self.watch(window, cx);
@@ -436,18 +443,19 @@ impl FileTab {
         }
     }
 
+    pub fn at(&self, cx: &App) -> Option<(u32, u32)> {
+        self.going_to.or_else(|| {
+            let editor = self.editor().filter(|_| self.shown != Shown::Preview)?;
+            let at = editor.read(cx).cursor_position();
+            Some((at.line + 1, at.character + 1))
+        })
+    }
+
     pub fn place(&self, cx: &App) -> Open {
         let path = self.path.clone();
-        match self.editor() {
-            Some(editor) if self.shown != Shown::Preview => {
-                let at = editor.read(cx).cursor_position();
-                Open::FileAt {
-                    path,
-                    line: at.line + 1,
-                    column: at.character + 1,
-                }
-            }
-            _ => Open::File(path),
+        match self.at(cx) {
+            Some((line, column)) => Open::FileAt { path, line, column },
+            None => Open::File(path),
         }
     }
 
@@ -676,10 +684,12 @@ impl FileTab {
 
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle(cx);
+        self.follow_lines(cx);
         self.find_again(cx);
         self.mark_changes(window, cx);
         self.update_preview(cx);
         self.colour_brackets(cx);
+        self.draw_minimap(cx);
         let Some(code) = self.code_mut() else {
             return;
         };
@@ -798,7 +808,7 @@ impl FileTab {
             .code()
             .filter(|_| self.unsaved && self.conflict.is_none())
             .map(|code| (code.help.clone(), code.indent))
-            .and_then(|(help, indent)| help.update(cx, |help, cx| help.format_on_save(indent, cx)))
+            .and_then(|(help, indent)| help.update(cx, |help, cx| help.before_save(indent, cx)))
         {
             Some(formatting) => {
                 self._formatting = Some(cx.spawn(async move |this, cx| {
@@ -965,8 +975,10 @@ impl FileTab {
             text::apply(&editor, &settings, window, cx);
         }
         self.mark_changes(window, cx);
+        self.show_breakpoints(cx);
         cx.notify();
         self.colour_brackets(cx);
+        self.draw_minimap(cx);
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {
@@ -1033,6 +1045,16 @@ impl FileTab {
             .child(
                 tool("ask", IconName::BotMessageSquare, "Ask an agent")
                     .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+            )
+            .when(
+                self.hub.read(cx).on("debug") && for_file(&self.path).is_some(),
+                |this| {
+                    this.child(
+                        tool("debug-file", IconName::Bug, "Debug this file").on_click(
+                            |_, window, cx| window.dispatch_action(Box::new(DebugFile), cx),
+                        ),
+                    )
+                },
             )
             .child(
                 tool("file-history", IconName::RotateCcwClock, "File history")
@@ -1132,33 +1154,7 @@ fn options_menu(
     this: &WeakEntity<FileTab>,
     settings: &EditorSettings,
 ) -> PopupMenu {
-    type Flag = fn(&mut EditorSettings) -> &mut bool;
-    let flags: [(&str, Flag, bool); 8] = [
-        ("Word wrap", |s| &mut s.word_wrap, settings.word_wrap),
-        ("Whitespace", |s| &mut s.whitespace, settings.whitespace),
-        (
-            "Indent guides",
-            |s| &mut s.indent_guides,
-            settings.indent_guides,
-        ),
-        (
-            "Sticky headers",
-            |s| &mut s.sticky_headers,
-            settings.sticky_headers,
-        ),
-        (
-            "Line numbers",
-            |s| &mut s.line_numbers,
-            settings.line_numbers,
-        ),
-        (
-            "Close brackets and quotes",
-            |s| &mut s.auto_close,
-            settings.auto_close,
-        ),
-        ("Coloured brackets", |s| &mut s.brackets, settings.brackets),
-        ("Who changed the line", |s| &mut s.blame, settings.blame),
-    ];
+    let mut now = settings.clone();
     let item = |label: &str, checked: bool, change: Box<dyn Fn(&mut EditorSettings)>| {
         let this = this.clone();
         let change = std::rc::Rc::new(change);
@@ -1173,7 +1169,8 @@ fn options_menu(
             })
     };
     let mut menu = menu.min_w(px(230.));
-    for (label, flag, on) in flags {
+    for (label, flag) in EditorSettings::FLAGS {
+        let on = *flag(&mut now);
         menu = menu.item(item(
             label,
             on,
@@ -1181,11 +1178,7 @@ fn options_menu(
         ));
     }
     menu = menu.separator();
-    for (label, autosave) in [
-        ("Save by hand", Autosave::Off),
-        ("Save after a pause", Autosave::AfterPause),
-        ("Save when leaving the tab", Autosave::OnLeave),
-    ] {
+    for (label, autosave) in Autosave::CHOICES {
         menu = menu.item(item(
             label,
             settings.autosave == autosave,
@@ -1199,16 +1192,18 @@ fn options_menu(
         }),
     );
     menu = menu.separator();
-    let size = settings.text_size;
-    for (label, next) in [
-        ("Bigger text", size + 1.),
-        ("Smaller text", size - 1.),
-        ("Standard text size", EditorSettings::default().text_size),
+    for (label, step) in [
+        ("Bigger text", 1.),
+        ("Smaller text", -1.),
+        (
+            "Standard text size",
+            EditorSettings::default().text_size - settings.text_size,
+        ),
     ] {
         menu = menu.item(item(
             label,
             false,
-            Box::new(move |settings| settings.text_size = next.clamp(8., 32.)),
+            Box::new(move |settings| settings.text_size_by(step)),
         ));
     }
     menu
@@ -1258,10 +1253,11 @@ impl Render for FileTab {
             .key_context("FileTab")
             .track_focus(&self.focus)
             .size_full()
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this
-                    .code_mut()
-                    .is_some_and(|code| code.history.open.take().is_some())
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.close_condition(window, cx)
+                    || this
+                        .code_mut()
+                        .is_some_and(|code| code.history.open.take().is_some())
                 {
                     cx.stop_propagation();
                     cx.notify();

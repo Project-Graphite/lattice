@@ -9,7 +9,7 @@ use super::{Hub, Open, empty, icon, segments, tool};
 use crate::devsuite::{self, Action};
 use crate::frame::Frame;
 use crate::log_text::{Level, LogText};
-use crate::terminal::{Launch, Terminal, TerminalEvent};
+use crate::terminal::{Launch, Terminal};
 use crate::theme::{DISPLAY_FONT, Ink, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -256,12 +256,12 @@ impl SuitePage {
             env: HashMap::from([("DEV_ENV_ACTIVITY_SOURCE".to_owned(), "lattice".to_owned())]),
             image_paste: b"",
         };
-        let size = self.hub.read(cx).settings.terminal_font_size;
-        match Terminal::open(launch, size, cx) {
+        let settings = self.hub.read(cx).settings.clone();
+        match Terminal::open(launch, &settings, cx) {
             Ok(terminal) => {
                 let events = cx.subscribe(&terminal, |this, _, event, cx| {
-                    if let TerminalEvent::OpenUrl(url) = event {
-                        this.open(Open::Web(url.clone()), cx);
+                    if let Some(open) = Open::from_terminal(event) {
+                        this.open(open, cx);
                     }
                     cx.notify();
                 });

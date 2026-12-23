@@ -53,6 +53,7 @@ struct Shown {
 }
 
 pub struct Link {
+    pub id: String,
     pub connection: Connection,
     pub capabilities: Value,
     shown: Mutex<HashMap<String, Shown>>,
@@ -285,8 +286,6 @@ pub struct Pool {
     servers: BTreeMap<Key, Server>,
     pub problems: Vec<Problem>,
     pub reached: HashMap<PathBuf, Key>,
-    pub back: Vec<super::answers::Spot>,
-    pub forward: Vec<super::answers::Spot>,
     _quit: Subscription,
 }
 
@@ -305,8 +304,6 @@ impl Pool {
             servers: BTreeMap::new(),
             problems: Vec::new(),
             reached: HashMap::new(),
-            back: Vec::new(),
-            forward: Vec::new(),
             _quit: cx.on_app_quit(|this: &mut Self, _| {
                 this.servers.clear();
                 async {}
@@ -524,6 +521,7 @@ impl Pool {
             json!({ "settings": servers::configuration(&key.id, &key.root) }),
         );
         let link = Arc::new(Link {
+            id: key.id.clone(),
             connection,
             capabilities: answer["capabilities"].clone(),
             shown: Mutex::default(),
@@ -866,7 +864,9 @@ fn initialize_params(root: &Value) -> Value {
                 "executeCommand": {},
                 "semanticTokens": { "refreshSupport": true },
                 "inlayHint": { "refreshSupport": true },
+                "codeLens": { "refreshSupport": true },
             },
+            "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } },
             "textDocument": {
                 "synchronization": { "didSave": true },
                 "completion": {
@@ -885,6 +885,9 @@ fn initialize_params(root: &Value) -> Value {
                     "activeParameterSupport": true,
                 } },
                 "definition": { "linkSupport": true },
+                "typeDefinition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
+                "documentHighlight": {},
                 "references": {},
                 "rename": {},
                 "codeAction": {
@@ -909,6 +912,7 @@ fn initialize_params(root: &Value) -> Value {
                     "formats": ["relative"],
                 },
                 "inlayHint": {},
+                "codeLens": {},
             },
         },
     })

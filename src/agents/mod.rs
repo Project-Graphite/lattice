@@ -2,11 +2,16 @@ mod antigravity;
 pub mod background;
 mod claude;
 mod codex;
+pub mod edits;
 mod index;
 pub mod launch;
 pub mod limits;
+pub mod options;
+pub mod review;
+pub mod said;
 pub mod text;
 pub mod transcript;
+pub mod words;
 
 pub use index::{FOLDERS_KEPT, Index, Indexer, Usage, UsageRow};
 

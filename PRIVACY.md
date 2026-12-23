@@ -19,8 +19,10 @@ Lattice goes on the internet only for the things listed below.
 | GitHub | When you choose **Update** | A request for the setup file or the Linux archive |
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
 | GitHub, through the GitHub CLI | Only if `gh` is installed and signed in: at most once a minute while the Git panel shows a GitHub repository, and when you press a pull request button | `gh` asks for that repository's pull requests with its own sign-in, and sends what you type when you create one. Lattice doesn't see the sign-in. |
+| Anthropic or OpenAI, through Claude Code or Codex | Only when you press the button that lets an agent write a commit message or a pull request | For a commit message, the staged changes, or every change with the contents of new files when nothing is staged. For a pull request, the changes on its branch. Also the names of the changed files, recent commit messages, the repository's pull request template and what you typed. Lattice starts the agent's own program with the sign-in it already has, and doesn't see that sign-in. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
+| OpenAI or Google, through Codex's or Antigravity's own program | When you open the list of models for that agent while asking it something | Lattice runs `codex debug models` or `agy models`, which ask for the models your account can use. Lattice doesn't see the sign-in. |
 | The service you choose for alerts on your phone | Only if you turn this on in **Settings > Beacon** | The session's title and project, what it waits for and the start of the request |
 | Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
 
@@ -51,7 +53,7 @@ not add to it.
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions and of the words said in them, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager, or your keyring on Linux | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |

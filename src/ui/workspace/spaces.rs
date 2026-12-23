@@ -47,7 +47,7 @@ pub(super) struct Layout {
     panes: Tree<Pane>,
     focused: u64,
     visited: Vec<u64>,
-    closed: Vec<crate::settings::SavedTab>,
+    closed: Vec<crate::ui::Open>,
     bottom: Pane,
     docks: Docks,
 }
@@ -132,7 +132,7 @@ impl Workspace {
                         Tree::Pane(SavedPane {
                             tabs: state.tabs.clone(),
                             active: state.active_tab,
-                            preview: Vec::new(),
+                            ..SavedPane::default()
                         })
                     })),
                     focused_pane: state.focused_pane,
@@ -507,7 +507,7 @@ impl Workspace {
                     .position(|&at| at == pane.active)
                     .unwrap_or_default(),
                 tabs,
-                preview: Vec::new(),
+                ..SavedPane::default()
             })
         });
         let folder = found.folders[0].clone();
@@ -740,7 +740,7 @@ impl Workspace {
         let hub = self.hub.read(cx);
         let cwd = match open {
             Open::Kept(open) => return self.route(open, window, cx),
-            Open::Session(id) | Open::Resume(id) => {
+            Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
                 let cwd = hub.cwd_of(id).map(Path::to_owned);
                 if let Some(at) = self.parked_session(id, cx) {
                     return self.show_space(at, window, cx);

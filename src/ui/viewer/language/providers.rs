@@ -14,11 +14,12 @@ use gpui_kit::component::input::{
 use gpui_kit::*;
 use lsp_types::{
     CodeAction, CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, Hover,
-    HoverContents, InlayHint, InsertTextFormat, LocationLink, MarkupContent, MarkupKind, Position,
-    Range, SemanticTokens, SemanticTokensLegend, Uri,
+    HoverContents, InlayHint, InlayHintLabel, InsertTextFormat, LocationLink, MarkupContent,
+    MarkupKind, Position, Range, SemanticTokens, SemanticTokensLegend, Uri,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -40,6 +41,7 @@ pub struct Provide {
     pub stops: Rc<RefCell<Vec<Stop>>>,
     pub actions: Actions,
     pub snippets: Snippets,
+    pub ends: Rc<RefCell<HashMap<usize, usize>>>,
 }
 
 #[derive(Clone)]
@@ -280,11 +282,28 @@ impl HoverProvider for Provide {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Option<Hover>>> {
-        self.sync(rope);
+        let text = self.sync(rope);
         let asked = self.at("hoverProvider", "textDocument/hover", offset);
+        let value = self
+            .snippets
+            .hub
+            .read(cx)
+            .debugger
+            .as_ref()
+            .and_then(|debugger| {
+                debugger
+                    .read(cx)
+                    .explain(&self.document.borrow().path, &text, offset)
+            });
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             let mut said = Vec::new();
+            if let Some((expression, value)) = value
+                && let Ok(value) = value.await
+                && let Some(value) = value["result"].as_str()
+            {
+                said.push(format!("```\n{expression} = {value}\n```"));
+            }
             for (_, reply) in asked {
                 let Ok(result) = within(reply.receive(), ANSWER, executor.clone()).await else {
                     continue;
@@ -485,6 +504,18 @@ impl DocumentRangeSemanticTokensProvider for Provide {
     }
 }
 
+fn length(hint: &InlayHint) -> usize {
+    let label = match &hint.label {
+        InlayHintLabel::String(label) => label.chars().count(),
+        InlayHintLabel::LabelParts(parts) => {
+            parts.iter().map(|part| part.value.chars().count()).sum()
+        }
+    };
+    label
+        + usize::from(hint.padding_left == Some(true))
+        + usize::from(hint.padding_right == Some(true))
+}
+
 impl InlayHintProvider for Provide {
     fn inlay_hints(
         &self,
@@ -495,6 +526,7 @@ impl InlayHintProvider for Provide {
     ) -> Task<Result<Vec<InlayHint>>> {
         let text = self.document.borrow().text.clone();
         if !self.document.borrow().inlay_hints {
+            self.ends.borrow_mut().clear();
             return Task::ready(Ok(Vec::new()));
         }
         let range = lsp_types::Range::new(Position::new(0, 0), text::position(&text, text.len()));
@@ -504,8 +536,10 @@ impl InlayHintProvider for Provide {
             |uri| json!({ "textDocument": { "uri": uri }, "range": range }),
         );
         let executor = cx.background_executor().clone();
-        cx.background_spawn(async move {
+        let ends = self.ends.clone();
+        let made = cx.background_spawn(async move {
             let mut hints = Vec::new();
+            let mut ends = HashMap::new();
             for (_, reply) in asked {
                 let result = within(reply.receive(), ANSWER, executor.clone()).await;
                 let Ok(Value::Array(found)) = result else {
@@ -513,10 +547,23 @@ impl InlayHintProvider for Provide {
                 };
                 hints.extend(found.into_iter().filter_map(|hint| {
                     let mut hint = serde_json::from_value::<InlayHint>(hint).ok()?;
-                    hint.position = text::chars_position(&text, text::offset(&text, hint.position));
+                    let offset = text::offset(&text, hint.position);
+                    hint.position = text::chars_position(&text, offset);
+                    if text[offset..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| next == '\n')
+                    {
+                        *ends.entry(hint.position.line as usize).or_default() += length(&hint);
+                    }
                     Some(hint)
                 }));
             }
+            (hints, ends)
+        });
+        cx.spawn(async move |_| {
+            let (hints, found) = made.await;
+            *ends.borrow_mut() = found;
             Ok(hints)
         })
     }

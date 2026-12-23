@@ -3,7 +3,7 @@ use super::{Hub, Open, log_lines, tool};
 use crate::devsuite::{self, Action};
 use crate::frame::Frame;
 use crate::log_text::{Level, LogText};
-use crate::terminal::{Terminal, TerminalEvent};
+use crate::terminal::Terminal;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -172,11 +172,11 @@ impl ServiceLog {
 
     fn write(&mut self, name: &str, bytes: &[u8], size: (usize, usize), cx: &mut Context<Self>) {
         if self.kept(name).screen.is_none() {
-            let screen = Terminal::replay(size, self.hub.read(cx).settings.terminal_font_size, cx);
+            let settings = self.hub.read(cx).settings.clone();
+            let screen = Terminal::replay(size, &settings, cx);
             let links = cx.subscribe(&screen, |this, _, event, cx| {
-                if let TerminalEvent::OpenUrl(url) = event {
-                    let url = url.clone();
-                    this.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
+                if let Some(open) = Open::from_terminal(event) {
+                    this.hub.update(cx, |hub, cx| hub.open(open, cx));
                 }
             });
             let kept = self.kept(name);

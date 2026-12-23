@@ -1,6 +1,9 @@
+pub mod brief;
+pub mod combine;
 pub mod graph;
 pub mod history;
 pub mod manage;
+pub mod part;
 
 use crate::files::ops;
 use crate::system::Quietly;
@@ -91,6 +94,7 @@ pub struct Repository {
     pub branches: Vec<String>,
     pub stashes: Vec<manage::Stash>,
     pub worktrees: Vec<manage::Worktree>,
+    pub underway: Option<combine::Underway>,
 }
 
 pub fn root(folder: &Path) -> Option<PathBuf> {
@@ -98,6 +102,26 @@ pub fn root(folder: &Path) -> Option<PathBuf> {
         .ancestors()
         .find(|folder| folder.join(".git").exists())
         .map(Path::to_owned)
+}
+
+pub fn repositories(folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for folder in folders {
+        let mut inside = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join(".git").exists())
+            .collect::<Vec<_>>();
+        inside.sort();
+        for repository in root(folder).into_iter().chain(inside) {
+            if !found.contains(&repository) {
+                found.push(repository);
+            }
+        }
+    }
+    found
 }
 
 pub fn command(root: &Path) -> Command {
@@ -123,9 +147,10 @@ fn prepared(git: &Path, root: &Path) -> Command {
     let mut command = match wsl::split(root) {
         Some((distro, inside)) => {
             let mut command = wsl::command(&distro, &inside);
-            command
-                .arg("git")
-                .env("WSLENV", "GIT_OPTIONAL_LOCKS:GIT_TERMINAL_PROMPT");
+            command.arg("git").env(
+                "WSLENV",
+                "GIT_OPTIONAL_LOCKS:GIT_TERMINAL_PROMPT:GIT_EDITOR",
+            );
             command
         }
         None => {
@@ -137,7 +162,8 @@ fn prepared(git: &Path, root: &Path) -> Command {
     command
         .args(["-c", "core.quotepath=false"])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true");
     command
 }
 
@@ -330,6 +356,7 @@ pub fn repository(root: &Path) -> Result<Repository, String> {
         branches: branches.lines().map(str::to_owned).collect(),
         stashes: manage::stashes(root).unwrap_or_default(),
         worktrees: manage::worktrees(root).unwrap_or_default(),
+        underway: combine::underway(root),
     })
 }
 
@@ -575,7 +602,14 @@ pub fn fetch(root: &Path) -> Result<(), String> {
 }
 
 pub fn pull(root: &Path) -> Result<(), String> {
-    run(root, &["pull", "--ff-only"]).map(drop)
+    run(root, &["pull", "--ff-only"])
+        .map(drop)
+        .map_err(|problem| match status(root) {
+            Ok(status) if status.ahead > 0 && status.behind > 0 => {
+                "Both sides have new commits. Look at the numbers, then press Pull again to choose how to combine them".to_owned()
+            }
+            _ => problem,
+        })
 }
 
 pub fn push(root: &Path, status: &Status) -> Result<(), String> {
@@ -587,7 +621,7 @@ pub fn push(root: &Path, status: &Status) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::fs;
 
@@ -650,7 +684,28 @@ mod tests {
         );
     }
 
-    fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    #[test]
+    fn a_folder_offers_its_repository_and_the_ones_just_inside_it() {
+        let folder = std::env::temp_dir().join(format!("lattice-around-{}", std::process::id()));
+        for inside in ["b/.git", "a/.git", "plain", "far/away/.git"] {
+            fs::create_dir_all(folder.join(inside)).unwrap();
+        }
+        let [a, b] = ["a", "b"].map(|name| folder.join(name));
+        let around = |folders: &[&PathBuf]| {
+            repositories(&folders.iter().copied().cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(around(&[&folder]), [a.clone(), b.clone()]);
+        assert_eq!(around(&[&b, &folder]), [b, a]);
+        fs::create_dir(folder.join(".git")).unwrap();
+        assert_eq!(
+            around(&[&folder.join("plain")]),
+            std::slice::from_ref(&folder)
+        );
+        assert_eq!(around(&[&folder]).len(), 3);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    pub fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         for args in [

@@ -1,12 +1,13 @@
 mod answers;
-mod list;
+mod lenses;
+pub mod list;
+mod peek;
+mod places;
 pub mod pool;
 mod providers;
 
 use crate::files;
-use crate::lsp::client::Reply;
-use crate::lsp::servers;
-use crate::lsp::text;
+use crate::lsp::{prettier, servers, text};
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
@@ -19,20 +20,23 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity, SyntaxHighlighter};
 use gpui_kit::component::input::{
     self, CodeActionProvider, EditorState, GoToDefinition, Input, InputEvent, InputState,
-    OverviewRulerDecoration, OverviewRulerDecorationCollection, Rope, RopeExt, ShowCompletions,
-    ShowHover, ToggleCodeActions,
+    OverviewRulerDecoration, OverviewRulerDecorationCollection, RangeDecorationCollection, Rope,
+    RopeExt, ShowCompletions, ShowHover, ToggleCodeActions,
 };
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use lenses::Lens;
 use list::{Kind, List, Picked, Row};
 use lsp_types::TextEdit;
+use peek::Peek;
 use pool::{Document, Key, Link, Pool, PoolEvent, Status, same, within};
 use providers::{Provide, Snippets, triggers};
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::ops::Range;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,14 +45,16 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(10);
 const LONG_ANSWER: Duration = Duration::from_secs(30);
 const OUTLINE_AFTER: Duration = Duration::from_millis(600);
-const PLACES_KEPT: usize = 50;
-const ASKED_ABOUT: usize = 40;
 
 actions!(
     lattice,
     [
         Definition,
+        PeekDefinition,
+        TypeDefinition,
+        Implementation,
         References,
+        PeekReferences,
         Rename,
         QuickFix,
         Suggest,
@@ -58,10 +64,11 @@ actions!(
         Problems,
         FileSymbols,
         ProjectSymbols,
-        GoBack,
-        GoForward,
+        OrganiseImports,
+        ToggleOrganiseOnSave,
         ToggleFormatOnSave,
         ToggleInlayHints,
+        ToggleCodeLens,
     ]
 );
 
@@ -72,7 +79,19 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Go to definition",
             Box::new(Definition),
         ),
+        (IconName::Eye, "Peek definition", Box::new(PeekDefinition)),
+        (
+            IconName::ArrowRight,
+            "Go to type definition",
+            Box::new(TypeDefinition),
+        ),
+        (
+            IconName::ArrowRight,
+            "Go to implementation",
+            Box::new(Implementation),
+        ),
         (IconName::Search, "Find references", Box::new(References)),
+        (IconName::Eye, "Peek references", Box::new(PeekReferences)),
         (IconName::SquarePen, "Rename symbol", Box::new(Rename)),
         (IconName::Zap, "Quick fix", Box::new(QuickFix)),
         (IconName::ListPlus, "Suggest here", Box::new(Suggest)),
@@ -94,8 +113,16 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             "Go to symbol in project",
             Box::new(ProjectSymbols),
         ),
-        (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
-        (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
+        (
+            IconName::ListPlus,
+            "Organise imports",
+            Box::new(OrganiseImports),
+        ),
+        (
+            IconName::ListPlus,
+            "Turn organise imports on save on or off",
+            Box::new(ToggleOrganiseOnSave),
+        ),
         (
             IconName::Code,
             "Turn format on save on or off",
@@ -105,6 +132,11 @@ pub fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::Eye,
             "Turn inlay hints on or off",
             Box::new(ToggleInlayHints),
+        ),
+        (
+            IconName::Eye,
+            "Turn code lens on or off",
+            Box::new(ToggleCodeLens),
         ),
     ]
 }
@@ -130,15 +162,23 @@ pub struct Language {
     keys: Vec<Key>,
     symbols: Vec<answers::Symbol>,
     marks: OverviewRulerDecorationCollection,
+    same: RangeDecorationCollection,
     cursor: usize,
     signature: Option<(u32, String)>,
     renaming: Option<(Entity<InputState>, Subscription)>,
     list: Option<(Entity<List>, Subscription)>,
+    peek: Option<(Entity<Peek>, Subscription)>,
+    lenses: Vec<Lens>,
+    looked_at: Range<usize>,
     renamed: (Vec<(PathBuf, Vec<TextEdit>)>, Texts),
+    unformatted: Option<String>,
     _connecting: Option<Task<()>>,
     _outline: Option<Task<()>>,
     _asking: Option<Task<()>>,
     _signing: Option<Task<()>>,
+    _marking: Option<Task<()>>,
+    _lenses: Option<Task<()>>,
+    _resolving: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,7 +203,11 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
         }};
     }
     let element = on!(element, Definition, definition);
+    let element = on!(element, PeekDefinition, peek_definition);
+    let element = on!(element, TypeDefinition, type_definition);
+    let element = on!(element, Implementation, implementation);
     let element = on!(element, References, references);
+    let element = on!(element, PeekReferences, peek_references);
     let element = on!(element, Rename, rename);
     let element = on!(element, QuickFix, quick_fix);
     let element = on!(element, Suggest, suggest);
@@ -173,19 +217,27 @@ pub fn bind(language: &Entity<Language>, element: Div) -> Div {
     let element = on!(element, Problems, show_problems);
     let element = on!(element, FileSymbols, file_symbols);
     let element = on!(element, ProjectSymbols, project_symbols);
-    let element = on!(element, GoBack, back);
-    let element = on!(element, GoForward, forward);
+    let element = on!(element, OrganiseImports, organise_imports);
+    let element = on!(element, ToggleOrganiseOnSave, toggle_organise_on_save);
     let element = on!(element, ToggleFormatOnSave, toggle_format_on_save);
-    on!(element, ToggleInlayHints, toggle_inlay_hints)
+    let element = on!(element, ToggleInlayHints, toggle_inlay_hints);
+    on!(element, ToggleCodeLens, toggle_code_lens)
 }
 
 pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
     let escaping = language.clone();
     v_flex()
         .size_full()
-        .capture_action(move |_: &input::Escape, _, cx| {
+        .capture_action(move |_: &input::Escape, window, cx| {
             escaping.update(cx, |language, cx| {
-                if language.signature.take().is_some() | language.renaming.take().is_some() {
+                let peeked = language.peek.take().is_some();
+                if peeked {
+                    language
+                        .editor
+                        .update(cx, |editor, cx| editor.focus(window, cx));
+                }
+                if language.signature.take().is_some() | language.renaming.take().is_some() | peeked
+                {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -198,6 +250,8 @@ pub fn around(language: &Entity<Language>, editor: impl IntoElement) -> Div {
 #[derive(Clone, Copy, Default)]
 pub struct Offered {
     pub definition: bool,
+    pub type_definition: bool,
+    pub implementation: bool,
     pub references: bool,
     pub rename: bool,
     pub quick_fix: bool,
@@ -206,9 +260,21 @@ pub struct Offered {
 
 impl Offered {
     pub fn add(self, mut menu: NativeMenu) -> NativeMenu {
-        let entries: [(bool, &str, Box<dyn Action>); 4] = [
+        let entries: [(bool, &str, Box<dyn Action>); 8] = [
             (self.definition, "Go to definition", Box::new(Definition)),
+            (self.definition, "Peek definition", Box::new(PeekDefinition)),
+            (
+                self.type_definition,
+                "Go to type definition",
+                Box::new(TypeDefinition),
+            ),
+            (
+                self.implementation,
+                "Go to implementation",
+                Box::new(Implementation),
+            ),
             (self.references, "Find references", Box::new(References)),
+            (self.references, "Peek references", Box::new(PeekReferences)),
             (self.rename, "Rename symbol", Box::new(Rename)),
             (self.quick_fix, "Quick fix", Box::new(QuickFix)),
         ];
@@ -356,6 +422,7 @@ impl Language {
             view: cx.weak_entity(),
             stops: Rc::default(),
             actions: Rc::default(),
+            ends: Rc::default(),
         };
         let shared = Rc::new(provide.clone());
         let view = cx.weak_entity();
@@ -386,8 +453,11 @@ impl Language {
                 true
             }));
         });
-        let marks = editor.update(cx, |editor, cx| {
-            editor.create_overview_ruler_decorations_collection(Vec::new(), cx)
+        let (marks, same) = editor.update(cx, |editor, cx| {
+            (
+                editor.create_overview_ruler_decorations_collection(Vec::new(), cx),
+                editor.create_range_decorations_collection(Vec::new(), cx),
+            )
         });
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event, _, cx| match event {
@@ -396,9 +466,11 @@ impl Language {
                 _ => {}
             }),
             cx.observe(&editor, |this, editor, cx| {
+                this.resolve_lenses(cx);
                 let cursor = editor.read(cx).cursor();
                 if this.cursor != cursor {
                     this.cursor = cursor;
+                    this.mark_same(cx);
                     cx.notify();
                 }
             }),
@@ -435,15 +507,23 @@ impl Language {
             keys: Vec::new(),
             symbols: Vec::new(),
             marks,
+            same,
             cursor: 0,
             signature: None,
             renaming: None,
             list: None,
+            peek: None,
+            lenses: Vec::new(),
+            looked_at: 0..0,
             renamed: Default::default(),
+            unformatted: None,
             _connecting: None,
             _outline: None,
             _asking: None,
             _signing: None,
+            _marking: None,
+            _lenses: None,
+            _resolving: None,
             _subscriptions: subscriptions,
         };
         this.consider(cx);
@@ -478,20 +558,31 @@ impl Language {
         *self.provide.document.borrow_mut() = document;
         self.keys.clear();
         self.symbols.clear();
+        self.lenses.clear();
         self.mark(cx);
         self.consider(cx);
         self.outline(cx);
     }
 
-    pub fn offered(&self) -> Offered {
+    fn uses_prettier(&self, cx: &App) -> bool {
+        self.pool
+            .read(cx)
+            .status(&self.keys)
+            .iter()
+            .any(|(key, ..)| key.id == prettier::ID)
+    }
+
+    pub fn offered(&self, cx: &App) -> Offered {
         let document = self.provide.document.borrow();
         let can = |provider| document.links.iter().any(|link| link.can(provider));
         Offered {
             definition: can("definitionProvider"),
+            type_definition: can("typeDefinitionProvider"),
+            implementation: can("implementationProvider"),
             references: can("referencesProvider"),
             rename: can("renameProvider"),
             quick_fix: can("codeActionProvider"),
-            format: can("documentFormattingProvider"),
+            format: can("documentFormattingProvider") || self.uses_prettier(cx),
         }
     }
 
@@ -513,6 +604,7 @@ impl Language {
             self.provide.document.borrow_mut().inlay_hints = inlay_hints;
             self.refresh(cx);
         }
+        self.look_for_lenses(cx);
         self.folder = folder.clone();
         let reached = self.pool.read(cx).reached.get(&path).cloned();
         let (folder, only) = match (folder, reached) {
@@ -566,8 +658,7 @@ impl Language {
         if wanted.is_empty() {
             return;
         }
-        let trusted = &self.hub.read(cx).settings.language.trusted;
-        self.trust = match folder.ancestors().find_map(|at| trusted.get(at)) {
+        self.trust = match self.hub.read(cx).settings.language.trusts(&folder) {
             Some(true) => Trust::Yes,
             Some(false) => Trust::No,
             None if found => Trust::Unasked,
@@ -653,6 +744,7 @@ impl Language {
         let editor = self.editor.read(cx);
         let (text, cursor) = (editor.value().to_string(), editor.cursor());
         let grown = text.len() as isize - self.provide.document.borrow().text.len() as isize;
+        self.shift_lenses(&text);
         self.provide.document.borrow_mut().sync(&text);
         let stop = self
             .provide
@@ -674,7 +766,10 @@ impl Language {
             self.editor
                 .update(cx, |editor, cx| editor.set_selected_range(select, cx));
         }
+        self.unformatted = None;
         self.sign(&text, cursor, cx);
+        self.same.clear(cx);
+        self.mark_same(cx);
         self.outline(cx);
     }
 
@@ -744,6 +839,7 @@ impl Language {
     }
 
     fn outline(&mut self, cx: &mut Context<Self>) {
+        self.look_for_lenses(cx);
         let executor = cx.background_executor().clone();
         self._outline = Some(cx.spawn(async move |this, cx| {
             executor.timer(OUTLINE_AFTER).await;
@@ -807,31 +903,33 @@ impl Language {
     fn mark(&mut self, cx: &mut Context<Self>) {
         let ink = ink(cx);
         let path = self.path();
-        let text = self.provide.document.borrow().text.clone();
-        let found = self
+        let text = self.editor.read(cx).text().clone();
+        let mut found = self
             .pool
             .read(cx)
             .problems
             .iter()
             .filter(|problem| same(&problem.path, &path))
             .map(|problem| {
-                let range = text::chars_range(&text, problem.range());
+                let range = problem.range();
+                let start = text::offset_in(&text, range.start);
+                let end = text::offset_in(&text, range.end).max(start);
                 let severity = match problem.severity() {
                     1 => DiagnosticSeverity::Error,
                     2 => DiagnosticSeverity::Warning,
                     3 => DiagnosticSeverity::Info,
                     _ => DiagnosticSeverity::Hint,
                 };
-                let mut diagnostic =
-                    Diagnostic::new(range.start..range.end, problem.message().to_owned())
-                        .with_severity(severity);
+                let mut diagnostic = Diagnostic::new(
+                    text.offset_to_position(start)..text.offset_to_position(end),
+                    problem.message().to_owned(),
+                )
+                .with_severity(severity);
                 if let Some(source) = problem.raw["source"].as_str() {
                     diagnostic = diagnostic.with_source(source.to_owned());
                 }
                 let mark = (problem.severity() < 3).then(|| {
-                    let start = text::offset(&text, problem.range().start);
-                    let end = text::offset(&text, problem.range().end);
-                    OverviewRulerDecoration::new(start..end.max(start)).with_color(
+                    OverviewRulerDecoration::new(start..end).with_color(
                         if problem.severity() == 1 {
                             ink.danger
                         } else {
@@ -842,27 +940,17 @@ impl Language {
                 (diagnostic, mark)
             })
             .collect::<Vec<_>>();
+        found.sort_by_key(|(diagnostic, _)| (diagnostic.range.start, diagnostic.range.end));
         let (diagnostics, marks): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         self.editor.update(cx, |editor, cx| {
-            let rope = editor.text().clone();
             if let Some(set) = editor.diagnostics_mut() {
-                set.reset(&rope);
+                set.reset(&text);
                 set.extend(diagnostics);
                 cx.notify();
             }
         });
         self.marks.set(marks.into_iter().flatten().collect(), cx);
         cx.notify();
-    }
-
-    fn here(&self, cx: &App) -> Spot {
-        let editor = self.editor.read(cx);
-        let at = text::chars_position(&editor.value(), editor.cursor());
-        Spot {
-            path: self.path(),
-            line: at.line + 1,
-            column: at.character + 1,
-        }
     }
 
     fn open(&self, spot: Spot, cx: &mut Context<Self>) {
@@ -875,47 +963,16 @@ impl Language {
     }
 
     fn go(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let here = self.here(cx);
         let outside = self
             .folder
             .as_ref()
             .is_some_and(|folder| !spot.path.starts_with(folder));
-        let key = self.keys.first().cloned().filter(|_| outside);
-        self.pool.update(cx, |pool, _| {
-            if let Some(key) = key {
+        if let Some(key) = self.keys.first().cloned().filter(|_| outside) {
+            self.pool.update(cx, |pool, _| {
                 pool.reached.insert(spot.path.clone(), key);
-            }
-            pool.back.push(here);
-            if pool.back.len() > PLACES_KEPT {
-                pool.back.remove(0);
-            }
-            pool.forward.clear();
-        });
+            });
+        }
         self.open(spot, cx);
-    }
-
-    fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let here = self.here(cx);
-        let spot = self.pool.update(cx, |pool, _| {
-            let spot = pool.back.pop()?;
-            pool.forward.push(here);
-            Some(spot)
-        });
-        if let Some(spot) = spot {
-            self.open(spot, cx);
-        }
-    }
-
-    fn forward(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let here = self.here(cx);
-        let spot = self.pool.update(cx, |pool, _| {
-            let spot = pool.forward.pop()?;
-            pool.back.push(here);
-            Some(spot)
-        });
-        if let Some(spot) = spot {
-            self.open(spot, cx);
-        }
     }
 
     fn in_editor(&self, action: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
@@ -942,13 +999,18 @@ impl Language {
 
     fn show(&mut self, kind: Kind, rows: Vec<Row>, window: &mut Window, cx: &mut Context<Self>) {
         self.renaming = None;
+        self.peek = None;
         let list = cx.new(|cx| List::new(kind, rows, window, cx));
         let subscription = cx.subscribe_in(&list, window, |this, _, picked, window, cx| {
             match picked {
                 Picked::Typed(typed) => return this.search_symbols(typed.clone(), cx),
                 Picked::Row(spot) => this.go(spot.clone(), cx),
                 Picked::Apply => this.apply_rename(cx),
-                Picked::Ask(items) => this.ask_about_problems(items.clone(), cx),
+                Picked::Ask(items) => {
+                    let about = About::problems(items.clone(), this.folder.clone());
+                    this.hub
+                        .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+                }
                 Picked::Closed => {}
             }
             this.list = None;
@@ -1015,53 +1077,6 @@ impl Language {
         }));
     }
 
-    fn references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell_servers(cx);
-        let position = text::position(
-            &self.provide.document.borrow().text,
-            self.editor.read(cx).cursor(),
-        );
-        let asked = self
-            .provide
-            .ask("referencesProvider", "textDocument/references", |uri| {
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": position,
-                    "context": { "includeDeclaration": true },
-                })
-            })
-            .into_iter()
-            .next();
-        let Some((_, reply)) = asked else {
-            return;
-        };
-        let (path, text) = (self.path(), self.provide.document.borrow().text.clone());
-        let folder = self.folder.clone().unwrap_or_default();
-        let executor = cx.background_executor().clone();
-        let found = cx.background_spawn(async move {
-            let result = within(reply.receive(), LONG_ANSWER, executor).await?;
-            Ok::<_, String>(
-                answers::places(&result, &mut Texts::with(&path, &text))
-                    .into_iter()
-                    .map(|place| Row {
-                        label: format!("{}:{}", inside(&place.spot.path, &folder), place.spot.line),
-                        detail: place.preview,
-                        depth: 0,
-                        spot: Some(place.spot),
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        });
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = found.await;
-            this.update_in(cx, |this, window, cx| match found {
-                Ok(rows) => this.show(Kind::References, rows, window, cx),
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
-        }));
-    }
-
     fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folders = self.folders(cx);
         let mut found = self
@@ -1092,20 +1107,13 @@ impl Language {
                 .into_iter()
                 .map(|(severity, path, range, message)| {
                     let place = texts.place(path, range);
-                    Row {
-                        detail: format!(
-                            "{}:{}",
-                            inside_any(&place.spot.path, &folders),
-                            place.spot.line
-                        ),
-                        label: if severity == 1 {
-                            format!("Error: {message}")
-                        } else {
-                            message
-                        },
-                        depth: 0,
-                        spot: Some(place.spot),
-                    }
+                    let shown = inside_any(&place.spot.path, &folders);
+                    Row::problem(
+                        severity == 1,
+                        message,
+                        format!("{shown}:{}", place.spot.line),
+                        Some(place.spot),
+                    )
                 })
                 .collect::<Vec<_>>()
         });
@@ -1116,25 +1124,6 @@ impl Language {
             })
             .ok();
         }));
-    }
-
-    fn ask_about_problems(&mut self, items: Vec<(Spot, String)>, cx: &mut Context<Self>) {
-        let count = items.len().min(ASKED_ABOUT);
-        let label = match count {
-            1 => "1 problem".to_owned(),
-            _ => format!("{count} problems"),
-        };
-        let mut about = About::list(
-            label,
-            "These problems were found:",
-            items
-                .into_iter()
-                .take(ASKED_ABOUT)
-                .map(|(spot, message)| format!("{}:{}: {message}", spot.path.display(), spot.line)),
-        );
-        about.folder = self.folder.clone();
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
 
     fn step_problem(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1310,6 +1299,21 @@ impl Language {
         action: Value,
         cx: &mut Context<Self>,
     ) {
+        let performing = self.performing(link, texts, action, cx);
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            if let Err(problem) = performing.await {
+                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+            }
+        }));
+    }
+
+    fn performing(
+        &self,
+        link: Arc<Link>,
+        texts: Texts,
+        action: Value,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
         let resolve = (action["edit"].is_null()
             && !action["command"].is_string()
             && link.capabilities["codeActionProvider"]["resolveProvider"] == true)
@@ -1319,59 +1323,64 @@ impl Language {
             });
         let executor = cx.background_executor().clone();
         let pool = self.pool.clone();
-        self._asking = Some(cx.spawn(async move |this, cx| {
-            let done = async {
-                let action = match resolve {
-                    Some(reply) => within(reply.receive(), ANSWER, executor.clone()).await?,
-                    None => action,
-                };
-                if !action["edit"].is_null() {
-                    let files = text::workspace_edit(&action["edit"])?;
-                    pool.update(cx, |pool, cx| pool.apply(files, texts, cx))
-                        .await?;
-                }
-                let command = if action["command"].is_string() {
-                    &action
-                } else {
-                    &action["command"]
-                };
-                if command["command"].is_string() {
-                    let reply = link.connection.request(
-                        "workspace/executeCommand",
-                        json!({
-                            "command": command["command"],
-                            "arguments": command["arguments"],
-                        }),
-                    );
-                    within(reply.receive(), LONG_ANSWER, executor).await?;
-                }
-                Ok::<_, String>(())
+        cx.spawn(async move |_, cx| {
+            let action = match resolve {
+                Some(reply) => within(reply.receive(), ANSWER, executor.clone()).await?,
+                None => action,
+            };
+            if !action["edit"].is_null() {
+                let files = text::workspace_edit(&action["edit"])?;
+                pool.update(cx, |pool, cx| pool.apply(files, texts, cx))
+                    .await?;
             }
-            .await;
-            if let Err(problem) = done {
-                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+            let command = if action["command"].is_string() {
+                &action
+            } else {
+                &action["command"]
+            };
+            if command["command"].is_string() {
+                let reply = link.connection.request(
+                    "workspace/executeCommand",
+                    json!({
+                        "command": command["command"],
+                        "arguments": command["arguments"],
+                    }),
+                );
+                within(reply.receive(), LONG_ANSWER, executor).await?;
             }
-        }));
+            Ok(())
+        })
     }
 
     fn format(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
         self.tell_servers(cx);
-        let text = self.provide.document.borrow().text.clone();
-        let options = json!({
-            "tabSize": indent.width,
-            "insertSpaces": !indent.tabs,
-            "trimTrailingWhitespace": true,
-            "insertFinalNewline": true,
-        });
-        let (_, reply): (_, Reply) = self
-            .provide
-            .ask(
-                "documentFormattingProvider",
-                "textDocument/formatting",
-                |uri| json!({ "textDocument": { "uri": uri }, "options": options }),
-            )
-            .into_iter()
-            .next()?;
+        let by_prettier = self.uses_prettier(cx);
+        let document = self.provide.document.borrow();
+        let text = document.text.clone();
+        let reply = document
+            .links
+            .iter()
+            .filter(|link| link.can("documentFormattingProvider") && link.shows(&document))
+            .find(|link| (link.id == prettier::ID) == by_prettier)
+            .map(|link| {
+                link.connection.request(
+                    "textDocument/formatting",
+                    json!({
+                        "textDocument": { "uri": document.uri },
+                        "options": {
+                            "tabSize": indent.width,
+                            "insertSpaces": !indent.tabs,
+                            "trimTrailingWhitespace": true,
+                            "insertFinalNewline": true,
+                        },
+                    }),
+                )
+            });
+        drop(document);
+        self.unformatted = (by_prettier && reply.is_none())
+            .then(|| "Not formatted: Prettier is not running".to_owned());
+        cx.notify();
+        let reply = reply?;
         let executor = cx.background_executor().clone();
         Some(cx.spawn(async move |this, cx| {
             let result = within(reply.receive(), ANSWER, executor).await;
@@ -1385,18 +1394,14 @@ impl Language {
                             this.edit(edits.unwrap_or_default(), cx);
                         }
                     }
-                    Err(problem) => this.fail(format!("Not formatted: {problem}"), cx),
+                    Err(problem) => {
+                        this.unformatted = Some(format!("Not formatted: {problem}"));
+                        cx.notify();
+                    }
                 }
             })
             .ok();
         }))
-    }
-
-    pub fn format_on_save(&mut self, indent: Indent, cx: &mut Context<Self>) -> Option<Task<()>> {
-        if !self.hub.read(cx).settings.language.format_on_save {
-            return None;
-        }
-        self.format(indent, cx)
     }
 
     pub fn format_now(&mut self, indent: Indent, cx: &mut Context<Self>) {
@@ -1481,6 +1486,18 @@ impl Language {
         let pool = self.pool.read(cx);
         let mut notes = Vec::new();
         let button = |id: ElementId, text: String| Button::new(id).xsmall().ghost().label(text);
+        if let Some(problem) = self.unformatted.clone() {
+            notes.push(
+                h_flex()
+                    .id("unformatted")
+                    .max_w(px(420.))
+                    .gap_1()
+                    .child(icon(IconName::CircleX, 12.).text_color(ink.danger))
+                    .child(div().min_w_0().truncate().child(problem.clone()))
+                    .tooltip(move |window, cx| Tooltip::new(problem.clone()).build(window, cx))
+                    .into_any_element(),
+            );
+        }
         if self.trust == Trust::No {
             notes.push(
                 button(
@@ -1570,7 +1587,7 @@ impl Language {
 
     fn here_problem(&self, cx: &App) -> Option<String> {
         let path = self.path();
-        let document = self.provide.document.borrow();
+        let cursor = text::position_in(self.editor.read(cx).text(), self.cursor);
         self.pool
             .read(cx)
             .problems
@@ -1578,9 +1595,7 @@ impl Language {
             .filter(|problem| same(&problem.path, &path))
             .find(|problem| {
                 let range = problem.range();
-                let start = text::offset(&document.text, range.start);
-                let end = text::offset(&document.text, range.end);
-                (start..=end).contains(&self.cursor)
+                (range.start..=range.end).contains(&cursor)
             })
             .map(|problem| problem.message().replace('\n', " "))
     }
@@ -1626,8 +1641,8 @@ impl Render for Language {
             .signature
             .clone()
             .filter(|(line, _)| {
-                let text = self.editor.read(cx).value();
-                text::position(&text, self.cursor).line == *line
+                let text = self.editor.read(cx).text();
+                text.offset_to_point(self.cursor).row == *line as usize
             })
             .and_then(|(_, label)| {
                 self.popup(
@@ -1688,6 +1703,7 @@ impl Render for Language {
             }))
             .children(signature)
             .children(renaming)
+            .children(self.peeked(cx))
     }
 }
 
