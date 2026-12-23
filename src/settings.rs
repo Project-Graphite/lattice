@@ -1,6 +1,7 @@
 use crate::agents::limits::Window;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
+use crate::debug::Breakpoint;
 use crate::docks::Docks;
 use crate::groups::Groups;
 use crate::panes::Tree;
@@ -122,6 +123,7 @@ pub struct Settings {
     pub zoom: u32,
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
+    pub debug: crate::debug::Config,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -169,6 +171,7 @@ impl Default for Settings {
             zoom: 100,
             editor: EditorSettings::default(),
             language: Default::default(),
+            debug: Default::default(),
         }
     }
 }
@@ -250,6 +253,8 @@ pub struct State {
     pub recent_commands: Vec<String>,
     pub reveal_off: bool,
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
+    pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
+    pub debugged: BTreeMap<PathBuf, Option<String>>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

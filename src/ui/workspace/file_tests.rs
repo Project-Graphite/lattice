@@ -7,7 +7,7 @@ use gpui_kit::{TestAppContext, VisualTestContext};
 use std::fs;
 use std::prelude::v1::test;
 
-fn project(name: &str) -> PathBuf {
+pub(super) fn project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src").join("alpha.rs"), "one\ntwo needle\n").unwrap();
@@ -15,7 +15,7 @@ fn project(name: &str) -> PathBuf {
     root
 }
 
-fn open<'a>(
+pub(super) fn open<'a>(
     folder: &Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -62,7 +62,7 @@ fn open<'a>(
 }
 
 #[track_caller]
-fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+pub(super) fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
     let started = std::time::Instant::now();
     loop {
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -75,7 +75,7 @@ fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bo
     }
 }
 
-fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestContext) {
+pub(super) fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestContext) {
     drop(workspace);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -86,7 +86,7 @@ fn close(folder: PathBuf, workspace: Entity<Workspace>, cx: &mut VisualTestConte
     }
 }
 
-fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+pub(super) fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PathBuf> {
     workspace.read_with(cx, |this, cx| {
         match this.active().and_then(|id| this.view(id)) {
             Some(View::File(view)) => Some(view.read(cx).path.clone()),

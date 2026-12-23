@@ -1,4 +1,5 @@
 use super::brackets::Brackets;
+use super::breakpoints::Breakpoints;
 use super::commands::*;
 use super::edit::{self, Change};
 use super::format::{Indent, Shape, language};
@@ -24,7 +25,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const STICKY_LINES: usize = 5;
-const FOLLOWING: Duration = Duration::from_millis(50);
+pub const FOLLOWING: Duration = Duration::from_millis(50);
 
 pub struct Code {
     pub editor: Entity<EditorState>,
@@ -42,6 +43,7 @@ pub struct Code {
     pub comparing: Option<Entity<DiffState>>,
     pub preview: Option<Preview>,
     pub history: History,
+    pub breakpoints: Breakpoints,
     pub language: &'static str,
     pub help: Entity<Language>,
     pub indent: Indent,
@@ -196,7 +198,13 @@ pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorStat
     }
 }
 
-fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> NativeMenu {
+fn menu(
+    menu: NativeMenu,
+    language: &str,
+    in_git: bool,
+    debugs: bool,
+    offered: Offered,
+) -> NativeMenu {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
         .menu("Ask an agent", Box::new(AskAgent))
@@ -207,6 +215,13 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
         .menu("Select all", Box::new(SelectAll))
         .separator();
     let menu = offered.add(menu);
+    let menu = if debugs {
+        menu.menu("Add or remove a breakpoint", Box::new(ToggleBreakpoint))
+            .menu("Breakpoint with a condition", Box::new(BreakpointCondition))
+            .separator()
+    } else {
+        menu
+    };
     let menu = menu
         .menu("Select every match", Box::new(SelectAllMatches))
         .menu("Comment or uncomment", Box::new(ToggleComment))
@@ -291,6 +306,7 @@ impl FileTab {
             )
         });
         let history = History::new(&editor, cx);
+        let breakpoints = Breakpoints::new(&self.hub, self.path.clone(), &editor, cx);
         let colours = Brackets::new(&editor, cx);
         let help = language::attach(&editor, &self.path, &self.desk, window, cx);
         let changes = [
@@ -321,6 +337,7 @@ impl FileTab {
             comparing: None,
             preview,
             history,
+            breakpoints,
             language,
             help,
             indent,
@@ -502,6 +519,7 @@ impl FileTab {
         .absolute()
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
+        let debugs = self.hub.read(cx).on("debug");
         let offered = code.help.read(cx).offered();
         div()
             .id("code")
@@ -512,20 +530,29 @@ impl FileTab {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.clicked_gutter(event.position, cx);
+                    if !this.clicked_breakpoint(event.position, cx) {
+                        this.clicked_gutter(event.position, cx);
+                    }
                 }),
             )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.point_at_gutter(event.position, cx);
+            }))
             .child(watch)
             .child(
                 Editor::new(&code.editor)
                     .h_full()
                     .appearance(false)
                     .text_size(px(size))
-                    .context_menu(move |empty, _, _| menu(empty, language, in_git, offered)),
+                    .context_menu(move |empty, _, _| {
+                        menu(empty, language, in_git, debugs, offered)
+                    }),
             )
+            .children(self.paused_strip(code, cx))
             .children(self.sticky(code, cx))
             .children(self.blame_note(code, cx))
             .children(self.change_popover(code, cx))
+            .children(self.condition_popover(code, cx))
     }
 
     pub(super) fn follow_preview(&mut self, cx: &mut Context<Self>) {

@@ -1,4 +1,5 @@
 mod brackets;
+mod breakpoints;
 mod commands;
 mod crumbs;
 mod edit;
@@ -18,7 +19,9 @@ mod text;
 
 use super::asker::About;
 use super::desk::Desk;
+use super::workspace::DebugFile;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
+use crate::debug::adapters::for_file;
 use crate::files;
 use crate::local_history::{self, Why};
 use crate::office::{Office, is_office};
@@ -316,6 +319,7 @@ impl FileTab {
                 let path = self.path.clone();
                 help.update(cx, |help, cx| help.moved(path, cx));
             }
+            self.show_breakpoints(cx);
             self.keep_draft(cx);
             self.load_history(window, cx);
             self.watch(window, cx);
@@ -676,6 +680,7 @@ impl FileTab {
 
     fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle(cx);
+        self.follow_lines(cx);
         self.find_again(cx);
         self.mark_changes(window, cx);
         self.update_preview(cx);
@@ -965,6 +970,7 @@ impl FileTab {
             text::apply(&editor, &settings, window, cx);
         }
         self.mark_changes(window, cx);
+        self.show_breakpoints(cx);
         cx.notify();
         self.colour_brackets(cx);
     }
@@ -1033,6 +1039,16 @@ impl FileTab {
             .child(
                 tool("ask", IconName::BotMessageSquare, "Ask an agent")
                     .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+            )
+            .when(
+                self.hub.read(cx).on("debug") && for_file(&self.path).is_some(),
+                |this| {
+                    this.child(
+                        tool("debug-file", IconName::Bug, "Debug this file").on_click(
+                            |_, window, cx| window.dispatch_action(Box::new(DebugFile), cx),
+                        ),
+                    )
+                },
             )
             .child(
                 tool("file-history", IconName::RotateCcwClock, "File history")
@@ -1258,10 +1274,11 @@ impl Render for FileTab {
             .key_context("FileTab")
             .track_focus(&self.focus)
             .size_full()
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this
-                    .code_mut()
-                    .is_some_and(|code| code.history.open.take().is_some())
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.close_condition(window, cx)
+                    || this
+                        .code_mut()
+                        .is_some_and(|code| code.history.open.take().is_some())
                 {
                     cx.stop_propagation();
                     cx.notify();

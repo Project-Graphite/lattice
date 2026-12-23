@@ -12,6 +12,7 @@ mod council;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;
+mod debug;
 mod devsuite;
 mod docks;
 #[cfg_attr(target_os = "linux", path = "linux/engine.rs")]
