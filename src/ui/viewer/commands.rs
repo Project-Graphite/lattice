@@ -46,6 +46,8 @@ actions!(
         FileHistory,
         LinesHistory,
         EditSnippets,
+        ToggleBreakpoint,
+        BreakpointCondition,
     ]
 );
 
@@ -163,6 +165,16 @@ pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::ArrowDown,
             "Make lowercase",
             Box::new(MakeLowercase),
+        ),
+        (
+            IconName::Bug,
+            "Add or remove a breakpoint",
+            Box::new(ToggleBreakpoint),
+        ),
+        (
+            IconName::Bug,
+            "Breakpoint with a condition",
+            Box::new(BreakpointCondition),
         ),
     ];
     commands.extend(language::commands());
@@ -526,6 +538,12 @@ impl FileTab {
         });
         let root = on!(root, LinesHistory, |this, _window, cx| {
             this.show_line_history(cx)
+        });
+        let root = on!(root, ToggleBreakpoint, |this, _window, cx| {
+            this.toggle_breakpoint_here(cx)
+        });
+        let root = on!(root, BreakpointCondition, |this, window, cx| {
+            this.ask_condition(window, cx)
         });
         match self.help() {
             Some(help) => language::bind(&help, root),

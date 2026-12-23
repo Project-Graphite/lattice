@@ -5,8 +5,8 @@ use crate::agents::Agent;
 use crate::agents::options::Picks;
 use crate::ask::{self, Level};
 use crate::custom::{
-    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, TERMINAL_SHORTCUTS,
-    WORKSPACES,
+    self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS,
+    TERMINAL_SHORTCUTS, WORKSPACES,
 };
 use crate::docks::Area;
 use crate::features::{self, Check, FEATURES, Feature};
@@ -498,6 +498,7 @@ impl Customise {
             })
             .chain(TERMINAL_SHORTCUTS)
             .chain(in_files)
+            .chain(DEBUG_SHORTCUTS.iter().filter(|_| custom.on("debug")))
             .map(|shortcut| {
                 (
                     shortcut.action.into(),

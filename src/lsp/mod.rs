@@ -9,7 +9,7 @@ pub mod watch;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -19,6 +19,14 @@ pub struct Config {
     pub inlay_hints: bool,
     pub trusted: BTreeMap<PathBuf, bool>,
     pub servers: BTreeMap<String, Own>,
+}
+
+impl Config {
+    pub fn trusts(&self, folder: &Path) -> Option<bool> {
+        folder
+            .ancestors()
+            .find_map(|at| self.trusted.get(at).copied())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

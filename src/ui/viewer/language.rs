@@ -617,8 +617,7 @@ impl Language {
         if wanted.is_empty() {
             return;
         }
-        let trusted = &self.hub.read(cx).settings.language.trusted;
-        self.trust = match folder.ancestors().find_map(|at| trusted.get(at)) {
+        self.trust = match self.hub.read(cx).settings.language.trusts(&folder) {
             Some(true) => Trust::Yes,
             Some(false) => Trust::No,
             None if found => Trust::Unasked,

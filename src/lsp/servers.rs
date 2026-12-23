@@ -386,7 +386,7 @@ fn is_empty_rustup_stub(program: &Path) -> bool {
         .any(|toolchain| toolchain.path().join("bin").join(&analyzer).is_file())
 }
 
-fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<PathBuf> {
+pub fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<PathBuf> {
     let near = root
         .ancestors()
         .take_while(|at| at.starts_with(folder))
@@ -401,7 +401,7 @@ fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<Path
     program(name, near.chain(shared))
 }
 
-fn extensions(prefix: &str, inside: &str, home: &Path) -> Option<PathBuf> {
+pub fn extensions(prefix: &str, inside: &str, home: &Path) -> Option<PathBuf> {
     EDITORS
         .iter()
         .flat_map(|editor| fs::read_dir(home.join(editor).join("extensions")))

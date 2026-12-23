@@ -31,6 +31,7 @@
 - **Editor.** Multiple cursors, find and replace, folding, sticky headers and the usual VS Code line shortcuts, with a selection that grows by what the code means. The name under the cursor is marked wherever else it appears. The gutter shows what changed since the last commit; click a mark to see the old lines, undo them, stage them or ask an agent about them. Unsaved text is kept through closing, crashes and updates. Changes made on disk, by you or an agent, appear in place, and if you have unsaved edits too, both versions are shown side by side. A file deleted on disk stays open and is only written back when you save it. The path above the text opens what lies beside each folder and ends with the function you are in, which opens the file's outline. Brackets are coloured by depth. Images, Markdown, CSV and notebooks have their own views, very large files open read-only and binary files open as hex.
 - **Office files.** Word documents, PowerPoint slides and Excel workbooks open in a tab, without Office. Documents show their pages, numbering, tables, notes, comments and tracked changes, which you can view as made, accepted or rejected. Slides show their layouts, charts and speaker notes. Workbooks show number formats, conditional colours, charts, frozen rows and the formula behind a cell, and only load the rows you look at. Search them, select text to ask an agent about it, or open the file in its own app. They are read only, a change on disk appears in place, and nothing in them can run or load from the web. The older `.doc`, `.xls` and `.ppt` types and files with a password need their own app.
 - **Code help.** Completions, hover, go to definition, type definition and implementation, references, rename with a preview, quick fixes, formatting, organising imports, also on save, problems and symbols, from the language server already on your PC. A project's own Prettier formats the files it handles, with the project's config and ignore file. Lattice downloads nothing: when it finds no server, a button in the file's status bar copies the command that installs one. A server can run code from your project, so Lattice asks once per folder whether you trust it. It starts with the first file that needs it and stops a few minutes after the last one closes. Your own snippets are suggested too: those you write with **Edit snippets for this kind of file**, those VS Code already has, and a project's `.vscode` ones.
+- **Debugging.** Click left of a line number for a breakpoint, or press `F9`, and give it a condition with `Shift+F9`. `F5` debugs the open Python, JavaScript or Go file, or a configuration from the project's `.vscode/launch.json`. While the program is paused, the Debug panel shows its call stack and variables and evaluates what you type, and pointing at a name in the file shows its value. Like code help, it uses the debugger already on your PC and asks once per folder; when it finds none, it says which one to install. Rust, C and C++ need a configuration.
 - **Git.** Stage files, single changes or only the lines you select, commit, amend, undo, revert, stash, push, pull and read diffs that keep up with the file. Merge or rebase, pick what to keep in each conflict, and continue or give up. A new file you discard goes to the recycle bin, and a file with conflict markers left in it cannot be staged. Find, create, rename and delete branches, start a worktree for an agent, and see the commit graph. When the open folder holds several repositories, or the workspace has more folders, each one is listed with its branch, changes and what is left to push or pull. With the GitHub CLI signed in, see the branch's pull request and its checks, create one, and open others as worktrees. Claude Code or Codex can write the commit message, and a pull request's title and description, in the style of the repository; they can only answer with text, and you change it as you like before anything is committed or sent.
 - **File history.** A file's commits and the copies Lattice keeps as you and your agents change it, or the history of the selected lines. Compare any version and put it back.
 - **Scripts and tests.** The Scripts panel (`Ctrl+Shift+R`) lists what the current folder can run: `package.json`, Cargo, Go, .NET, pytest, Make, just, Deno, Composer, VS Code tasks and PowerShell scripts. Run one with a click or from search, see which passed and how long they took, open the problems it printed at their lines, and when one fails, ask an agent about it with the command and the end of its output already filled in.
@@ -257,9 +258,25 @@ In the Git panel, `Ctrl+Enter` commits. In a file:
 | `Ctrl+Space` | Suggestions |
 | `F8`, `Shift+F8`, `Ctrl+Shift+M` | Next, previous and all problems |
 | `Ctrl+Shift+O`, `Ctrl+Alt+O` | Symbols in the file, in the project |
+| `F9`, `Shift+F9` | Add or remove a breakpoint, one with a condition |
+| `F5`, `Shift+F5`, `Ctrl+Shift+F5`, `F6` | Start debugging or continue, stop, restart, pause |
+| `F10`, `F11`, `Shift+F11` | Step over, into, out |
 
 Change any of them in **Customise > Rail and shortcuts**. Hold `Shift` while Lattice starts, or start it
 with `--plain`, to open it with all your changes and mods switched off.
+
+## Add a debugger
+
+Lattice finds debugpy, js-debug (as `js-debug-adapter`), Delve, CodeLLDB, lldb-dap and GDB on the `PATH` or
+in your VS Code extensions. For any other one, or one that lives elsewhere, close Lattice and
+name its command in `%LOCALAPPDATA%\Lattice\settings.json`, under the `type` that `launch.json` uses:
+
+```json
+"debug": { "adapters": { "my-debugger": ["my-debug-adapter", "--port", "{port}"] } }
+```
+
+Lattice puts a free port in place of `{port}` and connects to it. Without `{port}`, it talks to the
+debugger through its input and output.
 
 ## Open files from a terminal
 
@@ -303,6 +320,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
 | `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
 | `src/lsp/` | Finds language servers and a project's own Prettier, starts them and talks to them |
+| `src/debug/` | Finds debuggers, starts them and talks to them, and reads `launch.json` |
 | `src/files/`, `src/finder.rs`, `src/search.rs` | File operations and safe writing, finding files by name, searching inside them |
 | `src/ui/workspace/`, `src/docks.rs` | What a workspace keeps, and which panel sits where |
 | `src/scopes.rs`, `src/ui/windows.rs`, `src/ui/desk.rs` | Which workspace a session belongs to, the open windows, and what each window shows |

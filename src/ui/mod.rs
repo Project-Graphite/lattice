@@ -9,6 +9,8 @@ mod changes;
 mod context;
 mod customise;
 mod customised;
+mod debug_panel;
+pub mod debugger;
 mod desk;
 mod drag;
 mod explorer;
@@ -267,6 +269,7 @@ pub struct Hub {
     pub runs: HashMap<String, scripts::Run>,
     _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
+    pub debugger: Option<Entity<debugger::Debugger>>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -341,6 +344,7 @@ impl Hub {
             scopes: Vec::new(),
             _closing: windows::follow_closing(cx),
             language: None,
+            debugger: None,
             grouping: Default::default(),
             _tasks: [
                 cx.spawn(async move |this, cx| {

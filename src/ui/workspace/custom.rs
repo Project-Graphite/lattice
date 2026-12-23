@@ -5,7 +5,8 @@ use super::{
 };
 use crate::council::convening;
 use crate::custom::{
-    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut, TERMINAL_SHORTCUTS,
+    self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut,
+    TERMINAL_SHORTCUTS,
 };
 use crate::devsuite::ServiceState;
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
@@ -29,6 +30,7 @@ const ANY: &str = "Workspace";
 const IN_FILE: &str = "FileTab";
 const IN_EDITOR: &str = "FileEditor > Input";
 const IN_TERMINAL: &str = "Terminal";
+const IN_DEBUG: &str = "Debug";
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -103,6 +105,11 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
             .filter(|shortcut| matches!(shortcut.action, "lattice::FocusUp" | "lattice::FocusDown"))
             .map(|shortcut| (shortcut, IN_EDITOR));
         inside.extend(file.chain(editor).chain(panes));
+    }
+    if custom.on("debug") {
+        inside.extend(DEBUG_SHORTCUTS.iter().flat_map(|shortcut| {
+            [IN_FILE, IN_EDITOR, IN_DEBUG].map(|context| (shortcut, context))
+        }));
     }
     for (shortcut, context) in inside {
         for keys in custom::keys_of(shortcut, custom) {

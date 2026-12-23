@@ -151,6 +151,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
     shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
     shortcut("lattice::ShowScripts", "Scripts", &["ctrl-shift-r"]),
+    shortcut("lattice::ShowDebug", "Debug", &[]),
     shortcut("lattice::ShowServices", "Dev suite", &["ctrl-shift-d"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
@@ -319,6 +320,35 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         "Go to symbol in project",
         &["ctrl-alt-o"],
     ),
+];
+
+pub const DEBUG_SHORTCUTS: &[Shortcut] = &[
+    shortcut(
+        "editor::ToggleBreakpoint",
+        "Add or remove a breakpoint",
+        &["f9"],
+    ),
+    shortcut(
+        "editor::BreakpointCondition",
+        "Breakpoint with a condition",
+        &["shift-f9"],
+    ),
+    shortcut(
+        "lattice::DebugStart",
+        "Start debugging, or continue",
+        &["f5"],
+    ),
+    shortcut("lattice::DebugFile", "Debug this file", &[]),
+    shortcut("lattice::DebugStop", "Stop debugging", &["shift-f5"]),
+    shortcut(
+        "lattice::DebugRestart",
+        "Restart debugging",
+        &["ctrl-shift-f5"],
+    ),
+    shortcut("lattice::DebugPause", "Pause the program", &["f6"]),
+    shortcut("lattice::StepOver", "Step over", &["f10"]),
+    shortcut("lattice::StepInto", "Step into", &["f11"]),
+    shortcut("lattice::StepOut", "Step out", &["shift-f11"]),
 ];
 
 pub const EDITOR_SHORTCUTS: &[Shortcut] = &[

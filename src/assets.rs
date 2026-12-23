@@ -121,7 +121,11 @@ icon_assets!(
         FlaskConical,
         ListFilter,
         ZoomIn,
-        ZoomOut
+        ZoomOut,
+        Bug,
+        RedoDot,
+        ArrowDownToDot,
+        ArrowUpFromDot
     ]
 );
 
@@ -129,8 +133,16 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "lattice/mark.svg" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/mark.svg"))));
+        let own: Option<&'static [u8]> = match path {
+            "lattice/mark.svg" => Some(include_bytes!("../assets/mark.svg")),
+            "lattice/breakpoint.svg" => Some(include_bytes!("../assets/breakpoint.svg")),
+            "lattice/breakpoint-condition.svg" => {
+                Some(include_bytes!("../assets/breakpoint-condition.svg"))
+            }
+            _ => None,
+        };
+        if let Some(own) = own {
+            return Ok(Some(Cow::Borrowed(own)));
         }
         match Extra.load(path)? {
             Some(icon) => Ok(Some(icon)),

@@ -1,6 +1,9 @@
 mod asking;
 pub mod beside;
 mod custom;
+#[cfg(test)]
+mod debug_tests;
+mod debugging;
 mod docking;
 #[cfg(test)]
 mod file_tests;
@@ -31,6 +34,8 @@ pub use spaces::{
 use super::changes::{ChangesTab, What, review};
 use super::customise::Customise;
 use super::customised::ModPart;
+use super::debug_panel::{DebugPanel, Start};
+use super::debugger::Debugger;
 use super::desk::{Desk, DeskEvent};
 use super::drag::{Dragged, Load};
 use super::explorer::{Explorer, ExplorerEvent};
@@ -121,6 +126,15 @@ actions!(
         ShowFiles,
         ShowGit,
         ShowScripts,
+        ShowDebug,
+        DebugStart,
+        DebugFile,
+        DebugPause,
+        DebugRestart,
+        DebugStop,
+        StepOver,
+        StepInto,
+        StepOut,
         ShowServices,
         ShowSuite,
         ShowUsage,
@@ -238,6 +252,27 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::FolderTree, "Show files", Box::new(ShowFiles)),
         (IconName::GitBranch, "Show Git", Box::new(ShowGit)),
         (IconName::Play, "Show scripts", Box::new(ShowScripts)),
+        (IconName::Bug, "Show debugging", Box::new(ShowDebug)),
+        (
+            IconName::Bug,
+            "Start debugging, or continue",
+            Box::new(DebugStart),
+        ),
+        (IconName::Bug, "Debug this file", Box::new(DebugFile)),
+        (
+            IconName::CirclePause,
+            "Pause the program being debugged",
+            Box::new(DebugPause),
+        ),
+        (
+            IconName::RotateCcw,
+            "Restart debugging",
+            Box::new(DebugRestart),
+        ),
+        (IconName::Square, "Stop debugging", Box::new(DebugStop)),
+        (IconName::RedoDot, "Step over", Box::new(StepOver)),
+        (IconName::ArrowDownToDot, "Step into", Box::new(StepInto)),
+        (IconName::ArrowUpFromDot, "Step out", Box::new(StepOut)),
         (
             IconName::ServerCog,
             "Show dev suite",
@@ -405,6 +440,7 @@ enum Panel {
     Files,
     Git,
     Scripts,
+    Debug,
     Services,
     Groups,
     Mods,
@@ -413,11 +449,12 @@ enum Panel {
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 9] = [
+    const ALL: [(Self, &'static str); 10] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
         (Self::Scripts, "scripts"),
+        (Self::Debug, "debug"),
         (Self::Services, "services"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
@@ -758,6 +795,7 @@ pub struct Workspace {
     search: Entity<SearchPanel>,
     source: Entity<SourcePanel>,
     scripts: Entity<ScriptsPanel>,
+    debugging: Entity<DebugPanel>,
     services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
@@ -863,6 +901,7 @@ impl Workspace {
         let search = cx.new(|cx| SearchPanel::new(desk.clone(), window, cx));
         let source = cx.new(|cx| SourcePanel::new(desk.clone(), window, cx));
         let scripts = cx.new(|cx| ScriptsPanel::new(desk.clone(), window, cx));
+        let debugging = cx.new(|cx| DebugPanel::new(desk.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
         let home = cx.new(|cx| Home::new(desk.clone(), services.clone(), window, cx));
         let groups = cx.new(|cx| GroupsPanel::new(desk.clone(), cx));
@@ -947,6 +986,9 @@ impl Workspace {
                     this.source.update(cx, |source, cx| source.refresh(cx));
                 }
             }),
+            cx.subscribe_in(&debugging, window, |this, _, start, window, cx| {
+                this.start_debugging(start.clone(), window, cx);
+            }),
             cx.subscribe_in(&source, window, |this, _, event, window, cx| {
                 let SourceEvent::Menu(at, menu) = event;
                 this.show_menu(*at, menu.clone(), window, cx);
@@ -1001,6 +1043,7 @@ impl Workspace {
             search,
             source,
             scripts,
+            debugging,
             services,
             notes,
             mod_panels: BTreeMap::new(),
@@ -2004,6 +2047,12 @@ impl Workspace {
         self.scripts.update(cx, |scripts, cx| {
             scripts.set_watching(awake && shows(Panel::Scripts), cx);
         });
+        let file = self.active().and_then(|id| match self.view(id)? {
+            View::File(view) => Some(view.read(cx).path.clone()),
+            _ => None,
+        });
+        self.debugging
+            .update(cx, |debugging, cx| debugging.look_at(file, cx));
         self.watch_mod_panels(&panels, awake, cx);
         self.explorer.update(cx, |explorer, cx| {
             explorer.set_watching(awake && shows(Panel::Files), cx);
@@ -2805,11 +2854,12 @@ impl Workspace {
                     .unwrap_or_default(),
                 act: Act::Dispatch(Box::new(GoToWorkspace(at + 1))),
             });
+        let offered = |(_, _, action): &(IconName, &'static str, Box<dyn Action>)| {
+            features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
+        };
         let actions = commands()
             .into_iter()
-            .filter(|(_, _, action)| {
-                features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
-            })
+            .filter(offered)
             .map(|(glyph, text, action)| Choice {
                 kind: Kind::Action,
                 glyph: Glyph::Named(glyph),
@@ -2828,14 +2878,17 @@ impl Workspace {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let in_front = in_front.into_iter().map(|(glyph, text, action)| Choice {
-            kind: Kind::Action,
-            glyph: Glyph::Named(glyph),
-            text: text.to_owned(),
-            detail: String::new(),
-            when: String::new(),
-            act: Act::Dispatch(action),
-        });
+        let in_front = in_front
+            .into_iter()
+            .filter(offered)
+            .map(|(glyph, text, action)| Choice {
+                kind: Kind::Action,
+                glyph: Glyph::Named(glyph),
+                text: text.to_owned(),
+                detail: String::new(),
+                when: String::new(),
+                act: Act::Dispatch(action),
+            });
         let scripts = self
             .scripts
             .read(cx)
@@ -3430,6 +3483,33 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowScripts, window, cx| {
                 this.show_panel(Some(Panel::Scripts), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowDebug, window, cx| {
+                this.show_panel(Some(Panel::Debug), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DebugStart, window, cx| {
+                this.start_or_continue(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DebugFile, window, cx| {
+                this.start_debugging(Start::File, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DebugPause, _, cx| {
+                this.debug(Debugger::pause, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DebugRestart, _, cx| {
+                this.debug(Debugger::restart, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DebugStop, _, cx| {
+                this.debug(Debugger::stop, cx);
+            }))
+            .on_action(cx.listener(|this, _: &StepOver, _, cx| {
+                this.debug(|debugger, cx| debugger.go("next", cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &StepInto, _, cx| {
+                this.debug(|debugger, cx| debugger.go("stepIn", cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &StepOut, _, cx| {
+                this.debug(|debugger, cx| debugger.go("stepOut", cx), cx);
             }))
             .on_action(cx.listener(|this, _: &ShowServices, window, cx| {
                 this.show_panel(Some(Panel::Services), window, cx);
