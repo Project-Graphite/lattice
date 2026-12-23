@@ -1,5 +1,6 @@
 use super::Language;
-use super::answers::range;
+use super::answers::{Texts, range};
+use crate::local_history::{self, Why};
 use crate::lsp::client::{Connection, Event};
 use crate::lsp::servers::{self, Places, Wanted};
 use crate::lsp::watch::{self, What};
@@ -7,6 +8,7 @@ use crate::lsp::{process, text};
 use crate::mailbox::Mailbox;
 use crate::system::folded;
 use crate::ui::Hub;
+use crate::ui::viewer::format::Shape;
 use gpui_kit::*;
 use lsp_types::TextEdit;
 use serde_json::{Value, json};
@@ -17,7 +19,7 @@ use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -26,7 +28,6 @@ const STARTING: Duration = Duration::from_secs(90);
 const RESTARTS: usize = 3;
 const RESTARTS_WITHIN: Duration = Duration::from_secs(180);
 const SETTLE: Duration = Duration::from_millis(300);
-const BOM: char = '\u{feff}';
 
 pub async fn within<T>(
     answer: impl Future<Output = Result<T, String>>,
@@ -46,12 +47,106 @@ pub async fn within<T>(
     .await
 }
 
+struct Shown {
+    version: i64,
+    text: Arc<str>,
+}
+
 pub struct Link {
     pub connection: Connection,
     pub capabilities: Value,
+    shown: Mutex<HashMap<String, Shown>>,
 }
 
 impl Link {
+    fn shown(&self) -> MutexGuard<'_, HashMap<String, Shown>> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn shows(&self, document: &Document) -> bool {
+        self.shown()
+            .get(&document.uri)
+            .is_some_and(|shown| shown.text == document.text)
+    }
+
+    pub fn texts(&self) -> Texts {
+        Texts(
+            self.shown()
+                .iter()
+                .filter_map(|(uri, shown)| Some((text::path(uri)?, shown.text.clone())))
+                .collect(),
+        )
+    }
+
+    fn outdated(&self, edit: &Value) -> bool {
+        let shown = self.shown();
+        edit["documentChanges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|change| {
+                let document = &change["textDocument"];
+                let known = document["uri"]
+                    .as_str()
+                    .and_then(text::path)
+                    .and_then(|path| shown.get(&text::uri(&path)));
+                known.is_some_and(|known| {
+                    document["version"]
+                        .as_i64()
+                        .is_some_and(|version| version != known.version)
+                })
+            })
+    }
+
+    fn open(&self, document: &Document, language: &str) {
+        if self.shown().contains_key(&document.uri) {
+            self.show(document);
+            return;
+        }
+        let shown = Shown {
+            version: 1,
+            text: document.text.clone(),
+        };
+        self.connection.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": {
+                "uri": document.uri,
+                "languageId": language,
+                "version": shown.version,
+                "text": &*shown.text,
+            } }),
+        );
+        self.shown().insert(document.uri.clone(), shown);
+    }
+
+    fn show(&self, document: &Document) -> bool {
+        let mut shown = self.shown();
+        let Some(shown) = shown.get_mut(&document.uri) else {
+            return false;
+        };
+        if shown.text == document.text {
+            return false;
+        }
+        let Some((range, inserted)) = text::change(&shown.text, &document.text) else {
+            return false;
+        };
+        shown.version += 1;
+        shown.text = document.text.clone();
+        let change = if self.incremental() {
+            json!({ "range": range, "text": inserted })
+        } else {
+            json!({ "text": &*shown.text })
+        };
+        self.connection.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": document.uri, "version": shown.version },
+                "contentChanges": [change],
+            }),
+        );
+        true
+    }
+
     pub fn can(&self, provider: &str) -> bool {
         !matches!(
             self.capabilities[provider],
@@ -60,6 +155,7 @@ impl Link {
     }
 
     fn close(&self, uri: &str) {
+        self.shown().remove(uri);
         self.connection.notify(
             "textDocument/didClose",
             json!({ "textDocument": { "uri": uri } }),
@@ -75,8 +171,7 @@ impl Link {
 pub struct Document {
     pub path: PathBuf,
     pub uri: String,
-    version: i64,
-    pub text: String,
+    pub text: Arc<str>,
     pub links: Vec<Arc<Link>>,
     pub inlay_hints: bool,
 }
@@ -86,53 +181,34 @@ impl Document {
         Self {
             uri: text::uri(&path),
             path,
-            version: 1,
-            text,
+            text: text.into(),
             links: Vec::new(),
             inlay_hints,
         }
     }
 
-    pub fn sync(&mut self, text: &str) {
-        let Some((range, inserted)) = text::change(&self.text, text) else {
-            return;
-        };
-        self.version += 1;
-        self.text = text.to_owned();
-        for link in &self.links {
-            let change = if link.incremental() {
-                json!({ "range": range, "text": inserted })
-            } else {
-                json!({ "text": text })
-            };
-            link.connection.notify(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": self.uri, "version": self.version },
-                    "contentChanges": [change],
-                }),
-            );
+    pub fn sync(&mut self, text: &str) -> bool {
+        if *self.text != *text {
+            self.text = text.into();
         }
+        let mut told = false;
+        for link in &self.links {
+            told |= link.show(self);
+        }
+        told
     }
 
     fn open(&mut self, link: Arc<Link>, language: &str) {
-        link.connection.notify(
-            "textDocument/didOpen",
-            json!({ "textDocument": {
-                "uri": self.uri,
-                "languageId": language,
-                "version": self.version,
-                "text": self.text,
-            } }),
-        );
+        link.open(self, language);
         self.links.push(link);
     }
 
     pub fn saved(&self) {
         for link in &self.links {
+            link.show(self);
             link.connection.notify(
                 "textDocument/didSave",
-                json!({ "textDocument": { "uri": self.uri }, "text": self.text }),
+                json!({ "textDocument": { "uri": self.uri }, "text": &*self.text }),
             );
         }
     }
@@ -262,14 +338,6 @@ impl Pool {
             return;
         }
         if let Some(link) = &server.link {
-            let path = document.borrow().path.clone();
-            if let Some(open) = server
-                .users
-                .iter()
-                .find(|user| user.document.borrow().path == path)
-            {
-                link.close(&open.document.borrow().uri);
-            }
             document.borrow_mut().open(link.clone(), &wanted.language);
         }
         server.users.push(User {
@@ -291,15 +359,18 @@ impl Pool {
                 continue;
             };
             let user = server.users.remove(at);
-            let document = user.document.borrow();
-            let still_open = server
-                .users
-                .iter()
-                .any(|other| other.document.borrow().path == document.path);
-            if let Some(link) = &server.link
-                && !still_open
-            {
-                link.close(&document.uri);
+            let uri = &user.document.borrow().uri;
+            if let Some(link) = &server.link {
+                match server
+                    .users
+                    .iter()
+                    .find(|other| other.document.borrow().uri == *uri)
+                {
+                    Some(other) => {
+                        link.show(&other.document.borrow());
+                    }
+                    None => link.close(uri),
+                }
             }
             if server.users.is_empty() {
                 if server.link.is_none() {
@@ -455,6 +526,7 @@ impl Pool {
         let link = Arc::new(Link {
             connection,
             capabilities: answer["capabilities"].clone(),
+            shown: Mutex::default(),
         });
         for user in &server.users {
             user.document
@@ -526,13 +598,27 @@ impl Pool {
             Event::Progress => cx.emit(PoolEvent::Status),
             Event::Refresh => cx.emit(PoolEvent::Refresh),
             Event::Apply { id, edit } => {
+                let Some(link) = self.servers.get(key).and_then(|server| server.link.clone())
+                else {
+                    return;
+                };
                 let applying = match text::workspace_edit(&edit) {
-                    Ok(files) => self.apply(files, cx),
+                    Ok(_) if link.outdated(&edit) => {
+                        Task::ready(Err("the text changed in the meantime".to_owned()))
+                    }
+                    Ok(files) => self.apply(files, link.texts(), cx),
                     Err(problem) => Task::ready(Err(problem)),
                 };
                 let connection = connection.clone();
-                cx.spawn(async move |_, _| {
+                let hub = self.hub.clone();
+                cx.spawn(async move |_, cx| {
                     let applied = applying.await;
+                    if let Err(problem) = &applied {
+                        hub.update(cx, |hub, cx| {
+                            hub.fail(format!("Not changed: {problem}"), cx)
+                        })
+                        .ok();
+                    }
                     connection.respond(
                         id,
                         json!({ "applied": applied.is_ok(), "failureReason": applied.err() }),
@@ -593,35 +679,67 @@ impl Pool {
     pub fn apply(
         &mut self,
         files: Vec<(PathBuf, Vec<TextEdit>)>,
+        basis: Texts,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let mut closed = Vec::new();
         let mut open = Vec::new();
         for (path, edits) in files {
-            let view = self
+            let mut views = self
                 .servers
                 .values()
                 .flat_map(|server| &server.users)
-                .find(|user| same(&user.document.borrow().path, &path))
-                .and_then(|user| user.view.upgrade());
-            match view {
-                Some(view) => open.push((view, edits)),
-                None => closed.push((path, edits)),
+                .filter(|user| same(&user.document.borrow().path, &path))
+                .filter_map(|user| Some((user.document.clone(), user.view.upgrade()?)))
+                .peekable();
+            if views.peek().is_none() {
+                closed.push((path, edits));
+                continue;
+            }
+            match views.find(|(document, _)| basis.agree(&path, &document.borrow().text)) {
+                Some((document, view)) => open.push((path, document, view, edits)),
+                None => return Task::ready(Err(changed(&path))),
             }
         }
-        let writing = cx.background_spawn(async move {
-            for (path, edits) in closed {
-                rewrite(&path, edits)
-                    .map_err(|error| format!("{}: {error}", crate::files::name(&path)))?;
+        let data = self.places.data.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_, cx| {
+            let (basis, rewritten) = executor
+                .spawn(async move {
+                    let rewritten = closed
+                        .into_iter()
+                        .map(|(path, edits)| rewrite(path, &edits, &basis))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok::<_, String>((basis, rewritten))
+                })
+                .await?;
+            if let Some((path, ..)) = open
+                .iter()
+                .find(|(path, document, ..)| !basis.agree(path, &document.borrow().text))
+            {
+                return Err(changed(path));
             }
-            Ok(())
-        });
-        cx.defer(move |cx| {
-            for (view, edits) in open {
-                view.update(cx, |view, cx| view.edit(edits, cx));
-            }
-        });
-        writing
+            cx.update(|cx| {
+                for (_, _, view, edits) in open {
+                    view.update(cx, |view, cx| view.edit(edits, cx));
+                }
+            });
+            executor
+                .spawn(async move {
+                    for Rewritten {
+                        path,
+                        before,
+                        after,
+                    } in rewritten
+                    {
+                        local_history::keep_bytes(&data, &path, &before, Why::Replaced)
+                            .and_then(|()| crate::files::write(&path, &after))
+                            .map_err(|error| format!("{}: {error}", crate::files::name(&path)))?;
+                    }
+                    Ok(())
+                })
+                .await
+        })
     }
 
     #[cfg(test)]
@@ -699,22 +817,33 @@ impl Server {
     }
 }
 
-fn rewrite(path: &Path, mut edits: Vec<TextEdit>) -> std::io::Result<()> {
-    let text = fs::read_to_string(path)?;
-    let (mark, body) = match text.strip_prefix(BOM) {
-        Some(body) => (true, body),
-        None => (false, text.as_str()),
-    };
-    if body.contains("\r\n") {
-        for edit in &mut edits {
-            edit.new_text = edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
-    }
-    let made = text::apply(body, &edits);
-    crate::files::write(
-        path,
-        if mark { format!("{BOM}{made}") } else { made }.as_bytes(),
+struct Rewritten {
+    path: PathBuf,
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+fn changed(path: &Path) -> String {
+    format!(
+        "{} changed in the meantime, so nothing was edited",
+        crate::files::name(path)
     )
+}
+
+fn rewrite(path: PathBuf, edits: &[TextEdit], basis: &Texts) -> Result<Rewritten, String> {
+    let named = |problem: String| format!("{}: {problem}", crate::files::name(&path));
+    let before = fs::read(&path).map_err(|error| named(error.to_string()))?;
+    let (text, shape) =
+        Shape::read(&before).ok_or_else(|| named("this is not a text file".to_owned()))?;
+    if !basis.agree(&path, &text) {
+        return Err(changed(&path));
+    }
+    let after = shape.write(&text::apply(&text, edits)).map_err(named)?;
+    Ok(Rewritten {
+        path,
+        before,
+        after,
+    })
 }
 
 fn initialize_params(root: &Value) -> Value {

@@ -27,12 +27,6 @@ pub fn offset(text: &str, position: Position) -> usize {
     })
 }
 
-pub fn chars_offset(text: &str, position: Position) -> usize {
-    line_at(text, position.line).map_or(text.len(), |(start, line)| {
-        start + column(line, position.character, |_| 1)
-    })
-}
-
 fn place(text: &str, offset: usize, width: fn(char) -> usize) -> Position {
     let before = &text[..text.floor_char_boundary(offset)];
     let start = before.rfind('\n').map_or(0, |at| at + 1);
@@ -128,10 +122,9 @@ pub fn uri(path: &Path) -> String {
     uri
 }
 
-pub fn path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let mut bytes = Vec::with_capacity(rest.len());
-    let mut left = rest.bytes();
+pub fn decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut left = text.bytes();
     while let Some(byte) = left.next() {
         if byte == b'%' {
             let digits = [left.next()?, left.next()?];
@@ -140,7 +133,11 @@ pub fn path(uri: &str) -> Option<PathBuf> {
             bytes.push(byte);
         }
     }
-    let path = String::from_utf8(bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+pub fn path(uri: &str) -> Option<PathBuf> {
+    let path = decoded(uri.strip_prefix("file://")?)?;
     if cfg!(unix) {
         return Some(PathBuf::from(path));
     }
@@ -206,7 +203,6 @@ mod tests {
         assert_eq!(position(text, x), Position::new(1, 5));
         assert_eq!(chars_position(text, x), Position::new(1, 4));
         assert_eq!(offset(text, Position::new(1, 5)), x);
-        assert_eq!(chars_offset(text, Position::new(1, 4)), x);
         assert_eq!(offset(text, Position::new(1, 99)), text.len() - 1);
         assert_eq!(offset(text, Position::new(9, 0)), text.len());
         assert_eq!(
