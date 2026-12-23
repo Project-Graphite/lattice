@@ -53,7 +53,7 @@ pub use workspace::Workspace;
 
 use crate::agents::background::Job;
 use crate::agents::limits::{self, Limits};
-use crate::agents::{Agent, Index, Indexer, Left, SessionRecord, launch};
+use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
@@ -81,7 +81,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const FOLDERS_KEPT: usize = 40;
 const FILES_KEPT: usize = 50;
 
 pub fn bind_keys(cx: &mut App) {
@@ -661,26 +660,12 @@ impl Hub {
                 folders.push(folder.clone());
             }
         }
-        let recent = self
-            .index
-            .sessions
-            .iter()
-            .filter_map(|session| session.cwd.as_ref())
-            .take(400);
-        for cwd in recent {
-            let found = Some(cwd).filter(|cwd| wsl::split(cwd).is_none());
-            let folder = found
-                .and_then(|cwd| crate::git::root(cwd))
-                .unwrap_or_else(|| cwd.clone());
-            if !folders.contains(&folder)
-                && folder.parent().is_some()
-                && folder != self.paths.home
-                && wsl::is_dir(&folder)
-            {
-                folders.push(folder);
-            }
+        for folder in &self.index.folders {
             if folders.len() + shares.len() >= FOLDERS_KEPT {
                 break;
+            }
+            if !folders.contains(folder) {
+                folders.push(folder.clone());
             }
         }
         let new = shares
