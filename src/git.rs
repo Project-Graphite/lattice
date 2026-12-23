@@ -104,6 +104,26 @@ pub fn root(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
+pub fn repositories(folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for folder in folders {
+        let mut inside = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join(".git").exists())
+            .collect::<Vec<_>>();
+        inside.sort();
+        for repository in root(folder).into_iter().chain(inside) {
+            if !found.contains(&repository) {
+                found.push(repository);
+            }
+        }
+    }
+    found
+}
+
 pub fn command(root: &Path) -> Command {
     prepared("git".as_ref(), root)
 }
@@ -662,6 +682,27 @@ mod tests {
             names(&status.unstaged),
             ["D gone.rs", "! fight.rs", "U notes.txt"]
         );
+    }
+
+    #[test]
+    fn a_folder_offers_its_repository_and_the_ones_just_inside_it() {
+        let folder = std::env::temp_dir().join(format!("lattice-around-{}", std::process::id()));
+        for inside in ["b/.git", "a/.git", "plain", "far/away/.git"] {
+            fs::create_dir_all(folder.join(inside)).unwrap();
+        }
+        let [a, b] = ["a", "b"].map(|name| folder.join(name));
+        let around = |folders: &[&PathBuf]| {
+            repositories(&folders.iter().copied().cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(around(&[&folder]), [a.clone(), b.clone()]);
+        assert_eq!(around(&[&b, &folder]), [b, a]);
+        fs::create_dir(folder.join(".git")).unwrap();
+        assert_eq!(
+            around(&[&folder.join("plain")]),
+            std::slice::from_ref(&folder)
+        );
+        assert_eq!(around(&[&folder]).len(), 3);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     pub(super) fn repository_with(name: &str, files: &[(&str, &str)]) -> PathBuf {

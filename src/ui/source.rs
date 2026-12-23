@@ -2,6 +2,7 @@ mod combining;
 mod dialogs;
 mod graph;
 mod manage;
+mod nearby;
 mod picker;
 mod pulls;
 mod writing;
@@ -74,8 +75,12 @@ enum Line {
 pub struct SourcePanel {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
+    window: AnyWindowHandle,
+    folder: Option<PathBuf>,
+    own: Option<PathBuf>,
+    nearby: nearby::Nearby,
     root: Option<PathBuf>,
-    pub repository: Option<Repository>,
+    repository: Option<Repository>,
     problem: Option<String>,
     message: Entity<TextareaState>,
     writer: Entity<Writer>,
@@ -140,6 +145,10 @@ impl SourcePanel {
             writer: cx.new(|_| Writer::new(hub.clone())),
             hub,
             desk,
+            window: window.window_handle(),
+            folder: None,
+            own: None,
+            nearby: nearby::Nearby::default(),
             root: None,
             repository: None,
             problem: None,
@@ -168,16 +177,22 @@ impl SourcePanel {
 
     fn show_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let root = self
-            .desk
-            .read(cx)
-            .folder
-            .as_deref()
-            .filter(|_| hub.on("git"))
-            .and_then(git::root);
-        if root.is_some() && root == self.root {
-            return;
+        let folder = self.desk.read(cx).folder.clone();
+        let folder = folder.filter(|_| hub.on("git"));
+        let own = folder.as_deref().and_then(git::root);
+        let moved = own.is_none() && folder != self.folder;
+        self.folder = folder;
+        if moved || own != self.own {
+            self.own = own.clone();
+            self.nearby = nearby::Nearby::default();
+            self.show(own, window, cx);
         }
+        if self._watching.is_some() {
+            self.look_again(cx);
+        }
+    }
+
+    fn show(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.writer.update(cx, |writer, _| writer.stop());
         let typed = self.message.read(cx).value();
         if let Some(left) = self.root.take()
@@ -216,6 +231,7 @@ impl SourcePanel {
                             seen = now;
                             this.refresh(cx);
                         }
+                        this.look_around(cx);
                         this.fetch_by_itself(cx);
                     })
                     .is_ok()
@@ -231,6 +247,9 @@ impl SourcePanel {
             cx.notify();
             return;
         };
+        if self.root != self.own {
+            self.look_around(cx);
+        }
         if self._reading.is_some() {
             self.again = true;
             return;
@@ -365,6 +384,7 @@ impl SourcePanel {
         }
         self.busy = Some(doing);
         cx.notify();
+        let at = root.clone();
         let working = cx.background_spawn(async move { job(root) });
         self._working = Some(cx.spawn_in(window, async move |this, cx| {
             let result = working.await;
@@ -374,7 +394,7 @@ impl SourcePanel {
                     Ok(done) => then(this, done, window, cx),
                     Err(error) => this.hub.update(cx, |hub, cx| hub.fail(error, cx)),
                 }
-                this.refresh(cx);
+                this.read_again(&at, cx);
                 cx.notify();
             })
             .ok();
@@ -394,6 +414,7 @@ impl SourcePanel {
         }
         self.busy = Some(doing);
         cx.notify();
+        let at = root.clone();
         let working = cx.background_spawn(async move { job(root) });
         self._working = Some(cx.spawn(async move |this, cx| {
             let result = working.await;
@@ -404,7 +425,7 @@ impl SourcePanel {
                     Ok(()) => hub.say(done, cx),
                     Err(error) => hub.fail(error, cx),
                 });
-                this.refresh(cx);
+                this.read_again(&at, cx);
                 cx.notify();
             })
             .ok();
@@ -1147,11 +1168,13 @@ impl Render for SourcePanel {
                 ),
                 cx,
             ))
+            .children(self.repositories(cx))
             .map(|this| match (repository, &self.root) {
+                (_, None) if self.folder.is_some() && !self.has_looked() => this,
                 (_, None) => this.child(empty(
                     IconName::GitBranch,
                     "Not a git repository",
-                    "The current folder is not inside a repository.",
+                    "The current folder is not inside a repository and has none in it.",
                     None,
                     cx,
                 )),
