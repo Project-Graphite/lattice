@@ -4,6 +4,7 @@ mod graph;
 mod manage;
 mod picker;
 mod pulls;
+mod writing;
 
 use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
@@ -24,6 +25,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use writing::Writer;
 
 const ROW: Pixels = px(26.);
 const EVERY: Duration = Duration::from_secs(5);
@@ -76,6 +78,7 @@ pub struct SourcePanel {
     pub repository: Option<Repository>,
     problem: Option<String>,
     message: Entity<TextareaState>,
+    writer: Entity<Writer>,
     messages: HashMap<PathBuf, SharedString>,
     lines: Vec<Line>,
     graph: Vec<Row>,
@@ -134,6 +137,7 @@ impl SourcePanel {
                     }
                 }),
             ],
+            writer: cx.new(|_| Writer::new(hub.clone())),
             hub,
             desk,
             root: None,
@@ -174,6 +178,7 @@ impl SourcePanel {
         if root.is_some() && root == self.root {
             return;
         }
+        self.writer.update(cx, |writer, _| writer.stop());
         let typed = self.message.read(cx).value();
         if let Some(left) = self.root.take()
             && !typed.trim().is_empty()
@@ -444,6 +449,28 @@ impl SourcePanel {
             window,
             cx,
         );
+    }
+
+    fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let message = self.message.clone();
+        let started = message.read(cx).value();
+        self.writer.update(cx, |writer, cx| {
+            writer.write(
+                move || git::brief::commit(&root, &started),
+                move |text, window, cx| {
+                    message.update(cx, |state, cx| {
+                        state.set_disabled(false, cx);
+                        state.replace_all(text.to_owned(), window, cx);
+                        state.focus(window, cx);
+                    });
+                },
+                window,
+                cx,
+            );
+        });
     }
 
     fn branch_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
@@ -919,7 +946,9 @@ impl SourcePanel {
         let ink = ink(cx);
         let status = &repository.status;
         let changes = status.staged.len() + status.unstaged.len();
-        let ready = !self.message.read(cx).value().trim().is_empty() && changes > 0;
+        let writing = self.writer.read(cx).is_writing();
+        let ready = !writing && !self.message.read(cx).value().trim().is_empty() && changes > 0;
+        let this = cx.entity();
         let push_status = status.clone();
         v_flex()
             .px_3()
@@ -1018,7 +1047,11 @@ impl SourcePanel {
                     .underway
                     .map(|underway| self.waiting(underway, repository, cx)),
             )
-            .child(Textarea::new(&self.message).text_size(px(13.)))
+            .child(
+                Textarea::new(&self.message)
+                    .text_size(px(13.))
+                    .disabled(writing),
+            )
             .child(
                 h_flex()
                     .gap_1()
@@ -1028,16 +1061,26 @@ impl SourcePanel {
                             .small()
                             .flex_1()
                             .label(match self.busy {
+                                _ if writing => "Writing the message".to_owned(),
                                 Some(doing) => doing.to_owned(),
                                 None if status.staged.is_empty() && changes > 0 => {
                                     "Commit all changes".to_owned()
                                 }
                                 None => "Commit".to_owned(),
                             })
-                            .loading(self.busy.is_some())
+                            .loading(self.busy.is_some() || writing)
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                     )
+                    .children(writing::button(
+                        &self.writer,
+                        "Let an agent write the message",
+                        changes > 0,
+                        move |window, cx| {
+                            this.update(cx, |this, cx| this.write_message(window, cx));
+                        },
+                        cx,
+                    ))
                     .child(
                         tool(
                             "more-git",

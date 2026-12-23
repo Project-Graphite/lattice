@@ -1,9 +1,15 @@
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub struct Running(Child);
+
+impl Running {
+    pub fn errors(&mut self) -> Option<ChildStderr> {
+        self.0.stderr.take()
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -17,12 +23,21 @@ pub fn start(
     args: &[String],
     folder: &Path,
 ) -> io::Result<(Running, ChildStdin, ChildStdout)> {
+    start_with(program, args, folder, Stdio::null())
+}
+
+pub fn start_with(
+    program: &Path,
+    args: &[String],
+    folder: &Path,
+    errors: Stdio,
+) -> io::Result<(Running, ChildStdin, ChildStdout)> {
     let mut child = Command::new(program)
         .args(args)
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors)
         .process_group(0)
         .spawn()?;
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {

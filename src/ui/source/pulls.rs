@@ -1,7 +1,8 @@
 use super::manage::entry;
+use super::writing::{self, Writer};
 use super::{Line, ROW, Section, SourcePanel};
 use crate::gh::{self, Board, Check, Listed, Outcome};
-use crate::git::Repository;
+use crate::git::{Repository, brief};
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::{Open, icon, row, tool};
@@ -10,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -345,24 +346,55 @@ impl SourcePanel {
             return;
         };
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        if let Some(subject) = self.head_subject() {
-            title.update(cx, |title, cx| title.set_value(subject, window, cx));
-        }
+        let subject = self.head_subject().unwrap_or_default();
+        title.update(cx, |title, cx| {
+            title.set_value(subject.clone(), window, cx);
+        });
         let body = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Description")
                 .auto_grow(4, 12)
         });
         let draft = Rc::new(Cell::new(false));
+        let writer = cx.new(|_| Writer::new(self.hub.clone()));
         let this = cx.entity();
         let first = title.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let writing = writer.read(cx).is_writing();
+            let write = {
+                let (writer, root) = (writer.clone(), root.clone());
+                let (title, body, subject) = (title.clone(), body.clone(), subject.clone());
+                move |window: &mut Window, cx: &mut App| {
+                    let root = root.clone();
+                    let typed = Some(title.read(cx).value()).filter(|title| *title != subject);
+                    let started = [typed.unwrap_or_default(), body.read(cx).value()];
+                    let (title, body) = (title.clone(), body.clone());
+                    writer.update(cx, |writer, cx| {
+                        writer.write(
+                            move || brief::pull(&root, &started[0], &started[1]),
+                            move |text, window, cx| {
+                                let (first, rest) = brief::title_and_description(text);
+                                title.update(cx, |title, cx| {
+                                    title.set_disabled(false, cx);
+                                    title.replace_all(first.to_owned(), window, cx);
+                                });
+                                body.update(cx, |body, cx| {
+                                    body.set_disabled(false, cx);
+                                    body.replace_all(rest.to_owned(), window, cx);
+                                });
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            };
             let done = {
                 let (this, root) = (this.clone(), root.clone());
                 let (title, body, draft) = (title.clone(), body.clone(), draft.clone());
                 move |window: &mut Window, cx: &mut App| {
                     let title = title.read(cx).value().trim().to_owned();
-                    if title.is_empty() {
+                    if title.is_empty() || writing {
                         return;
                     }
                     let (body, draft) = (body.read(cx).value().to_string(), draft.get());
@@ -395,8 +427,8 @@ impl SourcePanel {
                     v_flex()
                         .gap_2()
                         .text_size(px(13.))
-                        .child(Input::new(&title))
-                        .child(Textarea::new(&body))
+                        .child(Input::new(&title).disabled(writing))
+                        .child(Textarea::new(&body).disabled(writing))
                         .child(
                             Checkbox::new("draft")
                                 .label("Draft")
@@ -410,8 +442,15 @@ impl SourcePanel {
                 .footer(
                     h_flex()
                         .w_full()
-                        .justify_end()
                         .gap_2()
+                        .children(writing::button(
+                            &writer,
+                            "Let an agent write the title and description",
+                            true,
+                            write,
+                            cx,
+                        ))
+                        .child(div().flex_1())
                         .child(
                             Button::new("cancel")
                                 .small()
@@ -422,7 +461,9 @@ impl SourcePanel {
                             Button::new("ok")
                                 .primary()
                                 .small()
-                                .label("Create")
+                                .loading(writing)
+                                .disabled(writing)
+                                .label(if writing { "Writing" } else { "Create" })
                                 .on_click(move |_, window, cx| done(window, cx)),
                         ),
                 )

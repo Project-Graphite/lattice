@@ -7,6 +7,7 @@ pub mod launch;
 pub mod limits;
 pub mod text;
 pub mod transcript;
+pub mod words;
 
 pub use index::{FOLDERS_KEPT, Index, Indexer, Usage, UsageRow};
 
