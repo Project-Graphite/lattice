@@ -26,7 +26,7 @@
 - **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
 - **Layout.** Put any panel on the left, on the right or at the bottom by dragging its icon, and keep terminals at the bottom in their own row of tabs. Buttons in the title bar open and close each side, and **Reset the layout** brings the standard one back. Zoom the whole window with `Ctrl+=` and `Ctrl+-`.
 - **Files.** Create, rename, duplicate, move, copy and paste, also to and from Windows Explorer, delete to the recycle bin and undo, with Git colours on changed, new, ignored and conflicted files. Jump to the `.agents` and `.archive` folders that apply to the current folder.
-- **Find anything.** `Ctrl+P` opens a file by name; add `:line:column` to land there, or start with `>` to run a command. `Ctrl+Shift+F` searches inside files with case, whole word and regular expression options and include and exclude patterns, and replaces with a preview and undo. With a regular expression, `$1` and `\n` work in the replacement.
+- **Find anything.** `Ctrl+P` opens a file by name; add `:line:column` to land there, or type `>` for a command, `@` for a symbol in the open file, `#` for one in the project and `:` for a line. `Ctrl+Shift+P` lists every command with its keys, the ones you used last first. `Ctrl+Shift+F` searches inside files with case, whole word and regular expression options and include and exclude patterns, and replaces with a preview and undo. With a regular expression, `$1` and `\n` work in the replacement.
 - **Editor.** Multiple cursors, find and replace, folding, sticky headers and the usual VS Code line shortcuts. The gutter shows what changed since the last commit; click a mark to see the old lines, undo them, stage them or ask an agent about them. Unsaved text is kept through closing, crashes and updates. Changes made on disk, by you or an agent, appear in place, and if you have unsaved edits too, both versions are shown side by side. A file deleted on disk stays open and is only written back when you save it. The path above the text opens what lies beside each folder and ends with the function you are in, which opens the file's outline. Brackets are coloured by depth. Images, Markdown, CSV and notebooks have their own views, very large files open read-only and binary files open as hex.
 - **Office files.** Word documents, PowerPoint slides and Excel workbooks open in a tab, without Office. Documents show their pages, numbering, tables, notes, comments and tracked changes, which you can view as made, accepted or rejected. Slides show their layouts, charts and speaker notes. Workbooks show number formats, conditional colours, charts, frozen rows and the formula behind a cell, and only load the rows you look at. Search them, select text to ask an agent about it, or open the file in its own app. They are read only, a change on disk appears in place, and nothing in them can run or load from the web. The older `.doc`, `.xls` and `.ppt` types and files with a password need their own app.
 - **Code help.** Completions, hover, go to definition, references, rename with a preview, quick fixes, formatting, problems and symbols, from the language server already on your PC. Lattice downloads nothing: when it finds no server, a button in the file's status bar copies the command that installs one. A server can run code from your project, so Lattice asks once per folder whether you trust it. It starts with the first file that needs it and stops a few minutes after the last one closes. Your own snippets are suggested too: those you write with **Edit snippets for this kind of file**, those VS Code already has, and a project's `.vscode` ones.
@@ -199,7 +199,8 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
 | `Ctrl+W`, `Ctrl+Shift+W` | Close the tab |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+1` to `Ctrl+9` | Move between tabs |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Go through tabs in the order you used them |
+| `Ctrl+PageDown`, `Ctrl+PageUp`, `Ctrl+1` to `Ctrl+9` | Move between tabs in the order they stand |
 | `Ctrl+\`, `Ctrl+Alt+\` | Split right |
 | `Ctrl+Shift+\` | Split down |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
@@ -221,6 +222,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
 | `Ctrl+P`, `Ctrl+Alt+P` | Open a file by name |
+| `Ctrl+Shift+P` | Run a command |
 | `Ctrl+Shift+F` | Search inside files. `F4` and `Shift+F4` step through the results |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
 | `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
