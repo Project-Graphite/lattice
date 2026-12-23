@@ -7,6 +7,7 @@ use crate::agents::launch::powershell_quoted;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
+pub use find::palette_commands;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
@@ -133,6 +134,7 @@ pub struct Terminal {
     pub typed: bool,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
+    folder: Option<PathBuf>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -216,11 +218,13 @@ const FIRST_SIZE: GridSize = GridSize {
 
 const LINES_READ: i32 = 600;
 
+fn shell_name(program: &str) -> Option<String> {
+    let name = Path::new(program).file_stem()?;
+    Some(name.to_string_lossy().to_lowercase())
+}
+
 fn quoted(path: &Path, program: &str) -> String {
-    let shell = Path::new(program)
-        .file_stem()
-        .map(|name| name.to_string_lossy().to_lowercase());
-    match shell.as_deref() {
+    match shell_name(program).as_deref() {
         Some("wsl") => format!("'{}'", wsl::inside(path).replace('\'', r"'\''")),
         Some("powershell" | "pwsh") => powershell_quoted(&path.to_string_lossy()),
         _ if cfg!(windows) => format!("\"{}\"", path.display()),
@@ -316,6 +320,7 @@ impl Terminal {
             typed: false,
             finder: None,
             commands: VecDeque::new(),
+            folder: None,
         }
     }
 
@@ -985,6 +990,14 @@ impl Render for Terminal {
                     cx.propagate();
                 } else {
                     this.go_to_command(false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &find::Clear, _, cx| {
+                if this.in_full_screen() {
+                    cx.propagate();
+                } else {
+                    this.clear(cx);
                 }
             }))
             .child(screen)

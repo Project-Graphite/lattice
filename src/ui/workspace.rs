@@ -561,7 +561,7 @@ impl View {
                     (Some(id), _) => Some(SavedTab::Session { id: id.clone() }),
                     (None, None) if view.runs_a_program() => None,
                     (None, None) => Some(SavedTab::Shell {
-                        cwd: view.cwd.clone(),
+                        cwd: view.folder(cx),
                     }),
                     (None, Some(_)) => None,
                 }
@@ -2637,22 +2637,21 @@ impl Workspace {
                 when: String::new(),
                 act: Act::Dispatch(action),
             });
-        let in_file = matches!(
-            self.active().and_then(|id| self.view(id)),
-            Some(View::File(_))
-        );
-        let editing = in_file
-            .then(viewer::palette_commands)
-            .into_iter()
-            .flatten()
-            .map(|(glyph, text, action)| Choice {
-                kind: Kind::Action,
-                glyph: Glyph::Named(glyph),
-                text: text.to_owned(),
-                detail: String::new(),
-                when: String::new(),
-                act: Act::Dispatch(action),
-            });
+        let in_front = match self.active().and_then(|id| self.view(id)) {
+            Some(View::File(_)) => viewer::palette_commands(),
+            Some(View::Session(view)) if view.read(cx).terminal.is_some() => {
+                crate::terminal::palette_commands()
+            }
+            _ => Vec::new(),
+        };
+        let in_front = in_front.into_iter().map(|(glyph, text, action)| Choice {
+            kind: Kind::Action,
+            glyph: Glyph::Named(glyph),
+            text: text.to_owned(),
+            detail: String::new(),
+            when: String::new(),
+            act: Act::Dispatch(action),
+        });
         let scripts = self
             .scripts
             .read(cx)
@@ -2668,7 +2667,7 @@ impl Workspace {
                 act: Act::Open(Open::Script(Box::new(script.clone()))),
             });
         tabs.chain(spaces)
-            .chain(editing)
+            .chain(in_front)
             .chain(actions)
             .chain(scripts)
             .chain(mods)

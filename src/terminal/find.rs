@@ -1,29 +1,87 @@
-use super::Terminal;
+use super::{Terminal, links, shell_name};
 use crate::theme::ink;
 use crate::ui::tool;
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Direction, Line, Point as GridPoint};
+use alacritty_terminal::index::{Column, Direction, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
+use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Sizable, h_flex};
+use gpui_kit::component::{Selectable, Sizable, h_flex};
 use gpui_kit::*;
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const MOST: usize = 10_000;
 const COMMANDS_KEPT: usize = 200;
 const SETTLES: Duration = Duration::from_millis(200);
+const RESTS: u32 = 10;
 
-actions!(terminal, [Find, PreviousCommand, NextCommand]);
+actions!(
+    terminal,
+    [Find, PreviousCommand, NextCommand, SelectAll, Clear]
+);
+
+type Flag = fn(&mut With) -> &mut bool;
+
+#[derive(Clone, Copy, Default)]
+struct With {
+    case: bool,
+    word: bool,
+    regex: bool,
+}
+
+impl With {
+    fn pattern(self, query: &str) -> String {
+        let plain = if self.regex {
+            query.to_owned()
+        } else {
+            regex::escape(query)
+        };
+        let case = if self.case { "(?-i)" } else { "" };
+        if self.word {
+            format!(r"{case}(?-u:\b)(?:{plain})(?-u:\b)")
+        } else {
+            format!("{case}{plain}")
+        }
+    }
+}
+
+pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
+    vec![
+        (IconName::Search, "Find in the terminal", Box::new(Find)),
+        (
+            IconName::ArrowUp,
+            "Go to the command above",
+            Box::new(PreviousCommand),
+        ),
+        (
+            IconName::ArrowDown,
+            "Go to the command below",
+            Box::new(NextCommand),
+        ),
+        (
+            IconName::Copy,
+            "Select everything in the terminal",
+            Box::new(SelectAll),
+        ),
+        (IconName::Eraser, "Clear the terminal", Box::new(Clear)),
+    ]
+}
 
 pub(super) struct Finder {
     query: Entity<InputState>,
-    matches: Vec<Match>,
+    with: With,
+    valid: bool,
+    matches: VecDeque<Match>,
     at: usize,
     history: usize,
+    took: Duration,
     again: Option<Task<()>>,
     _typed: Subscription,
 }
@@ -64,16 +122,64 @@ impl Terminal {
         self.mode().contains(TermMode::ALT_SCREEN)
     }
 
-    pub(super) fn note_command(&mut self) {
+    fn before_the_cursor(&self) -> Option<String> {
         let term = self.term.lock();
         let cursor = term.grid().cursor.point;
         if cursor.column.0 == 0 {
-            return;
+            return None;
         }
         let from = term.line_search_left(cursor);
         let until = GridPoint::new(cursor.line, cursor.column - 1);
-        let written = term.bounds_to_string(from, until).trim_end().to_owned();
+        Some(term.bounds_to_string(from, until).trim_end().to_owned())
+    }
+
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.before_the_cursor()
+            .and_then(|written| links::prompt(&written))
+            .or_else(|| self.folder.clone())
+            .filter(|folder| folder.is_dir())
+    }
+
+    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+        let mut term = self.term.lock();
+        let first = GridPoint::new(term.topmost_line(), Column(0));
+        let last = (first.line.0..=term.bottommost_line().0)
+            .rev()
+            .map(Line)
+            .find(|&line| !term.grid()[line].is_clear())
+            .unwrap_or(first.line);
+        let mut all = Selection::new(SelectionType::Simple, first, Side::Left);
+        all.update(GridPoint::new(last, term.last_column()), Side::Right);
+        term.selection = Some(all);
         drop(term);
+        cx.notify();
+    }
+
+    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+        let redraws = self.exit_code.is_none()
+            && !self.is_busy()
+            && matches!(
+                shell_name(&self.launch.program).as_deref(),
+                Some("powershell" | "pwsh" | "bash" | "zsh" | "fish")
+            );
+        let mut term = self.term.lock();
+        term.clear_screen(ClearMode::Saved);
+        if redraws {
+            term.grid_mut().reset_region(..);
+        }
+        term.selection = None;
+        drop(term);
+        if redraws {
+            self.write(b"\x0c".as_slice());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn note_command(&mut self) {
+        let Some(written) = self.before_the_cursor() else {
+            return;
+        };
+        self.folder = links::prompt(&written).or(self.folder.take());
         self.commands.retain(|known| *known != written);
         if !written.is_empty() {
             self.commands.push_back(written);
@@ -124,9 +230,12 @@ impl Terminal {
             });
             self.finder = Some(Finder {
                 query,
-                matches: Vec::new(),
+                with: With::default(),
+                valid: true,
+                matches: VecDeque::new(),
                 at: 0,
                 history: 0,
+                took: Duration::ZERO,
                 again: None,
                 _typed: typed,
             });
@@ -158,23 +267,26 @@ impl Terminal {
         let Some(finder) = &mut self.finder else {
             return;
         };
+        let started = Instant::now();
         let query = finder.query.read(cx).value();
+        let wanted = RegexSearch::new(&finder.with.pattern(&query));
         let term = self.term.lock();
         let from = GridPoint::new(term.topmost_line(), Column(0));
         let until = GridPoint::new(term.bottommost_line(), term.last_column());
-        finder.matches = if query.is_empty() {
-            Vec::new()
-        } else {
-            RegexSearch::new(&regex::escape(&query)).map_or_else(
-                |_| Vec::new(),
-                |mut wanted| {
-                    RegexIter::new(from, until, Direction::Right, &term, &mut wanted)
-                        .take(MOST)
-                        .collect()
-                },
-            )
-        };
+        finder.valid = wanted.is_ok();
+        finder.matches.clear();
+        if let Ok(mut wanted) = wanted
+            && !query.is_empty()
+        {
+            for found in RegexIter::new(from, until, Direction::Right, &term, &mut wanted) {
+                if finder.matches.len() == MOST {
+                    finder.matches.pop_front();
+                }
+                finder.matches.push_back(found);
+            }
+        }
         finder.history = term.history_size();
+        finder.took = started.elapsed();
         finder.at = finder.at.min(finder.matches.len().saturating_sub(1));
         finder.again = None;
         cx.notify();
@@ -184,8 +296,9 @@ impl Terminal {
         if let Some(finder) = &mut self.finder
             && finder.again.is_none()
         {
+            let rest = SETTLES.max(finder.took * RESTS);
             finder.again = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SETTLES).await;
+                cx.background_executor().timer(rest).await;
                 this.update(cx, |this, cx| this.find_again(cx)).ok();
             }));
         }
@@ -230,6 +343,30 @@ impl Terminal {
         let ink = ink(cx);
         let finder = self.finder.as_ref()?;
         let count = finder.matches.len();
+        let With { case, word, regex } = finder.with;
+        let switches: [(_, _, _, _, Flag); 3] = [
+            (
+                "terminal-case",
+                IconName::CaseSensitive,
+                "Match case",
+                case,
+                |with| &mut with.case,
+            ),
+            (
+                "terminal-word",
+                IconName::WholeWord,
+                "Whole word",
+                word,
+                |with| &mut with.word,
+            ),
+            (
+                "terminal-regex",
+                IconName::Regex,
+                "Regular expression",
+                regex,
+                |with| &mut with.regex,
+            ),
+        ];
         Some(
             h_flex()
                 .absolute()
@@ -245,12 +382,25 @@ impl Terminal {
                 .text_size(px(12.))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
                 .child(div().w(px(200.)).child(Input::new(&finder.query).xsmall()))
+                .children(switches.map(|(id, glyph, tip, on, flag)| {
+                    tool(id, glyph, tip).selected(on).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(finder) = &mut this.finder {
+                                let flag = flag(&mut finder.with);
+                                *flag = !*flag;
+                            }
+                            this.find_again(cx);
+                            this.go_to_lowest(cx);
+                        },
+                    ))
+                }))
                 .child(
                     div()
                         .min_w(px(76.))
                         .px_1()
                         .text_color(ink.muted)
                         .child(match count {
+                            0 if !finder.valid => "Not valid".to_owned(),
                             0 => "No matches".to_owned(),
                             MOST => format!("{} of {count}+", finder.at + 1),
                             _ => format!("{} of {count}", finder.at + 1),
@@ -356,6 +506,80 @@ mod tests {
         assert_eq!(found(&terminal, &window).1, 0);
         window.simulate_keystrokes("escape");
         terminal.read_with(&window, |terminal, _| assert!(terminal.finder.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_search_can_match_case_whole_words_and_patterns(cx: &mut TestAppContext) {
+        let (terminal, mut window) = printed(cx);
+        terminal.update(&mut window, |terminal, cx| {
+            terminal.feed(b"one part, party, apart, Part 7\r\n", cx);
+        });
+        for (text, case, word, regex, wanted) in [
+            ("part 1", false, false, false, 100),
+            ("part 7", false, false, false, 1),
+            ("part 7", true, false, false, 0),
+            ("part", false, true, false, 302),
+            ("part", true, true, false, 301),
+            ("part", false, false, false, 304),
+            (r"line \d of part [02]", false, false, true, 20),
+            (r"(", false, false, true, 0),
+        ] {
+            search(&terminal, text, &mut window);
+            terminal.update(&mut window, |terminal, cx| {
+                terminal.finder.as_mut().unwrap().with = With { case, word, regex };
+                terminal.find_again(cx);
+                let finder = terminal.finder.as_ref().unwrap();
+                assert_eq!(finder.matches.len(), wanted, "{text}");
+                assert_eq!(finder.valid, text != "(");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_output_keeps_its_newest_matches(cx: &mut TestAppContext) {
+        let (terminal, mut window) = printed(cx);
+        terminal.update(&mut window, |terminal, cx| {
+            terminal.feed("a a a a a a\r\n".repeat(MOST / 5).as_bytes(), cx);
+            terminal.feed(b"the last a", cx);
+        });
+        search(&terminal, "a", &mut window);
+        assert_eq!(
+            found(&terminal, &window),
+            (MOST - 1, MOST, "the last a".to_owned())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn everything_printed_can_be_selected_and_cleared(cx: &mut TestAppContext) {
+        let (terminal, mut window) = printed(cx);
+        terminal.update(&mut window, |terminal, cx| {
+            terminal.feed(b"\r\n\r\n", cx);
+            terminal.select_all(cx);
+            let all = terminal.selection().unwrap();
+            assert!(all.starts_with("C:\\made-up>run 0\n") && all.ends_with("of part 2"));
+            assert_eq!(all.lines().count(), 303);
+            terminal.clear(cx);
+            let term = terminal.term.lock();
+            assert!(term.history_size() == 0 && term.selection.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_folder_follows_the_prompt(cx: &mut TestAppContext) {
+        let (terminal, mut window) = printed(cx);
+        let folder = std::env::temp_dir();
+        let prompt = format!("PS {}> ", folder.display());
+        terminal.update(&mut window, |terminal, cx| {
+            assert_eq!(terminal.folder(), None);
+            terminal.feed(prompt.as_bytes(), cx);
+            assert_eq!(terminal.folder().as_ref(), Some(&folder));
+            terminal.feed(b"cargo build", cx);
+            terminal.note_command();
+            terminal.feed(b"\r\n  Compiling", cx);
+            assert_eq!(terminal.folder().as_ref(), Some(&folder));
+            terminal.feed(b"\r\nPS C:\\made-up> ", cx);
+            assert_eq!(terminal.folder(), None);
+        });
     }
 
     #[gpui_kit::test]
