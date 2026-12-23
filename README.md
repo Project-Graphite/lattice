@@ -2,7 +2,7 @@
 
 <h1 align="center">Lattice</h1>
 
-<p align="center">Claude Code, Codex and Antigravity in one native Windows window, next to your terminals,<br>folders, Git, the web and Strata.</p>
+<p align="center">Claude Code, Codex and Antigravity in one native window on Windows or Linux, next to your terminals,<br>folders, Git, the web and Strata.</p>
 
 <p align="center">
   <img src=".images/overview.png" width="900" alt="The overview: buttons that start Claude Code, Codex, Antigravity or a terminal in the chosen folder, three running sessions with one waiting for an answer, recent sessions to pick up again and the plan limits">
@@ -21,7 +21,7 @@
 - **Layouts.** `Ctrl+Alt+L` shows every workspace as a small picture of its panes and swaps the whole window to the one you pick: tabs, panes and side panels together. Start a new one there with one to four panes, and each empty pane offers a new tab, a terminal or a recent session.
 - **Split panes.** Drag a tab to the edge of a pane to split it, to the middle to move it there, or into another row of tabs. Sessions, files and folders drag in too. Drag a divider to resize and double-click it to even the panes out.
 - **Groups.** Keep sessions of any agent, terminals with a command to run, files, folders, pages and fresh agent starts together. Each group has a workspace of its own, so opening one from the Groups panel, the overview, search or `Ctrl+Shift+1` to `9` swaps the window to its panes, and swapping back finds everything where you left it. What already runs elsewhere moves along without stopping. You can also add a group's tabs to the workspace you are in, or make a group of the tabs you have open. Drag anything in from its list or its tab. A group shows when something inside needs you, and can message every session in it that is listening.
-- **Real terminals.** A native terminal on Windows' own ConPTY, with links, selection, scrollback, image paste and file drop. `Ctrl+F` finds text in everything it printed, and `Ctrl+Up` and `Ctrl+Down` go from one command to the next.
+- **Real terminals.** A native terminal on the system's own console, with links, selection, scrollback, image paste and file drop. `Ctrl+F` finds text in everything it printed, and `Ctrl+Up` and `Ctrl+Down` go from one command to the next.
 - **Beacon built in.** [Beacon](https://github.com/Project-Graphite/beacon) runs inside Lattice. You can answer Claude Code's permission prompts, questions and plan approvals, see the change or command before you allow it, message a session, keep one or all of them quiet, hide one until it moves again, and look back at recent alerts. Commands that can destroy something are marked and need a second press. A floating pill shows what waits for you over any program, and `Ctrl+Alt+Space` opens it. Codex and Antigravity show their progress here and ask their questions in their own terminal. If the Beacon app is open, Lattice joins it instead.
 - **Round table.** See your agents as little characters. Each model has its own look, types or scribbles while it works, raises a hand when it needs you and dozes when idle. When one session delegates to others they gather round a table with the caller at the head, and when agents share their rules and skills the three families sit around one book. Click any character to open its session.
 - **Layout.** Put any panel on the left, on the right or at the bottom by dragging its icon, and keep terminals at the bottom in their own row of tabs. Buttons in the title bar open and close each side, and **Reset the layout** brings the standard one back. Zoom the whole window with `Ctrl+=` and `Ctrl+-`.
@@ -81,7 +81,8 @@ flowchart LR
 ```
 
 Lattice reads the session files each agent already keeps and never writes to them. A small index in
-`%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed.
+`%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed. On Linux that folder is
+`~/.local/share/lattice`.
 
 Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Beacon**.
 Only one engine runs at a time: when the Beacon app is open, Lattice uses that one and leaves the
@@ -96,6 +97,8 @@ animates while the window is in the background.
 
 ## Install
 
+### Windows
+
 Download `Lattice-Setup-<version>.exe` from the
 [newest release](https://github.com/Project-Graphite/lattice/releases/latest) and open it. It needs
 Windows 11 and no administrator rights. The setup file isn't code signed yet, so Windows may say it
@@ -103,7 +106,34 @@ doesn't know the publisher; choose **More info**, then **Run anyway**. Each rele
 [proof of where it was built](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations):
 `gh attestation verify <file> --repo Project-Graphite/lattice --signer-repo Project-Graphite/actions`.
 
-Then open **Settings > Beacon** and choose **Connect** for each agent. It shows what changes in that
+### Linux
+
+Download `lattice-<version>-linux-x86_64.tar.gz` from the
+[newest release](https://github.com/Project-Graphite/lattice/releases/latest), then:
+
+```sh
+tar -xzf lattice-*-linux-x86_64.tar.gz
+sh lattice-*-linux-x86_64/install.sh
+```
+
+It installs for you alone, without `sudo`, into `~/.local/lib/lattice`, adds Lattice to your applications
+and puts `lattice` in `~/.local/bin`. It needs glibc 2.36 or later (Debian 12, Ubuntu 24.04, Fedora 37),
+WebKitGTK 4.1 and a graphics driver with Vulkan or OpenGL, and says which library is missing.
+
+Most things work as on Windows. These don't:
+
+- On a Wayland desktop Lattice runs through XWayland, and the shortcut that works in every program is not
+  available. Bind a key to `lattice` in your desktop's settings instead: it brings the open window forward.
+- Zoom applies the next time Lattice starts.
+- Web tabs run on WebKitGTK and can't be saved as a picture.
+- Files you copy in Lattice paste in Lattice, not in your file manager.
+- Beacon can't jump to an agent's own window and doesn't notice when you step away.
+- The tray icon needs a desktop that shows them. GNOME needs its AppIndicator extension.
+- WSL and Slate are for Windows only.
+
+### Connect your agents
+
+Open **Settings > Beacon** and choose **Connect** for each agent. It shows what changes in that
 agent's settings before it writes, and keeps a backup. If you already use the Beacon app, its
 connections work here as they are.
 
@@ -120,6 +150,9 @@ Uninstall Lattice in Windows' settings. That also disconnects your agents, unles
 installed and still uses the connection. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
 that folder.
 
+On Linux, run `sh ~/.local/lib/lattice/install.sh --remove`. Your settings stay in
+`~/.local/share/lattice`.
+
 ### Build it yourself
 
 Needs Rust 1.100 or later and Visual Studio Build Tools with the C++ workload.
@@ -131,13 +164,22 @@ Needs Rust 1.100 or later and Visual Studio Build Tools with the C++ workload.
 This builds the app and Beacon's helper, copies both to `%LOCALAPPDATA%\Programs\Lattice` and adds a
 Start menu shortcut. It can run while Lattice is open.
 
+On Linux it needs Rust 1.100 or later and the packages in `scripts/linux/packages.txt`, which are named as
+on Debian and Ubuntu. This makes the same archive a release has, in `dist`:
+
+```sh
+sudo apt install $(cat scripts/linux/packages.txt)
+sh scripts/linux/package.sh
+```
+
 ### Connect Strata's notes
 
 The Strata tab uses its own sign-in. The notes panel needs an access token:
 
 1. Open the notes panel with `Ctrl+J` and choose **Create a token**.
 2. Give it `items:read`, `items:write`, `spaces:read` and `account:read`.
-3. Paste it into the panel. Windows Credential Manager keeps it for that address only.
+3. Paste it into the panel. Windows Credential Manager, or your keyring on Linux, keeps it for that
+   address only.
 
 Your own copy of Strata works too: change the address in **Settings > Strata**. It has to start with
 `https://`, unless it runs on this PC.
@@ -243,6 +285,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |
 | `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The shortcut that works everywhere, starting by itself, the tray icon and window placement |
+| `src/linux/`, `src/system.rs` | What differs between Windows and Linux: each file in `src/linux/` stands in for the one of the same name |
 | `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
 | `src/remote.rs` | The local pipe that Slate connects to |
 | `src/features.rs`, `src/custom.rs`, `src/mods.rs` | The features that can be switched off, your changes, and the mod format |
@@ -253,7 +296,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/browsers.rs` | Finds installed browsers and their profiles, bookmarks and history |
 | `src/log_text.rs`, `src/pictures.rs` | Searches service logs, and takes page screenshots and program icons |
 | `assets/` | The icon, the Graphite theme and licence texts that packages leave out |
-| `scripts/` | Builds, installs, makes the setup file and the third-party notices |
+| `scripts/`, `scripts/linux/` | Builds, installs, makes the setup file, the Linux archive and the third-party notices |
 
 ## Credits
 

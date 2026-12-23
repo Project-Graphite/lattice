@@ -2,7 +2,7 @@
 
 Last updated: 23 December 2026
 
-This policy covers Lattice for Windows, published by Project Graphite at
+This policy covers Lattice for Windows and Linux, published by Project Graphite at
 <https://github.com/Project-Graphite/lattice>.
 
 ## In short
@@ -16,7 +16,7 @@ Lattice goes on the internet only for the things listed below.
 | Where | When | What is sent |
 |---|---|---|
 | GitHub | Shortly after Lattice starts and every 12 hours, to look for a new version. Switch it off in **Settings > About**. | A plain request for the newest release. Like every web request it shows your IP address. It holds no name, id or usage. |
-| GitHub | When you choose **Update** | A request for the setup file |
+| GitHub | When you choose **Update** | A request for the setup file or the Linux archive |
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
 | GitHub, through the GitHub CLI | Only if `gh` is installed and signed in: at most once a minute while the Git panel shows a GitHub repository, and when you press a pull request button | `gh` asks for that repository's pull requests with its own sign-in, and sends what you type when you create one. Lattice doesn't see the sign-in. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
@@ -53,15 +53,19 @@ not add to it.
 |---|---|
 | `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
-| Windows Credential Manager | The Strata access token |
+| Windows Credential Manager, or your keyring on Linux | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |
 
-To remove all of it, uninstall Lattice in Windows' settings, which also disconnects your agents, then
-delete the two folders and the `Lattice/Strata` entry in Credential Manager. When the Beacon app is
-installed too, it keeps using the connection and its folder, so they stay.
+On Linux the first two folders are `~/.local/share/lattice` and `~/.local/share/beacon`.
+
+To remove all of it, uninstall Lattice in Windows' settings, or with `install.sh --remove` on Linux,
+which also disconnects your agents. Then delete the two folders and the `Lattice/Strata` entry in
+Credential Manager or your keyring. When the Beacon app is installed too, it keeps using the connection
+and its folder, so they stay.
 
 Web tabs run on Microsoft Edge WebView2, part of Windows, which has
-[its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy). Private tabs keep nothing once closed.
+[its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy),
+or on WebKitGTK on Linux. Private tabs keep nothing once closed.
 
 ## Changes and questions
 
