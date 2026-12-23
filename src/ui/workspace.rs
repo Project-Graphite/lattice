@@ -2378,6 +2378,7 @@ impl Workspace {
                 .iter()
                 .any(|screen| Some(screen.window) == active);
             hub.watcher.set_active(awake || lattice);
+            wsl::set_away(!awake && !lattice);
             if awake {
                 hub.came_forward(handle);
                 hub.indexer.refresh();

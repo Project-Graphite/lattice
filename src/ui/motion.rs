@@ -108,17 +108,43 @@ pub fn calling(ring: Div, color: Hsla) -> AnimationElement<Div> {
 }
 
 pub fn working(color: Hsla, cx: &App) -> AnyElement {
-    let frame = div().size(px(11.)).flex_shrink_0();
     if cx.active_window().is_none() {
-        return frame.child(ring(0., color)).into_any_element();
+        return div()
+            .size(px(11.))
+            .flex_shrink_0()
+            .child(ring(0., color))
+            .into_any_element();
     }
-    frame
-        .with_animation(
-            "working",
+    Working(color).into_any_element()
+}
+
+#[derive(IntoElement)]
+struct Working(Hsla);
+
+impl RenderOnce for Working {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        window.with_global_id("working".into(), |id, window| {
+            window.with_element_state(id, |known: Option<(Hsla, Entity<Turning>)>, _| {
+                let (color, turning) = known
+                    .filter(|(color, _)| *color == self.0)
+                    .unwrap_or_else(|| (self.0, cx.new(|_| Turning(self.0))));
+                (turning.clone(), (color, turning))
+            })
+        })
+    }
+}
+
+struct Turning(Hsla);
+
+impl Render for Turning {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let color = self.0;
+        div().size(px(11.)).flex_shrink_0().with_animation(
+            "turning",
             Animation::new(ROUND).repeat_synced().with_steps(RING.len()),
             move |frame, turn| frame.child(ring(turn, color)),
         )
-        .into_any_element()
+    }
 }
 
 fn ring(turn: f32, color: Hsla) -> impl IntoElement {
@@ -147,4 +173,36 @@ fn ring(turn: f32, color: Hsla) -> impl IntoElement {
         },
     )
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use std::prelude::v1::test;
+
+    struct Around(usize);
+
+    impl Render for Around {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0 += 1;
+            div().id("around").child(working(black(), cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_working_mark_turns_without_drawing_what_is_around_it_again(cx: &mut TestAppContext) {
+        let (around, cx) = cx.add_window_view(|_, _| Around(0));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let drawn = around.read_with(cx, |around, _| around.0);
+        cx.update(|window, _| window.reset_layout_stats());
+        for _ in 0..RING.len() {
+            cx.executor().advance_clock(ROUND / RING.len() as u32);
+            cx.run_until_parked();
+        }
+        assert_eq!(around.read_with(cx, |around, _| around.0), drawn);
+        let built = cx.update(|window, _| window.layout_stats().views_built);
+        assert!(built >= RING.len() as u64, "{built}");
+    }
 }
