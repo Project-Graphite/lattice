@@ -24,5 +24,11 @@ jobs:
         }\n
         ./scripts/setup.ps1 -Version $env:VERSION",
         "path": "dist/Lattice-Setup-*.exe"
+        },
+        {
+        "name": "linux",
+        "runs-on": "ubuntu-latest",
+        "build": "docker run --rm -v \"$PWD:/lattice\" -w /lattice -e VERSION rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d sh -ec 'apt-get update; apt-get install -y --no-install-recommends $(cat scripts/linux/packages.txt); sh scripts/linux/package.sh'",
+        "path": "dist/lattice-*-linux-*.tar.gz"
         }
         ]

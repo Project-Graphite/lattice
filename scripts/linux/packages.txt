@@ -1,0 +1,17 @@
+clang
+cmake
+libasound2-dev
+libfontconfig-dev
+libgtk-3-dev
+libssl-dev
+libwayland-dev
+libwebkit2gtk-4.1-dev
+libx11-xcb-dev
+libxcb-render0-dev
+libxcb-shape0-dev
+libxcb-xfixes0-dev
+libxcb1-dev
+libxkbcommon-dev
+libxkbcommon-x11-dev
+lld
+pkg-config
