@@ -59,6 +59,7 @@ use crate::beacon::{self, Host};
 use crate::custom::Custom;
 use crate::git::FileChange;
 use crate::groups::Member;
+use crate::handed::Handed;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
@@ -159,6 +160,7 @@ pub enum Open {
     About(asker::About),
     Script(Box<Script>),
     Place(PathBuf),
+    Handed(Handed),
     Vscode(Box<vscode::Window>),
     FileAt {
         path: PathBuf,
@@ -217,6 +219,7 @@ pub struct Hub {
     _asks: Option<Task<()>>,
     _mods_watch: Option<Task<()>>,
     _mods_loading: Option<Task<()>>,
+    _handed: Option<Task<()>>,
     _quit: Subscription,
     _tasks: [Task<()>; 2],
     pub screens: windows::Screens,
@@ -287,6 +290,7 @@ impl Hub {
             _asks: None,
             _mods_watch: None,
             _mods_loading: None,
+            _handed: None,
             _quit: cx.on_app_quit({
                 let host = host.clone();
                 move |_, _| {
