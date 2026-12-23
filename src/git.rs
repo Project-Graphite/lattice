@@ -2,6 +2,7 @@ pub mod combine;
 pub mod graph;
 pub mod history;
 pub mod manage;
+pub mod part;
 
 use crate::files::ops;
 use crate::system::Quietly;
