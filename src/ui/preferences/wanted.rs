@@ -61,7 +61,6 @@ const KNOWN: &[Known] = &[
         "Lines kept",
         "scrollback history memory",
     ),
-    #[cfg(windows)]
     known(
         Page::General,
         "Windows Explorer",
@@ -355,6 +354,7 @@ fn matching(typed: &str) -> Option<Vec<&'static Known>> {
     (!words.is_empty()).then(|| {
         KNOWN
             .iter()
+            .filter(|known| cfg!(windows) || known.section != "Windows Explorer")
             .filter(|known| {
                 let (page, _) = known.page.shown();
                 let about = format!("{page} {} {} {}", known.section, known.name, known.words)
