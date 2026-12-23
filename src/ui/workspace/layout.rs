@@ -189,6 +189,10 @@ impl Workspace {
             return;
         }
         if order.len() == 1 {
+            if self.pane(order[0]).tabs.len() == 1 {
+                self.say("There is no other side to move it to".into(), false, cx);
+                return;
+            }
             self.activate(Some(id), window, cx);
             self.split(Side::Right, window, cx);
             return;

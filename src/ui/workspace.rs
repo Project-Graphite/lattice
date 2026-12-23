@@ -132,6 +132,8 @@ actions!(
         SplitDown,
         MoveAcross,
         CloseOthers,
+        CloseRight,
+        CloseAll,
         EvenPanes,
         FocusLeft,
         FocusRight,
@@ -261,6 +263,16 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (IconName::Close, "Close the tab", Box::new(CloseTab)),
         (IconName::Close, "Close other tabs", Box::new(CloseOthers)),
+        (
+            IconName::Close,
+            "Close tabs to the right",
+            Box::new(CloseRight),
+        ),
+        (
+            IconName::Close,
+            "Close every tab in the pane",
+            Box::new(CloseAll),
+        ),
         (IconName::ArrowRight, "Next tab", Box::new(NextTab)),
         (IconName::ArrowLeft, "Previous tab", Box::new(PreviousTab)),
         (IconName::Save, "Save the open file", Box::new(Save)),
@@ -586,11 +598,28 @@ impl View {
             Self::Usage(_) => Some(SavedTab::Usage),
             Self::Table(_) => Some(SavedTab::Table),
             Self::Suite(_) => Some(SavedTab::Suite),
-            Self::Changes(_)
-            | Self::History(_)
-            | Self::Log(_)
-            | Self::Preferences(_)
-            | Self::Customise(_) => None,
+            Self::Preferences(_) => Some(SavedTab::Settings),
+            Self::Customise(_) => Some(SavedTab::Customise),
+            Self::History(view) => {
+                let view = view.read(cx);
+                Some(SavedTab::History {
+                    path: view.path.clone(),
+                    lines: view.lines,
+                })
+            }
+            Self::Changes(view) => {
+                let view = view.read(cx);
+                match view.what.clone() {
+                    What::Commit { hash, subject } => Some(SavedTab::Commit {
+                        root: view.root.clone(),
+                        hash,
+                        subject,
+                    }),
+                    What::Compare { left, right } => Some(SavedTab::Compare { left, right }),
+                    What::File { .. } | What::Stash { .. } => None,
+                }
+            }
+            Self::Log(_) => None,
         }
     }
 
@@ -731,7 +760,7 @@ pub struct Workspace {
     visited: Vec<u64>,
     area: Rect,
     aim: Option<layout::Aim>,
-    closed: Vec<SavedTab>,
+    closed: Vec<Open>,
     bottom: Pane,
     docks: Docks,
     carrying: Option<docking::Carrying>,
@@ -2027,23 +2056,45 @@ impl Workspace {
         }
     }
 
+    fn row_of(&self, id: u64) -> Vec<u64> {
+        self.holder(id)
+            .map(|pane| self.pane(pane).tabs.clone())
+            .unwrap_or_default()
+    }
+
     fn close_others(&mut self, kept: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.holder(kept) else {
-            return;
-        };
+        let mut others = self.row_of(kept);
+        others.retain(|&id| id != kept);
         self.activate(Some(kept), window, cx);
-        let (risky, safe): (Vec<u64>, Vec<u64>) = self
-            .pane(pane)
-            .tabs
-            .iter()
-            .filter(|&&id| id != kept)
-            .partition(|&&id| self.at_risk(id, cx).is_some());
+        self.close_several(others, window, cx);
+    }
+
+    fn close_right(&mut self, of: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let mut right = self.row_of(of);
+        let at = right.iter().position(|&id| id == of);
+        right.drain(..at.map_or(0, |at| at + 1));
+        if self.active().is_some_and(|id| right.contains(&id)) {
+            self.activate(Some(of), window, cx);
+        }
+        self.close_several(right, window, cx);
+    }
+
+    fn close_all(&mut self, beside: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all = self.row_of(beside);
+        all.sort_by_key(|&id| Some(id) == self.active());
+        self.close_several(all, window, cx);
+    }
+
+    fn close_several(&mut self, tabs: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let (risky, safe): (Vec<u64>, Vec<u64>) = tabs
+            .into_iter()
+            .partition(|&id| self.at_risk(id, cx).is_some());
         for id in safe {
             self.drop_tab(id, window, cx);
         }
         if !risky.is_empty() {
             let reason = format!(
-                "{} of the other tabs still run or have unsaved changes. Closing stops and loses them.",
+                "{} of these tabs still run or have unsaved changes. Closing stops and loses them.",
                 risky.len()
             );
             self.confirm(
@@ -2118,7 +2169,7 @@ impl Workspace {
         let Some(view) = self.retire(id, window, cx) else {
             return false;
         };
-        self.closed.extend(view.saved(cx));
+        self.closed.extend(view.reopens(id, cx));
         if self.closed.len() > CLOSED_KEPT {
             self.closed.remove(0);
         }
@@ -3192,8 +3243,8 @@ impl Render for Workspace {
                 this.close_active(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
-                if let Some(saved) = this.closed.pop() {
-                    let open = Open::Kept(Box::new(saved.into()));
+                if let Some(closed) = this.closed.pop() {
+                    let open = Open::Kept(Box::new(closed));
                     if let Some(id) = this.place(open, None, window, cx) {
                         this.activate(Some(id), window, cx);
                     }
@@ -3229,6 +3280,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &MoveAcross, window, cx| {
                 if let Some(id) = this.active() {
                     this.move_across(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseRight, window, cx| {
+                if let Some(id) = this.active() {
+                    this.close_right(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseAll, window, cx| {
+                if let Some(id) = this.active() {
+                    this.close_all(id, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseOthers, window, cx| {

@@ -160,13 +160,17 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
 
 pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
     Some(match saved {
-        SavedTab::File { .. } => "files",
+        SavedTab::File { .. } | SavedTab::History { .. } => "files",
+        SavedTab::Commit { .. } | SavedTab::Compare { .. } => "git",
         SavedTab::Web { .. } => "web",
         SavedTab::Strata => "strata",
         SavedTab::Usage => "usage",
         SavedTab::Table => "table",
         SavedTab::Suite => "devsuite",
-        SavedTab::Session { .. } | SavedTab::Shell { .. } => return None,
+        SavedTab::Session { .. }
+        | SavedTab::Shell { .. }
+        | SavedTab::Settings
+        | SavedTab::Customise => return None,
     })
 }
 

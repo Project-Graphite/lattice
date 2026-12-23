@@ -103,6 +103,18 @@ impl View {
             view => Parcel::Saved(view.saved(cx)?),
         })
     }
+
+    pub(super) fn reopens(&self, tab: u64, cx: &App) -> Option<Open> {
+        match self {
+            Self::Session(_) => Some(self.saved(cx)?.into()),
+            Self::Web(view) if view.read(cx).private => None,
+            view => Some(match view.parcel(tab, cx)? {
+                Parcel::Open(open) => open,
+                Parcel::Saved(saved) => saved.into(),
+                Parcel::Session(..) => unreachable!(),
+            }),
+        }
+    }
 }
 
 impl Workspace {

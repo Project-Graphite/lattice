@@ -175,14 +175,37 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedTab {
-    Session { id: String },
-    Shell { cwd: Option<PathBuf> },
-    File { path: PathBuf },
-    Web { url: String },
+    Session {
+        id: String,
+    },
+    Shell {
+        cwd: Option<PathBuf>,
+    },
+    File {
+        path: PathBuf,
+    },
+    Web {
+        url: String,
+    },
     Strata,
     Usage,
     Table,
     Suite,
+    Settings,
+    Customise,
+    History {
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+    },
+    Commit {
+        root: PathBuf,
+        hash: String,
+        subject: String,
+    },
+    Compare {
+        left: Option<PathBuf>,
+        right: PathBuf,
+    },
 }
 
 impl From<SavedTab> for crate::ui::Open {
@@ -196,6 +219,19 @@ impl From<SavedTab> for crate::ui::Open {
             SavedTab::Usage => Self::Usage,
             SavedTab::Table => Self::Table,
             SavedTab::Suite => Self::Suite,
+            SavedTab::Settings => Self::Preferences,
+            SavedTab::Customise => Self::Customise,
+            SavedTab::History { path, lines } => Self::History { path, lines },
+            SavedTab::Commit {
+                root,
+                hash,
+                subject,
+            } => Self::Commit {
+                root,
+                hash,
+                subject,
+            },
+            SavedTab::Compare { left, right } => Self::Compare { left, right },
         }
     }
 }

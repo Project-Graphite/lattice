@@ -159,6 +159,62 @@ fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
 }
 
 #[gpui_kit::test]
+fn every_kind_of_closed_tab_comes_back_and_several_close_at_once(cx: &mut TestAppContext) {
+    let root = project("reopened");
+    let (workspace, cx) = open(&root, cx);
+    let beta = root.join("beta.txt");
+    let titles = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| {
+            let pane = this.pane(this.focused);
+            pane.tabs
+                .iter()
+                .map(|&id| this.entry(id).view.title(cx))
+                .collect::<Vec<_>>()
+        })
+    };
+    workspace.update_in(cx, |this, window, cx| {
+        for open in [
+            Open::File(beta.clone()),
+            Open::History {
+                path: beta.clone(),
+                lines: None,
+            },
+            Open::Compare {
+                left: Some(beta.clone()),
+                right: root.join("src").join("alpha.rs"),
+            },
+            Open::Customise,
+        ] {
+            this.open(Open::Kept(Box::new(open)), window, cx);
+        }
+    });
+    cx.run_until_parked();
+    let all = titles(cx);
+    assert_eq!(all.len(), 4);
+    let saved = workspace.update(cx, |this, cx| {
+        this.remember(cx);
+        this.hub.read(cx).state.panes.clone().unwrap()
+    });
+    assert_eq!(saved.leaves()[0].tabs.len(), 4);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("ctrl-shift-w");
+    }
+    assert_eq!(titles(cx), all[..1]);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("ctrl-shift-t");
+    }
+    cx.run_until_parked();
+    assert_eq!(titles(cx), all);
+    cx.simulate_keystrokes("ctrl-2");
+    cx.dispatch_action(CloseRight);
+    assert_eq!(titles(cx), all[..2]);
+    cx.dispatch_action(CloseAll);
+    assert!(titles(cx).is_empty());
+    cx.executor().advance_clock(Duration::from_secs(2));
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
 fn a_file_is_opened_by_name_at_a_line_and_column(cx: &mut TestAppContext) {
     let root = project("quick");
     let (workspace, cx) = open(&root, cx);
