@@ -1,4 +1,5 @@
 use super::asker::About;
+use super::links::open_link;
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
@@ -554,8 +555,8 @@ impl SessionTab {
                 }
             }
             TerminalEvent::OpenUrl(url) => {
-                let url = url.clone();
-                self.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx));
+                let open = open_link(url, self.cwd.as_deref());
+                self.hub.update(cx, |hub, cx| hub.open(open, cx));
             }
         }
         cx.notify();
@@ -703,12 +704,12 @@ impl SessionTab {
         let ink = ink(cx);
         let wide = || div().w_full().max_w(px(860.)).mx_auto().px_5();
         let markdown = |text: String, cx: &mut Context<Self>| {
-            let hub = self.hub.clone();
+            let (hub, folder) = (self.hub.clone(), self.cwd.clone());
             TextView::markdown(("entry", index), text)
                 .selectable(true)
                 .on_link_click(move |link, _, _, cx| {
-                    let link = link.to_string();
-                    hub.update(cx, |hub, cx| hub.open(open_link(link), cx));
+                    let open = open_link(link, folder.as_deref());
+                    hub.update(cx, |hub, cx| hub.open(open, cx));
                 })
                 .text_color(crate::theme::ink(cx).text)
         };
@@ -1111,15 +1112,6 @@ fn running(title: &str) -> Option<&str> {
         || lower.starts_with("windows powershell")
         || lower.starts_with("administrator");
     (!shell).then_some(title.trim())
-}
-
-pub fn open_link(link: String) -> Open {
-    let path = Path::new(&link);
-    if path.is_absolute() && path.is_file() {
-        Open::File(path.to_owned())
-    } else {
-        Open::Web(link)
-    }
 }
 
 impl Render for SessionTab {
