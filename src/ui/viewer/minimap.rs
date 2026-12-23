@@ -377,6 +377,23 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_is_drawn_in_its_own_colours() {
+        let line = &drawn("kotlin", "fun a() = \"b\" // c")[0];
+        let color = |at| {
+            line.iter()
+                .find(|run| (run.start..run.end).contains(&at))
+                .unwrap()
+                .color
+        };
+        let (keyword, string, comment) = (color(0), color(11), color(14));
+        assert!(
+            [keyword, string, comment]
+                .iter()
+                .all(|&color| color != white())
+        );
+        assert!(keyword != string && string != comment && comment != keyword);
+    }
+    #[test]
     fn the_part_in_view_moves_with_the_text_and_the_pointer() {
         let place = |scrolled| Place::new(100_000., scrolled, 20., 800.);
         assert_eq!((place(0.).above(), place(0.).top()), (0., 0.));

@@ -8,7 +8,7 @@ use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-const LANGUAGES: [(&str, &str); 25] = [
+const LANGUAGES: [(&str, &str); 26] = [
     ("text", "Plain text"),
     ("bash", "Shell script"),
     ("c", "C"),
@@ -22,6 +22,7 @@ const LANGUAGES: [(&str, &str); 25] = [
     ("java", "Java"),
     ("javascript", "JavaScript"),
     ("json", "JSON"),
+    ("kotlin", "Kotlin"),
     ("lua", "Lua"),
     ("make", "Makefile"),
     ("markdown", "Markdown"),
