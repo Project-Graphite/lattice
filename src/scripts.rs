@@ -1,6 +1,7 @@
 use crate::agents::launch::on_path;
 use crate::finder;
 use crate::terminal::Launch;
+use crate::wsl;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -56,7 +57,35 @@ impl Script {
         TEST.is_match(&self.name)
     }
 
+    fn launch_in_wsl(&self, distro: &str, inside: &str) -> Launch {
+        let mut args = wsl::args(distro, inside);
+        args.extend(["--exec", "env"].map(str::to_owned));
+        args.extend(
+            self.env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+        args.extend(["bash", "-lic"].map(str::to_owned));
+        match &self.how {
+            How::Command | How::Shell => args.push(self.line.clone()),
+            How::Program(program, given) => {
+                args.extend([r#"exec "$@""#, "bash", program].map(str::to_owned));
+                args.extend(given.iter().cloned());
+            }
+        }
+        Launch {
+            program: "wsl.exe".to_owned(),
+            args,
+            cwd: None,
+            env: HashMap::new(),
+            image_paste: b"",
+        }
+    }
+
     pub fn launch(&self, shell: &Launch) -> Launch {
+        if let Some((distro, inside)) = wsl::split(&self.folder) {
+            return self.launch_in_wsl(&distro, &inside);
+        }
         let (program, args) = match &self.how {
             How::Command => (
                 "cmd.exe".to_owned(),
@@ -433,6 +462,40 @@ mod tests {
 
     fn lines(scripts: &[Script]) -> Vec<&str> {
         scripts.iter().map(|script| script.line.as_str()).collect()
+    }
+
+    #[test]
+    fn a_script_in_wsl_runs_inside_its_distribution() {
+        let script = Script::command(
+            "test",
+            "cargo test".to_owned(),
+            "",
+            Path::new(r"\\wsl.localhost\Ubuntu\home\me\app"),
+        );
+        let shell = Launch {
+            program: "pwsh.exe".to_owned(),
+            args: Vec::new(),
+            cwd: None,
+            env: HashMap::new(),
+            image_paste: b"",
+        };
+        let launch = script.launch(&shell);
+        assert_eq!(launch.program, "wsl.exe");
+        assert_eq!(launch.cwd, None);
+        assert_eq!(
+            launch.args,
+            [
+                "-d",
+                "Ubuntu",
+                "--cd",
+                "/home/me/app",
+                "--exec",
+                "env",
+                "bash",
+                "-lic",
+                "cargo test"
+            ]
+        );
     }
 
     #[test]

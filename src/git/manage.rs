@@ -1,4 +1,5 @@
 use super::{run, status};
+use crate::wsl;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +110,24 @@ pub fn stash_diff(root: &Path, hash: &str) -> Result<String, String> {
 }
 
 pub fn worktrees(root: &Path) -> Result<Vec<Worktree>, String> {
-    run(root, &["worktree", "list", "--porcelain", "-z"]).map(|listed| parse_worktrees(&listed))
+    let mut found = run(root, &["worktree", "list", "--porcelain", "-z"])
+        .map(|listed| parse_worktrees(&listed))?;
+    if let Some((distro, _)) = wsl::split(root) {
+        for worktree in &mut found {
+            worktree.path = wsl::unc(&distro, &worktree.path.to_string_lossy());
+        }
+    }
+    Ok(found)
+}
+
+fn told(folder: &Path) -> Result<String, String> {
+    match wsl::split(folder) {
+        Some((_, inside)) => Ok(inside),
+        None => folder
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "That folder name cannot be used".to_owned()),
+    }
 }
 
 fn parse_worktrees(listed: &str) -> Vec<Worktree> {
@@ -144,7 +162,7 @@ pub fn worktree_folder(main: &Path, branch: &str) -> PathBuf {
 
 pub fn add_worktree(root: &Path, branch: &str, folder: &Path) -> Result<(), String> {
     name_checked(root, branch)?;
-    let folder = folder.to_str().ok_or("That folder name cannot be used")?;
+    let folder = &told(folder)?;
     let known = format!("refs/heads/{branch}");
     if run(root, &["rev-parse", "-q", "--verify", &known]).is_ok() {
         run(root, &["worktree", "add", "--", folder, branch]).map(drop)
@@ -168,7 +186,7 @@ pub fn remove_worktree(root: &Path, folder: &Path, lose: bool) -> Result<Removal
             return Ok(Removal::WouldLose(changed.len()));
         }
     }
-    let folder = folder.to_str().ok_or("That folder name cannot be used")?;
+    let folder = &told(folder)?;
     let mut args = vec!["worktree", "remove"];
     if lose {
         args.push("--force");

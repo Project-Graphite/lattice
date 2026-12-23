@@ -1,4 +1,5 @@
 use crate::git::{self, manage};
+use crate::wsl;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -68,6 +69,9 @@ pub fn program() -> PathBuf {
 }
 
 fn output(program: &Path, root: &Path, args: &[&str], input: &str) -> std::io::Result<Output> {
+    if wsl::split(root).is_some() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     let mut child = Command::new(program)
         .args(args)
         .current_dir(root)
