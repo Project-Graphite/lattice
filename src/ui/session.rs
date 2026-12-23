@@ -7,8 +7,8 @@ use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{Hub, Open, agent_icon, background, context, empty, icon, state_mark, tool};
 use crate::agents::background::{self as jobs, Job};
-use crate::agents::transcript::{self, Entry};
-use crate::agents::{Agent, launch};
+use crate::agents::transcript::{self, Entry, Transcript};
+use crate::agents::{Agent, launch, said};
 use crate::files;
 use crate::live::{Activity, InBeacon};
 use crate::scripts::Script;
@@ -27,6 +27,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+struct Search {
+    query: String,
+    places: Vec<u64>,
+    at: usize,
+    landed: bool,
+}
 pub struct SessionTab {
     hub: Entity<Hub>,
     pub agent: Option<Agent>,
@@ -43,6 +49,9 @@ pub struct SessionTab {
     pub terminal: Option<Entity<Terminal>>,
     reading: bool,
     entries: Vec<Entry>,
+    places: Vec<u64>,
+    search: Option<Search>,
+    part: bool,
     truncated: bool,
     read_ms: Option<u64>,
     read_to: Option<(PathBuf, u64)>,
@@ -59,6 +68,7 @@ pub struct SessionTab {
     sending: bool,
     details: Option<Entity<SessionDetails>>,
     _reading: Option<Task<()>>,
+    _searching: Option<Task<()>>,
     _message: Subscription,
     _observation: Subscription,
     _terminal: Option<Subscription>,
@@ -105,6 +115,9 @@ impl SessionTab {
             terminal: None,
             reading: false,
             entries: Vec::new(),
+            places: Vec::new(),
+            search: None,
+            part: false,
             truncated: false,
             read_ms: None,
             read_to: None,
@@ -118,6 +131,7 @@ impl SessionTab {
             problem: None,
             reported: 0,
             _reading: None,
+            _searching: None,
             _terminal: None,
         }
     }
@@ -653,14 +667,11 @@ impl SessionTab {
         }
     }
 
-    fn read(&mut self, cx: &mut Context<Self>) {
+    fn transcript(&self, cx: &App) -> Option<(Agent, PathBuf, u64)> {
         let hub = self.hub.read(cx);
-        let Some(id) = &self.id else {
-            return;
-        };
+        let id = self.id.as_ref()?;
         let job = hub.job(id);
-        let Some((agent, path, updated_ms)) = hub
-            .session(id)
+        hub.session(id)
             .map(|record| {
                 let written = job.map_or(0, |job| job.written_ms);
                 (
@@ -673,10 +684,13 @@ impl SessionTab {
                 let job = job?;
                 Some((Agent::Claude, job.transcript.clone()?, job.written_ms))
             })
-        else {
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let Some((agent, path, updated_ms)) = self.transcript(cx) else {
             return;
         };
-        if self.read_ms == Some(updated_ms) {
+        if self.part || self.read_ms == Some(updated_ms) {
             return;
         }
         self.read_ms = Some(updated_ms);
@@ -690,28 +704,177 @@ impl SessionTab {
         self._reading = Some(cx.spawn(async move |this, cx| {
             let (read, path) = reading.await;
             this.update(cx, |this, cx| {
-                match read {
-                    Ok(transcript) => {
-                        if transcript.from_the_start {
-                            this.expanded.clear();
-                            this.list.reset(transcript.entries.len());
-                            this.entries = transcript.entries;
-                            this.truncated = transcript.truncated;
-                        } else {
-                            let last = this.entries.len();
-                            this.list.splice(last..last, transcript.entries.len());
-                            this.entries.extend(transcript.entries);
-                        }
-                        this.read_to = Some((path, transcript.read_to));
-                    }
-                    Err(error) => {
-                        this.problem = Some(format!("Its history could not be read: {error}"));
-                    }
-                }
+                this.take(read, path);
+                this.land(cx);
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    fn take(&mut self, read: std::io::Result<Transcript>, path: PathBuf) {
+        match read {
+            Ok(transcript) => {
+                if transcript.from_the_start || self.part {
+                    self.expanded.clear();
+                    self.list.reset(transcript.entries.len());
+                    self.entries = transcript.entries;
+                    self.places = transcript.places;
+                    self.truncated = transcript.truncated;
+                } else {
+                    let last = self.entries.len();
+                    self.list.splice(last..last, transcript.entries.len());
+                    self.entries.extend(transcript.entries);
+                    self.places.extend(transcript.places);
+                }
+                self.part &= !transcript.ended;
+                self.read_to = Some((path, transcript.read_to));
+            }
+            Err(error) => {
+                self.problem = Some(format!("Its history could not be read: {error}"));
+            }
+        }
+    }
+
+    pub fn look_for(
+        &mut self,
+        query: String,
+        place: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, path, _)) = self.transcript(cx) {
+            let (database, query) = (self.hub.read(cx).paths.index(), query.clone());
+            let finding =
+                cx.background_spawn(async move { said::places(&database, &query, &path) });
+            self._searching = Some(cx.spawn(async move |this, cx| {
+                let places = finding.await.unwrap_or_default();
+                this.update(cx, |this, cx| {
+                    if let Some(at) = places.iter().position(|&known| known == place)
+                        && let Some(search) = &mut this.search
+                    {
+                        (search.places, search.at) = (places, at);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
+        self.search = Some(Search {
+            query,
+            places: vec![place],
+            at: 0,
+            landed: false,
+        });
+        self.reading = true;
+        self.land(cx);
+        self.follow(window, cx);
+    }
+
+    fn land(&mut self, cx: &mut Context<Self>) {
+        if self.read_to.is_none() {
+            return;
+        }
+        let Some(search) = self.search.as_mut().filter(|search| !search.landed) else {
+            return;
+        };
+        search.landed = true;
+        let place = search.places[search.at];
+        if self.reveal(place) {
+            return cx.notify();
+        }
+        let Some((agent, path, _)) = self.transcript(cx) else {
+            return;
+        };
+        self.part = true;
+        let reading =
+            cx.background_spawn(async move { (transcript::around(agent, &path, place), path) });
+        self._reading = Some(cx.spawn(async move |this, cx| {
+            let (read, path) = reading.await;
+            this.update(cx, |this, cx| {
+                this.take(read, path);
+                this.reveal(place);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn reveal(&self, place: u64) -> bool {
+        let found = (0..self.entries.len()).find(|&index| self.is_at(index, place));
+        if let Some(item_ix) = found {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        found.is_some()
+    }
+
+    fn is_at(&self, index: usize, place: u64) -> bool {
+        self.places.get(index) == Some(&place) && !matches!(self.entries[index], Entry::Tool { .. })
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.search {
+            search.at = (search.at as isize + by).rem_euclid(search.places.len() as isize) as usize;
+            search.landed = false;
+        }
+        self.land(cx);
+    }
+
+    fn show_latest(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
+        self.part = false;
+        self.read_ms = None;
+        self.read_to = None;
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.read(cx);
+        cx.notify();
+    }
+
+    fn search_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let search = self.search.as_ref()?;
+        let step = |id, glyph, tip, by| {
+            tool(id, glyph, tip)
+                .disabled(search.places.len() < 2)
+                .on_click(cx.listener(move |this, _, _, cx| this.step(by, cx)))
+        };
+        Some(
+            h_flex()
+                .h(px(32.))
+                .flex_shrink_0()
+                .px_3()
+                .gap_2()
+                .border_b_1()
+                .border_color(ink.outline)
+                .bg(ink.surface)
+                .text_size(px(12.))
+                .child(icon(IconName::Search, 12.).text_color(ink.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(search.query.clone()),
+                )
+                .child(div().text_color(ink.muted).child(format!(
+                    "{} of {}",
+                    search.at + 1,
+                    search.places.len()
+                )))
+                .child(step("earlier", IconName::ArrowUp, "Earlier message", -1))
+                .child(step("later", IconName::ArrowDown, "Later message", 1))
+                .child(
+                    tool("end-search", IconName::Close, "Stop looking").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.search = None;
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
     }
 
     fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -723,7 +886,20 @@ impl SessionTab {
 
     fn entry(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
-        let wide = || div().w_full().max_w(px(860.)).mx_auto().px_5();
+        let sought = self
+            .search
+            .as_ref()
+            .is_some_and(|search| self.is_at(index, search.places[search.at]));
+        let wide = || {
+            div()
+                .w_full()
+                .max_w(px(860.))
+                .mx_auto()
+                .px_5()
+                .when(sought, |this| {
+                    this.rounded(px(8.)).bg(ink.selection.opacity(0.6))
+                })
+        };
         let markdown = |text: String, cx: &mut Context<Self>| {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
             TextView::markdown(("entry", index), text)
@@ -1205,14 +1381,33 @@ impl Render for SessionTab {
                             ));
                         }
                         return this
-                            .when(self.truncated, |this| {
+                            .children(self.search_bar(cx))
+                            .when(self.truncated || self.part, |this| {
                                 this.child(
-                                    div()
+                                    h_flex()
                                         .py_1()
-                                        .text_center()
+                                        .gap_2()
+                                        .justify_center()
                                         .text_size(px(11.5))
                                         .text_color(ink.muted)
-                                        .child("Showing the latest part of a long session"),
+                                        .child(if self.part {
+                                            "Showing part of a long session"
+                                        } else {
+                                            "Showing the latest part of a long session"
+                                        })
+                                        .when(self.part, |this| {
+                                            this.child(
+                                                div()
+                                                    .id("latest")
+                                                    .cursor_pointer()
+                                                    .underline()
+                                                    .hover(|style| style.text_color(ink.text))
+                                                    .child("Go to the latest")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.show_latest(cx);
+                                                    })),
+                                            )
+                                        }),
                                 )
                             })
                             .child(
@@ -1278,9 +1473,149 @@ impl Render for SessionTab {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::settings::{Settings, State};
+    use crate::theme;
+    use crate::ui::{Paths, bind_keys};
+    use gpui_kit::component::Root;
+    use gpui_kit::{Empty, TestAppContext, VisualTestContext};
+    use serde_json::json;
+    use std::fs;
     use std::prelude::v1::test;
+    use std::time::Duration;
+
+    pub struct Told<'a> {
+        folder: PathBuf,
+        pub hub: Entity<Hub>,
+        pub cx: &'a mut VisualTestContext,
+    }
+
+    impl<'a> Told<'a> {
+        pub fn new(name: &str, cx: &'a mut TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            let folder =
+                std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+            let project = folder.join(".claude").join("projects").join("orchard");
+            fs::create_dir_all(&project).unwrap();
+            let line = |content: serde_json::Value| {
+                format!(
+                    "{}\n",
+                    json!({ "type": "user", "cwd": folder, "message": { "content": content } })
+                )
+            };
+            let printed = json!([{ "type": "tool_result", "content": "x".repeat(7 << 20) }]);
+            let lines = [json!("Where is the orchard gate?"), printed]
+                .into_iter()
+                .chain((0..60).map(|at| json!(format!("Row {at} of apples"))))
+                .chain([json!("Paint the gate")])
+                .chain((0..60).map(|at| json!(format!("Row {at} of pears"))))
+                .map(line);
+            fs::write(project.join("gate.jsonl"), lines.collect::<String>()).unwrap();
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                theme::init(Default::default(), cx);
+                bind_keys(cx);
+            });
+            let paths = Paths {
+                home: folder.clone(),
+                beacon: folder.join("beacon"),
+                data: folder.clone(),
+                settings: folder.join("settings.json"),
+                state: folder.join("state.json"),
+            };
+            let settings = Settings {
+                strata_url: "none".to_owned(),
+                ..Settings::default()
+            };
+            let hub = cx.update(|cx| {
+                cx.new(|cx| Hub::new(paths, settings, State::default(), false, false, cx))
+            });
+            let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+            let mut told = Self { folder, hub, cx };
+            let hub = told.hub.clone();
+            told.until(|cx| {
+                hub.read_with(cx, |hub, _| {
+                    hub.index.said.edition > 0 && hub.index.said.unread == 0
+                })
+            });
+            told
+        }
+
+        #[track_caller]
+        pub fn until(&mut self, done: impl Fn(&mut VisualTestContext) -> bool) {
+            let started = Instant::now();
+            loop {
+                self.cx.executor().advance_clock(Duration::from_millis(200));
+                self.cx.run_until_parked();
+                if done(self.cx) {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        pub fn show<V: Render>(&mut self, view: &Entity<V>) {
+            self.cx.update(|window, cx| {
+                window.replace_root(cx, |window, cx| Root::new(view.clone(), window, cx));
+            });
+            self.cx.run_until_parked();
+        }
+
+        pub fn end(self) {
+            let Self { folder, hub, cx } = self;
+            drop(hub);
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+            let started = Instant::now();
+            while fs::remove_dir_all(&folder).is_err() {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_found_message_is_shown_even_when_it_is_far_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("found-message", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.show(true, window, cx);
+                tab.look_for("gate".to_owned(), 0, window, cx);
+            });
+        });
+        let at_the_top = |tab: &SessionTab| {
+            let top = tab.list.logical_scroll_top().item_ix;
+            match tab.entries.get(top) {
+                Some(Entry::User(text)) => text.clone(),
+                _ => String::new(),
+            }
+        };
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                at_the_top(tab) == "Where is the orchard gate?"
+                    && tab.search.as_ref().unwrap().places.len() == 2
+            })
+        });
+        tab.read_with(told.cx, |tab, _| assert!(tab.part && !tab.truncated));
+
+        tab.update(told.cx, |tab, cx| tab.step(1, cx));
+        told.until(|cx| tab.read_with(cx, |tab, _| at_the_top(tab) == "Paint the gate"));
+        tab.update(told.cx, |tab, cx| tab.show_latest(cx));
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                !tab.part && tab.truncated && tab.search.is_none() && tab.entries.len() == 121
+            })
+        });
+        drop((tab, hub));
+        told.end();
+    }
 
     #[test]
     fn a_shell_title_that_only_names_the_program_is_not_shown() {

@@ -1111,7 +1111,7 @@ impl Workspace {
     ) -> (View, Option<Subscription>) {
         let (hub, desk) = (self.hub.clone(), self.desk.clone());
         match open {
-            Open::Session(id) | Open::Resume(id) => {
+            Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
                 let view = cx.new(|cx| SessionTab::past(hub, id, window, cx));
                 self.session_view(view, window, cx)
             }
@@ -1470,7 +1470,7 @@ impl Workspace {
                 | Open::Ask { .. }
                 | Open::Tab { private: true, .. }
         );
-        if let Open::Session(id) | Open::Resume(id) = &open
+        if let Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } = &open
             && let Some(at) = self.parked_session(id, cx)
         {
             self.show_space(at, window, cx);
@@ -1479,7 +1479,9 @@ impl Workspace {
         target = target.or_else(|| self.vacancy());
         self.latch(cx);
         let (subject, sort) = match &open {
-            Open::Session(id) => (Subject::Session(id.clone()), Sort::Conversation),
+            Open::Session(id) | Open::Message { session: id, .. } => {
+                (Subject::Session(id.clone()), Sort::Conversation)
+            }
             Open::Resume(id) => (Subject::Session(id.clone()), Sort::Terminal),
             Open::NewSession { .. } | Open::Run { .. } | Open::Ask { .. } => {
                 (Subject::Own, Sort::Terminal)
@@ -1624,6 +1626,9 @@ impl Workspace {
         match (self.entry(id).view.clone(), open) {
             (View::Session(view), Open::Resume(_)) => {
                 view.update(cx, |view, cx| view.resume(window, cx));
+            }
+            (View::Session(view), Open::Message { query, place, .. }) => {
+                view.update(cx, |view, cx| view.look_for(query, place, window, cx));
             }
             (View::Strata(view), Open::Strata(page)) if known && page != "/" => {
                 let url = self.strata_url(page, cx);

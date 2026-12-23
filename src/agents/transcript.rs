@@ -17,32 +17,64 @@ pub enum Entry {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transcript {
     pub entries: Vec<Entry>,
+    pub places: Vec<u64>,
     pub truncated: bool,
     pub from_the_start: bool,
     pub read_to: u64,
+    pub ended: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Said {
+    pub by_you: bool,
+    pub at_ms: Option<u64>,
+    pub text: String,
 }
 
 pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let size = file.metadata()?.len();
-    let from_the_start = from == 0 || size < from;
-    let mut read_to = if from_the_start {
-        size.saturating_sub(TAIL_BYTES)
+    if from == 0 || size < from {
+        Ok(Transcript {
+            from_the_start: true,
+            ..part(agent, file, size.saturating_sub(TAIL_BYTES), size)?
+        })
     } else {
-        from
-    };
-    let truncated = from_the_start && read_to > 0;
+        Ok(Transcript {
+            truncated: false,
+            ..part(agent, file, from, size)?
+        })
+    }
+}
+
+pub fn around(agent: Agent, path: &Path, place: u64) -> io::Result<Transcript> {
+    let from = place.saturating_sub(TAIL_BYTES / 2);
+    part(agent, File::open(path)?, from, from + TAIL_BYTES)
+}
+
+fn part(agent: Agent, mut file: File, from: u64, until: u64) -> io::Result<Transcript> {
+    let mut read_to = from.saturating_sub(1);
     file.seek(SeekFrom::Start(read_to))?;
     let mut reader = BufReader::new(file);
-    if truncated {
+    if from > 0 {
         read_to += reader.read_until(b'\n', &mut Vec::new())? as u64;
     }
     let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes)?;
-    let mut entries = Vec::new();
+    reader
+        .by_ref()
+        .take(until.saturating_sub(read_to))
+        .read_to_end(&mut bytes)?;
+    if !bytes.ends_with(b"\n") {
+        reader.read_until(b'\n', &mut bytes)?;
+    }
+    let ended = reader.fill_buf()?.is_empty();
+    let (mut entries, mut places) = (Vec::new(), Vec::new());
     for text in bytes.split_inclusive(|&byte| byte == b'\n') {
         match serde_json::from_str(&String::from_utf8_lossy(text)) {
-            Ok(line) => entries.extend(self::entries(agent, &line)),
+            Ok(line) => {
+                entries.extend(self::entries(agent, &line));
+                places.resize(entries.len(), read_to);
+            }
             Err(_) if !text.ends_with(b"\n") => break,
             Err(_) => {}
         }
@@ -50,9 +82,43 @@ pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
     }
     Ok(Transcript {
         entries,
-        truncated,
-        from_the_start,
+        places,
+        truncated: from > 0,
+        from_the_start: false,
         read_to,
+        ended,
+    })
+}
+
+pub fn said(agent: Agent, line: &str) -> Option<Said> {
+    let spoken = match agent {
+        Agent::Claude => {
+            line.contains(r#""type":"text""#)
+                || line.contains(r#""type":"user""#) && !line.contains(r#""type":"tool_result""#)
+        }
+        Agent::Codex => line.contains(r#""type":"message""#),
+        Agent::Antigravity => {
+            line.contains(r#""type":"USER_INPUT""#) || line.contains(r#""type":"PLANNER_RESPONSE""#)
+        }
+    };
+    let line = spoken.then(|| serde_json::from_str(line).ok())??;
+    let entries = entries(agent, &line);
+    let by_you = matches!(entries.first()?, Entry::User(_));
+    let text = entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::User(text) | Entry::Reply(text) => Some(text),
+            Entry::Tool { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!text.is_empty()).then(|| Said {
+        by_you,
+        at_ms: line["timestamp"]
+            .as_str()
+            .or(line["created_at"].as_str())
+            .and_then(text::iso_ms),
+        text,
     })
 }
 

@@ -104,10 +104,21 @@ pub struct Paths {
     pub state: PathBuf,
 }
 
+impl Paths {
+    pub fn index(&self) -> PathBuf {
+        self.data.join("index.db")
+    }
+}
+
 #[derive(Clone)]
 pub enum Open {
     Session(String),
     Resume(String),
+    Message {
+        session: String,
+        query: String,
+        place: u64,
+    },
     NewSession {
         agent: Agent,
         cwd: PathBuf,
@@ -275,11 +286,7 @@ impl Hub {
         };
         let left = Left::default();
         left.set(|agent| !custom.on(agent.key()));
-        let (indexer, indexed) = Indexer::start(
-            paths.home.clone(),
-            paths.data.join("index.db"),
-            left.clone(),
-        );
+        let (indexer, indexed) = Indexer::start(paths.home.clone(), paths.index(), left.clone());
         let host = Host::new(
             paths.beacon.clone(),
             settings.beacon_inside && custom.on("beacon"),

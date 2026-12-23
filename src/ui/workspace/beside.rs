@@ -83,7 +83,10 @@ impl Workspace {
     pub(super) fn elsewhere(&self, open: &Open, cx: &App) -> Option<Screen> {
         match open {
             Open::Kept(open) => self.elsewhere(open, cx),
-            Open::Session(id) | Open::Resume(id) | Open::Member(Member::Session { id, .. }) => {
+            Open::Session(id)
+            | Open::Resume(id)
+            | Open::Message { session: id, .. }
+            | Open::Member(Member::Session { id, .. }) => {
                 if self.holds(id, cx) {
                     return None;
                 }

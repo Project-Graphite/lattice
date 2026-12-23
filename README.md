@@ -10,7 +10,7 @@
 
 ## What it does
 
-- **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search them, filter by agent, pin, archive, read the conversation or continue it. Delegated and headless runs stay hidden until you ask for them.
+- **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search their titles and everything that was said in them, filter by agent, pin, archive, read the conversation or continue it. A result shows the words, who said them and when, and opens the conversation at that message. Delegated and headless runs stay hidden until you ask for them.
 - **Review what a session changed.** One tab shows every change a session and its helpers made to your files, without your own edits. Keep or undo a single change, a file or everything, see only what changed since one of your messages, and put back what you undid. Open it from the session's menu or header, or with **Review what this session changed** in the search.
 - **Background sessions.** Let a Claude Code session run in the background, in its own worktree if you like: it keeps going when you close its tab or Lattice. Attach to it, stop it or remove it from the session list, or send one you already have there.
 - **How full it is.** Each session shows how much of its context window is used, and turns yellow and then red as it nears the point where the agent summarises older conversation. Its details add the lines it changed and its pull request, and its menu copies the command that resumes it or opens it in Windows Terminal.
@@ -83,8 +83,9 @@ flowchart LR
 ```
 
 Lattice reads the session files each agent already keeps and never writes to them. A small index in
-`%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed. On Linux that folder is
-`~/.local/share/lattice`.
+`%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed, and
+which words were said in which message, to search them. The conversations themselves stay in the agents' own
+files. On Linux that folder is `~/.local/share/lattice`.
 
 Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Beacon**.
 Only one engine runs at a time: when the Beacon app is open, Lattice uses that one and leaves the
