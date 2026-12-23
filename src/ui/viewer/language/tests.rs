@@ -122,7 +122,9 @@ fn problems_renames_and_formatting_reach_the_editor_and_the_disk(cx: &mut TestAp
     });
     let mut file = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| FileTab::new(hub.clone(), main.clone(), window, cx));
+        let desk = cx.new(|_| Desk::new(hub.clone()));
+        desk.update(cx, |desk, cx| desk.set_folder(folder.clone(), cx));
+        let view = cx.new(|cx| FileTab::new(desk, main.clone(), window, cx));
         file = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -231,7 +233,9 @@ fn a_server_needs_trust_and_one_that_keeps_stopping_stays_off(cx: &mut TestAppCo
     let pool = cx.update(|cx| Pool::of(&hub, cx));
     let mut tab = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| FileTab::new(hub.clone(), file.clone(), window, cx));
+        let desk = cx.new(|_| Desk::new(hub.clone()));
+        desk.update(cx, |desk, cx| desk.set_folder(folder.clone(), cx));
+        let view = cx.new(|cx| FileTab::new(desk, file.clone(), window, cx));
         tab = Some(view.clone());
         Root::new(view, window, cx)
     });

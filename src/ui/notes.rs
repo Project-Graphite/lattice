@@ -2,6 +2,7 @@ mod editor;
 mod lists;
 mod todos;
 
+use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, tool};
 use crate::credentials;
 use crate::strata::{
@@ -60,6 +61,7 @@ enum Found {
 
 pub struct NotesPanel {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     client: Option<Client>,
     view: View,
     notes: Vec<Note>,
@@ -89,11 +91,12 @@ pub struct NotesPanel {
     _searching: Option<Task<()>>,
     _saving: Option<Task<()>>,
     _waiting: Option<Task<()>>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl NotesPanel {
-    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let token = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Paste an access token")
@@ -131,18 +134,21 @@ impl NotesPanel {
                     }
                     _ => {}
                 }),
-                cx.subscribe(&hub, |this, _, event, cx| match event {
-                    HubEvent::SettingsChanged if this.hub.read(cx).on("strata") => {
+                cx.subscribe(&hub, |this, _, event, cx| {
+                    if matches!(event, HubEvent::SettingsChanged) && this.hub.read(cx).on("strata")
+                    {
                         this.reconnect(cx);
                     }
-                    HubEvent::FolderChanged => {
+                }),
+                cx.subscribe(&desk, |this, _, event, cx| {
+                    if matches!(event, DeskEvent::FolderChanged) {
                         this.folder = this.folder_here(cx);
                         cx.notify();
                     }
-                    _ => {}
                 }),
             ],
             hub,
+            desk,
             client: None,
             view: View::Today,
             notes: Vec::new(),

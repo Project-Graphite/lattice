@@ -1,4 +1,5 @@
 use super::customised::{ModPart, mod_icon};
+use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, icon, panel_header, tool};
 use crate::mods::{self, Panel, Row, RowAct, RowState};
 use crate::theme::ink;
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 pub struct ModPanel {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     pub key: Option<SharedString>,
     shown: Option<(PathBuf, Panel)>,
     rows: Vec<Row>,
@@ -19,18 +21,27 @@ pub struct ModPanel {
     running: bool,
     watching: bool,
     _running: Option<Task<()>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl ModPanel {
-    pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         Self {
-            _subscription: cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::Customised | HubEvent::FolderChanged) {
-                    this.look(cx);
-                }
-            }),
+            _subscriptions: [
+                cx.subscribe(&hub, |this, _, event, cx| {
+                    if matches!(event, HubEvent::Customised) {
+                        this.look(cx);
+                    }
+                }),
+                cx.subscribe(&desk, |this, _, event, cx| {
+                    if matches!(event, DeskEvent::FolderChanged) {
+                        this.look(cx);
+                    }
+                }),
+            ],
             hub,
+            desk,
             key: None,
             shown: None,
             rows: Vec::new(),
@@ -98,7 +109,7 @@ impl ModPanel {
                     mods::working_folder(
                         &panel.run,
                         &own,
-                        hub.state.folder.as_deref(),
+                        this.desk.read(cx).folder.as_deref(),
                         &hub.paths.home,
                     )
                 }) else {

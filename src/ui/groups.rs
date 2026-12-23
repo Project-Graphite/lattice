@@ -1,3 +1,4 @@
+use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, chip};
 use super::session::SessionTab;
 use super::workspace::GroupOpenTabs;
@@ -6,6 +7,7 @@ use crate::agents::Agent;
 use crate::files;
 use crate::groups::{Group, Groups, Mark, Member, summary};
 use crate::live::{Activity, InBeacon};
+use crate::scopes::{Sight, lead};
 use crate::theme::ink;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -24,7 +26,6 @@ const CARD: f32 = 232.;
 #[derive(Default)]
 pub struct Grouping {
     pub opened: Vec<Opened>,
-    pub shown: Option<u64>,
     undo: Option<Groups>,
     missing: HashSet<PathBuf>,
     _looking: Option<Task<()>>,
@@ -72,6 +73,30 @@ fn items(count: usize) -> String {
 }
 
 impl Hub {
+    pub fn tab_moved(&mut self, from: u64, to: u64) {
+        for opened in &mut self.grouping.opened {
+            if opened.tab == from {
+                opened.tab = to;
+            }
+        }
+    }
+
+    pub fn group_belongs(&self, group: &Group, sight: Sight) -> bool {
+        if sight.everything() {
+            return true;
+        }
+        let made_in = group.space.filter(|&space| sight.knows(space));
+        made_in.map_or_else(
+            || {
+                group.members.iter().any(|member| match member {
+                    Member::Session { id, .. } => sight.belongs(id, self.cwd_of(id)),
+                    member => sight.belongs("", member.path()),
+                })
+            },
+            |space| sight.root().is_some_and(|root| root.space == space),
+        )
+    }
+
     pub fn change_groups(&mut self, change: impl FnOnce(&mut Groups), cx: &mut Context<Self>) {
         self.grouping.undo = None;
         change(&mut self.state.groups);
@@ -131,6 +156,8 @@ impl Hub {
     ) -> u64 {
         let mut id = into.unwrap_or_default();
         let mut added = false;
+        let space = self.screens.front().map(|screen| screen.saved.current);
+        let space = space.map(|space| lead(&self.scopes, space));
         self.change_groups(
             |groups| match into {
                 Some(into) => {
@@ -140,6 +167,9 @@ impl Hub {
                 }
                 None => {
                     id = groups.create(members);
+                    if let Some(group) = groups.get_mut(id) {
+                        group.space = space;
+                    }
                     added = true;
                 }
             },
@@ -423,7 +453,19 @@ pub fn add_menu(
         window,
         cx,
         move |menu, _, cx| {
-            let groups = hub.read(cx).state.groups.all().to_vec();
+            let known = hub.read(cx);
+            let sight = Sight {
+                scopes: &known.scopes,
+                space: known
+                    .screens
+                    .front()
+                    .map_or(0, |screen| screen.saved.current),
+            };
+            let all = known.state.groups.all().iter();
+            let groups = all
+                .filter(|group| known.group_belongs(group, sight))
+                .cloned()
+                .collect::<Vec<_>>();
             let menu = groups.iter().fold(menu.min_w(px(180.)), |menu, group| {
                 let (id, member) = (group.id, member.clone());
                 menu.item(act(
@@ -460,8 +502,9 @@ struct Editing {
 
 pub struct GroupsPanel {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     editing: Option<Editing>,
-    _observation: Subscription,
+    _observations: [Subscription; 2],
 }
 
 pub enum GroupsEvent {
@@ -471,10 +514,15 @@ pub enum GroupsEvent {
 impl EventEmitter<GroupsEvent> for GroupsPanel {}
 
 impl GroupsPanel {
-    pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         Self {
-            _observation: cx.observe(&hub, |_, _, cx| cx.notify()),
+            _observations: [
+                cx.observe(&hub, |_, _, cx| cx.notify()),
+                cx.observe(&desk, |_, _, cx| cx.notify()),
+            ],
             hub,
+            desk,
             editing: None,
         }
     }
@@ -637,10 +685,8 @@ impl GroupsPanel {
         let hub = self.hub.clone();
         let folder = {
             let hub = hub.read(cx);
-            hub.state
-                .folder
-                .clone()
-                .unwrap_or_else(|| hub.paths.home.clone())
+            let folder = self.desk.read(cx).folder.clone();
+            folder.unwrap_or_else(|| hub.paths.home.clone())
         };
         let panel = cx.entity();
         PopupMenu::build(window, cx, move |menu, _, _| {
@@ -972,7 +1018,7 @@ impl GroupsPanel {
         let (strongest, state) = self.hub.read(cx).group_state(group, cx);
         let id = group.id;
         let folded = group.folded;
-        let on_screen = self.hub.read(cx).grouping.shown == Some(id);
+        let on_screen = self.desk.read(cx).group == Some(id);
         let name = group.name.clone();
         let naming = self.field(Edit::Name(id));
         let renaming = naming.is_some();
@@ -1179,7 +1225,9 @@ impl GroupsPanel {
 impl Render for GroupsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let groups = self.hub.read(cx).state.groups.all().to_vec();
+        let hub = self.hub.read(cx);
+        let groups = self.desk.read(cx).groups(hub).cloned().collect::<Vec<_>>();
+        let away = hub.state.groups.all().len() - groups.len();
         let new = h_flex()
             .id("new-group-here")
             .h(px(40.))
@@ -1255,15 +1303,17 @@ impl Render for GroupsPanel {
                         )
                     })
                     .children(groups.iter().map(|group| self.group(group, cx)))
-                    .child(takes(new, &self.hub, None, None, cx)),
+                    .child(takes(new, &self.hub, None, None, cx))
+                    .children(elsewhere(away, &self.desk, cx)),
             )
     }
 }
 
-pub fn cards(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
+pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
     let ink = ink(cx);
+    let hub = &desk.read(cx).hub;
     let known = hub.read(cx);
-    let groups = known.state.groups.all();
+    let groups = desk.read(cx).groups(known).collect::<Vec<_>>();
     (!groups.is_empty()).then(|| {
         v_flex().gap_3().child(heading("Groups", cx)).child(
             div()

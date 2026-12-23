@@ -9,6 +9,7 @@ use crate::lsp::servers;
 use crate::lsp::text;
 use crate::theme::ink;
 use crate::ui::asker::About;
+use crate::ui::desk::{Desk, DeskEvent};
 use crate::ui::{Hub, HubEvent, Open, icon};
 use answers::{Spot, Stop, Texts};
 use gpui_kit::assets::IconName;
@@ -115,6 +116,7 @@ enum Trust {
 
 pub struct Language {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     pool: Entity<Pool>,
     editor: Entity<EditorState>,
     window: AnyWindowHandle,
@@ -140,12 +142,12 @@ pub struct Language {
 pub fn attach(
     editor: &Entity<EditorState>,
     path: &Path,
-    hub: &Entity<Hub>,
+    desk: &Entity<Desk>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Language> {
-    let (editor, path, hub) = (editor.clone(), path.to_owned(), hub.clone());
-    cx.new(|cx| Language::new(editor, path, hub, window, cx))
+    let (editor, path, desk) = (editor.clone(), path.to_owned(), desk.clone());
+    cx.new(|cx| Language::new(editor, path, desk, window, cx))
 }
 
 pub fn bind(language: &Entity<Language>, element: Div) -> Div {
@@ -215,17 +217,17 @@ impl Offered {
     }
 }
 
-fn folder_of(hub: &Hub, path: &Path) -> Option<PathBuf> {
+fn folder_of(desk: &Desk, path: &Path, cx: &App) -> Option<PathBuf> {
+    let hub = desk.hub.read(cx);
     let deepest = |folders: &mut dyn Iterator<Item = &PathBuf>| {
         folders
             .filter(|folder| path.starts_with(folder))
             .max_by_key(|folder| folder.components().count())
             .cloned()
     };
-    deepest(&mut hub.roots().iter()).or_else(|| {
+    deepest(&mut desk.roots(cx).iter()).or_else(|| {
         deepest(
-            &mut hub
-                .state
+            &mut desk
                 .folder
                 .iter()
                 .chain(&hub.state.folders_used)
@@ -348,10 +350,11 @@ impl Language {
     fn new(
         editor: Entity<EditorState>,
         path: PathBuf,
-        hub: Entity<Hub>,
+        desk: Entity<Desk>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let pool = Pool::of(&hub, cx);
         let config = &hub.read(cx).settings.language;
         let text = editor.read(cx).value().to_string();
@@ -413,7 +416,12 @@ impl Language {
                 PoolEvent::Refresh => this.refresh(cx),
             }),
             cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::SettingsChanged | HubEvent::FolderChanged) {
+                if matches!(event, HubEvent::SettingsChanged) {
+                    this.consider(cx);
+                }
+            }),
+            cx.subscribe(&desk, |this, _, event, cx| {
+                if matches!(event, DeskEvent::FolderChanged) {
                     this.consider(cx);
                 }
             }),
@@ -424,6 +432,7 @@ impl Language {
         }));
         let mut this = Self {
             hub,
+            desk,
             pool,
             editor,
             window: handle,
@@ -458,7 +467,7 @@ impl Language {
         let Some(folder) = &self.folder else {
             return Vec::new();
         };
-        let roots = self.hub.read(cx).roots();
+        let roots = self.desk.read(cx).roots(cx);
         if roots.contains(folder) {
             roots
         } else {
@@ -506,7 +515,7 @@ impl Language {
         let path = self.path();
         let hub = self.hub.read(cx);
         let config = hub.settings.language.clone();
-        let folder = folder_of(hub, &path);
+        let folder = folder_of(self.desk.read(cx), &path, cx);
         let inlay_hints = config.inlay_hints;
         if self.provide.document.borrow().inlay_hints != inlay_hints {
             self.provide.document.borrow_mut().inlay_hints = inlay_hints;
@@ -517,7 +526,7 @@ impl Language {
         let (folder, only) = match (folder, reached) {
             (Some(folder), _) => (folder, None),
             (None, Some(key)) => {
-                let Some(folder) = self.hub.read(cx).state.folder.clone() else {
+                let Some(folder) = self.desk.read(cx).folder.clone() else {
                     return;
                 };
                 (folder, Some(key))

@@ -1,6 +1,7 @@
 mod marks;
 
 use super::asker::About;
+use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
 use super::kinds::file_icon;
@@ -45,6 +46,7 @@ struct Naming {
 
 pub struct Explorer {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     focus: FocusHandle,
     roots: Vec<PathBuf>,
     hubs: Vec<PathBuf>,
@@ -64,7 +66,7 @@ pub struct Explorer {
     marks: Marks,
     watching: Option<Vec<Task<()>>>,
     _marking: Option<Task<()>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 pub enum ExplorerEvent {
@@ -115,14 +117,23 @@ fn entry(
 }
 
 impl Explorer {
-    pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let mut this = Self {
-            _subscription: cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::FolderChanged | HubEvent::Customised) {
-                    this.show_roots(cx);
-                }
-            }),
+            _subscriptions: [
+                cx.subscribe(&hub, |this, _, event, cx| {
+                    if matches!(event, HubEvent::Customised) {
+                        this.show_roots(cx);
+                    }
+                }),
+                cx.subscribe(&desk, |this, _, event, cx| {
+                    if matches!(event, DeskEvent::FolderChanged) {
+                        this.show_roots(cx);
+                    }
+                }),
+            ],
             hub,
+            desk,
             focus: cx.focus_handle(),
             roots: Vec::new(),
             hubs: Vec::new(),
@@ -148,7 +159,7 @@ impl Explorer {
     }
 
     fn show_roots(&mut self, cx: &mut Context<Self>) {
-        let roots = self.hub.read(cx).roots();
+        let roots = self.desk.read(cx).roots(cx);
         if !roots.is_empty() && roots == self.roots {
             return;
         }

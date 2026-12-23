@@ -30,6 +30,7 @@ mod panes;
 mod pictures;
 mod remote;
 mod risk;
+mod scopes;
 mod search;
 mod settings;
 mod shortcut;
@@ -44,7 +45,6 @@ mod watch;
 mod worktime;
 
 use frame::Frame;
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use settings::{Settings, State};
 use std::io::ErrorKind;
@@ -57,11 +57,11 @@ use versions::{Install, RESTART, Start};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, MB_ICONERROR, MB_OK, MessageBoxW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows_sys::w;
 
-const TITLE: &str = "Lattice";
-const IDENTITY: &str = "ProjectGraphite.Lattice";
+pub const TITLE: &str = "Lattice";
+pub const IDENTITY: &str = "ProjectGraphite.Lattice";
 const PROVEN_AFTER: Duration = Duration::from_secs(3);
 
 fn paths() -> Result<Paths, String> {
@@ -89,19 +89,13 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn only_one(background: bool) -> Option<HANDLE> {
-    let own_data = std::env::var("LATTICE_DATA").unwrap_or_default();
-    let name = wide(&format!(
-        "Local\\Project-Graphite.Lattice{}",
-        own_data.replace('\\', "/")
-    ));
+    let name = wide(&format!("Local\\{}", frame::mark()));
     unsafe {
         let held = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return Some(held);
         }
-        if !background
-            && let Some(frame) = Frame::from_raw(FindWindowW(std::ptr::null(), w!("Lattice")))
-        {
+        if !background && let Some(frame) = Frame::marked() {
             frame.bring_forward();
         }
         None
@@ -126,45 +120,6 @@ fn forget_the_parent_session() {
         .collect::<Vec<_>>();
     for name in inherited {
         unsafe { std::env::remove_var(name) };
-    }
-}
-
-fn window_options(state: &State, background: bool, cx: &App) -> WindowOptions {
-    let place = state.window.as_ref().map(|place| {
-        (
-            Bounds::new(
-                point(px(place.x), px(place.y)),
-                size(px(place.width), px(place.height)),
-            ),
-            place.maximized,
-        )
-    });
-    let bounds = match place {
-        Some((bounds, maximized))
-            if cx
-                .displays()
-                .iter()
-                .any(|display| display.bounds().intersects(&bounds)) =>
-        {
-            if maximized {
-                WindowBounds::Maximized(bounds)
-            } else {
-                WindowBounds::Windowed(bounds)
-            }
-        }
-        _ => WindowBounds::centered(None, size(px(1_360.), px(860.)), cx),
-    };
-    let mut options = TitleBar::window_options();
-    if let Some(bar) = &mut options.titlebar {
-        bar.title = Some(TITLE.into());
-    }
-    WindowOptions {
-        window_bounds: Some(bounds),
-        window_min_size: Some(size(px(760.), px(480.))),
-        app_id: Some(IDENTITY.to_owned()),
-        show: !background,
-        focus: !background,
-        ..options
     }
 }
 
@@ -310,42 +265,42 @@ fn main() {
             theme::init(settings.appearance, cx);
             ui::bind_keys(cx);
             cx.set_app_identity(IDENTITY, TITLE);
-            gpui_kit::open_window(
-                window_options(&state, background, cx),
-                cx,
-                move |window, cx| {
-                    let main = window.window_handle().window_id();
-                    cx.on_window_closed(move |cx, closed| {
-                        if closed == main {
-                            cx.quit();
+            let options = ui::window_options(state.window.as_ref(), !background, cx);
+            let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
+            let open = hub.downgrade();
+            cx.on_window_closed(move |cx, _| {
+                if open
+                    .read_with(cx, |hub, _| hub.screens.is_empty())
+                    .unwrap_or(true)
+                {
+                    cx.quit();
+                }
+            })
+            .detach();
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                if let Ok(install) = install
+                    && trying
+                {
+                    let install = std::rc::Rc::new(install);
+                    let proven = move || {
+                        if let Err(error) = install.confirm() {
+                            eprintln!("The new version could not be confirmed: {error}");
                         }
+                    };
+                    let closing = proven.clone();
+                    cx.on_app_quit(move |_| {
+                        closing();
+                        async {}
                     })
                     .detach();
-                    if let Ok(install) = install
-                        && trying
-                    {
-                        let install = std::rc::Rc::new(install);
-                        let proven = move || {
-                            if let Err(error) = install.confirm() {
-                                eprintln!("The new version could not be confirmed: {error}");
-                            }
-                        };
-                        let closing = proven.clone();
-                        cx.on_app_quit(move |_| {
-                            closing();
-                            async {}
-                        })
-                        .detach();
-                        cx.spawn(async move |cx| {
-                            cx.background_executor().timer(PROVEN_AFTER).await;
-                            proven();
-                        })
-                        .detach();
-                    }
-                    let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
-                    cx.new(|cx| Workspace::new(hub, window, cx))
-                },
-            )
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(PROVEN_AFTER).await;
+                        proven();
+                    })
+                    .detach();
+                }
+                cx.new(|cx| Workspace::new(hub, window, cx))
+            })
             .detach_and_log_err(cx);
         });
     if RESTART.load(Ordering::Relaxed) {

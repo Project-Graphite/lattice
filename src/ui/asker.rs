@@ -1,3 +1,4 @@
+use super::desk::Desk;
 use super::palette::{Act, PaletteEvent};
 use super::{Hub, Open, icon};
 use crate::agents::Agent;
@@ -109,6 +110,7 @@ pub struct Target {
 
 pub struct Asker {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     about: About,
     input: Entity<TextareaState>,
     targets: Vec<Target>,
@@ -120,7 +122,7 @@ impl EventEmitter<PaletteEvent> for Asker {}
 
 impl Asker {
     pub fn new(
-        hub: Entity<Hub>,
+        desk: Entity<Desk>,
         about: About,
         running: Vec<Target>,
         window: &mut Window,
@@ -139,6 +141,7 @@ impl Asker {
             InputEvent::Change => cx.notify(),
             _ => {}
         });
+        let hub = desk.read(cx).hub.clone();
         let known = hub.read(cx);
         let targets = Agent::ALL
             .into_iter()
@@ -159,6 +162,7 @@ impl Asker {
                 .position(|target| Some(target.agent.key()) == last)
                 .unwrap_or(0),
             hub,
+            desk,
             about,
             input,
             targets,
@@ -214,7 +218,7 @@ impl Asker {
             .about
             .folder
             .clone()
-            .or_else(|| hub.state.folder.clone())
+            .or_else(|| self.desk.read(cx).folder.clone())
             .unwrap_or_else(|| hub.paths.home.clone());
         match ask::for_agent(agent, &hub.paths.home, &hub.paths.data, text) {
             Ok(prompt) => {

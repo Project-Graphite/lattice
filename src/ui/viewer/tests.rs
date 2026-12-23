@@ -1,5 +1,6 @@
 use super::{FileTab, commands};
 use crate::settings::Autosave;
+use crate::ui::desk::Desk;
 use crate::ui::{Hub, Paths};
 use gpui_kit::component::input::Position;
 use gpui_kit::{AppContext as _, Context, Entity, KeyBinding, TestAppContext, VisualTestContext};
@@ -47,7 +48,8 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> Opened<'a> {
                 cx,
             )
         });
-        let view = cx.new(|cx| FileTab::new(hub, path, window, cx));
+        let desk = cx.new(|_| Desk::new(hub));
+        let view = cx.new(|cx| FileTab::new(desk, path, window, cx));
         file = Some(view.clone());
         gpui_kit::component::Root::new(view, window, cx)
     });
@@ -206,12 +208,12 @@ fn unsaved_text_comes_back_when_the_file_is_opened_again(cx: &mut TestAppContext
     opened.cx.run_until_parked();
     opened.cx.executor().advance_clock(Duration::from_secs(2));
     opened.cx.run_until_parked();
-    let (hub, path) = opened
+    let (desk, path) = opened
         .file
-        .read_with(opened.cx, |file, _| (file.hub.clone(), file.path.clone()));
+        .read_with(opened.cx, |file, _| (file.desk.clone(), file.path.clone()));
     let again = opened
         .cx
-        .update(|window, cx| cx.new(|cx| FileTab::new(hub, path, window, cx)));
+        .update(|window, cx| cx.new(|cx| FileTab::new(desk, path, window, cx)));
     opened.cx.run_until_parked();
     again.read_with(opened.cx, |file, cx| {
         assert!(file.unsaved && file.conflict.is_none());

@@ -2,6 +2,7 @@ mod dialogs;
 mod graph;
 mod manage;
 
+use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::theme::{MONO_FONT, ink};
@@ -55,6 +56,7 @@ enum Line {
 
 pub struct SourcePanel {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     root: Option<PathBuf>,
     pub repository: Option<Repository>,
     problem: Option<String>,
@@ -72,7 +74,7 @@ pub struct SourcePanel {
     _reading: Option<Task<()>>,
     _working: Option<Task<()>>,
     _watching: Option<Task<()>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 pub enum SourceEvent {
@@ -82,14 +84,23 @@ pub enum SourceEvent {
 impl EventEmitter<SourceEvent> for SourcePanel {}
 
 impl SourcePanel {
-    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = desk.read(cx).hub.clone();
         let mut this = Self {
-            _subscription: cx.subscribe(&hub, |this, _, event, cx| {
-                if matches!(event, HubEvent::FolderChanged | HubEvent::Customised) {
-                    this.show_folder(cx);
-                }
-            }),
+            _subscriptions: [
+                cx.subscribe(&hub, |this, _, event, cx| {
+                    if matches!(event, HubEvent::Customised) {
+                        this.show_folder(cx);
+                    }
+                }),
+                cx.subscribe(&desk, |this, _, event, cx| {
+                    if matches!(event, DeskEvent::FolderChanged) {
+                        this.show_folder(cx);
+                    }
+                }),
+            ],
             hub,
+            desk,
             root: None,
             repository: None,
             problem: None,
@@ -118,8 +129,9 @@ impl SourcePanel {
 
     fn show_folder(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let root = hub
-            .state
+        let root = self
+            .desk
+            .read(cx)
             .folder
             .as_deref()
             .filter(|_| hub.on("git"))

@@ -1,6 +1,7 @@
 use super::asker::About;
+use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::{Hub, HubEvent, Open, empty, icon, panel_header, row, tool};
+use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
 use crate::theme::ink;
@@ -44,6 +45,7 @@ enum Toggle {
 
 pub struct SearchPanel {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     focus: FocusHandle,
     list: FocusHandle,
     text: Entity<InputState>,
@@ -85,7 +87,7 @@ impl Focusable for SearchPanel {
 }
 
 impl SearchPanel {
-    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field = |placeholder: &'static str, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
@@ -93,8 +95,8 @@ impl SearchPanel {
         let replacement = field("Replace with", cx);
         let include = field("Files to include, such as *.ts or src", cx);
         let exclude = field("Files to leave out", cx);
-        let mut subscriptions = vec![cx.subscribe(&hub, |this, _, event, cx| {
-            if matches!(event, HubEvent::FolderChanged) {
+        let mut subscriptions = vec![cx.subscribe(&desk, |this, _, event, cx| {
+            if matches!(event, DeskEvent::FolderChanged) {
                 this.undo.clear();
                 this.search(Duration::ZERO, cx);
             }
@@ -112,7 +114,8 @@ impl SearchPanel {
             }
         }));
         Self {
-            hub,
+            hub: desk.read(cx).hub.clone(),
+            desk,
             focus: cx.focus_handle(),
             list: cx.focus_handle(),
             text,
@@ -193,7 +196,7 @@ impl SearchPanel {
 
     fn search(&mut self, after: Duration, cx: &mut Context<Self>) {
         let query = self.asked(cx);
-        let roots = self.hub.read(cx).roots();
+        let roots = self.desk.read(cx).roots(cx);
         self.stop.stop();
         self.stop = Stop::default();
         self.problem = None;
@@ -793,7 +796,7 @@ impl Render for SearchPanel {
                 .flex_1()
                 .pb_2(),
             );
-        let body = if self.hub.read(cx).roots().is_empty() {
+        let body = if self.desk.read(cx).roots(cx).is_empty() {
             empty(
                 IconName::Search,
                 "No folder yet",

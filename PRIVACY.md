@@ -46,7 +46,7 @@ not add to it.
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, and the web tabs' cookies and history |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions, and the web tabs' cookies and history |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |

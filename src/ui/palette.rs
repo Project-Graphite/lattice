@@ -1,3 +1,4 @@
+use super::desk::Desk;
 use super::kinds::file_icon;
 use super::motion::glide;
 use super::{Hub, Open, agent_icon, ago, icon};
@@ -140,6 +141,7 @@ pub struct Choice {
 
 pub struct Palette {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     mode: Mode,
     input: Entity<InputState>,
     choices: Vec<Choice>,
@@ -163,7 +165,7 @@ impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
     pub fn new(
-        hub: Entity<Hub>,
+        desk: Entity<Desk>,
         mode: Mode,
         choices: Vec<Choice>,
         open_files: Vec<PathBuf>,
@@ -208,7 +210,8 @@ impl Palette {
                 InputEvent::Blur => cx.emit(PaletteEvent::Closed),
                 InputEvent::Focus => {}
             }),
-            hub,
+            hub: desk.read(cx).hub.clone(),
+            desk,
             mode,
             input,
             choices,
@@ -228,28 +231,30 @@ impl Palette {
 
     fn collect(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
+        let desk = self.desk.read(cx);
         if self.mode == Mode::Everything && hub.on("groups") {
-            self.choices
-                .extend(hub.state.groups.all().iter().map(|group| {
-                    Choice {
-                        kind: Kind::Group,
-                        glyph: Glyph::Named(group.mark.icon()),
-                        text: group.name.clone(),
-                        detail: group
-                            .members
-                            .iter()
-                            .map(|member| hub.member_title(member))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        when: hub.group_state(group, cx).1,
-                        act: Act::Open(Open::Group(group.id)),
-                    }
-                }));
+            self.choices.extend(desk.groups(hub).map(|group| {
+                Choice {
+                    kind: Kind::Group,
+                    glyph: Glyph::Named(group.mark.icon()),
+                    text: group.name.clone(),
+                    detail: group
+                        .members
+                        .iter()
+                        .map(|member| hub.member_title(member))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    when: hub.group_state(group, cx).1,
+                    act: Act::Open(Open::Group(group.id)),
+                }
+            }));
+            let sight = desk.sight(hub);
             let sessions = hub
                 .index
                 .sessions
                 .iter()
-                .filter(|session| session.origin != Origin::Headless);
+                .filter(|session| session.origin != Origin::Headless)
+                .filter(|session| sight.has(&session.id, session.cwd.as_deref()));
             self.choices.extend(sessions.map(|session| Choice {
                 kind: Kind::Session,
                 glyph: Glyph::Agent(session.agent),
@@ -261,7 +266,7 @@ impl Palette {
         }
         let opening = self.mode == Mode::Open;
         self.choices
-            .extend(hub.folders().into_iter().map(|folder| Choice {
+            .extend(desk.known_folders(cx).into_iter().map(|folder| Choice {
                 kind: Kind::Folder,
                 glyph: Glyph::Named(IconName::Folder),
                 text: files::name(&folder),
@@ -292,7 +297,7 @@ impl Palette {
     }
 
     fn read_files(&mut self, cx: &mut Context<Self>) {
-        let roots = self.hub.read(cx).roots();
+        let roots = self.desk.read(cx).roots(cx);
         for root in roots {
             let listing = root.clone();
             let reading = cx.background_spawn(async move { finder::files(&listing) });
@@ -316,8 +321,10 @@ impl Palette {
         let name = name.to_owned();
         let hub = self.hub.read(cx);
         let cache = cx.try_global::<Cache>();
-        let roots = hub
-            .roots()
+        let roots = self
+            .desk
+            .read(cx)
+            .roots(cx)
             .into_iter()
             .filter_map(|root| {
                 let files = cache?.0.get(&root)?.clone();

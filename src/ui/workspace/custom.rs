@@ -320,11 +320,11 @@ impl Workspace {
             RAIL_BUTTON
         };
         let gap = step - size;
-        let waiting = hub
-            .live
-            .sessions
-            .iter()
-            .any(|session| session.activity == Activity::NeedsYou);
+        let sight = self.desk.read(cx).sight(hub);
+        let waiting = hub.live.sessions.iter().any(|session| {
+            session.activity == Activity::NeedsYou
+                && sight.calls(&session.id, session.cwd.as_deref())
+        });
         let active_page = match self.active().and_then(|id| self.view(id)) {
             Some(View::Web(view)) => {
                 let url = view.read(cx).url.clone();

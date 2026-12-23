@@ -108,6 +108,8 @@ icon_assets!(
         ReplaceAll,
         BotMessageSquare,
         ListOrdered,
+        FlaskConical,
+        ListFilter,
         ZoomIn,
         ZoomOut
     ]

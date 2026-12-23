@@ -10,7 +10,7 @@ impl View {
             return view.read(cx).about(cx);
         }
         if let Self::History(view) = self {
-            return view.read(cx).about(cx);
+            return view.read(cx).about();
         }
         if let Some(text) = self.selection(cx) {
             return About::text(&self.title(cx), &text);
@@ -77,8 +77,11 @@ impl Workspace {
                 .filter(|path| matches!(path, PromptPath::AtTurnEnd | PromptPath::Wake))?;
             Some((session, To::Listening(Box::new(beacon), path)))
         });
+        let sight = self.desk.read(cx).sight(hub);
         for (session, to) in listening {
-            if let Some(agent) = session.agent {
+            if let Some(agent) = session.agent
+                && sight.has(&session.id, session.cwd.as_deref())
+            {
                 targets.push((
                     session.id.clone(),
                     session.cwd.clone(),
@@ -100,7 +103,7 @@ impl Workspace {
                 }
             }
         }
-        let here = hub.state.folder.as_deref();
+        let here = self.desk.read(cx).folder.as_deref();
         targets.sort_by_key(|(_, cwd, ..)| {
             !here
                 .zip(cwd.as_deref())
@@ -118,8 +121,8 @@ impl Workspace {
     }
 
     pub(super) fn ask_about(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
-        let (hub, running) = (self.hub.clone(), self.running(cx));
-        let asker = cx.new(|cx| Asker::new(hub, about, running, window, cx));
+        let (desk, running) = (self.desk.clone(), self.running(cx));
+        let asker = cx.new(|cx| Asker::new(desk, about, running, window, cx));
         self.raise(asker, false, window, cx);
     }
 

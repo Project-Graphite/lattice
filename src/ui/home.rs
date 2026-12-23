@@ -1,4 +1,5 @@
 use super::cast::{self, Persona, Tones};
+use super::desk::Desk;
 use super::groups::cards;
 use super::motion::{glide, rise, settle};
 use super::requests::{RequestCard, press, sync};
@@ -13,6 +14,7 @@ use crate::council::{Mood, convening, sharing};
 use crate::devsuite::ServiceState;
 use crate::files;
 use crate::live::{Activity, LiveSession};
+use crate::scopes::Sight;
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
@@ -30,30 +32,31 @@ const WAVE: Duration = Duration::from_millis(1_100);
 
 pub struct Home {
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     services: Entity<ServicesPanel>,
     cards: Vec<Entity<RequestCard>>,
     focus: FocusHandle,
     pointer: Option<Point<Pixels>>,
     last_pointer: Point<Pixels>,
-    _observations: [Subscription; 2],
+    _observations: [Subscription; 3],
 }
 
 impl Home {
     pub fn new(
-        hub: Entity<Hub>,
+        desk: Entity<Desk>,
         services: Entity<ServicesPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hub = desk.read(cx).hub.clone();
         Self {
             _observations: [
-                cx.observe_in(&hub, window, |this, hub, window, cx| {
-                    sync(&mut this.cards, &hub, None, true, window, cx);
-                    cx.notify();
-                }),
+                cx.observe_in(&hub, window, |this, _, window, cx| this.call(window, cx)),
+                cx.observe_in(&desk, window, |this, _, window, cx| this.call(window, cx)),
                 cx.observe(&services, |_, _, cx| cx.notify()),
             ],
             hub,
+            desk,
             services,
             cards: Vec::new(),
             focus: cx.focus_handle(),
@@ -70,9 +73,75 @@ impl Home {
         }
     }
 
+    fn call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let space = self.desk.read(cx).space;
+        let calls = |hub: &Hub, id: &str| {
+            let sight = Sight {
+                scopes: &hub.scopes,
+                space,
+            };
+            sight.calls(id, hub.cwd_of(id))
+        };
+        sync(&mut self.cards, &self.hub, calls, true, window, cx);
+        cx.notify();
+    }
+
+    fn live_here<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a LiveSession> {
+        let hub = self.hub.read(cx);
+        let sight = self.desk.read(cx).sight(hub);
+        let live = hub.live.sessions.iter();
+        live.filter(move |session| sight.has(&session.id, session.cwd.as_deref()))
+    }
+
+    fn neighbours(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let desk = self.desk.read(cx);
+        let neighbours = hub.neighbours(desk.space);
+        (!neighbours.is_empty() && !desk.sight(hub).everything()).then(|| {
+            v_flex()
+                .gap_3()
+                .child(heading("Other workspaces", cx))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(neighbours.into_iter().map(|neighbour| {
+                            let space = neighbour.space;
+                            h_flex()
+                                .id(("neighbour", space as usize))
+                                .h(px(36.))
+                                .px_3()
+                                .gap_2()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(ink.outline_strong)
+                                .bg(ink.background)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(ink.raised))
+                                .child(state_mark(neighbour.activity, cx))
+                                .child(
+                                    div()
+                                        .max_w(px(220.))
+                                        .truncate()
+                                        .font_medium()
+                                        .child(neighbour.name),
+                                )
+                                .child(div().text_color(ink.muted).child(neighbour.said))
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(workspace::beside::ShowWorkspace(space)),
+                                        cx,
+                                    );
+                                })
+                        })),
+                )
+        })
+    }
+
     fn start(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let folder = self.hub.read(cx).state.folder.clone();
+        let folder = self.desk.read(cx).folder.clone();
         let name = folder.as_deref().map(files::name);
         let tile = |id: &'static str, glyph: Icon, label: &'static str| {
             h_flex()
@@ -292,12 +361,19 @@ impl Home {
     fn recent(&self, idle: Vec<LiveSession>, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
+        let sight = self.desk.read(cx).sight(hub);
+        let everything = sight.everything();
+        let own = sight
+            .root()
+            .filter(|_| !sight.is_alone())
+            .map(|root| root.name.clone());
         let past = hub
             .index
             .sessions
             .iter()
             .filter(|session| {
-                session.origin != Origin::Headless
+                sight.has(&session.id, session.cwd.as_deref())
+                    && session.origin != Origin::Headless
                     && !session.archived
                     && !hub.state.archived.contains(&session.id)
                     && hub.live_session(&session.id).is_none()
@@ -312,7 +388,29 @@ impl Home {
                 h_flex()
                     .pb_1()
                     .justify_between()
+                    .gap_2()
                     .child(heading("Recent sessions", cx))
+                    .children(own.map(|own| {
+                        h_flex()
+                            .id("whose-sessions")
+                            .px_2()
+                            .h(px(22.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(ink.muted)
+                            .hover(|style| style.bg(ink.raised).text_color(ink.text))
+                            .child(if everything {
+                                "Every workspace".to_owned()
+                            } else {
+                                format!("Only {own}")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.desk
+                                    .update(cx, |desk, cx| desk.show_everything(!everything, cx));
+                            }))
+                    }))
+                    .child(div().flex_1())
                     .child(
                         tool("home-sessions", IconName::ArrowRight, "Show every session").on_click(
                             |_, window, cx| {
@@ -356,12 +454,12 @@ impl Home {
 
     fn gathering(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let ink = ink(cx);
-        let live = &self.hub.read(cx).live.sessions;
+        let live = self.live_here(cx).cloned().collect::<Vec<_>>();
         let working = live
             .iter()
             .filter(|session| session.activity == Activity::Working)
             .collect::<Vec<_>>();
-        let news = if convening(live) {
+        let news = if convening(&live) {
             "A council is sitting".to_owned()
         } else if live.iter().any(sharing) {
             "The shared book is open".to_owned()
@@ -582,11 +680,7 @@ impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let (idle, sessions) = self
-            .hub
-            .read(cx)
-            .live
-            .sessions
-            .iter()
+            .live_here(cx)
             .filter(|session| !session.headless)
             .cloned()
             .partition::<Vec<_>, _>(|session| session.activity == Activity::Idle);
@@ -662,7 +756,7 @@ impl Render for Home {
                         this.child(rise("start", 0, self.start(cx)))
                     })
                     .when(groups, |this| {
-                        this.children(cards(&self.hub, cx).map(|cards| rise("groups", 1, cards)))
+                        this.children(cards(&self.desk, cx).map(|cards| rise("groups", 1, cards)))
                     })
                     .when(!self.cards.is_empty(), |this| {
                         this.child(rise(
@@ -680,6 +774,7 @@ impl Render for Home {
                                 ),
                         ))
                     })
+                    .children(self.neighbours(cx).map(|row| rise("neighbours", 1, row)))
                     .when(table, |this| {
                         this.children(self.gathering(cx).map(|row| rise("gathering", 1, row)))
                     })

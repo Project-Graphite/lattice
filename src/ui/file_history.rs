@@ -394,7 +394,7 @@ impl HistoryTab {
         self.hub.update(cx, |hub, cx| hub.open(open, cx));
     }
 
-    pub fn about(&self, cx: &App) -> About {
+    pub fn about(&self) -> About {
         let Some(item) = self.timeline.items.get(self.chosen) else {
             return About::file(&self.path, None);
         };
@@ -437,7 +437,7 @@ impl HistoryTab {
                 .timeline
                 .root
                 .clone()
-                .or_else(|| self.hub.read(cx).state.folder.clone()),
+                .or_else(|| self.path.parent().map(Path::to_path_buf)),
         }
     }
 
@@ -612,7 +612,7 @@ impl HistoryTab {
             .child(
                 tool("history-ask", IconName::BotMessageSquare, "Ask an agent").on_click(
                     cx.listener(|this, _, _, cx| {
-                        let about = this.about(cx);
+                        let about = this.about();
                         this.hub
                             .update(cx, |hub, cx| hub.open(Open::About(about), cx));
                     }),

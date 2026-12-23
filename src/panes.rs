@@ -57,6 +57,19 @@ impl<L> Tree<L> {
         }
     }
 
+    pub fn map<M>(self, map: &mut impl FnMut(L) -> M) -> Tree<M> {
+        match self {
+            Self::Pane(leaf) => Tree::Pane(map(leaf)),
+            Self::Split { across, parts } => Tree::Split {
+                across,
+                parts: parts
+                    .into_iter()
+                    .map(|(share, part)| (share, part.map(map)))
+                    .collect(),
+            },
+        }
+    }
+
     pub fn filter_map<M>(&self, map: &mut impl FnMut(&L) -> Option<M>) -> Option<Tree<M>> {
         match self {
             Self::Pane(leaf) => map(leaf).map(Tree::Pane),

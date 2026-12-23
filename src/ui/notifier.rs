@@ -118,7 +118,10 @@ impl Notifier {
             self._settling = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SETTLE).await;
                 this.update(cx, |this, cx| {
-                    this.in_front = false;
+                    let active = cx.active_window();
+                    let hub = this.hub.read(cx);
+                    let mut windows = hub.screens.all().iter().map(|screen| screen.window);
+                    this.in_front = windows.any(|window| Some(window) == active);
                     this.show_pill(cx);
                 })
                 .ok();

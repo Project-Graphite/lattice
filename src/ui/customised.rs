@@ -198,8 +198,7 @@ impl Hub {
         own: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let folder =
-            mods::working_folder(run, &own, self.state.folder.as_deref(), &self.paths.home);
+        let folder = mods::working_folder(run, &own, self.folder(cx).as_deref(), &self.paths.home);
         if !quietly {
             let program = mods::program(&run.program, &folder, std::env::var_os("PATH").as_deref());
             let script = program

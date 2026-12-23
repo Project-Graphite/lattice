@@ -624,22 +624,22 @@ impl RequestCard {
 pub fn sync<V: 'static>(
     cards: &mut Vec<Entity<RequestCard>>,
     hub: &Entity<Hub>,
-    session: Option<&str>,
+    concerns: impl Fn(&Hub, &str) -> bool,
     keys: bool,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    let live = &hub.read(cx).live;
+    let known = hub.read(cx);
+    let live = &known.live;
     let wanted = live
         .requests
         .iter()
         .filter(|request| {
-            session.is_none_or(|session| {
-                request.session_id == session
-                    || live
-                        .asking(&request.session_id)
-                        .is_some_and(|asking| asking.id == session)
-            })
+            let asking = live.asking(&request.session_id);
+            concerns(
+                known,
+                asking.map_or(&request.session_id, |asking| &asking.id),
+            )
         })
         .cloned()
         .collect::<Vec<_>>();
