@@ -253,6 +253,20 @@ In a file:
 Change any of them in **Customise > Rail and shortcuts**. Hold `Shift` while Lattice starts, or start it
 with `--plain`, to open it with all your changes and mods switched off.
 
+## Open files from a terminal
+
+`lattice` works in every terminal and agent inside Lattice, and hands what you name to the window that has
+its folder open:
+
+```powershell
+lattice src\main.rs
+lattice src\main.rs:120:8
+lattice .
+```
+
+The last one opens the folder as a workspace. In WSL, use `lattice.exe`. In other
+terminals on Windows, use the full path: `%LOCALAPPDATA%\Programs\Lattice\lattice.exe`.
+
 ## Develop
 
 ```powershell

@@ -753,6 +753,7 @@ impl Workspace {
                 cwd
             }
             Open::NewSession { cwd, .. } => Some(cwd.clone()),
+            Open::Handed(handed) => Some(handed.path.clone()),
             Open::Member(Member::Session { id, .. }) => {
                 if let Some(at) = self.parked_session(id, cx) {
                     self.show_space(at, window, cx);
@@ -769,7 +770,7 @@ impl Workspace {
         }
     }
 
-    fn space_holding(&self, cwd: &Path) -> Option<usize> {
+    pub(super) fn space_holding(&self, cwd: &Path) -> Option<usize> {
         let folders = self
             .spaces
             .iter()

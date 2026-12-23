@@ -66,6 +66,7 @@ use crate::features;
 use crate::files;
 use crate::frame::Frame;
 use crate::git;
+use crate::handed::Handed;
 use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::settings::{SavedPane, SavedTab, WindowPlace};
@@ -767,6 +768,7 @@ impl Workspace {
         if !this.hub.read(cx).background {
             this.open_waiting(cx);
         }
+        this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
         this
     }
 
@@ -1167,6 +1169,7 @@ impl Workspace {
             | Open::Workspace(_)
             | Open::Script(_)
             | Open::Place(_)
+            | Open::Handed(_)
             | Open::Vscode(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
@@ -1363,6 +1366,13 @@ impl Workspace {
                     .update(cx, |explorer, cx| explorer.show(&path, cx));
                 None
             }
+            Open::Handed(Handed { path, position, .. }) => {
+                let open = match position {
+                    Some((line, column)) => Open::FileAt { path, line, column },
+                    None => Open::File(path),
+                };
+                Some(self.fetch(Open::Kept(Box::new(open)), target, window, cx))
+            }
             Open::Page(url) => Some(self.page_tab(url, target, window, cx)),
             Open::Member(member) => self.member_tab(member, target, window, cx),
             Open::Group(id) => {
@@ -1499,6 +1509,7 @@ impl Workspace {
             | Open::Workspace(_)
             | Open::Script(_)
             | Open::Place(_)
+            | Open::Handed(_)
             | Open::Vscode(_)
             | Open::About(_) => {
                 unreachable!()

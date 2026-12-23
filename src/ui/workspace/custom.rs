@@ -177,6 +177,7 @@ impl Workspace {
             Open::File(_)
             | Open::FileAt { .. }
             | Open::Place(_)
+            | Open::Handed(_)
             | Open::History { .. }
             | Open::Restore { .. } => "files",
             Open::Web(_) | Open::Tab { .. } | Open::Page(_) => "web",

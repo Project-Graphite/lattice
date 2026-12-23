@@ -105,6 +105,10 @@ impl Workspace {
             Open::Workspace(folder) if self.space_for(folder).is_none() => {
                 self.window_where(|other| other.space_for(folder).is_some(), cx)
             }
+            Open::Handed(handed) => {
+                let has = |this: &Self| this.space_holding(&handed.path).is_some();
+                (!has(self)).then(|| self.window_where(has, cx)).flatten()
+            }
             Open::Group(id) => {
                 let has = |this: &Self| this.spaces.iter().any(|space| space.group == Some(*id));
                 (!has(self)).then(|| self.window_where(has, cx)).flatten()
@@ -187,6 +191,7 @@ mod tests {
     use super::super::spaces::tests::{Rig, files, names, run, shut};
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
+    use crate::handed;
     use crate::settings::State;
     use crate::ui::HubEvent;
     use crate::ui::windows::Screen;
@@ -275,6 +280,42 @@ mod tests {
             assert!(this.hub.read(cx).screens.recent.is_empty());
         });
         drop((workspace, terminal));
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_file_named_on_the_command_line_opens_in_the_window_with_its_folder(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = Rig::new("beside-handed", cx);
+        let (workspace, mut window) = rig.open(started(&rig), cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.open(Open::Workspace(rig.at("two")), window, cx);
+            this.open(Open::Workspace(rig.at("three")), window, cx);
+            this.move_out(this.spaces[1].id, window, cx);
+        });
+        window.run_until_parked();
+        let open = screens(&workspace, cx);
+        let (other, mut beside) = enter(&open[1], cx);
+        workspace.update_in(&mut window, |this, _, cx| {
+            assert_eq!(names(this), ["one", "three"]);
+            let data = this.hub.read(cx).paths.data.clone();
+            let args = ["two/b.md:1", "three/c.md"].map(std::ffi::OsString::from);
+            handed::leave(&handed::named(&args, &rig.at("")), &data).unwrap();
+            this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
+        });
+        window.run_until_parked();
+        beside.run_until_parked();
+        other.read_with(cx, |this, cx| assert_eq!(files(this, 0, cx), ["b.md"]));
+        workspace.read_with(cx, |this, cx| {
+            assert_eq!(files(this, 0, cx), ["a.md"]);
+            assert_eq!(files(this, 1, cx), ["c.md"]);
+            assert_eq!(this.shown, 1);
+        });
+        window.executor().advance_clock(Duration::from_secs(2));
+        drop((workspace, other));
+        shut(&mut beside);
         shut(&mut window);
         rig.remove();
     }
