@@ -12,7 +12,7 @@ use crate::features::{self, Check, FEATURES, Feature};
 use crate::mods::{self, Mod, Run};
 use crate::strata::CREDENTIAL;
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
-use crate::versions::Install;
+use crate::versions::{self, Install};
 use crate::{beacon, credentials, settings};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -114,7 +114,7 @@ pub struct Customise {
 }
 
 fn install() -> Result<Install, String> {
-    std::env::current_exe()
+    versions::program()
         .map(|exe| Install { exe })
         .map_err(|error| error.to_string())
 }
@@ -130,7 +130,7 @@ fn has_newer_build(source: &Path) -> bool {
     let modified = |path: &Path| std::fs::metadata(path).and_then(|file| file.modified());
     modified(&ask::built(source))
         .ok()
-        .zip(std::env::current_exe().and_then(|exe| modified(&exe)).ok())
+        .zip(versions::program().and_then(|exe| modified(&exe)).ok())
         .is_some_and(|(built, running)| built > running)
 }
 
@@ -1083,7 +1083,7 @@ impl Customise {
         self.preparing = true;
         cx.notify();
         let preparing = cx.background_spawn(async move {
-            let lattice = std::env::current_exe().map_err(|error| error.to_string())?;
+            let lattice = versions::program().map_err(|error| error.to_string())?;
             let (cwd, brief) = if level == Level::App {
                 ask::prepare_source(&source, ask::REPOSITORY)?;
                 let brief = ask::app_brief(&request, &source);

@@ -1,14 +1,10 @@
 use crate::browsers::encoded;
+use crate::system;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
-
-const DAY: u64 = 24 * 60 * 60 * 10_000_000;
 
 pub const CREDENTIAL: &str = "Lattice/Strata";
 pub const TOKEN_PREFIX: &str = "strata_pat_";
@@ -139,19 +135,8 @@ pub fn toggle_pin(pins: &mut Pins, key: &str, page: &Page) {
 }
 
 pub fn date_in(days: u64) -> String {
-    let mut now = SYSTEMTIME::default();
-    let mut file = FILETIME::default();
-    unsafe {
-        GetLocalTime(&mut now);
-        SystemTimeToFileTime(&now, &mut file);
-    }
-    let later = (u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime)) + days * DAY;
-    let file = FILETIME {
-        dwLowDateTime: later as u32,
-        dwHighDateTime: (later >> 32) as u32,
-    };
-    unsafe { FileTimeToSystemTime(&file, &mut now) };
-    format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)
+    let (year, month, day) = system::date_in(days);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 pub fn split_due(text: &str, date_in: impl Fn(u64) -> String) -> (String, Option<String>) {

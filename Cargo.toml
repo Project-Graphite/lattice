@@ -3,7 +3,7 @@ name = "lattice"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
-description = "A native Windows workspace for coding agents, terminals, folders, the web and Strata"
+description = "A native workspace for coding agents, terminals, folders, the web and Strata"
 license = "MIT"
 repository = "https://github.com/Project-Graphite/lattice"
 publish = false
@@ -50,6 +50,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "2.7"
 ureq = { version = "3.6", features = ["json"] }
+wry = { version = "0.57", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
@@ -80,12 +83,20 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-wry = { version = "0.57", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+libc = "0.2"
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
+sha2 = "0.10"
+wry = { version = "0.57", default-features = false, features = ["devtools"] }
+x11rb = { version = "0.13", features = ["randr", "resource_manager"] }
+zbus = "6.8"
 
 [dev-dependencies]
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "test-support"] }
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
 
 [profile.dev.package."*"]

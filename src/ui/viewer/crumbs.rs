@@ -8,7 +8,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::*;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 const LISTED: usize = 200;
 
@@ -34,7 +34,7 @@ impl FileTab {
         let ink = ink(cx);
         let short = self.hub.read(cx).short(&self.path);
         let names = short
-            .split('\\')
+            .split(MAIN_SEPARATOR)
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();

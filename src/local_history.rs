@@ -1,5 +1,6 @@
 use crate::files;
 use crate::git;
+use crate::system::folded;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -81,7 +82,7 @@ fn store(data: &Path) -> PathBuf {
 
 fn folder(data: &Path, path: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
-    path.to_string_lossy().to_lowercase().hash(&mut hasher);
+    folded(&path.to_string_lossy()).hash(&mut hasher);
     store(data).join(format!("{:016x}", hasher.finish()))
 }
 

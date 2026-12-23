@@ -302,7 +302,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
                     found.more = true;
                 }
                 found.count += hits.len();
-                let path = root.join(name.replace('/', "\\"));
+                let path = root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
                 match found.files.last_mut() {
                     Some(file) if file.path == path => file.hits.extend(hits),
                     _ if hits.is_empty() => {}

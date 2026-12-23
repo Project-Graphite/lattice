@@ -412,10 +412,10 @@ mod tests {
 
     #[test]
     fn places_and_tokens_are_counted_in_letters() {
-        let path = Path::new(r"C:\made\a.rs");
+        let path = Path::new("C:/made/a.rs");
         let text = "let a = 1;\n  😀 name\n";
         let found = places(
-            &json!([{ "uri": "file:///C:/made/a.rs",
+            &json!([{ "uri": text::uri(path),
                 "range": { "start": { "line": 1, "character": 5 }, "end": { "line": 1, "character": 9 } } }]),
             &mut Texts::with(path, text),
         );

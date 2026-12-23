@@ -2,6 +2,7 @@ use super::layout::Aim;
 use super::{BOTTOM, Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
+use crate::system::WINDOW_BUTTONS;
 use crate::theme::ink;
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
@@ -15,7 +16,6 @@ use gpui_kit::*;
 
 const ROW: f32 = 36.;
 const PILL: f32 = 28.;
-const WINDOW_BUTTONS: f32 = 102.;
 const AREA_BUTTONS: f32 = 104.;
 const PLUS: f32 = 34.;
 const GRIP: f32 = 40.;

@@ -524,7 +524,11 @@ fn a_server_needs_trust_and_one_that_keeps_stopping_stays_off(cx: &mut TestAppCo
     settings.language.servers.insert(
         "made".to_owned(),
         Own {
-            command: ["cmd", "/c", "exit"].map(str::to_owned).to_vec(),
+            command: if cfg!(windows) {
+                vec!["cmd".to_owned(), "/c".to_owned(), "exit".to_owned()]
+            } else {
+                ["sh", "-c", "read -r line"].map(str::to_owned).to_vec()
+            },
             extensions: vec!["made".to_owned()],
         },
     );

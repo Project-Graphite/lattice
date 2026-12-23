@@ -495,10 +495,10 @@ mod tests {
 
     #[test]
     fn what_a_question_is_about_reads_as_a_sentence() {
-        let path = Path::new(r"C:\work\orchard\src\forecast.rs");
+        let path = Path::new("C:/work/orchard/src/forecast.rs");
         assert_eq!(
             About::file(path, Some((4, 9))).text,
-            r"This is about C:\work\orchard\src\forecast.rs, lines 4 to 9."
+            "This is about C:/work/orchard/src/forecast.rs, lines 4 to 9."
         );
         assert_eq!(About::file(path, Some((4, 4))).label, "forecast.rs, line 4");
         assert_eq!(About::file(path, None).label, "forecast.rs");
