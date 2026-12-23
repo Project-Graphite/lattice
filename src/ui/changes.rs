@@ -1,11 +1,14 @@
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
+use crate::git::part::{self, Patch, Place};
 use crate::git::{self, Change, FileChange};
 use crate::theme::{MONO_FONT, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::diff::{
+    Diff, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffMode, DiffSide, DiffState,
+};
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -44,6 +47,8 @@ pub struct ChangesTab {
     mode: DiffMode,
     problem: Option<String>,
     conflicted: Option<String>,
+    patch: Patch,
+    parts: Vec<(DiffLinePosition, Vec<usize>)>,
     seen: Option<Vec<Option<SystemTime>>>,
     _reading: Option<Task<()>>,
     _watching: Option<Task<()>>,
@@ -71,6 +76,8 @@ impl ChangesTab {
             counts: (0, 0),
             problem: None,
             conflicted: None,
+            patch: Patch::default(),
+            parts: Vec::new(),
             seen: None,
             _reading: None,
             _watching: None,
@@ -152,7 +159,7 @@ impl ChangesTab {
                 && file.change == Change::Conflicted
                 && let Some((parsed, text)) = conflicts(&root, file)
             {
-                return Ok((vec![parsed], Some(text)));
+                return Ok((vec![parsed], Some(text), Patch::default()));
             }
             let patch = match &what {
                 What::File { file, staged } => git::diff(&root, file, *staged),
@@ -164,16 +171,41 @@ impl ChangesTab {
                     right,
                 } => git::compare(left, right),
             }?;
-            DiffFile::parse(&patch)
-                .map(|files| (files, None))
-                .map_err(|error| error.to_string())
+            let files = DiffFile::parse(&patch).map_err(|error| error.to_string())?;
+            let parts = match &what {
+                What::File { file, .. }
+                    if !matches!(
+                        file.change,
+                        Change::Untracked | Change::Deleted | Change::Conflicted
+                    ) =>
+                {
+                    Patch::read(&patch)
+                }
+                _ => Patch::default(),
+            };
+            Ok((files, None, parts))
         });
         self._reading = Some(cx.spawn(async move |this, cx| {
             let read = reading.await;
             this.update(cx, |this, cx| {
                 match read {
-                    Ok((files, conflicted)) => {
+                    Ok((files, conflicted, patch)) => {
                         this.conflicted = conflicted;
+                        this.parts = files.first().map_or_else(Vec::new, |file| {
+                            patch
+                                .changes()
+                                .into_iter()
+                                .map(|(place, lines)| {
+                                    let (side, line) = match place {
+                                        Place::Old(line) => (DiffSide::Original, line),
+                                        Place::New(line) => (DiffSide::Modified, line),
+                                    };
+                                    let at = DiffLinePosition::new(file.path().clone(), side, line);
+                                    (at, lines)
+                                })
+                                .collect()
+                        });
+                        this.patch = patch;
                         this.counts = files.iter().fold((0, 0), |(added, deleted), file| {
                             (added + file.additions(), deleted + file.deletions())
                         });
@@ -189,7 +221,11 @@ impl ChangesTab {
                                 let shown = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
                                 this._choosing =
                                     Some(cx.subscribe(&shown, |_, _, event: &DiffEvent, cx| {
-                                        if matches!(event, DiffEvent::ConflictResolved(..)) {
+                                        if matches!(
+                                            event,
+                                            DiffEvent::ConflictResolved(..)
+                                                | DiffEvent::SelectionChanged(_)
+                                        ) {
                                             cx.notify();
                                         }
                                     }));
@@ -233,6 +269,53 @@ impl ChangesTab {
                 }
             });
         }
+    }
+
+    fn chosen(&self, cx: &App) -> Vec<usize> {
+        let range = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.read(cx).selected_lines());
+        range.map_or_else(Vec::new, |range| {
+            let place = |side, line| match side {
+                DiffSide::Original => Place::Old(line),
+                DiffSide::Modified => Place::New(line),
+            };
+            self.patch.between(
+                place(range.side(), range.start()),
+                place(range.end_side(), range.end()),
+            )
+        })
+    }
+
+    fn move_lines(&mut self, lines: Vec<usize>, cx: &mut Context<Self>) {
+        let What::File { file, staged } = &self.what else {
+            return;
+        };
+        let (root, path, staged, patch) = (
+            self.root.clone(),
+            file.path.clone(),
+            *staged,
+            self.patch.clone(),
+        );
+        let moving =
+            cx.background_spawn(async move { part::stage(&root, &path, &patch, &lines, staged) });
+        cx.spawn(async move |this, cx| {
+            let moved = moving.await;
+            this.update(cx, |this, cx| {
+                match (moved, &this.shown) {
+                    (Ok(()), Some(shown)) => {
+                        shown.update(cx, |state, cx| state.set_selected_lines(None, cx));
+                        this.hub.update(cx, |_, cx| cx.emit(HubEvent::Staged));
+                    }
+                    (Err(problem), _) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                    _ => {}
+                }
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn left(&self, cx: &App) -> Option<usize> {
@@ -304,6 +387,22 @@ impl Render for ChangesTab {
             ),
         };
         let left = self.left(cx);
+        let chosen = self.chosen(cx);
+        let staged = matches!(self.what, What::File { staged: true, .. });
+        let (sign, one, several) = if staged {
+            (IconName::Minus, "Unstage this change", "Unstage lines")
+        } else {
+            (IconName::Plus, "Stage this change", "Stage lines")
+        };
+        let view = cx.entity().downgrade();
+        let markers = self
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(at, (place, _))| {
+                DiffGutterMarker::new(("part", at), place.clone()).with_label(one)
+            })
+            .collect::<Vec<_>>();
         let detail = match left {
             Some(0) => "Every conflict is solved".to_owned(),
             Some(1) => "1 conflict left".to_owned(),
@@ -354,6 +453,17 @@ impl Render for ChangesTab {
                                 .on_click(cx.listener(|this, _, _, cx| this.solve(cx))),
                         )
                     })
+                    .when(!chosen.is_empty(), |this| {
+                        this.child(
+                            Button::new("move-lines")
+                                .outline()
+                                .xsmall()
+                                .label(several)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_lines(chosen.clone(), cx);
+                                })),
+                        )
+                    })
                     .child(
                         tool("diff-previous", IconName::ChevronUp, "Previous change")
                             .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
@@ -392,12 +502,35 @@ impl Render for ChangesTab {
                     None,
                     cx,
                 )),
-                (None, Some(shown)) => this.child(div().flex_1().min_h_0().child(
-                    Diff::new(shown).header_visible(matches!(
-                        self.what,
-                        What::Commit { .. } | What::Stash { .. }
-                    )),
-                )),
+                (None, Some(shown)) => this.child(
+                    div().flex_1().min_h_0().child(
+                        Diff::new(shown)
+                            .header_visible(matches!(
+                                self.what,
+                                What::Commit { .. } | What::Stash { .. }
+                            ))
+                            .gutter_markers(markers)
+                            .render_gutter_marker(move |marker, _, _| {
+                                let (this, place) = (view.clone(), marker.position().clone());
+                                tool(marker.id().clone(), sign, one)
+                                    .with_variant(ButtonVariant::Default)
+                                    .size_4()
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            let lines = this
+                                                .parts
+                                                .iter()
+                                                .find(|(known, _)| *known == place)
+                                                .map(|(_, lines)| lines.clone());
+                                            if let Some(lines) = lines {
+                                                this.move_lines(lines, cx);
+                                            }
+                                        })
+                                        .ok();
+                                    })
+                            }),
+                    ),
+                ),
                 (None, None) => this,
             })
     }
