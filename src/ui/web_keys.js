@@ -1,14 +1,16 @@
 (() => {
   if (window !== window.top) return;
-  const say = (key) => window.ipc.postMessage("lattice:" + key);
+  const page = window.chrome.webview;
+  const post = page.postMessage.bind(page);
+  const say = (key) => post("TOKEN" + key);
   const plain = { k: "palette", t: "web", w: "close", b: "panel", j: "notes", l: "address", i: "ask", "\\": "splitright", "`": "bottom" };
   const arrows = { arrowleft: "focusleft", arrowright: "focusright", arrowup: "focusup", arrowdown: "focusdown" };
   const spaces = { n: "newspace", l: "layouts", w: "closespace", m: "spaceout", pagedown: "nextspace", pageup: "previousspace" };
-  addEventListener("pointerdown", () => say("focus"), true);
+  addEventListener("pointerdown", (event) => event.isTrusted && say("focus"), true);
   addEventListener(
     "keydown",
     (event) => {
-      if (!event.ctrlKey || event.metaKey) return;
+      if (!event.isTrusted || !event.ctrlKey || event.metaKey) return;
       const key = event.key.toLowerCase();
       if (location.origin === PAGE_KEEPS && !event.shiftKey && "kbjl".includes(key)) return;
       let name;

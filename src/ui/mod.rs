@@ -17,6 +17,7 @@ mod groups;
 mod home;
 mod kinds;
 mod launcher;
+mod links;
 mod log_lines;
 mod mod_panel;
 mod motion;
@@ -415,6 +416,7 @@ impl Hub {
                     }
                 }
             }
+            Open::Web(url) => self.open_outside(&url, cx),
             open => cx.emit(HubEvent::Open(open)),
         }
     }

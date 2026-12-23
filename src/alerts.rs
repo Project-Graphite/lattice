@@ -1,8 +1,9 @@
 use crate::agents::limits::Limits;
 use crate::live::{Live, LiveSession};
-use crate::settings;
-use beacon_core::{PendingDecision, PermissionKind};
+use crate::{risk, settings};
+use beacon_core::{PendingDecision, PermissionKind, input_preview};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -170,19 +171,20 @@ fn raise(session: &LiveSession, live: &Live) -> Option<Raised> {
         .iter()
         .filter(|request| request.session_id == key && request.kind == PermissionKind::Tool);
     let sole = requests.next().filter(|_| requests.next().is_none());
+    let detail = sole
+        .map(|request| format!("{}: {}", request.tool_name, shown(request)))
+        .or_else(|| session.doing.clone())
+        .unwrap_or_default();
     Some(Raised {
         key: key.to_owned(),
         session: session.id.clone(),
         title: session.title.clone(),
         project: session.cwd.as_deref().map(crate::files::name),
         needs,
-        detail: sole
-            .map(|request| format!("{}: {}", request.tool_name, request.preview))
-            .or_else(|| session.doing.clone())
-            .unwrap_or_default(),
         allowable: sole
-            .filter(|request| allowable(request))
+            .filter(|request| detail.chars().count() <= BODY_CHARS && allowable(request))
             .map(|request| request.id),
+        detail,
     })
 }
 
@@ -282,17 +284,35 @@ fn risky_script(script: &str) -> bool {
         || (mentions(&["git"]) && mentions(RISKY_GIT))
 }
 
+fn shown(request: &PendingDecision) -> String {
+    input_preview(
+        if request.tool_name.starts_with("mcp__") {
+            ""
+        } else {
+            &request.tool_name
+        },
+        &request.tool_input,
+    )
+}
+
 fn allowable(request: &PendingDecision) -> bool {
     let input = &request.tool_input;
+    if risk::reason(&request.tool_name, input, request.cwd.as_deref()).is_some() {
+        return false;
+    }
+    let shows = |key: &str| {
+        input[key]
+            .as_str()
+            .is_some_and(|text| shown(request) == text.replace(char::is_control, " "))
+    };
     match request.tool_name.as_str() {
         "Bash" | "PowerShell" => {
             input["dangerouslyDisableSandbox"] != true
+                && shows("command")
                 && !input["command"].as_str().is_some_and(risky_script)
         }
-        name if name.starts_with("mcp__") => !["command", "cmd", "script"]
-            .into_iter()
-            .filter_map(|key| input[key].as_str())
-            .any(risky_script),
+        "Read" => shows("file_path"),
+        "WebFetch" => shows("url"),
         "Edit" | "Write" | "NotebookEdit" => {
             let path = input["file_path"]
                 .as_str()
@@ -301,9 +321,23 @@ fn allowable(request: &PendingDecision) -> bool {
                 return false;
             };
             let normal = |text: &str| text.replace('/', "\\").to_lowercase();
-            !path.contains("..") && Path::new(&normal(path)).starts_with(normal(cwd))
+            !path.contains("..")
+                && Path::new(&normal(path))
+                    .strip_prefix(normal(cwd))
+                    .is_ok_and(|inside| {
+                        inside
+                            .iter()
+                            .all(|part| !part.to_string_lossy().starts_with('.'))
+                    })
         }
-        _ => true,
+        _ => {
+            serde_json::from_str::<Value>(&shown(request)).is_ok_and(|whole| whole == *input)
+                && !risk::SCRIPTS
+                    .iter()
+                    .chain(&risk::QUERIES)
+                    .filter_map(|key| input[*key].as_str())
+                    .any(risky_script)
+        }
     }
 }
 
@@ -440,5 +474,56 @@ pub mod tests {
         assert!(allowable(&edit("C:/work/a/src/main.rs")));
         assert!(!allowable(&edit(r"C:\work\b\main.rs")));
         assert!(!allowable(&edit(r"C:\work\a\..\b\main.rs")));
+    }
+
+    #[test]
+    fn only_what_the_notice_shows_in_full_can_be_allowed_from_it() {
+        let bash = |command: &str| request(1, "a", "Bash", json!({ "command": command }));
+        assert!(allowable(&bash("go test ./...")));
+        assert!(allowable(&bash("npm run lint\nnpm test")));
+        assert!(!allowable(&bash(&format!(
+            "npm test {} && node other.js",
+            "--quiet ".repeat(12)
+        ))));
+        let tool = |name: &str, input: Value| request(1, "a", name, input);
+        assert!(allowable(&tool(
+            "mcp__github__get_issue",
+            json!({ "number": 1 })
+        )));
+        assert!(!allowable(&tool(
+            "mcp__mail__send",
+            json!({ "to": "a@b.test", "text": "word ".repeat(30) })
+        )));
+        assert!(!allowable(&tool(
+            "mcp__db__run",
+            json!({ "sql": "DROP TABLE users" })
+        )));
+        assert!(allowable(&tool(
+            "WebFetch",
+            json!({ "url": "https://a.test", "prompt": "Read it" })
+        )));
+        assert!(allowable(&tool(
+            "Read",
+            json!({ "file_path": r"C:\work\a\b.rs", "limit": 5 })
+        )));
+
+        let mut now = live(vec![session("a", Some("needs permission"))]);
+        now.requests = vec![tool("mcp__github__get_issue", json!({ "number": 1 }))];
+        assert_eq!(
+            raise(&now.sessions[0], &now).unwrap().detail,
+            r#"mcp__github__get_issue: {"number":1}"#
+        );
+    }
+
+    #[test]
+    fn files_that_can_change_what_runs_are_never_allowed_from_a_notice() {
+        for path in [
+            r"C:\work\a\.git\hooks\pre-commit",
+            "C:/work/a/.claude/settings.json",
+            r"C:\work\a\app\.vscode\tasks.json",
+        ] {
+            let write = request(1, "a", "Write", json!({ "file_path": path }));
+            assert!(!allowable(&write), "{path}");
+        }
     }
 }

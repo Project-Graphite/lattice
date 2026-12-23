@@ -20,6 +20,8 @@ const PREFIXES: &[(&str, &[&str])] = &[
     ),
     ("npx", &["-p", "--package"]),
 ];
+pub const SCRIPTS: [&str; 3] = ["command", "cmd", "script"];
+pub const QUERIES: [&str; 3] = ["sql", "query", "statement"];
 const BLOCK_WORDS: &[&str] = &["then", "do", "else", "elif"];
 const MENTIONS: &[&str] = &[
     "echo",
@@ -617,10 +619,10 @@ pub fn reason(tool: &str, input: &Value, folder: Option<&str>) -> Option<String>
         return scan(command, if tool == "Bash" { '\\' } else { '`' });
     }
     if tool.starts_with("mcp__") {
-        return ["command", "cmd", "script"]
-            .iter()
-            .filter_map(|name| input[*name].as_str())
-            .find_map(|text| scan(text, '\\').or_else(|| scan(text, '`')));
+        let texts = |names: &'static [&str]| names.iter().filter_map(|name| input[*name].as_str());
+        return texts(&SCRIPTS)
+            .find_map(|text| scan(text, '\\').or_else(|| scan(text, '`')))
+            .or_else(|| texts(&QUERIES).find_map(sql).map(str::to_owned));
     }
     let path = input["file_path"]
         .as_str()
@@ -858,6 +860,19 @@ mod tests {
         );
         assert_eq!(
             judge("mcp__github__get_issue", json!({ "number": 1 })),
+            None
+        );
+        for (key, query) in [
+            ("sql", "DROP TABLE users"),
+            ("query", "select 1; drop table users"),
+        ] {
+            assert_eq!(
+                judge("mcp__db__run", json!({ key: query })).as_deref(),
+                Some("DROP TABLE")
+            );
+        }
+        assert_eq!(
+            judge("mcp__db__run", json!({ "query": "select name from users" })),
             None
         );
         for inside in [r"C:\work\src\a.ts", "c:/WORK/new.txt", "notes.txt"] {

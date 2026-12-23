@@ -3,7 +3,7 @@ use super::{Hub, Open, empty, tool};
 use crate::mailbox::Mailbox;
 use crate::office::{Kind, Office};
 use crate::theme::ink;
-use crate::ui::web::{KEYS, page, with_engine};
+use crate::ui::web::{self, page, with_engine};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Selectable, Theme};
 use gpui_kit::*;
@@ -296,6 +296,7 @@ impl Page {
                 mailbox.send(Said::Link(url));
             }
         };
+        let (script, token) = web::keys(&serde_json::Value::Null);
         let built = with_engine(&self.hub, cx, |builder, cx| {
             WebView::build(
                 builder
@@ -303,7 +304,7 @@ impl Page {
                     .with_background_color(back)
                     .with_hotkeys_zoom(true)
                     .with_focused(false)
-                    .with_initialization_script(KEYS.replace("PAGE_KEEPS", "null"))
+                    .with_initialization_script(script)
                     .with_asynchronous_custom_protocol(
                         "office".to_owned(),
                         move |_, request, responder| {
@@ -358,7 +359,7 @@ impl Page {
                     })
                     .with_ipc_handler(move |request| {
                         let body = request.body();
-                        if let Some(key) = body.strip_prefix("lattice:") {
+                        if let Some(key) = body.strip_prefix(&token) {
                             keys.send(Said::Key(key.to_owned()));
                         } else if let Some(text) = body.strip_prefix("office:selected:") {
                             keys.send(Said::Selected(text.to_owned()));
