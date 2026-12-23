@@ -58,9 +58,10 @@ not add to it.
 
 On Linux the first two folders are `~/.local/share/lattice` and `~/.local/share/beacon`.
 
-To remove all of it, choose **Disconnect** for each agent, uninstall Lattice in Windows' settings
-or with `install.sh --remove` on Linux, and delete the two folders and the `Lattice/Strata` entry in
-Credential Manager or your keyring.
+To remove all of it, uninstall Lattice in Windows' settings, or with `install.sh --remove` on Linux,
+which also disconnects your agents. Then delete the two folders and the `Lattice/Strata` entry in
+Credential Manager or your keyring. When the Beacon app is installed too, it keeps using the connection
+and its folder, so they stay.
 
 Web tabs run on Microsoft Edge WebView2, part of Windows, which has
 [its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy),

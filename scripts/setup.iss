@@ -102,6 +102,15 @@ begin
     end;
 end;
 
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+    if not Exec(ExpandConstant('{app}\lattice.exe'), '--disconnect-agents', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      SuppressibleMsgBox('Some agents could not be disconnected, so their settings still name the helper in ' + ExpandConstant('{localappdata}\Beacon') + '. Leave that folder in place. To finish, install Lattice again and choose Disconnect for each agent in Settings.', mbError, MB_OK, IDOK);
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := True;

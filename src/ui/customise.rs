@@ -10,10 +10,10 @@ use crate::custom::{
 use crate::docks::Area;
 use crate::features::{self, Check, FEATURES, Feature};
 use crate::mods::{self, Mod, Run};
-use crate::strata::CREDENTIAL;
+use crate::strata::{self, CREDENTIAL};
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use crate::versions::{self, Install};
-use crate::{beacon, credentials, settings};
+use crate::{beacon, settings};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -202,10 +202,11 @@ impl Customise {
 
     fn look_around(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let (home, beacon, source) = (
+        let (home, beacon, source, strata) = (
             hub.paths.home.clone(),
             hub.paths.beacon.clone(),
             source_of(hub),
+            hub.settings.strata_url.clone(),
         );
         self.hub.update(cx, |hub, cx| hub.reload_mods(cx));
         let looking = cx.background_spawn(async move {
@@ -213,7 +214,7 @@ impl Customise {
                 agents: Agent::ALL.map(|agent| launch::binary(agent, &home).is_some()),
                 git: mods::program("git", &home, std::env::var_os("PATH").as_deref()).is_file(),
                 beacon: beacon::is_connected(&beacon),
-                strata: credentials::read(CREDENTIAL).is_ok_and(|token| token.is_some()),
+                strata: strata::saved_token(CREDENTIAL, &strata).is_ok_and(|token| token.is_some()),
             };
             let versions = install().map(|install| (install.is_custom(), install.has_original()));
             (found, versions, has_newer_build(&source))

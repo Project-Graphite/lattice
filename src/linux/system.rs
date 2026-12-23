@@ -88,6 +88,10 @@ pub fn beacon_is_open() -> bool {
     false
 }
 
+pub fn beacon_is_installed() -> bool {
+    false
+}
+
 pub fn open_shared(path: &Path) -> io::Result<File> {
     File::open(path)
 }

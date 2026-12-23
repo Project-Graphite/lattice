@@ -205,6 +205,18 @@ fn main() {
             }
         });
     }
+    if first == Some("--disconnect-agents") {
+        let left = beacon_core::home_dir()
+            .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))
+            .and_then(|home| beacon::leave(&home));
+        std::process::exit(match left {
+            Ok(()) => 0,
+            Err(problem) => {
+                eprintln!("{problem}");
+                1
+            }
+        });
+    }
     if first == Some("--self-check") {
         std::process::exit(match self_check() {
             Ok(()) => 0,
