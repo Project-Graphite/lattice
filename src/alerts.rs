@@ -1,12 +1,13 @@
 use crate::agents::limits::Limits;
 use crate::live::{Live, LiveSession};
+use crate::system::folded;
 use crate::{risk, settings};
 use beacon_core::{PendingDecision, PermissionKind, input_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 const BODY_CHARS: usize = 120;
 const KEPT: usize = 50;
@@ -320,7 +321,7 @@ fn allowable(request: &PendingDecision) -> bool {
             let (Some(path), Some(cwd)) = (path, request.cwd.as_deref()) else {
                 return false;
             };
-            let normal = |text: &str| text.replace('/', "\\").to_lowercase();
+            let normal = |text: &str| folded(&text.replace('/', MAIN_SEPARATOR_STR));
             !path.contains("..")
                 && Path::new(&normal(path))
                     .strip_prefix(normal(cwd))
@@ -354,7 +355,7 @@ pub mod tests {
             agent: None,
             activity: Activity::Working,
             title: format!("Work on {key}"),
-            cwd: Some(format!(r"C:\work\{key}").into()),
+            cwd: Some(format!("C:/work/{key}").into()),
             branch: None,
             doing: Some("Running npm test".to_owned()),
             model: None,
@@ -401,7 +402,7 @@ pub mod tests {
             "created_ms": 0,
             "tool_use_id": null,
             "preview": "npm test",
-            "cwd": r"C:\work\a",
+            "cwd": "C:/work/a",
         }))
         .unwrap()
     }
@@ -472,8 +473,8 @@ pub mod tests {
         assert!(!allowable(&request(1, "a", "Bash", outside)));
         let edit = |path: &str| request(1, "a", "Edit", json!({ "file_path": path }));
         assert!(allowable(&edit("C:/work/a/src/main.rs")));
-        assert!(!allowable(&edit(r"C:\work\b\main.rs")));
-        assert!(!allowable(&edit(r"C:\work\a\..\b\main.rs")));
+        assert!(!allowable(&edit("C:/work/b/main.rs")));
+        assert!(!allowable(&edit("C:/work/a/../b/main.rs")));
     }
 
     #[test]
@@ -504,7 +505,7 @@ pub mod tests {
         )));
         assert!(allowable(&tool(
             "Read",
-            json!({ "file_path": r"C:\work\a\b.rs", "limit": 5 })
+            json!({ "file_path": "C:/work/a/b.rs", "limit": 5 })
         )));
 
         let mut now = live(vec![session("a", Some("needs permission"))]);
@@ -518,9 +519,9 @@ pub mod tests {
     #[test]
     fn files_that_can_change_what_runs_are_never_allowed_from_a_notice() {
         for path in [
-            r"C:\work\a\.git\hooks\pre-commit",
+            "C:/work/a/.git/hooks/pre-commit",
             "C:/work/a/.claude/settings.json",
-            r"C:\work\a\app\.vscode\tasks.json",
+            "C:/work/a/app/.vscode/tasks.json",
         ] {
             let write = request(1, "a", "Write", json!({ "file_path": path }));
             assert!(!allowable(&write), "{path}");

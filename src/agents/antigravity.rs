@@ -13,7 +13,9 @@ pub fn transcript(gemini: &Path, folder: &str, id: &str) -> PathBuf {
         .join(folder)
         .join("brain")
         .join(id)
-        .join(r".system_generated\logs\transcript.jsonl")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl")
 }
 
 pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {

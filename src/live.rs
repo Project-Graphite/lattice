@@ -1,7 +1,8 @@
 use crate::agents::limits::{self, Limits};
 use crate::agents::{Agent, Left};
-use crate::beacon::{self, Host, Source};
+use crate::beacon::{Host, Source};
 use crate::mailbox::Mailbox;
+use crate::system::{self, is_running};
 use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
 use beacon_core::session::display_title;
 use beacon_core::{
@@ -16,10 +17,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, Thread};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-};
 
 const RETRY: Duration = Duration::from_secs(5);
 const HAND_OVER: Duration = Duration::from_millis(300);
@@ -201,7 +198,7 @@ fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
     });
     Live {
         source,
-        app_open: beacon::app_is_open(),
+        app_open: system::beacon_is_open(),
         problem: None,
         config: Some(snapshot.config),
         sessions,
@@ -327,7 +324,7 @@ struct Running {
 }
 
 fn without_beacon(home: &Path, problem: Option<String>) -> Live {
-    let mut sessions = fs::read_dir(home.join(r".claude\sessions"))
+    let mut sessions = fs::read_dir(home.join(".claude").join("sessions"))
         .into_iter()
         .flatten()
         .flatten()
@@ -365,19 +362,6 @@ fn without_beacon(home: &Path, problem: Option<String>) -> Live {
         problem,
         sessions,
         ..Live::default()
-    }
-}
-
-pub fn is_running(pid: u32) -> bool {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return false;
-        }
-        let mut code = 0;
-        let read = GetExitCodeProcess(process, &mut code) != 0;
-        CloseHandle(process);
-        read && code == STILL_ACTIVE as u32
     }
 }
 

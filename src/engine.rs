@@ -1,0 +1,36 @@
+use crate::pictures;
+use std::io;
+use wry::{
+    MemoryUsageLevel, Theme, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
+};
+
+pub const OFFICE: &str = "http://office.localhost/";
+pub const TAKES_PICTURES: bool = true;
+
+pub fn begin() {}
+
+pub fn prepared(builder: WebViewBuilder, theme: Theme) -> WebViewBuilder {
+    builder
+        .with_theme(theme)
+        .with_browser_accelerator_keys(true)
+}
+
+pub fn rest(view: &WebView, resting: bool) -> wry::Result<()> {
+    view.set_memory_usage_level(if resting {
+        MemoryUsageLevel::Low
+    } else {
+        MemoryUsageLevel::Normal
+    })
+}
+
+pub fn stop(view: &WebView) -> Result<(), String> {
+    unsafe { view.webview().Stop() }.map_err(|error| error.to_string())
+}
+
+pub fn open_tools(view: &WebView) -> Result<(), String> {
+    unsafe { view.webview().OpenDevToolsWindow() }.map_err(|error| error.to_string())
+}
+
+pub fn picture(view: &WebView) -> io::Result<Vec<u8>> {
+    pictures::window(view.hwnd().0 as isize)
+}

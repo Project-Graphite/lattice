@@ -10,7 +10,7 @@ use crate::custom::{
 use crate::devsuite::ServiceState;
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
 use crate::features;
-use crate::frame::Frame;
+use crate::frame::{Frame, ZOOMS_LIVE};
 use crate::live::Activity;
 use crate::theme::{self, ink};
 use crate::ui::customised::{Item, ModPart};
@@ -217,7 +217,7 @@ impl Workspace {
     pub(super) fn keep_zoom(&self, window: &Window, cx: &mut Context<Self>) {
         let zoomed = self.zoomed;
         if let Some(frame) = Frame::of(window)
-            && window.scale_factor() != frame.scale(zoomed)
+            && !frame.is_zoomed(window, zoomed)
         {
             cx.spawn(async move |_, _| frame.zoom(zoomed)).detach();
         }
@@ -226,6 +226,12 @@ impl Workspace {
     pub(super) fn zoom(&mut self, step: i32, cx: &mut Context<Self>) {
         self.hub.update(cx, |hub, cx| {
             hub.change_settings(|settings| settings.zoom_by(step), cx);
+            if !ZOOMS_LIVE {
+                hub.say(
+                    format!("Zoom {}% from the next start of Lattice", hub.settings.zoom),
+                    cx,
+                );
+            }
         });
     }
 

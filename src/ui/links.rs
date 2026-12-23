@@ -1,6 +1,7 @@
 use super::{Hub, Open};
 use crate::finder::split_position;
 use crate::lsp::text;
+use crate::system::is_program;
 use gpui_kit::Context;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,7 @@ fn has_kind(path: &Path, kinds: &[&str]) -> bool {
 }
 
 pub fn runs(path: &Path) -> bool {
-    has_kind(path, &PROGRAMS)
+    has_kind(path, &PROGRAMS) || cfg!(unix) && is_program(path)
 }
 
 fn leaves(url: &str) -> bool {

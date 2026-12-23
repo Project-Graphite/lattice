@@ -1,6 +1,6 @@
 (() => {
   if (window !== window.top) return;
-  const page = window.chrome.webview;
+  const page = window.chrome?.webview ?? window.webkit.messageHandlers.ipc;
   const post = page.postMessage.bind(page);
   const say = (key) => post("TOKEN" + key);
   const plain = { k: "palette", t: "web", w: "close", b: "panel", j: "notes", l: "address", i: "ask", "\\": "splitright", "`": "bottom" };

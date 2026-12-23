@@ -2,6 +2,7 @@ mod chart;
 mod color;
 mod fonts;
 mod math;
+#[cfg_attr(target_os = "linux", path = "linux/metafile.rs")]
 mod metafile;
 mod numbers;
 mod package;

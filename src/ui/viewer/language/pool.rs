@@ -5,6 +5,7 @@ use crate::lsp::servers::{self, Places, Wanted};
 use crate::lsp::watch::{self, What};
 use crate::lsp::{process, text};
 use crate::mailbox::Mailbox;
+use crate::system::folded;
 use crate::ui::Hub;
 use gpui_kit::*;
 use lsp_types::TextEdit;
@@ -199,7 +200,7 @@ impl Problem {
 }
 
 pub fn same(a: &Path, b: &Path) -> bool {
-    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    folded(&a.to_string_lossy()) == folded(&b.to_string_lossy())
 }
 
 pub struct Pool {

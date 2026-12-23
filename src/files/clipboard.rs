@@ -24,7 +24,7 @@ mod pretend {
 
 #[cfg_attr(test, allow(dead_code))]
 mod windows {
-    use crate::files::ops::wide;
+    use crate::files::disk::wide;
     use std::ffi::OsString;
     use std::io;
     use std::os::windows::ffi::OsStringExt;

@@ -1,3 +1,4 @@
+use crate::system::folded;
 use serde_json::Value;
 use std::path::Path;
 
@@ -596,7 +597,7 @@ fn segments(path: &str) -> Vec<String> {
                 resolved.pop();
             }
             "" | "." => {}
-            _ => resolved.push(part.to_lowercase()),
+            _ => resolved.push(folded(part)),
         }
     }
     resolved
@@ -851,9 +852,31 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    const WORK: &str = r"C:\work";
+    #[cfg(windows)]
+    const INSIDE: [&str; 3] = [r"C:\work\src\a.ts", "c:/WORK/new.txt", "notes.txt"];
+    #[cfg(windows)]
+    const OUTSIDE: [&str; 3] = [
+        r"C:\Users\me\.bashrc",
+        r"C:\work\..\other\x",
+        r"C:\workshop\x",
+    ];
+    #[cfg(unix)]
+    const WORK: &str = "/work";
+    #[cfg(unix)]
+    const INSIDE: [&str; 3] = ["/work/src/a.ts", "/work/./new.txt", "notes.txt"];
+    #[cfg(unix)]
+    const OUTSIDE: [&str; 4] = [
+        "/home/me/.bashrc",
+        "/work/../other/x",
+        "/workshop/x",
+        "/WORK/x",
+    ];
+
     #[test]
     fn other_tools_are_judged_by_what_they_touch() {
-        let judge = |tool: &str, input: Value| reason(tool, &input, Some(r"C:\work"));
+        let judge = |tool: &str, input: Value| reason(tool, &input, Some(WORK));
         assert_eq!(
             judge("mcp__ssh__exec", json!({ "cmd": "git push --force" })).as_deref(),
             Some("git push --force")
@@ -875,14 +898,10 @@ mod tests {
             judge("mcp__db__run", json!({ "query": "select name from users" })),
             None
         );
-        for inside in [r"C:\work\src\a.ts", "c:/WORK/new.txt", "notes.txt"] {
+        for inside in INSIDE {
             assert_eq!(judge("Edit", json!({ "file_path": inside })), None);
         }
-        for outside in [
-            r"C:\Users\me\.bashrc",
-            r"C:\work\..\other\x",
-            r"C:\workshop\x",
-        ] {
+        for outside in OUTSIDE {
             assert!(judge("Write", json!({ "file_path": outside })).is_some());
         }
         assert_eq!(judge("Read", json!({ "file_path": r"D:\secret" })), None);
