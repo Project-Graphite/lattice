@@ -4,7 +4,7 @@ mod background;
 mod beacon_settings;
 mod browser_links;
 mod browser_settings;
-mod cast;
+pub mod cast;
 mod changes;
 mod context;
 mod controls;
@@ -377,6 +377,7 @@ impl Hub {
                                 this.fail(format!("Session history: {problem}"), cx);
                             }
                             this.publish(cx);
+                            this.show_on_discord(cx);
                             cx.notify();
                         });
                         if applied.is_err() {

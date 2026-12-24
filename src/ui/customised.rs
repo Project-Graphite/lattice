@@ -4,12 +4,12 @@ use crate::beacon::Source;
 use crate::custom::{self, Custom};
 use crate::discord::{Discord, Shown};
 use crate::docks::Area;
+use crate::handed;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
 use crate::terminal::Launch;
 use crate::watch;
-use crate::{files, handed};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -164,15 +164,25 @@ impl Hub {
         self.show_on_discord(cx);
     }
 
+    pub(super) fn shown_on_discord(&self) -> Option<Shown> {
+        let today = self.index.usage.iter();
+        let today = today.filter(|row| row.day == self.index.today);
+        Shown::new(
+            &self.settings.discord,
+            &self.live,
+            self.state.folder.as_deref(),
+            today.map(|row| row.usage.total()).sum(),
+            self.opened_ms,
+        )
+    }
+
     pub(super) fn show_on_discord(&mut self, cx: &mut Context<Self>) {
         if !self.on("discord") {
             self.discord = None;
             self.on_discord = false;
             return;
         }
-        let folder = self.state.folder.as_deref();
-        let project = folder.filter(|_| self.settings.discord_project);
-        let shown = Shown::new(&self.live, project.map(files::name), self.opened_ms);
+        let shown = self.shown_on_discord();
         if self.discord.is_none() {
             match Discord::start() {
                 Ok((discord, connected)) => {

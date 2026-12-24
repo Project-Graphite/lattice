@@ -177,11 +177,6 @@ const KNOWN: &[Known] = &[
         "clear_finished_minutes in Beacon's config.json",
     ),
     filed(
-        "Name the project on Discord",
-        "mod profile activity presence folder privacy",
-        "discord_project",
-    ),
-    filed(
         "While one waits, tell me",
         "alerts remind again repeat minutes notifications",
         "remind_minutes",
@@ -604,7 +599,15 @@ mod tests {
         let settings = serde_json::to_value(Settings::default()).unwrap();
         for (name, value) in settings.as_object().unwrap() {
             let inner = value.as_object().filter(|_| {
-                ["editor", "language", "debug", "custom", "workspaces"].contains(&name.as_str())
+                [
+                    "editor",
+                    "language",
+                    "debug",
+                    "custom",
+                    "workspaces",
+                    "discord",
+                ]
+                .contains(&name.as_str())
             });
             let keys = match inner {
                 Some(inner) => inner.keys().map(|key| format!("{name}.{key}")).collect(),

@@ -55,7 +55,7 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 - **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and Duet, and Discord are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 - **On a phone, with the same switch.** Duet, a phone and PC companion app, can also start or continue a session with a first message, send more messages to a session that Lattice runs, and interrupt it.
-- **On your Discord profile, as a mod.** Others see that you use Lattice, since when, and how many agents are working. The name of the folder you work in is only added if you set `discord_project` in the [settings file](docs/settings.md).
+- **On your Discord profile, as a mod.** Others see that you use Lattice, since when, which agents are working and whether one waits for an answer. Under the mod in **Customise** you see your profile as they do and choose what is on it: models, tokens used today, pictures, a link to Lattice, or nothing at all while no agent works. The folder, its branch and the title of a session stay off it until you add them.
 
 ## Screens
 
