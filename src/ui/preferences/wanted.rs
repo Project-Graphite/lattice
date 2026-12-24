@@ -13,6 +13,7 @@ impl Known {
     fn is_here(&self, off: &[&str]) -> bool {
         let feature = match (self.section, self.name) {
             (_, "Open with Lattice") => return cfg!(windows),
+            (ALERTS, "They show" | "They stay at least") if !cfg!(windows) => return false,
             ("Beacon" | "Without a window" | ALERTS, _)
             | (_, "Start Lattice" | "When I close Lattice") => "beacon",
             ("Browser" | "Web tabs", _) => "web",
@@ -326,6 +327,18 @@ const KNOWN: &[Known] = &[
         ALERTS,
         "Notify me",
         "notifications sound finishes needs me",
+    ),
+    known(
+        Page::Alerts,
+        ALERTS,
+        "They show",
+        "notifications cards position location corner screen top bottom left right games full screen",
+    ),
+    known(
+        Page::Alerts,
+        ALERTS,
+        "They stay at least",
+        "notifications cards seconds time long",
     ),
     known(
         Page::Alerts,

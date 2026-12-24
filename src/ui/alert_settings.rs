@@ -11,6 +11,18 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+#[cfg(windows)]
+use graphite_notifications::{Place, Settings as CardSettings};
+
+#[cfg(windows)]
+const CARD_PLACES: [Place; 6] = [
+    Place::TopStart,
+    Place::Top,
+    Place::TopEnd,
+    Place::BottomStart,
+    Place::Bottom,
+    Place::BottomEnd,
+];
 
 pub struct AlertSettings {
     hub: Entity<Hub>,
@@ -87,6 +99,84 @@ impl AlertSettings {
         })
     }
 
+    fn spots(
+        &self,
+        id: &'static str,
+        here: Option<usize>,
+        (long, high, round): (f32, f32, f32),
+        cx: &mut Context<Self>,
+        pick: fn(&mut Self, usize, &mut Context<Self>),
+    ) -> Stateful<Div> {
+        let ink = ink(cx);
+        let row = |places: std::ops::Range<usize>| {
+            h_flex().justify_between().children(places.map(|index| {
+                let (name, here) = (PillPlace::ON_SCREEN[index].0, here == Some(index));
+                h_flex()
+                    .id(name)
+                    .group("place")
+                    .w(px(74.))
+                    .h(px(26.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .role(Role::RadioButton)
+                    .aria_label(name)
+                    .aria_selected(here)
+                    .tab_index(0)
+                    .focus_visible(|style| style.border_color(ink.muted))
+                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                    .child(
+                        h_flex()
+                            .w(px(long))
+                            .h(px(high))
+                            .rounded(px(round))
+                            .border_1()
+                            .map(|this| {
+                                if here {
+                                    this.px_1p5()
+                                        .gap_1()
+                                        .bg(ink.overlay)
+                                        .border_color(ink.muted)
+                                        .child(
+                                            div()
+                                                .size(px(high / 3.))
+                                                .rounded_full()
+                                                .bg(ink.warning),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .h(px(high / 5.))
+                                                .rounded_full()
+                                                .bg(ink.text),
+                                        )
+                                } else {
+                                    this.border_dashed()
+                                        .border_color(ink.muted.opacity(0.6))
+                                        .group_hover("place", |style| style.border_color(ink.text))
+                                }
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| pick(this, index, cx)))
+            }))
+        };
+        let (top, bottom) = (row(0..3), row(3..6));
+        v_flex()
+            .id(id)
+            .w(px(256.))
+            .h(px(148.))
+            .p_1()
+            .justify_between()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(ink.outline_strong)
+            .bg(ink.surface)
+            .child(top)
+            .child(bottom)
+    }
+
     fn place(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
         let ink = ink(cx);
         let dragged = self.hub.read(cx).state.pill.is_some();
@@ -94,91 +184,26 @@ impl AlertSettings {
             PillPlace::WhereDragged if !dragged => PillPlace::BottomRight,
             place => place,
         };
-        let name = PillPlace::ON_SCREEN
+        let here = PillPlace::ON_SCREEN
             .iter()
-            .find(|(_, place)| *place == now)
-            .map_or("Where you dragged it", |(name, _)| *name);
-        let (long, high) = match settings.pill_size {
-            PillSize::Small => (46., 12.),
-            PillSize::Medium => (56., 15.),
-            PillSize::Large => (66., 18.),
+            .position(|(_, place)| *place == now);
+        let name = here.map_or("Where you dragged it", |index| {
+            PillPlace::ON_SCREEN[index].0
+        });
+        let look = match settings.pill_size {
+            PillSize::Small => (46., 12., 6.),
+            PillSize::Medium => (56., 15., 7.5),
+            PillSize::Large => (66., 18., 9.),
         };
-        let row = |places: &[(&'static str, PillPlace)]| {
-            h_flex()
-                .justify_between()
-                .children(places.iter().map(|&(name, place)| {
-                    let here = place == now;
-                    h_flex()
-                        .id(name)
-                        .group("place")
-                        .w(px(74.))
-                        .h(px(26.))
-                        .justify_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .cursor_pointer()
-                        .role(Role::RadioButton)
-                        .aria_label(name)
-                        .aria_selected(here)
-                        .tab_index(0)
-                        .focus_visible(|style| style.border_color(ink.muted))
-                        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-                        .child(
-                            h_flex()
-                                .w(px(long))
-                                .h(px(high))
-                                .rounded_full()
-                                .border_1()
-                                .map(|this| {
-                                    if here {
-                                        this.px_1p5()
-                                            .gap_1()
-                                            .bg(ink.overlay)
-                                            .border_color(ink.muted)
-                                            .child(
-                                                div()
-                                                    .size(px(high / 3.))
-                                                    .rounded_full()
-                                                    .bg(ink.warning),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(high / 5.))
-                                                    .rounded_full()
-                                                    .bg(ink.text),
-                                            )
-                                    } else {
-                                        this.border_dashed()
-                                            .border_color(ink.muted.opacity(0.6))
-                                            .group_hover("place", |style| {
-                                                style.border_color(ink.text)
-                                            })
-                                    }
-                                }),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.keep(|settings| settings.pill_place = place, cx);
-                        }))
-                }))
-        };
-        let (top, bottom) = PillPlace::ON_SCREEN.split_at(3);
-        let (top, bottom) = (row(top), row(bottom));
         setting("Its place")
             .items_start()
             .child(
-                v_flex()
-                    .w(px(256.))
-                    .h(px(148.))
-                    .p_1()
-                    .justify_between()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(ink.outline_strong)
-                    .bg(ink.surface)
-                    .child(top)
-                    .child(bottom),
+                self.spots("pill places", here, look, cx, |this, index, cx| {
+                    this.keep(
+                        |settings| settings.pill_place = PillPlace::ON_SCREEN[index].1,
+                        cx,
+                    );
+                }),
             )
             .child(
                 v_flex().flex_1().min_w_0().gap_1().child(name).child(
@@ -189,6 +214,98 @@ impl AlertSettings {
                 ),
             )
     }
+
+    #[cfg(windows)]
+    fn share(&self, change: impl FnOnce(&mut CardSettings), cx: &mut Context<Self>) {
+        let changed = CardSettings::change(change);
+        self.hub.update(cx, |hub, cx| {
+            if let Err(error) = changed {
+                hub.fail(format!("Could not save the settings: {error}"), cx);
+            }
+            cx.notify();
+        });
+    }
+
+    #[cfg(windows)]
+    fn cards(&self, cx: &mut Context<Self>) -> [Setting; 2] {
+        let ink = ink(cx);
+        let settings = CardSettings::load();
+        let mut home = settings.clone();
+        home.move_to(settings.place);
+        let here = (home == settings)
+            .then(|| {
+                CARD_PLACES
+                    .iter()
+                    .position(|place| *place == settings.place)
+            })
+            .flatten();
+        let weak = cx.weak_entity();
+        let games = weak.clone();
+        [
+            setting("They show")
+                .items_start()
+                .child(self.spots(
+                    "card places",
+                    here,
+                    (52., 18., 4.),
+                    cx,
+                    |this, index, cx| {
+                        this.share(|settings| settings.move_to(CARD_PLACES[index]), cx);
+                        graphite_notifications::example();
+                    },
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(here.map_or("Where you dragged them", |index| {
+                            PillPlace::ON_SCREEN[index].0
+                        }))
+                        .child(div().text_size(px(12.5)).text_color(ink.muted).child(
+                            "Click a place, or drag a notification anywhere on any screen. Beacon, Duet and Slate show theirs in the same place.",
+                        ))
+                        .child(tick(
+                            "Over full-screen games and videos",
+                            settings.games,
+                            cx,
+                            move |on, cx| {
+                                games
+                                    .update(cx, |this, cx| {
+                                        this.share(|settings| settings.games = on, cx);
+                                    })
+                                    .ok();
+                            },
+                        )),
+                ),
+            setting("They stay at least")
+                .child(segments(
+                    &[("2 s", 2), ("4 s", 4), ("8 s", 8), ("15 s", 15)],
+                    settings.seconds,
+                    cx,
+                    move |seconds, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.share(|settings| settings.seconds = seconds, cx);
+                        })
+                        .ok();
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .text_color(ink.muted)
+                        .child("Longer when there is more to read, and a permission request until you answer it"),
+                ),
+        ]
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cards(&self, _: &mut Context<Self>) -> [Setting; 0] {
+        []
+    }
+
     fn shortcut(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
@@ -276,6 +393,7 @@ impl Render for AlertSettings {
                     cx,
                 ),
             ])))
+            .children(self.cards(cx))
             .when(
                 settings.workspaces.keep_apart || wanted::searching(cx),
                 |section| {

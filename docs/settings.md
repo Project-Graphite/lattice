@@ -101,6 +101,10 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `custom.areas` | `{}` | Where you moved panels: `"left"`, `"right"`, `"bottom"` or `"hidden"` |
 | `custom.shortcuts` | `{}` | The shortcuts you changed |
 
+## Shared with the other Graphite apps
+
+On Windows, where notifications show and how long they stay is the same for Lattice, Beacon, Duet and Slate. It is in `%LOCALAPPDATA%\Graphite\notifications.json`, and [the notifications' own page](https://github.com/Project-Graphite/modules/tree/main/notifications#settings) describes it.
+
 ## Language servers
 
 Lattice finds the usual language servers by itself. To use another one, or one that lives elsewhere, give

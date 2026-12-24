@@ -9,6 +9,7 @@ mod away;
 mod beacon;
 mod browsers;
 mod build_output;
+mod cards;
 mod council;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
@@ -288,6 +289,7 @@ fn main() {
             theme::init(settings.appearance, cx);
             ui::bind_keys(cx);
             cx.set_app_identity(IDENTITY, TITLE);
+            cards::start(cx);
             let options = ui::window_options(state.window.as_ref(), !background, cx);
             let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
             let open = hub.downgrade();
