@@ -5,8 +5,20 @@
 <p align="center">Claude Code, Codex and Antigravity in one native window on Windows or Linux, next to your terminals,<br>folders, Git and the web.</p>
 
 <p align="center">
-  <img src=".images/overview.png" width="900" alt="The overview: buttons that start Claude Code, Codex, Antigravity or a terminal in the chosen folder, three running sessions with one waiting for an answer, recent sessions to pick up again and the plan limits">
+  <img src=".images/tour.webp" width="900" alt="A short tour of Lattice: the overview with one agent waiting, allowing its request, reading a conversation, sending it a new message and watching the answer arrive, and the round table">
 </p>
+
+One coding agent is easy to keep an eye on. I use three, and I kept touring my own terminals to find the one that had stopped ten minutes ago to ask me something.
+
+Lattice puts Claude Code, Codex and Antigravity in one list and says who's working, who's done and who's waiting for you. The things you'd have open around them anyway, terminals, files, Git and web pages, sit in the same window.
+
+| ![A conversation: the message in a band of its own, the steps folded into one line, the answer in full and a message box below](.images/conversation.png) | ![The round table: four agents as little characters on one job, three working and one finished, with idle ones at the bar below](.images/table.png) |
+| --- | --- |
+| A terminal gives you the answer, the thinking and every command as one wall of text. Here the steps fold into a line and the answer stays. | These are the agents. They raise a hand when they need you. I can't defend this one, I just like it. |
+
+It's one program written in Rust, with no account and no tracking. It reads the session files your agents already keep and never writes to them. The projects in these pictures are made up, so the plums are fine.
+
+You bring the agents: Lattice doesn't come with any. The short introduction is on [the project page](https://project-graphite.com/lattice). The rest of this file is the long one: every feature and shortcut, and how it all works.
 
 ## What it does
 
@@ -59,7 +71,7 @@
   <img src=".images/ask.png" width="440" alt="Asking an agent about one line of a file: a question, quick choices, a list of new and running sessions to send it to, and the model and permissions of a new one">
 </p>
 <p align="center">
-  <img src=".images/table.png" width="440" alt="The round table: four agents as characters sitting together on one job, with idle ones at the bar below">
+  <img src=".images/overview.png" width="440" alt="The overview: buttons that start Claude Code, Codex, Antigravity or a terminal in the chosen folder, three running sessions with one waiting for an answer, recent sessions to pick up again and the plan limits">
   <img src=".images/groups.png" width="440" alt="Two groups in the side panel, each holding sessions, a terminal, files and folders">
 </p>
 <p align="center">
