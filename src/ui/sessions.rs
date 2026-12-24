@@ -452,7 +452,7 @@ impl SessionsPanel {
                 };
                 self.session_row(
                     job.session_id.clone(),
-                    state_mark(job.state.activity(), cx),
+                    state_mark(hub.job_activity(job), cx),
                     job.name.clone(),
                     Some(Agent::Claude),
                     format!(

@@ -475,6 +475,7 @@ pub struct State {
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
     pub deleted: BTreeSet<String>,
+    pub seen_jobs: BTreeMap<String, u64>,
     pub pill: Option<(f32, f32)>,
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,

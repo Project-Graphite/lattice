@@ -2,6 +2,7 @@ use super::Hub;
 use super::desk::{Desk, DeskEvent};
 use crate::agents::SessionRecord;
 use crate::agents::background::{self, Job, Removal, Start};
+use crate::live::Activity;
 use crate::theme::ink;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::ButtonVariant;
@@ -11,6 +12,17 @@ use gpui_kit::*;
 impl Hub {
     pub fn job(&self, session: &str) -> Option<&Job> {
         self.jobs.iter().find(|job| job.session_id == session)
+    }
+
+    pub fn job_activity(&self, job: &Job) -> Activity {
+        match job.state.activity() {
+            Activity::Finished
+                if self.state.seen_jobs.get(&job.session_id) == Some(&job.updated_ms) =>
+            {
+                Activity::Idle
+            }
+            activity => activity,
+        }
     }
 
     pub(super) fn follow_jobs(&mut self, cx: &mut Context<Self>) {
@@ -27,6 +39,10 @@ impl Hub {
                         this.indexer.refresh();
                     }
                     this.jobs = next;
+                    let jobs = &this.jobs;
+                    this.state
+                        .seen_jobs
+                        .retain(|id, _| jobs.iter().any(|job| job.session_id == *id));
                     cx.notify();
                 });
                 if applied.is_err() {

@@ -164,6 +164,10 @@ pub struct Gate {
     sent: Option<Instant>,
 }
 
+pub fn is_away(after: Duration) -> bool {
+    screen_locked() || idle_for() >= after
+}
+
 impl Gate {
     pub fn add(&mut self, raised: &[Raised]) {
         for raised in raised.iter().filter(|raised| raised.needs != FINISHED) {
@@ -177,7 +181,7 @@ impl Gate {
     }
 
     pub fn due(&mut self, settings: &Settings, live: &Live) -> Option<Vec<Raised>> {
-        let away = screen_locked() || idle_for() >= Duration::from_secs(settings.idle_minutes * 60);
+        let away = is_away(Duration::from_secs(settings.idle_minutes * 60));
         self.due_at(away, live, Instant::now())
     }
 
