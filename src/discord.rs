@@ -7,7 +7,7 @@ use crate::ui::cast::model_name;
 use crate::ui::tokens;
 use crate::updates::RUNNING;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -88,18 +88,31 @@ impl Shown {
             (Some(folder), Some(branch)) => Some(format!("{folder} on {branch}")),
             (folder, branch) => folder.or(branch),
         };
-        let who = doing(Activity::Working)
-            .chain(doing(Activity::NeedsYou))
-            .filter_map(|session| {
-                let agent = session.agent.filter(|_| wanted.agents);
-                let model = session.model.as_deref().filter(|_| wanted.models);
-                match (agent, model.map(model_name)) {
-                    (Some(agent), Some(model)) => Some(format!("{} ({model})", agent.name())),
-                    (agent, model) => agent.map(|agent| agent.name().to_owned()).or(model),
+        let mut who = BTreeMap::<String, BTreeSet<String>>::new();
+        for session in doing(Activity::Working).chain(doing(Activity::NeedsYou)) {
+            let agent = session.agent.filter(|_| wanted.agents);
+            let model = session.model.as_deref().filter(|_| wanted.models);
+            match (agent, model.map(model_name)) {
+                (Some(agent), model) => {
+                    who.entry(agent.name().to_owned())
+                        .or_default()
+                        .extend(model);
                 }
-            })
-            .collect::<BTreeSet<_>>();
-        let who = (!who.is_empty()).then(|| Vec::from_iter(who).join(", "));
+                (None, Some(model)) => {
+                    who.entry(model).or_default();
+                }
+                (None, None) => {}
+            }
+        }
+        let who = who.into_iter().map(|(name, models)| {
+            if models.is_empty() {
+                name
+            } else {
+                format!("{name} ({})", Vec::from_iter(models).join(", "))
+            }
+        });
+        let who = who.collect::<Vec<_>>().join(", ");
+        let who = (!who.is_empty()).then_some(who);
         let used = (wanted.tokens && tokens_today > 0)
             .then(|| format!("{} tokens today", tokens(tokens_today)));
         let (details, count) = match title {
@@ -347,7 +360,7 @@ mod tests {
             sessions: vec![
                 session(1, Agent::Claude, "claude-opus-5-6", Activity::Working),
                 session(2, Agent::Codex, "gpt-6.3-astra", Activity::Working),
-                session(3, Agent::Claude, "claude-opus-5-6", Activity::NeedsYou),
+                session(3, Agent::Claude, "claude-sonnet-5-6", Activity::NeedsYou),
                 session(4, Agent::Antigravity, "gemini-4-neon", Activity::Idle),
             ],
             ..Live::default()
@@ -365,7 +378,10 @@ mod tests {
                 (|wanted| wanted.agents = true) as fn(&mut DiscordSettings),
                 "Claude Code, Codex",
             ),
-            (|wanted| wanted.models = true, "GPT-6.3 Astra, Opus 5.6"),
+            (
+                |wanted| wanted.models = true,
+                "GPT-6.3 Astra, Opus 5.6, Sonnet 5.6",
+            ),
             (|wanted| wanted.folder = true, "orchard"),
             (|wanted| wanted.branch = true, "late-frost"),
             (|wanted| wanted.tokens = true, "4.2M tokens today"),
@@ -377,7 +393,7 @@ mod tests {
                     (wanted.title, wanted.time) = (false, false);
                     (wanted.pictures, wanted.link) = (false, false);
                 },
-                "orchard on late-frost · Claude Code (Opus 5.6), Codex (GPT-6.3 Astra) · 4.2M tokens today",
+                "orchard on late-frost · Claude Code (Opus 5.6, Sonnet 5.6), Codex (GPT-6.3 Astra) · 4.2M tokens today",
             ),
         ] {
             let expected = json!({ "details": count, "state": state });
