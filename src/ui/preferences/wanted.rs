@@ -54,10 +54,16 @@ const WORKSPACES: &str = "Workspaces";
 
 const KNOWN: &[Known] = &[
     known(
-        Page::General,
-        "Look",
+        Page::Themes,
+        "Themes",
         "Appearance",
-        "theme dark light colours mode",
+        "dark light colours colors mode",
+    ),
+    known(
+        Page::Themes,
+        "Themes",
+        "Themes",
+        "colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort",
     ),
     known(
         Page::General,
@@ -512,8 +518,9 @@ mod tests {
     use crate::agents::Agent;
     use crate::settings::{EditorSettings, Settings};
 
-    const PAGES: [&str; 5] = [
+    const PAGES: [&str; 6] = [
         include_str!("../preferences.rs"),
+        include_str!("themes.rs"),
         include_str!("../beacon_settings.rs"),
         include_str!("../alert_settings.rs"),
         include_str!("../browser_settings.rs"),

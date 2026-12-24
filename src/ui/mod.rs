@@ -745,8 +745,9 @@ impl Hub {
     }
 
     fn use_settings(&mut self, next: Settings, cx: &mut Context<Self>) {
-        if next.appearance != self.settings.appearance {
-            theme::set(next.appearance, cx);
+        let chosen = (next.theme, next.appearance);
+        if chosen != (self.settings.theme, self.settings.appearance) {
+            theme::set(chosen, cx);
         }
         self.settings = next;
         self.gather_scopes(cx);
@@ -1166,7 +1167,7 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
                     .bottom_1()
                     .w(px(3.))
                     .rounded_r(px(2.))
-                    .bg(ink.text),
+                    .bg(ink.mark),
             )
         })
         .when(!selected, |this| this.hover(|style| style.bg(ink.raised)))

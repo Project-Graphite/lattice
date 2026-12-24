@@ -303,7 +303,7 @@ impl UsageTab {
                                 div()
                                     .h_full()
                                     .rounded_full()
-                                    .bg(ink.text)
+                                    .bg(ink.mark)
                                     .w(relative(usage.total() as f32 / total as f32)),
                             ),
                     )

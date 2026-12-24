@@ -1,5 +1,5 @@
 use crate::docks::Area;
-use crate::settings::{Appearance, Settings};
+use crate::settings::{Appearance, Settings, ThemeName};
 use crate::{features, mods};
 use gpui_kit::{Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
@@ -594,6 +594,8 @@ pub struct Bundle {
     pub lattice_customisation: u32,
     pub custom: Custom,
     pub appearance: Appearance,
+    #[serde(default)]
+    pub theme: ThemeName,
     pub terminal_font_size: f32,
     pub mods: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -622,6 +624,7 @@ pub fn bundle(settings: &Settings, folder: &Path) -> Result<Bundle, String> {
         lattice_customisation: 1,
         custom: settings.custom.clone(),
         appearance: settings.appearance,
+        theme: settings.theme,
         terminal_font_size: settings.terminal_font_size,
         mods: found,
     })
@@ -650,6 +653,7 @@ pub fn restore(bundle: &Bundle, settings: &mut Settings, folder: &Path) -> Resul
         ..bundle.custom.clone()
     };
     settings.appearance = bundle.appearance;
+    settings.theme = bundle.theme;
     settings.terminal_font_size = bundle.terminal_font_size.clamp(8., 28.);
     Ok(())
 }
@@ -770,6 +774,7 @@ mod tests {
         fs::write(from.join("docs").join("mod.json"), r#"{"name": "Docs"}"#).unwrap();
         let mut settings = Settings {
             appearance: Appearance::Light,
+            theme: ThemeName::Moss,
             ..Settings::default()
         };
         settings.custom.off.insert("git".to_owned());
@@ -789,6 +794,7 @@ mod tests {
             .insert("docs".to_owned(), "old".to_owned());
         restore(&read_bundle(&text).unwrap(), &mut other, &to).unwrap();
         assert_eq!(other.appearance, Appearance::Light);
+        assert_eq!(other.theme, ThemeName::Moss);
         assert!(!other.custom.on("git"));
         assert_eq!(
             other.custom.mods,
@@ -808,6 +814,7 @@ mod tests {
                 lattice_customisation: 1,
                 custom: Custom::default(),
                 appearance: Default::default(),
+                theme: Default::default(),
                 terminal_font_size: 13.,
                 mods: [(name.to_owned(), [(file.to_owned(), String::new())].into())].into(),
             })

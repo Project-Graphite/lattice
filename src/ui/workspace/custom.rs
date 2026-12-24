@@ -430,7 +430,7 @@ impl Workspace {
                         .w(px(3.))
                         .h(px(16.))
                         .rounded_r(px(2.))
-                        .bg(ink.text),
+                        .bg(ink.mark),
                 )
         };
         let place = |items: &[Item], key: Option<&SharedString>| {

@@ -287,7 +287,7 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                                 div()
                                     .h_full()
                                     .rounded_full()
-                                    .bg(ink.text)
+                                    .bg(ink.mark)
                                     .w(relative(update.received() as f32 / release.size as f32)),
                             ),
                     )

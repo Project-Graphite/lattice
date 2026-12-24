@@ -41,6 +41,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | Setting | Usual value | What it does |
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
+| `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"` or `"patrol"`. Each has a dark and a light side |
 | `zoom` | `100` | The size of the whole window in percent, from `50` to `200` |
 | `shell` | `null` | The program a new terminal starts |
 | `terminal_font_size` | `13.0` | The size of a terminal's text, from `8` to `28` |

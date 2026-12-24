@@ -639,7 +639,7 @@ impl Workspace {
                     .w(px(2.))
                     .h(px(PILL))
                     .rounded_full()
-                    .bg(ink.text)
+                    .bg(ink.mark)
             }))
             .when(focused && !single, |this| {
                 this.child(
@@ -649,7 +649,7 @@ impl Workspace {
                         .right_0()
                         .bottom(px(1.))
                         .h(px(2.))
-                        .bg(ink.text.opacity(0.55)),
+                        .bg(ink.mark.opacity(0.55)),
                 )
             })
             .on_drag_move(
