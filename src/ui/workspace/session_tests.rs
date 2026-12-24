@@ -1,10 +1,12 @@
 use super::saved::SavedSpace;
 use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
+use crate::agents::background::{self, Job};
 use crate::agents::{Origin, SessionRecord};
 use crate::alerts::Entry;
 use crate::alerts::tests::session as live_session;
 use crate::groups::Member;
+use crate::live::LiveSession;
 use crate::settings::State;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
@@ -118,6 +120,112 @@ fn a_deleted_session_leaves_every_list_tab_and_group(cx: &mut TestAppContext) {
             assert!(live.sessions.is_empty());
         });
     });
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_finished_session_counts_as_seen_once_its_tab_is_in_front(cx: &mut TestAppContext) {
+    let rig = Rig::new("seen", cx);
+    let tab = |id: &str| SavedTab::Session { id: id.to_owned() };
+    let state = State {
+        panes: pane(vec![rig.file("one/a.md"), tab("one"), tab("two")], 1),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    let finish = |window: &mut VisualTestContext| {
+        hub.update(window, |hub, cx| {
+            hub.live.sessions = ["one", "two"]
+                .map(|id| LiveSession {
+                    activity: Activity::Finished,
+                    ..live_session(id, Some("finished"))
+                })
+                .into();
+            cx.notify();
+        });
+    };
+    let states = |window: &VisualTestContext| {
+        hub.read_with(window, |hub, _| {
+            let sessions = hub.live.sessions.iter();
+            sessions.map(|session| session.activity).collect::<Vec<_>>()
+        })
+    };
+    let open = |at: usize, window: &mut VisualTestContext| {
+        workspace.update_in(window, |this, window, cx| {
+            let id = this.tabs_of(0)[at];
+            this.activate(Some(id), window, cx);
+        });
+        window.run_until_parked();
+    };
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    finish(&mut window);
+    window.run_until_parked();
+    assert_eq!(states(&window), [Activity::Finished; 2]);
+    open(1, &mut window);
+    assert_eq!(states(&window), [Activity::Idle, Activity::Finished]);
+    open(2, &mut window);
+    assert_eq!(states(&window), [Activity::Idle; 2]);
+
+    open(0, &mut window);
+    window.deactivate_window();
+    finish(&mut window);
+    open(1, &mut window);
+    assert_eq!(states(&window), [Activity::Finished; 2]);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    assert_eq!(states(&window), [Activity::Idle, Activity::Finished]);
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_background_session_that_is_done_stays_seen_until_it_does_more(cx: &mut TestAppContext) {
+    let rig = Rig::new("seen-job", cx);
+    let job = |updated_ms| Job {
+        id: "job".to_owned(),
+        session_id: "one".to_owned(),
+        name: "one".to_owned(),
+        cwd: rig.at("one"),
+        state: background::State::Done,
+        detail: None,
+        running: false,
+        updated_ms,
+        written_ms: 0,
+        transcript: None,
+        account: None,
+    };
+    let state = State {
+        panes: pane(
+            vec![SavedTab::Session {
+                id: "one".to_owned(),
+            }],
+            1,
+        ),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    let finish = |updated_ms, window: &mut VisualTestContext| {
+        hub.update(window, |hub, cx| {
+            hub.jobs = vec![job(updated_ms)];
+            cx.notify();
+        });
+        window.run_until_parked();
+        hub.read_with(window, |hub, _| hub.job_activity(&hub.jobs[0]))
+    };
+    window.deactivate_window();
+    assert_eq!(finish(1, &mut window), Activity::Finished);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    window.deactivate_window();
+    assert_eq!(finish(1, &mut window), Activity::Idle);
+    assert_eq!(finish(2, &mut window), Activity::Finished);
     drop((workspace, hub));
     shut(&mut window);
     rig.remove();

@@ -540,6 +540,29 @@ impl Hub {
         self.in_background(move || beacon::ask(&home, &request).map(drop), cx);
     }
 
+    pub fn saw(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(job) = self.job(id)
+            && self.job_activity(job) == Activity::Finished
+        {
+            let seen = (id.to_owned(), job.updated_ms);
+            self.state.seen_jobs.extend([seen]);
+            self.save_state(cx);
+            cx.notify();
+        }
+        let mut sessions = self.live.sessions.iter_mut();
+        let session = sessions.find(|session| session.id == id);
+        let Some(session) = session.filter(|session| session.activity == Activity::Finished) else {
+            return;
+        };
+        let Some(beacon) = &session.beacon else {
+            return;
+        };
+        let session_id = beacon.key.clone();
+        session.activity = Activity::Idle;
+        self.tell_beacon(Request::Acknowledge { session_id }, cx);
+        cx.notify();
+    }
+
     pub fn ask_for_limits(&mut self, older_than_ms: u64, cx: &mut Context<Self>) {
         let now = now_ms();
         let known = self.state.antigravity_limits.as_ref();

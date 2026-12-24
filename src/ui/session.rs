@@ -478,7 +478,7 @@ impl SessionTab {
             .and_then(|id| {
                 hub.live_session(id)
                     .map(of)
-                    .or_else(|| hub.job(id).map(|job| job.state.activity()))
+                    .or_else(|| hub.job(id).map(|job| hub.job_activity(job)))
             })
             .or_else(|| self.rang.then_some(Activity::NeedsYou))
     }
