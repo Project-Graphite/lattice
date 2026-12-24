@@ -113,6 +113,16 @@ impl Shared {
         ("Round table", Self::Table),
         ("Dev suite", Self::DevSuite),
     ];
+
+    pub fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::Groups => Some("groups"),
+            Self::RecentAlerts => Some("beacon"),
+            Self::Table => Some("table"),
+            Self::DevSuite => Some("devsuite"),
+            Self::Folders | Self::Search => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,4 +1,5 @@
 use super::browser_links::{Target, labelled, targets};
+use super::controls::{ticks, toggle};
 use super::web_state::{Browsing, browsing};
 use super::{Hub, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
@@ -98,45 +99,37 @@ impl Render for BrowserSettings {
                     ))
                 })
         });
-        let mut rows = v_flex().gap_1();
-        for (at, (browser, profile, folder)) in profiles.enumerate() {
-            let hub = self.hub.clone();
-            let target = Target {
-                label: format!("{}, {}", browser.installed.name, profile.name),
-                links: LinksIn::Windows,
-                icon: browser.icon.clone(),
-            };
-            rows = rows.child(
-                h_flex()
-                    .id(("suggest-from", at))
-                    .gap_3()
-                    .text_size(px(12.5))
-                    .child(segments(
-                        &[("Off", false), ("On", true)],
-                        settings.suggest_from.contains(&folder),
-                        cx,
-                        move |on, cx| {
-                            let folder = folder.clone();
-                            hub.update(cx, |hub, cx| {
-                                hub.change_settings(
-                                    |settings| {
-                                        if on {
-                                            settings.suggest_from.insert(folder);
-                                        } else {
-                                            settings.suggest_from.remove(&folder);
-                                        }
-                                    },
-                                    cx,
-                                )
-                            });
-                        },
-                    ))
-                    .child(labelled(&target)),
-            );
-        }
+        let profiles = profiles
+            .enumerate()
+            .map(|(at, (browser, profile, folder))| {
+                let hub = self.hub.clone();
+                let target = Target {
+                    label: format!("{}, {}", browser.installed.name, profile.name),
+                    links: LinksIn::Windows,
+                    icon: browser.icon.clone(),
+                };
+                let on = settings.suggest_from.contains(&folder);
+                toggle(("suggest-from", at), on, cx, move |on, cx| {
+                    let folder = folder.clone();
+                    hub.update(cx, |hub, cx| {
+                        hub.change_settings(
+                            |settings| {
+                                if on {
+                                    settings.suggest_from.insert(folder);
+                                } else {
+                                    settings.suggest_from.remove(&folder);
+                                }
+                            },
+                            cx,
+                        )
+                    });
+                })
+                .child(labelled(&target))
+                .tooltip(target.label)
+            });
         section = section.child(
             setting("Suggest addresses from").items_start().child(
-                v_flex().flex_1().gap_2().child(rows).child(
+                v_flex().flex_1().gap_2().child(ticks(profiles)).child(
                     div()
                         .text_size(px(12.))
                         .text_color(ink.muted)

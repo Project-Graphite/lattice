@@ -70,7 +70,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `pill_place` | `"where_dragged"` | `"where_dragged"`, `"top_left"`, `"top"`, `"top_right"`, `"bottom_left"`, `"bottom"` or `"bottom_right"` |
 | `shortcut` | `"ctrl-alt-space"` | Opens the pill from any program. `null` turns it off |
 | `keep_running` | `false` | Closing the window keeps Lattice in the tray |
-| `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` for the browser Windows uses, or the one you picked on the Browser page |
+| `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` for the browser Windows uses, or the one you picked on the Web page |
 | `start_page` | `true` | A new web tab shows the start page instead of your home page |
 | `home_page` | `"https://www.google.com"` | The address of your home page |
 | `suggest_from` | `[]` | The browser profiles whose bookmarks and history suggest addresses |

@@ -16,6 +16,7 @@ mod paged;
 mod preview;
 mod recall;
 pub mod safety;
+pub mod sample;
 mod status;
 mod text;
 

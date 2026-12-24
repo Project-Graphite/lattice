@@ -7,6 +7,7 @@ mod browser_settings;
 mod cast;
 mod changes;
 mod context;
+mod controls;
 mod customise;
 mod customised;
 mod debug_panel;

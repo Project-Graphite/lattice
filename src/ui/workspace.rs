@@ -3305,7 +3305,7 @@ impl Workspace {
                         } else if beacon::is_connected(&home) {
                             "Beacon is not running, so only Claude Code sessions show live and requests cannot be answered here"
                         } else {
-                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings, Beacon, to answer its requests here"
+                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings, Agents, to answer its requests here"
                         })
                         .build(window, cx)
                     })
