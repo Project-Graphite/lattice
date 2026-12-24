@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const APPLICATION: &str = "0";
+const APPLICATION: &str = "1585447929382965392";
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
 const PING: u32 = 3;
