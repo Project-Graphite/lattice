@@ -441,6 +441,7 @@ pub struct State {
     pub folder: Option<PathBuf>,
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
+    pub deleted: BTreeSet<String>,
     pub pill: Option<(f32, f32)>,
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,

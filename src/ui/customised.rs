@@ -117,7 +117,10 @@ impl Hub {
             .filter(|session| off(session))
             .filter_map(|session| Some(session.beacon.as_ref()?.key.clone()))
             .collect::<HashSet<_>>();
-        live.sessions.retain(|session| !off(session));
+        let deleted = |session: &LiveSession| self.state.deleted.contains(&session.id);
+        live.sessions
+            .retain(|session| !off(session) && !deleted(session));
+        live.hidden.retain(|session| !deleted(session));
         if !self.on("beacon") {
             live.source = Source::Files;
             live.app_open = false;

@@ -1,5 +1,6 @@
 use super::background;
 use super::changes::review;
+use super::deleting;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
@@ -862,6 +863,7 @@ impl SessionsPanel {
                 menu = add_menu(menu.separator(), &hub, member, window, cx);
             }
             let (pin, archive, copied) = (id.clone(), id.clone(), id);
+            let delete = record.clone().map(|record| (hub.clone(), record));
             let command = record
                 .as_ref()
                 .filter(|record| can_resume(record) && !job.as_ref().is_some_and(|job| job.running))
@@ -904,6 +906,16 @@ impl SessionsPanel {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                         }),
                     ))
+                })
+                .when_some(delete, |menu, (hub, record)| {
+                    menu.separator().item(
+                        PopupMenuItem::new("Delete session…")
+                            .icon(icon(IconName::Trash, 14.))
+                            .danger()
+                            .on_click(move |_, window, cx| {
+                                deleting::confirm(&hub, record.clone(), window, cx);
+                            }),
+                    )
                 })
         })
     }

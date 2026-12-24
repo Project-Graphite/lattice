@@ -87,10 +87,11 @@ impl Hub {
         self.in_background(move || background::stop(&home, &job), cx);
     }
 
-    fn remove_job(
+    pub(super) fn remove_job(
         &mut self,
         job: Job,
         discard: Option<[String; 2]>,
+        then_delete: Option<SessionRecord>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -102,7 +103,10 @@ impl Hub {
         cx.spawn_in(window, async move |this, cx| {
             let removal = removing.await;
             this.update_in(cx, |this, window, cx| match removal {
-                Removal::Removed => this.say("Removed. The conversation is kept", cx),
+                Removal::Removed => match then_delete {
+                    Some(session) => this.delete_session(session, cx),
+                    None => this.say("Removed. The conversation is kept", cx),
+                },
                 Removal::Refused {
                     why,
                     discard: Some(discard),
@@ -112,7 +116,8 @@ impl Hub {
                     why,
                     "Discard and remove",
                     move |this, window, cx| {
-                        this.remove_job(job.clone(), Some(discard.clone()), window, cx);
+                        let (job, discard) = (job.clone(), Some(discard.clone()));
+                        this.remove_job(job, discard, then_delete.clone(), window, cx);
                     },
                     window,
                     cx,
@@ -133,7 +138,7 @@ impl Hub {
     }
 }
 
-fn ask(
+pub(super) fn ask(
     hub: Entity<Hub>,
     title: &'static str,
     reason: String,
@@ -181,7 +186,7 @@ pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mu
             job.name
         ),
         "Remove",
-        move |this, window, cx| this.remove_job(job.clone(), None, window, cx),
+        move |this, window, cx| this.remove_job(job.clone(), None, None, window, cx),
         window,
         cx,
     );

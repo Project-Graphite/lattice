@@ -1551,8 +1551,8 @@ pub(super) mod tests {
         };
         let first = state
             .groups
-            .create(sessions(&["one", "two", "three", "four"]));
-        let second = state.groups.create(sessions(&["five", "six"]));
+            .create("Group 1", sessions(&["one", "two", "three", "four"]));
+        let second = state.groups.create("Group 2", sessions(&["five", "six"]));
         let (workspace, mut window) = rig.open(state, cx);
         swap_to("ctrl-shift-1", &workspace, &mut window);
         workspace.read_with(&window, |this, cx| {

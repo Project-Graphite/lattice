@@ -1,10 +1,10 @@
-use super::{Line, Section, SourcePanel, dialogs};
+use super::{Line, Section, SourcePanel};
 use crate::git::Change;
 use crate::git::combine;
 use crate::git::manage::{self, Removal};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
-use crate::ui::{Open, tool};
+use crate::ui::{Open, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;

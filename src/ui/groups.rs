@@ -1,8 +1,8 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
 use super::session::SessionTab;
-use super::workspace::GroupOpenTabs;
-use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, state_mark, tool};
+use super::workspace::{GroupOpenTabs, NewGroup};
+use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
 use crate::agents::Agent;
 use crate::files;
 use crate::groups::{Group, Groups, Mark, Member, summary};
@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Side, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -150,48 +150,56 @@ impl Hub {
         }
     }
 
+    fn create_group(&mut self, name: &str, members: Vec<Member>, cx: &mut Context<Self>) -> u64 {
+        let space = self.screens.front().map(|screen| screen.saved.current);
+        let space = space.map(|space| lead(&self.scopes, space));
+        let mut id = 0;
+        self.change_groups(
+            |groups| {
+                id = groups.create(name, members);
+                if let Some(group) = groups.get_mut(id) {
+                    group.space = space;
+                }
+            },
+            cx,
+        );
+        self.say(format!("Made {name}"), cx);
+        id
+    }
+
     pub fn add_to_group(
         &mut self,
-        into: Option<u64>,
+        id: u64,
         members: Vec<Member>,
         at: Option<usize>,
         cx: &mut Context<Self>,
-    ) -> u64 {
-        let mut id = into.unwrap_or_default();
+    ) {
         let mut added = false;
-        let space = self.screens.front().map(|screen| screen.saved.current);
-        let space = space.map(|space| lead(&self.scopes, space));
         self.change_groups(
-            |groups| match into {
-                Some(into) => {
-                    for (offset, member) in members.into_iter().enumerate() {
-                        added |= groups.add(into, member, at.map(|at| at + offset));
-                    }
-                }
-                None => {
-                    id = groups.create(members);
-                    if let Some(group) = groups.get_mut(id) {
-                        group.space = space;
-                    }
-                    added = true;
+            |groups| {
+                for (offset, member) in members.into_iter().enumerate() {
+                    added |= groups.add(id, member, at.map(|at| at + offset));
                 }
             },
             cx,
         );
         if let Some(group) = self.state.groups.get(id) {
-            let said = match into {
-                None => format!("Made {}", group.name),
-                Some(_) if added => format!("Added to {}", group.name),
-                Some(_) => format!("Already in {}", group.name),
-            };
-            self.say(said, cx);
+            let said = if added { "Added to" } else { "Already in" };
+            self.say(format!("{said} {}", group.name), cx);
         }
-        id
+    }
+
+    fn toggle_member(&mut self, id: u64, member: Member, cx: &mut Context<Self>) {
+        let group = self.state.groups.get(id);
+        match group.and_then(|group| group.place_of(&member)) {
+            Some(at) => self.remove_member(id, at, cx),
+            None => self.add_to_group(id, vec![member], None, cx),
+        }
     }
 
     pub fn add_paths(
         &mut self,
-        into: Option<u64>,
+        into: u64,
         paths: Vec<PathBuf>,
         at: Option<usize>,
         cx: &mut Context<Self>,
@@ -405,25 +413,39 @@ fn takes<E: InteractiveElement>(
     element
         .drag_over::<Dragged>(move |style, _, _, _| style.bg(shade).border_color(line))
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(shade).border_color(line))
-        .on_drop(move |dropped: &Dragged, _, cx| {
+        .on_drop(move |dropped: &Dragged, window, cx| {
             let Some(member) = dropped.member.clone() else {
                 return;
             };
-            inside.update(cx, |hub, cx| match (dropped.from, into) {
-                (Some(from), Some(into)) => hub.change_groups(
+            let Some(into) = into else {
+                return new_group(&inside, vec![member], |_, _, _| {}, window, cx);
+            };
+            inside.update(cx, |hub, cx| match dropped.from {
+                Some(from) => hub.change_groups(
                     |groups| {
                         groups.move_member(from, into, at);
                     },
                     cx,
                 ),
-                _ => {
-                    hub.add_to_group(into, vec![member], at, cx);
-                }
+                None => hub.add_to_group(into, vec![member], at, cx),
             });
         })
-        .on_drop(move |dropped: &ExternalPaths, _, cx| {
+        .on_drop(move |dropped: &ExternalPaths, window, cx| {
             let paths = dropped.paths().to_vec();
-            outside.update(cx, |hub, cx| hub.add_paths(into, paths, at, cx));
+            let hub = outside.clone();
+            let add = move |into, cx: &mut App| {
+                hub.update(cx, |hub, cx| hub.add_paths(into, paths.clone(), at, cx));
+            };
+            match into {
+                Some(into) => add(into, cx),
+                None => new_group(
+                    &outside,
+                    Vec::new(),
+                    move |made, _, cx| add(made, cx),
+                    window,
+                    cx,
+                ),
+            }
         })
 }
 
@@ -439,6 +461,35 @@ fn act(
         .on_click(move |_, _, cx| hub.update(cx, |hub, cx| run(hub, cx)))
 }
 
+pub fn new_group(
+    hub: &Entity<Hub>,
+    members: Vec<Member>,
+    made: impl Fn(u64, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let hub = hub.clone();
+    dialogs::after_menu(window, cx, move |window, cx| {
+        dialogs::form(
+            "New group",
+            &["Name"],
+            "Create",
+            |_| None,
+            move |typed, window, cx| {
+                let name = &typed[0];
+                if name.is_empty() {
+                    return false;
+                }
+                let id = hub.update(cx, |hub, cx| hub.create_group(name, members.clone(), cx));
+                made(id, window, cx);
+                true
+            },
+            window,
+            cx,
+        );
+    });
+}
+
 pub fn add_menu(
     menu: PopupMenu,
     hub: &Entity<Hub>,
@@ -450,9 +501,16 @@ pub fn add_menu(
         return menu;
     }
     let hub = hub.clone();
+    let groups = hub.read(cx).state.groups.all().iter();
+    let mut holding = groups.filter(|group| group.place_of(&member).is_some());
+    let label = match (holding.next(), holding.count()) {
+        (None, _) => "Add to group".to_owned(),
+        (Some(group), 0) => format!("In group {}", group.name),
+        (Some(_), others) => format!("In {} groups", others + 1),
+    };
     menu.submenu_with_icon(
         Some(icon(IconName::Boxes, 14.)),
-        "Add to group",
+        label,
         window,
         cx,
         move |menu, _, cx| {
@@ -461,25 +519,26 @@ pub fn add_menu(
             let sight = known.sight(front.map_or(0, |screen| screen.saved.current));
             let all = known.state.groups.all().iter();
             let groups = all
-                .filter(|group| known.group_belongs(group, sight))
-                .cloned()
+                .map(|group| (group.clone(), group.place_of(&member).is_some()))
+                .filter(|(group, holds)| *holds || known.group_belongs(group, sight))
                 .collect::<Vec<_>>();
-            let menu = groups.iter().fold(menu.min_w(px(180.)), |menu, group| {
+            let menu = menu.min_w(px(180.)).check_side(Side::Right);
+            let menu = groups.iter().fold(menu, |menu, (group, holds)| {
                 let (id, member) = (group.id, member.clone());
-                menu.item(act(
-                    &hub,
-                    group.name.clone(),
-                    group.mark.icon(),
-                    move |hub, cx| {
-                        hub.add_to_group(Some(id), vec![member.clone()], None, cx);
-                    },
-                ))
+                let toggle = move |hub: &mut Hub, cx: &mut Context<Hub>| {
+                    hub.toggle_member(id, member.clone(), cx);
+                };
+                let item = act(&hub, group.name.clone(), group.mark.icon(), toggle);
+                menu.item(item.checked(*holds))
             });
-            let member = member.clone();
-            menu.when(!groups.is_empty(), PopupMenu::separator)
-                .item(act(&hub, "New group", IconName::Plus, move |hub, cx| {
-                    hub.add_to_group(None, vec![member.clone()], None, cx);
-                }))
+            let (hub, member) = (hub.clone(), member.clone());
+            menu.when(!groups.is_empty(), PopupMenu::separator).item(
+                PopupMenuItem::new("New group…")
+                    .icon(icon(IconName::Plus, 14.))
+                    .on_click(move |_, window, cx| {
+                        new_group(&hub, vec![member.clone()], |_, _, _| {}, window, cx);
+                    }),
+            )
         },
     )
 }
@@ -523,19 +582,6 @@ impl GroupsPanel {
             desk,
             editing: None,
         }
-    }
-
-    pub fn create(
-        &mut self,
-        members: Vec<Member>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> u64 {
-        let id = self
-            .hub
-            .update(cx, |hub, cx| hub.add_to_group(None, members, None, cx));
-        self.edit(Edit::Name(id), window, cx);
-        id
     }
 
     fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
@@ -617,7 +663,7 @@ impl GroupsPanel {
                     } else {
                         format!("https://{text}")
                     };
-                    hub.add_to_group(Some(id), vec![Member::Web { url }], None, cx);
+                    hub.add_to_group(id, vec![Member::Web { url }], None, cx);
                 }
             }
             Edit::Message(id) => {
@@ -690,7 +736,7 @@ impl GroupsPanel {
         PopupMenu::build(window, cx, move |menu, _, cx| {
             let add = |label: String, name, member: Member| {
                 act(&hub, label, name, move |hub, cx| {
-                    hub.add_to_group(Some(id), vec![member.clone()], None, cx);
+                    hub.add_to_group(id, vec![member.clone()], None, cx);
                 })
             };
             let own =
@@ -736,14 +782,14 @@ impl GroupsPanel {
                 .item(own("Files…", IconName::File, |this, id, _, cx| {
                     this.choose_paths(
                         false,
-                        move |paths, hub, cx| hub.add_paths(Some(id), paths, None, cx),
+                        move |paths, hub, cx| hub.add_paths(id, paths, None, cx),
                         cx,
                     );
                 }))
                 .item(own("Folder…", IconName::Folder, |this, id, _, cx| {
                     this.choose_paths(
                         true,
-                        move |paths, hub, cx| hub.add_paths(Some(id), paths, None, cx),
+                        move |paths, hub, cx| hub.add_paths(id, paths, None, cx),
                         cx,
                     );
                 }))
@@ -1242,9 +1288,7 @@ impl Render for GroupsPanel {
             .hover(|style| style.text_color(ink.text))
             .child(icon(IconName::Plus, 13.))
             .child("New group")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.create(Vec::new(), window, cx);
-            }));
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewGroup), cx));
         v_flex()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -1264,11 +1308,9 @@ impl Render for GroupsPanel {
                         ),
                     )
                     .child(
-                        tool("new-group", IconName::Plus, "New group").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.create(Vec::new(), window, cx);
-                            },
-                        )),
+                        tool("new-group", IconName::Plus, "New group").on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(NewGroup), cx);
+                        }),
                     ),
                 cx,
             ))

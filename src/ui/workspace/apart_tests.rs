@@ -238,11 +238,12 @@ fn search_groups_and_going_back_stay_in_the_workspace(cx: &mut TestAppContext) {
         assert!(found(Kind::Workspace).is_empty());
         this.hub.update(cx, |hub, _| {
             for id in ["one", "two", "three"] {
-                hub.state.groups.create(vec![Member::Session {
+                let session = Member::Session {
                     id: id.to_owned(),
                     name: id.to_owned(),
                     agent: None,
-                }]);
+                };
+                hub.state.groups.create(id, vec![session]);
             }
         });
         let groups = this.desk.read(cx).groups(this.hub.read(cx));

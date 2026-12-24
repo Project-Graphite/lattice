@@ -1,5 +1,4 @@
 mod combining;
-pub mod dialogs;
 mod graph;
 pub mod manage;
 mod nearby;
