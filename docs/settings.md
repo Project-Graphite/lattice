@@ -96,6 +96,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `language.trusted` | `{}` | The folders where you allowed or refused language servers and debuggers |
 | `custom.off` | `[]` | What you turned off in **Customise** |
 | `custom.built_in_mods` | `[]` | The built-in mods you turned on |
+| `custom.duet_apart` | `true` | Written by Lattice: Duet has a switch of its own, apart from Slate's |
 | `custom.mods` | `{}` | Your own mods and what you allowed them |
 | `custom.rail` | `[]` | The order of the icons in the side bar |
 | `custom.areas` | `{}` | Where you moved panels: `"left"`, `"right"`, `"bottom"` or `"hidden"` |

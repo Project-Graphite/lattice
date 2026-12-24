@@ -93,8 +93,19 @@ impl Render for Dragged {
 struct Found {
     git: bool,
     slate: bool,
+    duet: bool,
     beacon: bool,
     strata: bool,
+}
+
+impl Found {
+    fn has(&self, check: Check) -> bool {
+        if check == Check::Duet {
+            self.duet
+        } else {
+            self.slate
+        }
+    }
 }
 
 pub struct Customise {
@@ -226,6 +237,8 @@ impl Customise {
                 git: mods::program("git", &home, std::env::var_os("PATH").as_deref()).is_file(),
                 slate: system::data("Programs")
                     .is_some_and(|programs| programs.join(r"Slate\Slate.exe").is_file()),
+                duet: std::env::var_os("ProgramFiles")
+                    .is_some_and(|programs| Path::new(&programs).join(r"Duet\Duet.exe").is_file()),
                 beacon: beacon::is_connected(&beacon),
                 strata: strata::saved_token(CREDENTIAL, &strata).is_ok_and(|token| token.is_some()),
             };
@@ -259,12 +272,10 @@ impl Customise {
             Check::Beacon => answer(found.beacon, "Connected", "No agent connected"),
             Check::Strata => answer(found.strata, "Signed in", "Not signed in"),
             Check::Discord => answer(hub.on_discord, "Connected", "Discord is not open"),
-            Check::Slate => match hub.tablet() {
+            Check::Slate | Check::Duet => match hub.is_watched_by(feature.id) {
                 Some(true) => (true, "Connected"),
-                Some(false) => (
-                    false,
-                    answer(found.slate, "Waiting for Slate or Duet", "Not installed").1,
-                ),
+                Some(false) if found.has(feature.check) => (false, "Waiting for it to connect"),
+                Some(false) => (false, "Not installed"),
                 None => (false, "Could not start"),
             },
             Check::Nothing => return None,
@@ -279,8 +290,10 @@ impl Customise {
                 (format!("Get {}", feature.name), feature.get?.to_owned())
             }
             Check::Git if !found.git => ("Get Git".to_owned(), feature.get?.to_owned()),
-            Check::Slate if !found.slate && hub.tablet() != Some(true) => {
-                ("Get Slate".to_owned(), feature.get?.to_owned())
+            Check::Slate | Check::Duet
+                if !found.has(feature.check) && hub.is_watched_by(feature.id) != Some(true) =>
+            {
+                (format!("Get {}", feature.name), feature.get?.to_owned())
             }
             Check::Strata if !found.strata => {
                 ("Open Strata".to_owned(), hub.settings.strata_url.clone())
@@ -350,7 +363,9 @@ impl Customise {
         let rows = FEATURES
             .iter()
             .filter(|feature| {
-                feature.is_mod == mods && (system::RUNS_SLATE || feature.check != Check::Slate)
+                feature.is_mod == mods
+                    && (system::RUNS_SLATE_AND_DUET
+                        || !matches!(feature.check, Check::Slate | Check::Duet))
             })
             .map(|feature| self.feature(feature, cx))
             .collect::<Vec<_>>();

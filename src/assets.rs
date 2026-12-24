@@ -73,6 +73,7 @@ icon_assets!(
         Puzzle,
         Sparkles,
         Table,
+        Smartphone,
         Tablet,
         Gamepad2,
         Zap,

@@ -13,6 +13,7 @@ pub struct Custom {
     pub off: BTreeSet<String>,
     #[serde(default = "mods_that_were_on")]
     pub built_in_mods: BTreeSet<String>,
+    pub duet_apart: bool,
     pub rail: Vec<String>,
     pub shortcuts: BTreeMap<String, String>,
     pub mods: BTreeMap<String, String>,
@@ -29,6 +30,15 @@ impl Custom {
             built_in_mods: mods_that_were_on(),
             ..Self::default()
         }
+    }
+
+    pub fn set_duet_apart(&mut self) -> bool {
+        let joined = !self.duet_apart;
+        if joined && self.on("slate") {
+            self.switch("duet", true);
+        }
+        self.duet_apart = true;
+        joined
     }
 
     pub fn on(&self, feature: &str) -> bool {

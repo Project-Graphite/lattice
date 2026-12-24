@@ -8,6 +8,7 @@ pub enum Check {
     Git,
     Strata,
     Slate,
+    Duet,
     Discord,
     Beacon,
     Nothing,
@@ -227,12 +228,23 @@ pub const FEATURES: &[Feature] = &[
     },
     Feature {
         id: "slate",
-        name: "Slate and Duet",
-        about: "See your sessions on a tablet or phone, open and start them, and talk to them from there.",
+        name: "Slate",
+        about: "See your sessions, usage and limits on a tablet, and open, continue or start a session from there.",
         icon: IconName::Tablet,
-        needs: "Slate on this PC with its Lattice mod switched on, or Duet on this PC",
+        needs: "Slate on this PC with its Lattice mod switched on",
         check: Check::Slate,
-        get: Some("https://github.com/Project-Graphite/slate"),
+        get: Some("https://github.com/Project-Graphite/slate/releases/latest"),
+        is_mod: true,
+        actions: &[],
+    },
+    Feature {
+        id: "duet",
+        name: "Duet",
+        about: "Start, continue, message and stop your sessions from your phone.",
+        icon: IconName::Smartphone,
+        needs: "Duet on this PC with Agents on your phone switched on",
+        check: Check::Duet,
+        get: Some("https://github.com/Project-Graphite/duet/releases/latest"),
         is_mod: true,
         actions: &[],
     },
@@ -248,6 +260,8 @@ pub const FEATURES: &[Feature] = &[
         actions: &[],
     },
 ];
+
+pub const CONNECTED: [&str; 2] = ["slate", "duet"];
 
 pub fn of_action(action: &str) -> Option<&'static str> {
     FEATURES

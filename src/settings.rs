@@ -520,10 +520,11 @@ pub fn open<T: DeserializeOwned + Default>(path: &Path, returned: bool) -> io::R
 
 pub fn begin(path: &Path, state: &Path, returned: bool) -> io::Result<Settings> {
     let mut settings = open::<Settings>(path, returned)?;
-    if !path.exists() {
-        if state.exists() {
-            settings.custom = Custom::before_mods();
-        }
+    let is_new = !path.exists();
+    if is_new && state.exists() {
+        settings.custom = Custom::before_mods();
+    }
+    if settings.custom.set_duet_apart() || is_new {
         save(path, &settings)?;
     }
     Ok(settings)
@@ -584,6 +585,29 @@ mod tests {
         assert_eq!(on(), [true, false, true, false]);
         fs::write(&path, r#"{"zoom": 110}"#).unwrap();
         assert_eq!(on(), [true; 4]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn duet_keeps_what_slate_had_when_they_shared_a_switch_and_is_then_its_own() {
+        let folder = std::env::temp_dir().join(format!("lattice-apart-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        let on = || {
+            let custom = begin(&path, &state, false).unwrap().custom;
+            ["slate", "duet"].map(|feature| custom.on(feature))
+        };
+        assert_eq!(on(), [false; 2]);
+        fs::write(&path, r#"{"custom": {"built_in_mods": ["strata"]}}"#).unwrap();
+        assert_eq!(on(), [false; 2]);
+        fs::write(&path, r#"{"custom": {"built_in_mods": ["slate"]}}"#).unwrap();
+        assert_eq!(on(), [true; 2]);
+        let mut settings = load::<Settings>(&path).unwrap();
+        settings.custom.switch("duet", false);
+        save(&path, &settings).unwrap();
+        assert_eq!(on(), [true, false]);
+        fs::write(&path, r#"{"zoom": 110}"#).unwrap();
+        assert_eq!(on(), [true; 2]);
         fs::remove_dir_all(folder).unwrap();
     }
 

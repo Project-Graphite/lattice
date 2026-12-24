@@ -4,6 +4,7 @@ use crate::beacon::Source;
 use crate::custom::{self, Custom};
 use crate::discord::{Discord, Shown};
 use crate::docks::Area;
+use crate::features::CONNECTED;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
@@ -64,8 +65,8 @@ impl Hub {
         .detach();
     }
 
-    pub fn tablet(&self) -> Option<bool> {
-        self.remote.as_ref().map(Remote::watched)
+    pub fn is_watched_by(&self, id: &str) -> Option<bool> {
+        self.remote.as_ref().map(|remote| remote.watched_by(id))
     }
 
     pub fn mods_folder(&self) -> PathBuf {
@@ -196,17 +197,21 @@ impl Hub {
     }
 
     pub(super) fn pipe(&mut self, cx: &mut Context<Self>) {
-        self.watcher.follow(self.on("slate"));
-        if !self.on("slate") {
+        let mut off = CONNECTED.map(str::to_owned).to_vec();
+        off.retain(|id| !self.on(id));
+        let is_wanted = off.len() < CONNECTED.len();
+        self.watcher.follow(is_wanted);
+        if !is_wanted {
             self.held.clear();
             self.remote = None;
             self._asks = None;
             return;
         }
-        if self.remote.is_some() {
+        if let Some(remote) = &self.remote {
+            remote.refuse(off);
             return;
         }
-        match Remote::start(&self.paths.data) {
+        match Remote::start(&self.paths.data, off) {
             Ok((remote, asked)) => {
                 self.remote = Some(remote);
                 self._asks = Some(cx.spawn(async move |this, cx| {
@@ -221,7 +226,7 @@ impl Hub {
                     }
                 }));
             }
-            Err(error) => fail_later(format!("Slate and Duet cannot reach Lattice: {error}"), cx),
+            Err(error) => fail_later(format!("Other apps cannot reach Lattice: {error}"), cx),
         }
     }
 
