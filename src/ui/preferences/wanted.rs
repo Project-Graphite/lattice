@@ -118,6 +118,11 @@ const KNOWN: &[Known] = &[
         "clear_finished_minutes in Beacon's config.json",
     ),
     filed(
+        "Name the project on Discord",
+        "mod profile activity presence folder privacy",
+        "discord_project",
+    ),
+    filed(
         "While one waits, tell me",
         "alerts remind again repeat minutes notifications",
         "remind_minutes",

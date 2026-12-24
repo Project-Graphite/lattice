@@ -15,6 +15,7 @@ mod credentials;
 mod custom;
 mod debug;
 mod devsuite;
+mod discord;
 mod docks;
 #[cfg_attr(target_os = "linux", path = "linux/engine.rs")]
 mod engine;

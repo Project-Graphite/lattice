@@ -26,6 +26,7 @@ A line you leave out has its usual value, and Lattice adds it again the next tim
 | `remind_minutes` | `0` | While a session waits for you, tells you again after this many minutes. `0` tells you once |
 | `pill_idle_percent` | `100` | How solid the pill is while nothing needs you, from `20` to `100` |
 | `quit_unused_minutes` | `15` | When Lattice starts with an agent's session, it closes after this many minutes without use. `0` keeps it open |
+| `discord_project` | `false` | With the Discord mod on, your profile also shows the name of the folder you work in |
 | `dev_suite` | `null` | The folder of your local dev suite, when Lattice doesn't find it by itself |
 | `language.servers` | `{}` | Your own [language servers](#language-servers) |
 | `debug.adapters` | `{}` | Your own [debuggers](../README.md#add-a-debugger) |

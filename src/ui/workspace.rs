@@ -2407,6 +2407,7 @@ impl Workspace {
                 state.panel = panel;
                 state.notes_open = notes_open;
                 hub.save_state(cx);
+                hub.show_on_discord(cx);
             }
         });
     }
