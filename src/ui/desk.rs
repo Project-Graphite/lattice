@@ -86,18 +86,17 @@ impl Desk {
             .filter(|folder| wsl::is_dir(folder))
             .cloned()
             .collect::<Vec<_>>();
-        folders.extend(self.hub.read(cx).folders());
+        let hub = self.hub.read(cx);
+        folders.extend(hub.folders());
+        let sight = self.sight(hub);
         let mut seen = std::collections::HashSet::new();
-        folders.retain(|folder| seen.insert(folder.clone()));
+        folders.retain(|folder| sight.holds(folder) && seen.insert(folder.clone()));
         folders.truncate(FOLDERS_KEPT);
         folders
     }
 
     pub fn sight<'a>(&self, hub: &'a Hub) -> Sight<'a> {
-        Sight {
-            scopes: &hub.scopes,
-            space: self.space,
-        }
+        hub.sight(self.space)
     }
 
     pub fn groups<'a>(&self, hub: &'a Hub) -> impl Iterator<Item = &'a Group> {

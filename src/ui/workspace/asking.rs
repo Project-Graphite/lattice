@@ -101,6 +101,7 @@ impl Workspace {
                 && let view = view.read(cx)
                 && let Some(agent) = view.agent
                 && view.is_running(cx)
+                && self.space_of(tab.id).is_some_and(|at| self.is_here(at))
             {
                 let id = view.id.clone().unwrap_or_default();
                 if !targets.iter().any(|(known, ..)| *known == id) {

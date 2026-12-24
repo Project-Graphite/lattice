@@ -1,6 +1,8 @@
 use super::browser_links::open_in_menu;
 use super::{Hub, Open, empty, heading, icon, panel_header, row, tool};
 use crate::devsuite::{self, Action, Service, ServiceState, Suite};
+use crate::scopes::Sight;
+use crate::settings::Shared;
 use crate::theme::{Ink, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -74,6 +76,15 @@ impl ServicesPanel {
         };
         this.refresh(cx);
         this
+    }
+
+    pub fn services_in(&self, sight: Sight) -> &[Service] {
+        match &self.folder {
+            Some(folder) if sight.shares(Shared::DevSuite) || sight.holds(folder) => {
+                &self.suite.services
+            }
+            _ => &[],
+        }
     }
 
     pub fn find(&mut self, cx: &mut Context<Self>) {

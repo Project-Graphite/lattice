@@ -6,6 +6,7 @@ use crate::devsuite::ServiceState;
 use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
 use crate::panes::Rect;
+use crate::settings::Shared;
 use crate::theme::ink;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
@@ -92,8 +93,20 @@ impl Workspace {
         self.hub.read(cx).custom().area(key)
     }
 
+    pub(super) fn offered(&self, mut items: Vec<Item>, cx: &App) -> Vec<Item> {
+        let (hub, space) = (self.hub.read(cx), self.desk.read(cx).space);
+        items.retain(|item| hub.offers(&item.key, space));
+        items
+    }
+
+    fn holds_something(&self, area: Area, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        !self.offered(hub.panels_in(area), cx).is_empty()
+            || (area != Area::Left && !self.offered(hub.tools_in(area), cx).is_empty())
+    }
+
     fn chosen(&self, area: Area, cx: &App) -> Option<SharedString> {
-        let panels = self.hub.read(cx).panels_in(area);
+        let panels = self.offered(self.hub.read(cx).panels_in(area), cx);
         let known = self
             .docks
             .at(area)
@@ -107,10 +120,11 @@ impl Workspace {
     }
 
     fn sizes(&self, window: &Window, cx: &App) -> [Option<f32>; 3] {
-        let hub = self.hub.read(cx);
         let open = Area::SHOWN.map(|area| {
             self.docks.at(area).open
-                && (area == Area::Bottom || self.bare == Some(area) || hub.holds_something(area))
+                && (area == Area::Bottom
+                    || self.bare == Some(area)
+                    || self.holds_something(area, cx))
         });
         let size = window.viewport_size();
         self.docks
@@ -249,9 +263,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self
-            .hub
-            .read(cx)
-            .panels()
+            .offered(self.hub.read(cx).panels(), cx)
             .iter()
             .any(|panel| panel.key == *key)
         {
@@ -308,7 +320,9 @@ impl Workspace {
             self.close_area(area, window, cx);
             return;
         }
-        let empty_of_panels = self.hub.read(cx).panels_in(area).is_empty();
+        let empty_of_panels = self
+            .offered(self.hub.read(cx).panels_in(area), cx)
+            .is_empty();
         if area == Area::Bottom {
             self.open_area(area, window);
             match self.bottom.active {
@@ -354,12 +368,13 @@ impl Workspace {
             .update(cx, |hub, cx| hub.arrange(key, panel, area, onto, cx));
         if from != area {
             for known in Area::SHOWN {
+                let holds = self.holds_something(known, cx);
                 let dock = self.docks.at_mut(known);
                 if dock.shows.as_deref() == Some(key.as_ref()) {
                     dock.shows = None;
                 }
                 if known == from && known != Area::Bottom {
-                    dock.open &= self.hub.read(cx).holds_something(known);
+                    dock.open &= holds;
                 }
             }
             if area != Area::Hidden && (panel || area != Area::Left) {
@@ -404,7 +419,7 @@ impl Workspace {
         let hub = self.hub.read(cx);
         let mut tools = hub.tools();
         tools.retain(|tool| !Self::is_panel(&tool.key));
-        hub.panels().into_iter().chain(tools).collect()
+        self.offered(hub.panels().into_iter().chain(tools).collect(), cx)
     }
 
     fn shown_or_hidden(
@@ -704,12 +719,16 @@ impl Workspace {
             "services" => self
                 .services
                 .read(cx)
-                .suite
-                .services
+                .services_in(self.desk.read(cx).sight(hub))
                 .iter()
                 .any(|service| service.state == ServiceState::Crashed)
                 .then_some(ink.danger),
-            "table" => convening(&hub.live.sessions).then_some(ink.text),
+            "table" => {
+                let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
+                let mut here = hub.live.sessions.clone();
+                here.retain(|session| sight.calls(&session.id, session.cwd.as_deref()));
+                convening(&here).then_some(ink.text)
+            }
             _ => None,
         }?;
         Some(
@@ -727,8 +746,10 @@ impl Workspace {
         let ink = ink(cx);
         let (chosen, page) = (self.chosen(area, cx), self.active_page(cx));
         let hub = self.hub.read(cx);
-        let panels = hub.panels_in(area).into_iter().map(|item| (item, false));
-        let tools = hub.tools_in(area).into_iter().map(|item| (item, true));
+        let panels = self.offered(hub.panels_in(area), cx);
+        let panels = panels.into_iter().map(|item| (item, false));
+        let tools = self.offered(hub.tools_in(area), cx);
+        let tools = tools.into_iter().map(|item| (item, true));
         panels
             .chain(tools)
             .collect::<Vec<_>>()
@@ -1065,13 +1086,8 @@ impl Workspace {
 
     pub(super) fn docked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let [left, right, bottom] = self.sizes(window, cx);
-        let (has_left, has_right) = {
-            let hub = self.hub.read(cx);
-            (
-                hub.holds_something(Area::Left),
-                hub.holds_something(Area::Right),
-            )
-        };
+        let [has_left, has_right] =
+            [Area::Left, Area::Right].map(|area| self.holds_something(area, cx));
         let carrying = self
             .carrying
             .filter(|&carried| carried != Carrying::Edge && cx.has_active_drag());

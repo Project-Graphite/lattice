@@ -10,7 +10,9 @@ use super::{
 };
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
-use crate::settings::{Appearance, Autosave, EditorSettings, Settings};
+use crate::settings::{
+    AlertsFrom, Appearance, Autosave, EditorSettings, Settings, Shared, TopStrip,
+};
 use crate::system;
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
@@ -34,13 +36,14 @@ enum Page {
     Alerts,
     Browser,
     Strata,
+    Workspaces,
     Folders,
     Customise,
     About,
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::General,
         Self::Editor,
         Self::Agents,
@@ -48,6 +51,7 @@ impl Page {
         Self::Alerts,
         Self::Browser,
         Self::Strata,
+        Self::Workspaces,
         Self::Folders,
         Self::Customise,
         Self::About,
@@ -62,6 +66,7 @@ impl Page {
             Self::Alerts => ("Alerts", IconName::Bell),
             Self::Browser => ("Browser", IconName::Globe),
             Self::Strata => ("Strata", IconName::Layers),
+            Self::Workspaces => ("Workspaces", IconName::AppWindow),
             Self::Folders => ("Folders", IconName::Folder),
             Self::Customise => ("Customise", IconName::Blocks),
             Self::About => ("About", IconName::Info),
@@ -336,6 +341,7 @@ impl Preferences {
                 |this| this.child(self.home_page(cx)),
             ),
             Page::Strata => self.strata(cx),
+            Page::Workspaces => self.workspaces(cx),
             Page::Folders => self.folders(cx),
             Page::Customise => self.customise(cx),
             Page::About => updater::about(&self.hub, cx),
@@ -598,6 +604,87 @@ impl Preferences {
                     .child("Not connected. Open notes with Ctrl+J to connect.")
                     .into_any_element()
             }))
+    }
+
+    fn workspaces(&self, cx: &mut Context<Self>) -> Div {
+        let rules = self.hub.read(cx).settings.workspaces.clone();
+        let (alerts, strip) = (self.hub.clone(), self.hub.clone());
+        let shared = Shared::ALL
+            .into_iter()
+            .map(|(name, part)| {
+                self.switch(
+                    name,
+                    rules.shared.contains(&part),
+                    move |now, on| {
+                        let shared = &mut now.workspaces.shared;
+                        if on {
+                            shared.insert(part);
+                        } else {
+                            shared.remove(&part);
+                        }
+                    },
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .gap_8()
+            .child(
+                settings_section("Workspaces", cx)
+                    .child(self.switch(
+                        "Keep them apart",
+                        rules.keep_apart,
+                        |now, on| now.workspaces.keep_apart = on,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "Closed ones keep their sessions",
+                        rules.closed_keep_theirs,
+                        |now, on| now.workspaces.closed_keep_theirs = on,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "Show sessions of no workspace",
+                        rules.show_unclaimed,
+                        |now, on| now.workspaces.show_unclaimed = on,
+                        cx,
+                    ))
+                    .child(setting("Strip at the top").child(segments(
+                        &[
+                            ("Layouts", TopStrip::Layouts),
+                            ("Every workspace", TopStrip::Workspaces),
+                            ("Hidden", TopStrip::Hidden),
+                        ],
+                        rules.strip,
+                        cx,
+                        move |picked, cx| {
+                            strip.update(cx, |hub, cx| {
+                                hub.change_settings(|now| now.workspaces.strip = picked, cx);
+                            });
+                        },
+                    )))
+                    .child(setting("Alerts from the others").child(segments(
+                        &[
+                            ("When one needs me", AlertsFrom::NeedsYou),
+                            ("All", AlertsFrom::Everywhere),
+                            ("None", AlertsFrom::OnScreen),
+                        ],
+                        rules.alerts,
+                        cx,
+                        move |picked, cx| {
+                            alerts.update(cx, |hub, cx| {
+                                hub.change_settings(|now| now.workspaces.alerts = picked, cx);
+                            });
+                        },
+                    )))
+                    .child(self.switch(
+                        "Dot when another needs me",
+                        rules.mark_waiting,
+                        |now, on| now.workspaces.mark_waiting = on,
+                        cx,
+                    )),
+            )
+            .child(settings_section("Shown from every workspace", cx).children(shared))
     }
 
     fn folders(&self, cx: &mut Context<Self>) -> Div {

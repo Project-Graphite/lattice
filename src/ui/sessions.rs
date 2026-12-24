@@ -912,12 +912,15 @@ impl SessionsPanel {
 impl SessionsPanel {
     fn alert_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
         let hub = self.hub.clone();
-        let live = &hub.read(cx).live;
-        let quiet = live.quiet_until_ms;
-        let finished = live
-            .sessions
-            .iter()
-            .any(|session| session.activity == Activity::Finished);
+        let known = hub.read(cx);
+        let quiet = known.live.quiet_until_ms;
+        let sight = self.desk.read(cx).sight(known);
+        let sessions = known.live.sessions.iter();
+        let finished = sessions
+            .filter(|session| session.activity == Activity::Finished)
+            .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
+            .filter_map(|session| Some(session.beacon.as_ref()?.key.clone()))
+            .collect::<Vec<_>>();
         let (panel, alerts_open) = (cx.entity(), self.alerts_open);
         PopupMenu::build(window, cx, move |menu, _, _| {
             let tell = |label: String, name, request: Request| {
@@ -951,12 +954,19 @@ impl SessionsPanel {
                 ));
             }
             menu = menu.separator();
-            if finished {
-                menu = menu.item(tell(
-                    "Mark all finished as seen".to_owned(),
-                    IconName::Check,
-                    Request::AcknowledgeFinished,
-                ));
+            if !finished.is_empty() {
+                let (hub, finished) = (hub.clone(), finished.clone());
+                menu = menu.item(
+                    PopupMenuItem::new("Mark all finished as seen")
+                        .icon(icon(IconName::Check, 14.))
+                        .on_click(move |_, _, cx| {
+                            for session_id in finished.clone() {
+                                hub.update(cx, |hub, cx| {
+                                    hub.tell_beacon(Request::Acknowledge { session_id }, cx);
+                                });
+                            }
+                        }),
+                );
             }
             let panel = panel.clone();
             menu.item(
@@ -979,7 +989,7 @@ impl SessionsPanel {
     fn alerts(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let entries = &hub.log.entries;
+        let entries = hub.alerts(self.desk.read(cx).sight(hub));
         let known = |id: &str| hub.session(id).is_some() || hub.live_session(id).is_some();
         let rows = entries
             .iter()
@@ -1051,8 +1061,9 @@ impl SessionsPanel {
                     .when(!none, |this| {
                         this.child(
                             tool("clear-alerts", IconName::Trash, "Clear the list").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.hub.update(cx, |hub, cx| hub.clear_alerts(cx));
+                                cx.listener(move |this, _, _, cx| {
+                                    this.hub
+                                        .update(cx, |hub, cx| hub.clear_alerts(&entries, cx));
                                 }),
                             ),
                         )
@@ -1104,6 +1115,7 @@ impl Render for SessionsPanel {
         let reading = hub.index.reading;
         let unread = hub.index.said.unread;
         let searching = self.asked.is_some();
+        let looking = !self.search.read(cx).value().is_empty();
         let own_order = hub.state.own_order;
         let agents = Agent::ALL
             .into_iter()
@@ -1266,7 +1278,7 @@ impl Render for SessionsPanel {
                     .into_any_element()
                 })
             })
-            .when(!self.alerts_open, |this| {
+            .when(!self.alerts_open && looking, |this| {
                 this.children(elsewhere(self.away, &self.desk, cx))
             })
             .when_some(reading, |this, (done, total)| {

@@ -480,6 +480,29 @@ impl Hub {
         items
     }
 
+    pub fn offers(&self, key: &str, space: u64) -> bool {
+        let Some((found, manifest)) = ModPart::read(key)
+            .and_then(|(id, ..)| self.active_mods().find(|(found, _)| found.id == id))
+        else {
+            return true;
+        };
+        let root = self.sight(space).root();
+        manifest.only_in.is_empty()
+            || manifest.only_in.iter().any(|path| {
+                let wanted = mods::resolve(path, &found.folder, &self.paths.home);
+                root.is_some_and(|root| {
+                    root.folders
+                        .iter()
+                        .any(|folder| folder.starts_with(&wanted) || wanted.starts_with(folder))
+                })
+            })
+    }
+
+    pub fn hides(&self, part: &str) -> bool {
+        self.active_mods()
+            .any(|(_, manifest)| manifest.look.hide.iter().any(|hidden| hidden == part))
+    }
+
     pub fn panels(&self) -> Vec<Item> {
         let sessions = Agent::ALL.iter().any(|agent| self.on(agent.key()));
         let mut top = vec![
@@ -543,10 +566,6 @@ impl Hub {
             }
         });
         tools
-    }
-
-    pub fn holds_something(&self, area: Area) -> bool {
-        !self.panels_in(area).is_empty() || (area != Area::Left && !self.tools_in(area).is_empty())
     }
 
     pub fn rail(&self) -> [Vec<Item>; 2] {

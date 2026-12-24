@@ -4,6 +4,7 @@ use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::council::{self, History, Mood, Past, Scan, Scene, Seat};
 use crate::files;
+use crate::settings::Shared;
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
@@ -476,8 +477,13 @@ impl TableTab {
 
     fn scene(&self, cx: &App) -> Scene {
         let hub = self.hub.read(cx);
-        let sight = self.desk.read(cx).sight(hub);
+        let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
         let live = hub.live.sessions.iter();
+        let mut scan = self.scan.clone();
+        scan.jobs.retain(|job| {
+            let caller = job.caller.as_ref().map_or("", |(_, id)| id);
+            sight.has(caller, hub.cwd_of(caller).or(job.folder.as_deref()))
+        });
         council::scene(
             &live
                 .filter(|session| sight.has(&session.id, session.cwd.as_deref()))
@@ -489,9 +495,16 @@ impl TableTab {
                     || hub.state.archived.contains(&record.id)
                     || !sight.has(&record.id, record.cwd.as_deref())
             },
-            &self.scan,
+            &scan,
             now_ms(),
         )
+    }
+
+    fn past_here(&self, cx: &App) -> Vec<Past> {
+        let hub = self.hub.read(cx);
+        let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
+        let here = |past: &&Past| sight.has(&past.caller.id, past.caller.cwd.as_deref());
+        self.past.iter().filter(here).cloned().collect()
     }
 
     fn clock(&self, cx: &App) -> f32 {
@@ -908,12 +921,12 @@ impl TableTab {
             )
     }
 
-    fn history(&self, cx: &mut Context<Self>) -> Div {
+    fn history(&self, past: &[Past], cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         v_flex()
             .gap_1()
             .child(div().pb_1().child(heading("Past councils", cx)))
-            .children(self.past.iter().enumerate().map(|(at, past)| {
+            .children(past.iter().enumerate().map(|(at, past)| {
                 let caller = past.caller.id.clone();
                 row(("past", at), false, cx)
                     .h(px(34.))
@@ -1094,8 +1107,9 @@ impl Render for TableTab {
             let corner = self.corner("bar", &scene.bar, Furniture::Stool, width, cx);
             content = content.child(section("At the bar".to_owned(), corner, cx));
         }
-        if !self.past.is_empty() {
-            content = content.child(self.history(cx));
+        let past = self.past_here(cx);
+        if !past.is_empty() {
+            content = content.child(self.history(&past, cx));
         }
         div()
             .id("round-table")

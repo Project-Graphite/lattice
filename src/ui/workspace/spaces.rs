@@ -1,12 +1,12 @@
 use super::layouts::{NewLayout, SwitchWorkspace};
 use super::packing::Packed;
 use super::saved::{self, SavedSpace, Spaces};
-use super::{BOTTOM, Pane, View, Workspace, fresh};
+use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh};
 use crate::docks::Docks;
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::panes::Tree;
-use crate::scopes::{Scope, homes};
+use crate::scopes::{Scope, holding, homes};
 use crate::settings::{self, SavedPane, SavedTab, State};
 use crate::theme::ink;
 use crate::ui::Open;
@@ -19,7 +19,6 @@ use gpui_kit::*;
 use std::mem::swap;
 use std::path::{Path, PathBuf};
 
-const RECENT_KEPT: usize = 10;
 const OWN_KEPT: usize = 300;
 
 actions!(
@@ -77,6 +76,7 @@ pub(super) struct Space {
     pub parent: Option<u64>,
     own: Vec<String>,
     pub everything: Option<bool>,
+    last: u64,
 }
 
 impl Space {
@@ -151,6 +151,9 @@ impl Workspace {
             self.spaces.push(space);
         }
         self.adopt_layouts();
+        let (handle, scopes) = (self.window, self.scopes(cx));
+        self.hub
+            .update(cx, |hub, cx| hub.keep_scopes(handle, scopes, cx));
         self.enter_space(shown, window, cx);
     }
 
@@ -204,6 +207,7 @@ impl Workspace {
             parent: saved.parent,
             own: saved.own,
             everything: saved.everything,
+            last: saved.id,
         }
     }
 
@@ -322,6 +326,7 @@ impl Workspace {
             parent: space.parent,
             own: space.own.clone(),
             everything: space.everything,
+            layouts: Vec::new(),
         }
     }
 
@@ -346,6 +351,7 @@ impl Workspace {
                         })
                         .collect(),
                     everything: space.everything,
+                    closed: false,
                 }
             })
             .collect()
@@ -356,6 +362,44 @@ impl Workspace {
             .parent
             .and_then(|parent| self.space_at(parent))
             .unwrap_or(at)
+    }
+
+    pub(super) fn leads(&self) -> Vec<usize> {
+        (0..self.spaces.len())
+            .filter(|&at| self.lead_of(at) == at)
+            .collect()
+    }
+
+    pub(super) fn is_here(&self, at: usize) -> bool {
+        let [root, here] = [at, self.shown].map(|at| {
+            let space = &self.spaces[at];
+            space.parent.unwrap_or(space.id)
+        });
+        root == here
+    }
+
+    fn root(&self, cx: &App) -> u64 {
+        let space = &self.spaces[self.shown];
+        let known = |id: &u64| {
+            self.hub
+                .read(cx)
+                .scopes
+                .iter()
+                .any(|scope| scope.space == *id)
+        };
+        space.parent.filter(known).unwrap_or(space.id)
+    }
+
+    pub(super) fn family(&self) -> Vec<usize> {
+        (0..self.spaces.len())
+            .filter(|&at| self.is_here(at))
+            .collect()
+    }
+
+    pub(super) fn last_shown(&self, lead: usize) -> usize {
+        self.space_at(self.spaces[lead].last)
+            .filter(|&last| self.lead_of(last) == lead)
+            .unwrap_or(lead)
     }
 
     fn own(&mut self, at: usize, id: String) {
@@ -437,7 +481,15 @@ impl Workspace {
         self.aim = None;
         self.held = None;
         let space = &self.spaces[at];
-        let (id, roots, folder) = (space.id, space.folders.clone(), space.folder.clone());
+        let (id, roots) = (space.id, space.folders.clone());
+        let sight = self.hub.read(cx).sight(self.root(cx));
+        let folder = space
+            .folder
+            .clone()
+            .filter(|folder| sight.holds(folder))
+            .or_else(|| roots.first().cloned());
+        let lead = self.lead_of(at);
+        self.spaces[lead].last = id;
         self.desk
             .update(cx, |desk, cx| desk.enter(id, roots, folder, cx));
         for key in self.shown_panels(window, cx) {
@@ -460,8 +512,13 @@ impl Workspace {
     }
 
     pub(super) fn step_space(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let next = (self.shown as isize + by).rem_euclid(self.spaces.len() as isize);
-        self.show_space(next as usize, window, cx);
+        let (leads, here) = (self.leads(), self.lead_of(self.shown));
+        let at = leads.iter().position(|&lead| lead == here);
+        let next = (at.unwrap_or_default() as isize + by).rem_euclid(leads.len() as isize);
+        let next = leads[next as usize];
+        if next != here {
+            self.show_workspace(self.spaces[next].id, window, cx);
+        }
     }
 
     pub(super) fn space_at(&self, id: u64) -> Option<usize> {
@@ -472,15 +529,18 @@ impl Workspace {
         self.hub.update(cx, |hub, _| hub.screens.next_space())
     }
 
-    pub(super) fn add_space(
+    pub(super) fn add_spaces(
         &mut self,
-        saved: SavedSpace,
+        saved: impl IntoIterator<Item = SavedSpace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let space = self.build_space(saved.into(), window, cx);
-        self.spaces.push(space);
-        self.show_space(self.spaces.len() - 1, window, cx);
+        let first = self.spaces.len();
+        for saved in saved {
+            let space = self.build_space(saved.into(), window, cx);
+            self.spaces.push(space);
+        }
+        self.show_space(first, window, cx);
         if std::mem::take(&mut self.apart) {
             self.move_out(self.spaces[self.shown].id, window, cx);
         }
@@ -530,7 +590,7 @@ impl Workspace {
             panes,
             ..SavedSpace::default()
         };
-        self.add_space(saved, window, cx);
+        self.add_spaces([saved], window, cx);
     }
 
     pub(super) fn open_space(
@@ -561,7 +621,7 @@ impl Workspace {
                 docks: Some(docks),
                 ..SavedSpace::default()
             };
-            self.add_space(saved, window, cx);
+            self.add_spaces([saved], window, cx);
         }
     }
 
@@ -575,24 +635,31 @@ impl Workspace {
         let saved = self.hub.update(cx, |hub, _| {
             let recent = &mut hub.screens.recent;
             let at = recent.iter().position(|space| space.id == id)?;
-            Some(recent.remove(at))
+            let lead = recent.remove(at);
+            let (layouts, kept) = std::mem::take(recent)
+                .into_iter()
+                .partition::<Vec<_>, _>(|space| lead.layouts.contains(&space.id));
+            *recent = kept;
+            Some(std::iter::once(lead).chain(layouts))
         });
         if let Some(saved) = saved {
-            self.add_space(saved, window, cx);
+            self.add_spaces(saved, window, cx);
         }
     }
 
     pub(super) fn close_space(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.space_at(id) else {
+        if self.space_at(id).is_none() {
             return;
-        };
-        if self.spaces.len() == 1 {
+        }
+        if !self.can_move_out(id) {
             self.say("This is the only workspace".into(), false, cx);
             return;
         }
         let risky = self
-            .tabs_of(at)
+            .with_layouts(id)
             .into_iter()
+            .filter_map(|id| self.space_at(id))
+            .flat_map(|at| self.tabs_of(at))
             .filter_map(|tab| self.at_risk(tab, cx))
             .collect::<Vec<_>>();
         let reason = match risky[..] {
@@ -616,13 +683,29 @@ impl Workspace {
         let Some(at) = self.space_at(id) else {
             return;
         };
-        if at == self.shown {
-            self.show_space(if at == 0 { 1 } else { at - 1 }, window, cx);
+        let ids = self.with_layouts(id);
+        if ids.contains(&self.spaces[self.shown].id) {
+            let (leads, lead) = (self.leads(), self.lead_of(at));
+            let next = Some(lead).filter(|&lead| lead != at).or_else(|| {
+                let before = leads.iter().rev().find(|&&lead| lead < at);
+                before.or(leads.iter().find(|&&lead| lead > at)).copied()
+            });
+            if let Some(next) = next {
+                self.show_workspace(self.spaces[next].id, window, cx);
+            }
         }
+        self.keep_recent(id, cx);
+        for id in ids {
+            self.take_down(id, window, cx);
+        }
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn take_down(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.space_at(id) else {
             return;
         };
-        self.keep_recent(at, cx);
         let gone = self.tabs_of(at);
         for tab in &self.tabs {
             if gone.contains(&tab.id) {
@@ -637,22 +720,23 @@ impl Workspace {
         if at < self.shown {
             self.shown -= 1;
         }
-        self.remember(cx);
-        cx.notify();
     }
 
-    pub(super) fn keep_recent(&self, at: usize, cx: &mut Context<Self>) {
-        let saved = self.saved_space(at, cx);
-        if saved.arranged && self.tabs_of(at).is_empty() {
+    pub(super) fn keep_recent(&self, id: u64, cx: &mut Context<Self>) {
+        let (mut leads, layouts) = self
+            .with_layouts(id)
+            .into_iter()
+            .filter_map(|id| self.space_at(id))
+            .filter(|&at| !self.spaces[at].arranged || !self.tabs_of(at).is_empty())
+            .map(|at| self.saved_space(at, cx))
+            .partition::<Vec<_>, _>(|space| space.id == id);
+        let Some(mut lead) = leads.pop() else {
             return;
-        }
+        };
+        lead.layouts = layouts.iter().map(|layout| layout.id).collect();
         self.hub.update(cx, |hub, _| {
-            let recent = &mut hub.screens.recent;
-            recent.retain(|known| {
-                known.arranged || saved.arranged || known.folders.first() != saved.folders.first()
-            });
-            recent.insert(0, saved);
-            recent.truncate(RECENT_KEPT);
+            let most = hub.settings.workspaces.closed_kept;
+            hub.screens.keep_closed(lead, layouts, most);
         });
     }
 
@@ -738,22 +822,32 @@ impl Workspace {
 
     pub(super) fn route(&mut self, open: &Open, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let cwd = match open {
+        let homes = match open {
             Open::Kept(open) => return self.route(open, window, cx),
             Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
-                let cwd = hub.cwd_of(id).map(Path::to_owned);
+                let homes = homes(&hub.scopes, id, hub.cwd_of(id));
                 if let Some(at) = self.parked_session(id, cx) {
-                    return self.show_space(at, window, cx);
+                    if self.is_here(at) || !self.is_home(&homes, cx) {
+                        return self.show_space(at, window, cx);
+                    }
+                    let tab = self.tabs_of(at).into_iter().find(|&tab| {
+                        matches!(self.view(tab), Some(View::Session(view)) if view.read(cx).id.as_ref() == Some(id))
+                    });
+                    if let Some(tab) = tab {
+                        let pane = self.vacancy().unwrap_or_else(|| self.editor_pane());
+                        self.bring(tab, pane);
+                    }
+                    return;
                 }
                 if self.tabs.iter().any(|tab| {
                     matches!(&tab.view, View::Session(view) if view.read(cx).id.as_ref() == Some(id))
                 }) {
                     return;
                 }
-                cwd
+                homes
             }
-            Open::NewSession { cwd, .. } => Some(cwd.clone()),
-            Open::Handed(handed) => Some(handed.path.clone()),
+            Open::NewSession { cwd, .. } | Open::Ask { cwd, .. } => holding(&hub.scopes, cwd),
+            Open::Handed(handed) => holding(&hub.scopes, &handed.path),
             Open::Member(Member::Session { id, .. }) => {
                 if let Some(at) = self.parked_session(id, cx) {
                     self.show_space(at, window, cx);
@@ -762,11 +856,22 @@ impl Workspace {
             }
             _ => return,
         };
-        if self.spaces[self.shown].arranged {
-            return;
-        }
-        if let Some(at) = cwd.and_then(|cwd| self.space_holding(&cwd)) {
-            self.show_space(at, window, cx);
+        self.go_home(&homes, window, cx);
+    }
+
+    pub(super) fn is_home(&self, homes: &[u64], cx: &App) -> bool {
+        homes.contains(&self.root(cx))
+    }
+
+    fn go_home(&mut self, homes: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        let home = homes
+            .iter()
+            .find(|&&home| self.space_at(home).is_some())
+            .or(homes.first());
+        if let Some(&home) = home
+            && !self.is_home(homes, cx)
+        {
+            self.show_workspace(home, window, cx);
         }
     }
 
@@ -791,20 +896,33 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn look_in(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let homes = holding(&self.hub.read(cx).scopes, &folder);
+        if let Some(screen) = self.window_of(&homes, cx) {
+            screen.update(cx, move |other, window, cx| {
+                bring_forward(window, cx);
+                other.look_in(folder, window, cx, then);
+            });
+            return;
+        }
+        self.go_home(&homes, window, cx);
+        then(self, folder, window, cx);
+    }
+
     pub(super) fn work_in(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.spaces[self.shown].folders.contains(&folder) {
-            let there = self
-                .space_for(&folder)
-                .filter(|_| !self.spaces[self.shown].arranged);
-            if let Some(at) = there {
-                return self.show_space(at, window, cx);
-            }
-            let folders = &mut self.spaces[self.shown].folders;
-            if folders.len() <= 1 {
+        self.look_in(folder, window, cx, |this, folder, _, cx| {
+            let folders = &mut this.spaces[this.shown].folders;
+            if folders.len() <= 1 && !folders.iter().any(|known| folder.starts_with(known)) {
                 *folders = vec![folder.clone()];
             }
-        }
-        self.show_folders(Some(folder), cx);
+            this.show_folders(Some(folder), cx);
+        });
     }
 
     fn pick_folder(
@@ -975,7 +1093,9 @@ impl Workspace {
                 this.step_space(-1, window, cx);
             }))
             .on_action(cx.listener(|this, go: &GoToWorkspace, window, cx| {
-                this.show_space(go.0 - 1, window, cx);
+                if let Some(&at) = this.leads().get(go.0 - 1) {
+                    this.show_workspace(this.spaces[at].id, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, reopen: &ReopenWorkspace, window, cx| {
                 this.reopen_space(reopen.0, window, cx);

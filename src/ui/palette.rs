@@ -8,6 +8,7 @@ use crate::agents::background::Start;
 use crate::agents::{Agent, Origin};
 use crate::files;
 use crate::finder::{self, Cache, Matcher};
+use crate::settings::Shared;
 use crate::theme::ink;
 use crate::vscode;
 use gpui_kit::assets::IconName;
@@ -86,14 +87,16 @@ pub enum Kind {
     File,
     Folder,
     Workspace,
+    Beside,
     Closed,
     Vscode,
 }
 
 impl Kind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Tab,
         Self::Workspace,
+        Self::Beside,
         Self::Closed,
         Self::Vscode,
         Self::Group,
@@ -111,7 +114,8 @@ impl Kind {
             Self::Action => "Actions",
             Self::File => "Files in this folder",
             Self::Folder => "Folders",
-            Self::Workspace => "Workspaces",
+            Self::Workspace => "Layouts",
+            Self::Beside => "Other workspaces",
             Self::Closed => "Closed recently",
             Self::Vscode => "From VS Code",
         }
@@ -125,7 +129,8 @@ impl Kind {
             Self::Action => "does it",
             Self::File => "opens the file",
             Self::Folder => "makes it the current folder",
-            Self::Workspace => "goes to the workspace",
+            Self::Workspace => "goes to the layout",
+            Self::Beside => "goes to the workspace",
             Self::Closed | Self::Vscode => "opens it with its tabs",
         }
     }
@@ -135,7 +140,7 @@ impl Kind {
             Self::Tab | Self::Session => 5,
             Self::Group | Self::Workspace | Self::Closed | Self::Vscode => 9,
             Self::Action => ALONE,
-            Self::File | Self::Folder => 0,
+            Self::File | Self::Folder | Self::Beside => 0,
         }
     }
 }
@@ -303,7 +308,7 @@ impl Palette {
                     act: Act::Open(Open::Group(group.id)),
                 }
             }));
-            let sight = desk.sight(hub);
+            let sight = desk.sight(hub).of(Shared::Search);
             let sessions = hub
                 .index
                 .sessions
@@ -320,8 +325,13 @@ impl Palette {
             }));
         }
         let opening = self.mode == Mode::Open;
+        let folders = if opening {
+            hub.folders()
+        } else {
+            desk.known_folders(cx)
+        };
         self.choices
-            .extend(desk.known_folders(cx).into_iter().map(|folder| Choice {
+            .extend(folders.into_iter().map(|folder| Choice {
                 kind: Kind::Folder,
                 glyph: Glyph::Named(IconName::Folder),
                 text: files::name(&folder),

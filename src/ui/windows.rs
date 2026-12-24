@@ -4,8 +4,10 @@ use super::notifier::Notifier;
 use super::workspace::Workspace;
 use super::workspace::packing::Packed;
 use super::workspace::saved::{SavedSpace, SavedWindow, Spaces};
-use crate::scopes::Scope;
-use crate::settings::{self, WindowPlace};
+use crate::alerts::{self, alerting};
+use crate::live::{Live, LiveSession};
+use crate::scopes::{Scope, Sight};
+use crate::settings::{self, AlertsFrom, WindowPlace};
 use crate::{IDENTITY, TITLE};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -101,6 +103,30 @@ impl Screens {
         self.last_space
     }
 
+    pub fn keep_closed(&mut self, lead: SavedSpace, layouts: Vec<SavedSpace>, most: usize) {
+        let (replaced, kept) = std::mem::take(&mut self.recent)
+            .into_iter()
+            .partition::<Vec<_>, _>(|known| {
+                !known.arranged && !lead.arranged && known.folders.first() == lead.folders.first()
+            });
+        let left_over =
+            |space: &SavedSpace| replaced.iter().any(|old| old.layouts.contains(&space.id));
+        let (mut left, mut along) = (most, Vec::new());
+        self.recent = std::iter::once(lead)
+            .chain(layouts)
+            .chain(kept.into_iter().filter(|space| !left_over(space)))
+            .filter(|space| {
+                if along.contains(&space.id) {
+                    return true;
+                }
+                along.extend(&space.layouts);
+                let fits = left > 0;
+                left = left.saturating_sub(1);
+                fits
+            })
+            .collect();
+    }
+
     pub fn start(&mut self, file: &Spaces) {
         self.written = file.clone();
         self.recent = file.recent.clone();
@@ -170,10 +196,7 @@ impl Hub {
         });
         screen.saved.current = current;
         screen.saved.open = open;
-        if screen.scopes != scopes {
-            screen.scopes = scopes;
-            self.gather_scopes(cx);
-        }
+        self.keep_scopes(window, scopes, cx);
         self.write_screens(cx);
     }
 
@@ -188,14 +211,79 @@ impl Hub {
         }
     }
 
-    fn gather_scopes(&mut self, cx: &mut Context<Self>) {
-        self.scopes = self
-            .screens
+    pub fn keep_scopes(
+        &mut self,
+        window: AnyWindowHandle,
+        scopes: Vec<Scope>,
+        cx: &mut Context<Self>,
+    ) {
+        let list = &mut self.screens.list;
+        if let Some(screen) = list.iter_mut().find(|screen| screen.window == window)
+            && screen.scopes != scopes
+        {
+            screen.scopes = scopes;
+            self.gather_scopes(cx);
+        }
+    }
+
+    pub fn sight(&self, space: u64) -> Sight<'_> {
+        Sight {
+            scopes: &self.scopes,
+            space,
+            rules: &self.settings.workspaces,
+            part: None,
+        }
+    }
+
+    pub(super) fn gather_scopes(&mut self, cx: &mut Context<Self>) {
+        let screens = &self.screens;
+        let keeps = self.settings.workspaces.closed_keep_theirs;
+        let waiting = screens.waiting.iter().flat_map(|window| &window.open);
+        let closed = screens
+            .recent
+            .iter()
+            .filter(|space| !space.arranged && !space.folders.is_empty());
+        self.scopes = screens
             .list
             .iter()
             .flat_map(|screen| screen.scopes.clone())
+            .chain(waiting.map(|space| space.scope(false)))
+            .chain(closed.map(|space| {
+                let scope = space.scope(true);
+                if keeps {
+                    return scope;
+                }
+                Scope {
+                    folders: Vec::new(),
+                    own: Vec::new(),
+                    open: Vec::new(),
+                    ..scope
+                }
+            }))
             .collect();
         cx.notify();
+    }
+
+    pub fn in_use(&self) -> Live {
+        let list = &self.screens.list;
+        let on_screen = |session: &LiveSession| {
+            list.is_empty()
+                || list.iter().any(|screen| {
+                    let sight = self.sight(screen.saved.current);
+                    sight.calls(&session.id, session.cwd.as_deref())
+                })
+        };
+        let asks = |session: &LiveSession| {
+            alerting(session).is_some_and(|(_, needs)| needs != alerts::FINISHED)
+        };
+        let mut live = self.live.clone();
+        live.sessions
+            .retain(|session| match self.settings.workspaces.alerts {
+                AlertsFrom::NeedsYou => asks(session) || on_screen(session),
+                AlertsFrom::OnScreen => on_screen(session),
+                AlertsFrom::Everywhere => true,
+            });
+        live
     }
 
     pub fn write_screens(&mut self, cx: &mut Context<Self>) {

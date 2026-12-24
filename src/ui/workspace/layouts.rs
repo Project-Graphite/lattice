@@ -6,6 +6,7 @@ use crate::agents::Origin;
 use crate::groups::{Group, Member};
 use crate::live::Activity;
 use crate::panes::{Rect, Tree};
+use crate::scopes::lead;
 use crate::theme::{Ink, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
@@ -205,7 +206,7 @@ impl Workspace {
             docks: Some(docks),
             ..SavedSpace::default()
         };
-        self.add_space(saved, window, cx);
+        self.add_spaces([saved], window, cx);
         if let Some(panes) = shape.tree().filter_map(&mut |_| Some(Pane::new(fresh()))) {
             self.panes = panes;
         }
@@ -253,7 +254,7 @@ impl Workspace {
             .find(|&tab| elsewhere(tab))
     }
 
-    fn bring(&mut self, tab: u64, pane: u64) -> Option<String> {
+    pub(super) fn bring(&mut self, tab: u64, pane: u64) -> Option<String> {
         let from = self.space_of(tab)?;
         self.within(from, |this| {
             if let Some(left) = this.detach(tab) {
@@ -504,7 +505,7 @@ impl Workspace {
             )
     }
 
-    fn picture(&self, at: usize, section: Section, cx: &App) -> Choice {
+    fn picture(&self, at: usize, cx: &App) -> Choice {
         let hub = self.hub.read(cx);
         let space = &self.spaces[at];
         let pictured = |pane: &Pane| {
@@ -530,7 +531,7 @@ impl Workspace {
         };
         let tabs = self.tabs_of(at).len();
         Choice {
-            section,
+            section: Section::Open,
             glyph: Glyph::Named(
                 space
                     .group
@@ -543,7 +544,7 @@ impl Workspace {
                 None if tabs == 1 => "1 tab".into(),
                 None => format!("{tabs} tabs").into(),
             },
-            shown: at == self.shown && section == Section::Open,
+            shown: at == self.shown,
             tree: self.panes_of(at).filter_map(&mut |pane| pictured(pane)),
             act: Act::Dispatch(Box::new(ShowWorkspace(space.id))),
         }
@@ -555,16 +556,27 @@ impl Workspace {
             return;
         }
         let hub = self.hub.read(cx);
-        let mut choices = Vec::new();
-        for at in 0..self.spaces.len() {
-            choices.push(self.picture(at, Section::Open, cx));
-        }
-        for screen in hub.screens.beside(self.window) {
-            if let Some(other) = screen.workspace.upgrade() {
-                let other = other.read(cx);
-                let pictures =
-                    (0..other.spaces.len()).map(|at| other.picture(at, Section::Beside, cx));
-                choices.extend(pictures);
+        let mut choices = self
+            .family()
+            .into_iter()
+            .map(|at| self.picture(at, cx))
+            .collect::<Vec<_>>();
+        let here = lead(&hub.scopes, self.spaces[self.shown].id);
+        for scope in &hub.scopes {
+            if !scope.closed && scope.space != here && lead(&hub.scopes, scope.space) == scope.space
+            {
+                let folder = scope.folders.first();
+                choices.push(Choice {
+                    section: Section::Beside,
+                    glyph: Glyph::Named(IconName::AppWindow),
+                    name: scope.name.clone().into(),
+                    detail: folder
+                        .map(|folder| hub.short(folder).into())
+                        .unwrap_or_default(),
+                    shown: false,
+                    tree: None,
+                    act: Act::Dispatch(Box::new(ShowWorkspace(scope.space))),
+                });
             }
         }
         for (shape, name) in Shape::ALL {
@@ -624,11 +636,14 @@ impl Workspace {
             "A new empty folder to try things in".to_owned(),
             Act::Dispatch(Box::new(NewScratch)),
         ));
-        let shown = self.shown;
+        let aimed = choices
+            .iter()
+            .position(|choice| choice.shown)
+            .unwrap_or_default();
         let picker = cx.new(|cx| Picker {
             focus: cx.focus_handle(),
             choices,
-            aimed: shown,
+            aimed,
         });
         window.focus(&picker.focus_handle(cx), cx);
         self.raise(picker, false, window, cx);
@@ -645,9 +660,9 @@ enum Section {
 
 impl Section {
     const ALL: [(Self, &'static str); 4] = [
-        (Self::Open, "Switch to"),
-        (Self::Beside, "In other windows"),
-        (Self::New, "Start a new one"),
+        (Self::Open, "This workspace"),
+        (Self::Beside, "Other workspaces"),
+        (Self::New, "New layout in this workspace"),
         (Self::Other, "Open from a group or folder"),
     ];
 }
@@ -741,7 +756,7 @@ impl Picker {
         let ink = ink(cx);
         let choice = &self.choices[at];
         let aimed = at == self.aimed;
-        let small = !matches!(choice.section, Section::Open | Section::Beside);
+        let small = choice.section != Section::Open;
         let picture = choice.tree.as_ref().map(|tree| {
             let size = if small {
                 (84., 54.)

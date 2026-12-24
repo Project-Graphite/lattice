@@ -17,6 +17,7 @@ A line you leave out has its usual value, and Lattice adds it again the next tim
 | --- | --- | --- |
 | `reuse_preview_tabs` | `true` | Files, diffs, past sessions and links you only look at share one tab |
 | `terminal_history` | `5000` | How many lines a terminal remembers after they scroll away. More lines use more memory |
+| `workspaces.closed_kept` | `10` | How many closed workspaces Lattice remembers, each with its layouts. `0` forgets them |
 | `editor.indent_guides` | `true` | Thin lines that show how far the text is indented |
 | `editor.sticky_headers` | `true` | The function or class you are in stays at the top while you scroll |
 | `editor.line_numbers` | `true` | Numbers beside the lines |
@@ -75,6 +76,13 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `suggest_from` | `[]` | The browser profiles whose bookmarks and history suggest addresses |
 | `strata_url` | `"https://strata.project-graphite.com"` | The address of your Strata |
 | `folders` | `[]` | Folders that come first in the list |
+| `workspaces.keep_apart` | `true` | A workspace shows only its own sessions, agents, groups, alerts and folders. With `false`, every workspace shows everything, unless you choose **Show only its own sessions** in its menu |
+| `workspaces.shared` | `[]` | What to show from every workspace anyway: `"groups"`, `"recent_alerts"`, `"folders"`, `"search"`, `"table"` for the round table and `"dev_suite"` |
+| `workspaces.show_unclaimed` | `false` | Every workspace also shows the sessions whose folder is in no workspace |
+| `workspaces.closed_keep_theirs` | `true` | The sessions of a closed workspace stay out of the open ones |
+| `workspaces.strip` | `"layouts"` | The strip at the top of the window: `"layouts"` of the workspace on screen, `"workspaces"` for every workspace and layout in the window, or `"hidden"` |
+| `workspaces.alerts` | `"needs_you"` | What the pill and notifications tell you about workspaces that are not on screen: `"needs_you"` when an agent there needs you, `"everywhere"` for everything, `"on_screen"` for nothing |
+| `workspaces.mark_waiting` | `true` | A dot beside the workspace's name when an agent in another one needs you |
 | `check_updates` | `true` | Looks for a new version by itself |
 
 ## Kept by other parts of Lattice

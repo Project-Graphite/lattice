@@ -232,8 +232,8 @@ impl Log {
         settings::save(&self.path, &self.entries)
     }
 
-    pub fn clear(&mut self) -> io::Result<()> {
-        self.entries.clear();
+    pub fn clear(&mut self, gone: &[Entry]) -> io::Result<()> {
+        self.entries.retain(|entry| !gone.contains(entry));
         settings::save(&self.path, &self.entries)
     }
 }

@@ -220,7 +220,7 @@ impl Pill {
 
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let rows = shown(&hub.live).len();
+        let rows = shown(&hub.in_use()).len();
         let busy = rows > 0;
         let (size, sits) = (measure(hub.settings.pill_size), hub.settings.pill_place);
         if (size, sits) != (self.size, self.sits) {
@@ -327,7 +327,7 @@ impl Pill {
     fn pill(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let live = &hub.live;
+        let live = &hub.in_use();
         let sessions = shown(live);
         let waiting = needs_you(live);
         let resting = !waiting && !self.open;
@@ -389,7 +389,7 @@ impl Pill {
 
     fn panel(&self, up: bool, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
-        let live = &self.hub.read(cx).live;
+        let live = &self.hub.read(cx).in_use();
         let rows = shown(live)
             .into_iter()
             .map(|session| {

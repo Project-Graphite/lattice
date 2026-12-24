@@ -207,7 +207,7 @@ impl Workspace {
             .spaces
             .iter()
             .enumerate()
-            .filter(|&(at, _)| at != self.shown)
+            .filter(|&(at, _)| at != self.shown && (self.is_here(at) || self.lead_of(at) == at))
             .map(|(_, space)| (space.id, SharedString::from(space.name())))
             .collect::<Vec<_>>();
         PopupMenu::build(window, cx, move |menu, window, cx| {

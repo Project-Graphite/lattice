@@ -25,6 +25,7 @@ It prints either what the mod may run, or the problem with the file and field, s
   "name": "My mod",
   "about": "One plain sentence.",
   "icon": "puzzle",
+  "only_in": [],
   "pages": [],
   "commands": [],
   "panels": [],
@@ -34,6 +35,10 @@ It prints either what the mod may run, or the problem with the file and field, s
 ```
 
 Only `name` is required. A field Lattice does not know is an error.
+
+`only_in` lists folders, such as `["~/work/shop"]`. The mod's pages, commands, panels and places then show
+only in workspaces that hold one of these folders or lie inside one. Left out, they show in every workspace.
+Its `look` always counts for the whole of Lattice.
 
 Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `package`,
 `pull-request`, `puzzle`, `sparkles`, `star`, `table`, `terminal`, `zap`.
@@ -121,7 +126,7 @@ A folder becomes the folder you work in; a file opens in a tab. They appear in s
 | `size` | The size of the whole window's content in percent, from 80 to 160 |
 | `density` | `compact` or `comfortable`: the space in the side rail, status bar and overview |
 | `radius` | How round buttons, fields, menus and dialogs are, from 0 to 16 |
-| `hide` | Parts to hide: `status-bar`, `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits`, `overview-suite` |
+| `hide` | Parts to hide: `status-bar`, `workspace-button` (the workspace's name in the status bar), `workspace-strip` (the strip at the top), `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits`, `overview-suite` |
 
 A look change asks for nothing new: it applies while the mod is on. When two mods set the same
 thing, the one later by name wins.

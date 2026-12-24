@@ -33,6 +33,7 @@ const fn filed(name: &'static str, words: &'static str, key: &'static str) -> Kn
 
 const ALERTS: &str = "Alerts and the pill";
 const FILE: &str = "Settings file";
+const SHARED: &str = "Shown from every workspace";
 
 const KNOWN: &[Known] = &[
     known(
@@ -80,6 +81,11 @@ const KNOWN: &[Known] = &[
         "Lines kept",
         "terminal scrollback history memory",
         "terminal_history",
+    ),
+    filed(
+        "Closed workspaces kept",
+        "reopen recent remember how many",
+        "workspaces.closed_kept",
     ),
     filed(
         "Indent guides",
@@ -333,6 +339,68 @@ const KNOWN: &[Known] = &[
         "account connect disconnect sign out",
     ),
     known(
+        Page::Workspaces,
+        "Workspaces",
+        "Keep them apart",
+        "separate projects isolate sessions agents together",
+    ),
+    known(
+        Page::Workspaces,
+        "Workspaces",
+        "Closed ones keep their sessions",
+        "history hide separate",
+    ),
+    known(
+        Page::Workspaces,
+        "Workspaces",
+        "Show sessions of no workspace",
+        "history other folders unclaimed",
+    ),
+    known(
+        Page::Workspaces,
+        "Workspaces",
+        "Strip at the top",
+        "tabs layouts bar hidden switcher",
+    ),
+    known(
+        Page::Workspaces,
+        "Workspaces",
+        "Alerts from the others",
+        "notifications pill needs me",
+    ),
+    known(
+        Page::Workspaces,
+        "Workspaces",
+        "Dot when another needs me",
+        "mark status bar amber waiting",
+    ),
+    known(Page::Workspaces, SHARED, "Groups", "share all"),
+    known(
+        Page::Workspaces,
+        SHARED,
+        "Recent alerts",
+        "share all notifications",
+    ),
+    known(
+        Page::Workspaces,
+        SHARED,
+        "Folder lists",
+        "share all projects",
+    ),
+    known(
+        Page::Workspaces,
+        SHARED,
+        "Tabs and sessions in search",
+        "share all find",
+    ),
+    known(
+        Page::Workspaces,
+        SHARED,
+        "Round table",
+        "share all agents councils",
+    ),
+    known(Page::Workspaces, SHARED, "Dev suite", "share all services"),
+    known(
         Page::Folders,
         "Folders",
         "Folders",
@@ -475,9 +543,9 @@ mod tests {
         let described = |key: &str| guide.contains(&format!("| `{key}` |"));
         let settings = serde_json::to_value(Settings::default()).unwrap();
         for (name, value) in settings.as_object().unwrap() {
-            let inner = value
-                .as_object()
-                .filter(|_| ["editor", "language", "debug", "custom"].contains(&name.as_str()));
+            let inner = value.as_object().filter(|_| {
+                ["editor", "language", "debug", "custom", "workspaces"].contains(&name.as_str())
+            });
             let keys = match inner {
                 Some(inner) => inner.keys().map(|key| format!("{name}.{key}")).collect(),
                 None => vec![name.clone()],

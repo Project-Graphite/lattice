@@ -72,9 +72,9 @@ use crate::handed::Handed;
 use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
-use crate::scopes::Scope;
+use crate::scopes::{Scope, Sight};
 use crate::scripts::Script;
-use crate::settings::{self, Settings, State};
+use crate::settings::{self, Settings, Shared, State};
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, ink};
 use crate::vscode;
@@ -593,8 +593,17 @@ impl Hub {
         }
     }
 
-    pub fn clear_alerts(&mut self, cx: &mut Context<Self>) {
-        let cleared = self.log.clear();
+    pub fn alerts(&self, sight: Sight) -> Vec<Entry> {
+        let sight = sight.of(Shared::RecentAlerts);
+        let calls = |entry: &&Entry| {
+            let session = entry.session.as_deref();
+            session.is_none_or(|id| sight.calls(id, self.cwd_of(id)))
+        };
+        self.log.entries.iter().filter(calls).cloned().collect()
+    }
+
+    pub fn clear_alerts(&mut self, gone: &[Entry], cx: &mut Context<Self>) {
+        let cleared = self.log.clear(gone);
         self.told(cleared, cx);
     }
 
@@ -715,6 +724,7 @@ impl Hub {
             theme::set(next.appearance, cx);
         }
         self.settings = next;
+        self.gather_scopes(cx);
         self.apply_custom(cx);
         cx.emit(HubEvent::SettingsChanged);
         cx.emit(HubEvent::Customised);
