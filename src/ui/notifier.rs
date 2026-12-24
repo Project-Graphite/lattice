@@ -4,6 +4,7 @@ use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_cu
 use crate::autostart::{self, Start};
 use crate::away::{self, Gate};
 use crate::beacon::Source;
+use crate::cards::{self, Cards, Heard};
 use crate::frame::screen_is_taken;
 use crate::live::Live;
 use crate::settings::{PillPlace, ShowPill};
@@ -18,8 +19,6 @@ const GATHER: Duration = Duration::from_secs(2);
 const AWAY_CHECK: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(400);
 const TAG: &str = "lattice";
-const ALLOW: &str = "allow";
-const DENY: &str = "deny";
 
 pub enum NotifierEvent {
     Open(Option<String>),
@@ -48,6 +47,7 @@ pub struct Notifier {
     _saving: Option<Task<()>>,
     _reminding: Option<(u64, Task<()>)>,
     _leaving: Option<Task<()>>,
+    _cards: Option<Task<()>>,
     _hub: Subscription,
 }
 
@@ -55,12 +55,20 @@ impl EventEmitter<NotifierEvent> for Notifier {}
 
 impl Notifier {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        let weak = cx.weak_entity();
-        cx.on_system_notification_response(move |response, cx| {
-            weak.update(cx, |this, cx| {
-                this.pressed(response.action_id.as_deref(), cx)
+        let cards = cx.try_global::<Cards>().cloned().map(|Cards(heard)| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let heard = heard.receive().await;
+                    let told = this.update(cx, |this, cx| {
+                        for heard in heard {
+                            this.answered(heard, cx);
+                        }
+                    });
+                    if told.is_err() {
+                        break;
+                    }
+                }
             })
-            .ok();
         });
         let (background, starts) = {
             let hub = hub.read(cx);
@@ -89,6 +97,7 @@ impl Notifier {
             _saving: None,
             _reminding: None,
             _leaving: None,
+            _cards: cards,
         };
         this.look(cx);
         this
@@ -193,12 +202,13 @@ impl Notifier {
             return;
         }
         for (title, body) in &said {
-            cx.show_system_notification(SystemNotification {
-                tag: format!("{TAG} {title}").into(),
-                title: title.clone().into(),
-                body: body.clone().into(),
-                actions: Vec::new(),
-            });
+            cards::show(
+                format!("{TAG} {title}"),
+                title.clone(),
+                body.clone(),
+                None,
+                cx,
+            );
         }
         let entries = said
             .into_iter()
@@ -333,41 +343,38 @@ impl Notifier {
         }) {
             notice.allowable = None;
         }
-        let action = |id: &'static str, label: &'static str| SystemNotificationAction {
-            id: id.into(),
-            label: label.into(),
-        };
-        cx.show_system_notification(SystemNotification {
-            tag: TAG.into(),
-            title: notice.title.clone().into(),
-            body: notice.body.clone().into(),
-            actions: if notice.allowable.is_some() {
-                vec![action(ALLOW, "Allow"), action(DENY, "Deny")]
-            } else {
-                Vec::new()
-            },
-        });
+        cards::show(
+            TAG.to_owned(),
+            notice.title.clone(),
+            notice.body.clone(),
+            notice.allowable,
+            cx,
+        );
         self.notice = Some(notice);
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if self.notice.take().is_some() {
-            cx.dismiss_system_notification(TAG).detach();
+            cards::dismiss(TAG, cx);
         }
     }
 
-    fn pressed(&mut self, action: Option<&str>, cx: &mut Context<Self>) {
-        let notice = self.notice.take();
-        let decision = match action {
-            Some(ALLOW) => Some(Decision::Allow),
-            Some(DENY) => Some(Decision::Deny { message: None }),
-            _ => None,
+    fn answered(&mut self, heard: Heard, cx: &mut Context<Self>) {
+        let Heard::Pressed { tag, decision } = heard else {
+            return self.hub.update(cx, |_, cx| cx.notify());
         };
-        let request = decision
-            .zip(notice.as_ref().and_then(|notice| notice.allowable))
-            .map(|(decision, id)| Request::Decide { id, decision });
-        match request {
-            Some(request) => self.hub.update(cx, |hub, cx| hub.tell_beacon(request, cx)),
+        let notice = self.notice.take_if(|_| tag == TAG);
+        match decision {
+            Some((id, allowed)) => {
+                let decision = if allowed {
+                    Decision::Allow
+                } else {
+                    Decision::Deny { message: None }
+                };
+                self.hub.update(cx, |hub, cx| {
+                    hub.tell_beacon(Request::Decide { id, decision }, cx);
+                });
+            }
             None => cx.emit(NotifierEvent::Open(
                 notice.and_then(|notice| notice.session),
             )),
