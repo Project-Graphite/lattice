@@ -1,6 +1,7 @@
+use super::controls::{ticks, toggle};
 use super::customised::{ModPart, mod_icon};
 use super::workspace::ResetLayout;
-use super::{Hub, Open, heading, icon, segments, setting, tool};
+use super::{Hub, Open, heading, icon, lasted, now_ms, segments, setting, tool};
 use crate::agents::Agent;
 use crate::agents::options::Picks;
 use crate::ask::{self, Level};
@@ -8,9 +9,12 @@ use crate::custom::{
     self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS,
     TERMINAL_SHORTCUTS, WORKSPACES,
 };
+use crate::discord::LINK;
 use crate::docks::Area;
 use crate::features::{self, Check, FEATURES, Feature};
+use crate::live::Activity;
 use crate::mods::{self, Mod, Run};
+use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use crate::versions::{self, Install};
@@ -26,6 +30,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const EVERYDAY: usize = 8;
 const EXAMPLES: [(&str, &str, &str); 2] = [
@@ -369,7 +374,126 @@ impl Customise {
             })
             .map(|feature| self.feature(feature, cx))
             .collect::<Vec<_>>();
-        div().grid().grid_cols(2).gap_2().children(rows)
+        let on_discord = mods && self.hub.read(cx).settings.custom.on("discord");
+        div()
+            .grid()
+            .grid_cols(2)
+            .gap_2()
+            .children(rows)
+            .children(on_discord.then(|| self.on_discord(cx).col_span_full()))
+    }
+
+    fn on_discord(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let badge = |at_work| match at_work {
+            Activity::Working => ink.positive,
+            _ => ink.warning,
+        };
+        let line = |text: String| div().text_size(px(12.5)).child(text);
+        let profile = hub.shown_on_discord().map(|shown| {
+            h_flex()
+                .gap_3()
+                .when(shown.pictures, |this| {
+                    this.child(
+                        div()
+                            .relative()
+                            .size(px(64.))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(14.))
+                                    .bg(rgb(0x0D0D0F))
+                                    .child(
+                                        svg()
+                                            .path("lattice/mark.svg")
+                                            .size(px(44.))
+                                            .text_color(rgb(0xE8E8EA)),
+                                    ),
+                            )
+                            .children(shown.at_work.map(|at_work| {
+                                div()
+                                    .absolute()
+                                    .right(px(-5.))
+                                    .bottom(px(-5.))
+                                    .size(px(22.))
+                                    .rounded_full()
+                                    .border_3()
+                                    .border_color(ink.surface)
+                                    .bg(badge(at_work))
+                            })),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(13.5)).font_medium().child("Lattice"))
+                        .children(shown.details.map(line))
+                        .children(shown.state.map(line))
+                        .children(shown.since_ms.map(|since_ms| {
+                            let open = Duration::from_millis(now_ms().saturating_sub(since_ms));
+                            line(format!("{} so far", lasted(open))).text_color(ink.muted)
+                        }))
+                        .when(shown.link, |this| {
+                            this.child(
+                                div()
+                                    .mt_1p5()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(ink.overlay)
+                                    .text_center()
+                                    .text_size(px(12.))
+                                    .child(LINK.0),
+                            )
+                        }),
+                )
+        });
+        let wanted = hub.settings.discord.clone();
+        let choices = DiscordSettings::FLAGS.map(|(name, flag)| {
+            let hub = self.hub.clone();
+            toggle(name, *flag(&mut wanted.clone()), cx, move |on, cx| {
+                hub.update(cx, |hub, cx| {
+                    hub.change_settings(|settings| *flag(&mut settings.discord) = on, cx);
+                });
+            })
+            .label(name)
+        });
+        card(cx).p_3().child(
+            h_flex()
+                .items_start()
+                .gap_5()
+                .child(
+                    v_flex()
+                        .w(px(300.))
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(note("What others see", cx))
+                        .child(
+                            div()
+                                .p_3()
+                                .rounded(px(8.))
+                                .bg(ink.surface)
+                                .child(profile.unwrap_or_else(|| note("Nothing, until an agent works.", cx))),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(note("What to show", cx))
+                        .child(ticks(choices))
+                        .child(note(
+                            "Folder, branch and session title can give away what you work on, so they are off until you choose them. Discord doesn't show you the link on your own profile.",
+                            cx,
+                        )),
+                ),
+        )
     }
 
     fn features(&self, cx: &mut Context<Self>) -> Div {

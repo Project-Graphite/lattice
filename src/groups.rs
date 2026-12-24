@@ -74,6 +74,10 @@ impl Member {
         }
     }
 
+    pub fn is_session(&self, session: &str) -> bool {
+        matches!(self, Self::Session { id, .. } if id == session)
+    }
+
     pub fn name(&self) -> String {
         match self {
             Self::Session { name, .. } => name.clone(),
@@ -129,6 +133,12 @@ pub struct Group {
 #[serde(transparent)]
 pub struct Groups(Vec<Group>);
 
+impl Group {
+    pub fn place_of(&self, member: &Member) -> Option<usize> {
+        self.members.iter().position(|known| known.same(member))
+    }
+}
+
 impl Groups {
     pub fn all(&self) -> &[Group] {
         &self.0
@@ -157,11 +167,11 @@ impl Groups {
             .unwrap_or_default()
     }
 
-    pub fn create(&mut self, members: Vec<Member>) -> u64 {
+    pub fn create(&mut self, name: &str, members: Vec<Member>) -> u64 {
         let id = self.next_id();
         self.0.push(Group {
             id,
-            name: self.free_name(|number| format!("Group {number}")),
+            name: name.to_owned(),
             mark: Mark::ALL[self.0.len() % Mark::ALL.len()],
             ..Group::default()
         });
@@ -175,7 +185,7 @@ impl Groups {
         let Some(group) = self.get_mut(id) else {
             return false;
         };
-        let known = group.members.iter().position(|known| known.same(&member));
+        let known = group.place_of(&member);
         if known.is_some() && at.is_none() {
             return false;
         }
@@ -249,6 +259,12 @@ impl Groups {
 
     pub fn delete(&mut self, id: u64) {
         self.0.retain(|group| group.id != id);
+    }
+
+    pub fn forget_session(&mut self, session: &str) {
+        for group in &mut self.0 {
+            group.members.retain(|member| !member.is_session(session));
+        }
     }
 }
 
@@ -324,7 +340,7 @@ mod tests {
     #[test]
     fn a_member_is_added_once_and_dropping_it_again_moves_it() {
         let mut groups = Groups::default();
-        let id = groups.create(vec![session("1", "Old title"), page("https://a")]);
+        let id = groups.create("Login", vec![session("1", "Old title"), page("https://a")]);
         assert!(!groups.add(id, session("1", "New title"), None));
         assert!(groups.add(id, page("https://b"), Some(1)));
         assert_eq!(names(&groups, id), ["Old title", "b", "a"]);
@@ -336,12 +352,11 @@ mod tests {
     #[test]
     fn members_move_inside_a_group_and_between_groups() {
         let mut groups = Groups::default();
-        let first = groups.create(vec![
-            page("https://a"),
-            page("https://b"),
-            page("https://c"),
-        ]);
-        let second = groups.create(vec![page("https://c")]);
+        let first = groups.create(
+            "First",
+            vec![page("https://a"), page("https://b"), page("https://c")],
+        );
+        let second = groups.create("Second", vec![page("https://c")]);
         assert!(groups.move_member((first, 0), first, None));
         assert_eq!(names(&groups, first), ["b", "c", "a"]);
         assert!(groups.move_member((first, 0), second, Some(0)));
@@ -355,8 +370,8 @@ mod tests {
     #[test]
     fn groups_are_named_reordered_copied_and_deleted() {
         let mut groups = Groups::default();
-        let first = groups.create(Vec::new());
-        let second = groups.create(vec![page("https://a")]);
+        let first = groups.create("Group 1", Vec::new());
+        let second = groups.create("Group 2", vec![page("https://a")]);
         assert_eq!(groups.get(second).unwrap().name, "Group 2");
         assert_ne!(
             groups.get(first).unwrap().mark,
@@ -375,6 +390,28 @@ mod tests {
         groups.delete(second);
         assert!(groups.get(second).is_none());
         assert_eq!(groups.all().len(), 3);
+    }
+
+    #[test]
+    fn a_group_knows_what_it_holds_and_a_deleted_session_leaves_every_group() {
+        let mut groups = Groups::default();
+        let first = groups.create("First", vec![page("https://a"), session("1", "Old title")]);
+        let second = groups.create("Second", vec![session("1", "Old title")]);
+        let place = |groups: &Groups, id| {
+            let group = groups.get(id).unwrap();
+            group.place_of(&session("1", "New title"))
+        };
+        assert_eq!(
+            (place(&groups, first), place(&groups, second)),
+            (Some(1), Some(0))
+        );
+        groups.forget_session("1");
+        assert_eq!(
+            (place(&groups, first), place(&groups, second)),
+            (None, None)
+        );
+        assert_eq!(names(&groups, first), ["a"]);
+        assert_eq!(groups.all().len(), 2);
     }
 
     #[test]
@@ -422,20 +459,23 @@ mod tests {
         fs::write(&path, r#"{"tabs":[],"active_tab":0}"#).unwrap();
         let mut state = settings::load::<State>(&path).unwrap();
         assert!(state.groups.all().is_empty());
-        state.groups.create(vec![
-            session("1", "Fix the login"),
-            Member::New {
-                agent: Agent::Claude,
-                folder: PathBuf::from(r"C:\work"),
-            },
-            Member::Terminal {
-                folder: PathBuf::from(r"C:\work"),
-                command: Some("npm run dev".to_owned()),
-            },
-            Member::File {
-                path: PathBuf::from(r"C:\work\notes.md"),
-            },
-        ]);
+        state.groups.create(
+            "Login",
+            vec![
+                session("1", "Fix the login"),
+                Member::New {
+                    agent: Agent::Claude,
+                    folder: PathBuf::from(r"C:\work"),
+                },
+                Member::Terminal {
+                    folder: PathBuf::from(r"C:\work"),
+                    command: Some("npm run dev".to_owned()),
+                },
+                Member::File {
+                    path: PathBuf::from(r"C:\work\notes.md"),
+                },
+            ],
+        );
         settings::save(&path, &state).unwrap();
         assert_eq!(settings::load::<State>(&path).unwrap(), state);
         fs::remove_dir_all(folder).unwrap();

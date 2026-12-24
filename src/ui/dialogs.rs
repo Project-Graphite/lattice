@@ -5,6 +5,14 @@ use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
 use std::rc::Rc;
 
+pub fn after_menu(
+    window: &mut Window,
+    cx: &mut App,
+    open: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    window.defer(cx, move |window, cx| window.defer(cx, open));
+}
+
 pub fn confirm(
     title: &'static str,
     told: String,

@@ -1,10 +1,10 @@
+use super::SourcePanel;
 use super::manage::{entry, plural};
 use super::picker::pick;
-use super::{SourcePanel, dialogs};
 use crate::git::combine::{self, Underway};
 use crate::git::{self, Change, Repository};
 use crate::theme::ink;
-use crate::ui::icon;
+use crate::ui::{dialogs, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::PopupMenu;

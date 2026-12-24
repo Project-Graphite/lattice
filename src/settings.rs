@@ -168,6 +168,57 @@ impl Autosave {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct DiscordSettings {
+    pub agents: bool,
+    pub models: bool,
+    pub title: bool,
+    pub folder: bool,
+    pub branch: bool,
+    pub tokens: bool,
+    pub time: bool,
+    pub pictures: bool,
+    pub link: bool,
+    pub only_at_work: bool,
+}
+
+impl Default for DiscordSettings {
+    fn default() -> Self {
+        Self {
+            agents: true,
+            models: false,
+            title: false,
+            folder: false,
+            branch: false,
+            tokens: false,
+            time: true,
+            pictures: true,
+            link: true,
+            only_at_work: false,
+        }
+    }
+}
+
+type DiscordFlag = fn(&mut DiscordSettings) -> &mut bool;
+
+impl DiscordSettings {
+    pub const FLAGS: [(&str, DiscordFlag); 10] = [
+        ("Which agents", |discord| &mut discord.agents),
+        ("Models", |discord| &mut discord.models),
+        ("Tokens today", |discord| &mut discord.tokens),
+        ("Time", |discord| &mut discord.time),
+        ("Pictures", |discord| &mut discord.pictures),
+        ("Link to Lattice", |discord| &mut discord.link),
+        ("Folder", |discord| &mut discord.folder),
+        ("Branch", |discord| &mut discord.branch),
+        ("Session title", |discord| &mut discord.title),
+        ("Only while agents are at work", |discord| {
+            &mut discord.only_at_work
+        }),
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EditorSettings {
     pub text_size: f32,
     pub word_wrap: bool,
@@ -258,6 +309,7 @@ pub struct Settings {
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
     pub debug: crate::debug::Config,
+    pub discord: DiscordSettings,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -326,6 +378,7 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             language: Default::default(),
             debug: Default::default(),
+            discord: DiscordSettings::default(),
         }
     }
 }
@@ -421,6 +474,7 @@ pub struct State {
     pub folder: Option<PathBuf>,
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
+    pub deleted: BTreeSet<String>,
     pub pill: Option<(f32, f32)>,
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,

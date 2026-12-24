@@ -86,6 +86,16 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | --- | --- | --- |
 | `fetch_by_itself` | `false` | Fetches from the remote in the background. Switch it in the Git panel |
 | `language.trusted` | `{}` | The folders where you allowed or refused language servers and debuggers |
+| `discord.agents` | `true` | With the Discord mod on, your profile names the agents that work. Switch this and the nine below under the mod in **Customise** |
+| `discord.models` | `false` | Also names their models |
+| `discord.tokens` | `false` | Also shows how many tokens you used today |
+| `discord.time` | `true` | Shows for how long Lattice is open |
+| `discord.pictures` | `true` | Shows Lattice's icon, with a mark while an agent works or waits for you |
+| `discord.link` | `true` | Adds a button that opens Lattice's page. You don't see it on your own profile |
+| `discord.folder` | `false` | Shows the name of the folder you have open |
+| `discord.branch` | `false` | Shows the branch of a session in that folder |
+| `discord.title` | `false` | Shows the title of the session that has worked the longest |
+| `discord.only_at_work` | `false` | Shows nothing while no agent works or waits for you |
 | `custom.off` | `[]` | What you turned off in **Customise** |
 | `custom.built_in_mods` | `[]` | The built-in mods you turned on |
 | `custom.duet_apart` | `true` | Written by Lattice: Duet has a switch of its own, apart from Slate's |

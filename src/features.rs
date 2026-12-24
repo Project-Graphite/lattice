@@ -251,7 +251,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "discord",
         name: "Discord",
-        about: "Show on your Discord profile that you use Lattice and how many agents are working.",
+        about: "Show on your Discord profile that you use Lattice and what your agents are doing. You choose what others see.",
         icon: IconName::Gamepad2,
         needs: "The Discord app on this PC",
         check: Check::Discord,

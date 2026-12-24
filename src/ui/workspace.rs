@@ -16,6 +16,8 @@ pub mod packing;
 mod rules;
 mod running;
 pub mod saved;
+#[cfg(test)]
+mod session_tests;
 mod spaces;
 mod switcher;
 mod tabs;
@@ -893,6 +895,7 @@ impl Workspace {
                 HubEvent::Customised => this.customised(window, cx),
                 HubEvent::FilesMoved(pairs) => this.files_moved(pairs, window, cx),
                 HubEvent::FilesRemoved(paths) => this.files_removed(paths, window, cx),
+                HubEvent::SessionDeleted(id) => this.session_deleted(id, window, cx),
                 _ if !this.is_front(cx) => {}
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
                 HubEvent::OpenQuietly(open) => this.open_quietly(open.clone(), window, cx),
@@ -2627,6 +2630,31 @@ impl Workspace {
             window.focus(&explorer, cx);
         }
         self.source.update(cx, |source, cx| source.refresh(cx));
+    }
+
+    fn session_deleted(&mut self, deleted: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self
+            .tabs
+            .iter()
+            .filter(|tab| match &tab.view {
+                View::Session(view) => view.read(cx).id.as_deref() == Some(deleted),
+                View::Changes(view) => {
+                    matches!(&view.read(cx).what, What::Session(id) if id == deleted)
+                }
+                _ => false,
+            })
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>();
+        for id in gone {
+            self.drop_tab(id, window, cx);
+        }
+        for at in 0..self.spaces.len() {
+            self.within(at, |this| {
+                this.closed.retain(|open| {
+                    !matches!(open, Open::Session(id) | Open::Review { id, .. } if id == deleted)
+                });
+            });
+        }
     }
 
     fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {

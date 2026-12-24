@@ -2,6 +2,7 @@ mod antigravity;
 pub mod background;
 mod claude;
 mod codex;
+pub mod deleting;
 pub mod edits;
 mod index;
 pub mod launch;

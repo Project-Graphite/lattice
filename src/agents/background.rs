@@ -276,7 +276,7 @@ fn run(home: &Path, cwd: &Path, account: Option<&Path>, args: &[String]) -> Resu
     }
 }
 
-fn plain(said: &str) -> String {
+pub(super) fn plain(said: &str) -> String {
     let mut plain = String::new();
     let mut characters = said.chars();
     while let Some(character) = characters.next() {

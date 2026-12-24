@@ -4,7 +4,7 @@ mod background;
 mod beacon_settings;
 mod browser_links;
 mod browser_settings;
-mod cast;
+pub mod cast;
 mod changes;
 mod context;
 mod controls;
@@ -12,7 +12,9 @@ mod customise;
 mod customised;
 mod debug_panel;
 pub mod debugger;
+mod deleting;
 mod desk;
+mod dialogs;
 mod drag;
 mod explorer;
 mod file_history;
@@ -229,6 +231,7 @@ pub enum HubEvent {
     Undoable(SharedString),
     FilesMoved(Vec<(PathBuf, PathBuf)>),
     FilesRemoved(Vec<PathBuf>),
+    SessionDeleted(String),
     Customised,
     Staged,
     Restart,
@@ -369,10 +372,12 @@ impl Hub {
                         let update = indexed.receive().await.pop_back();
                         let applied = this.update(cx, |this, cx| {
                             this.index = update.unwrap_or_default();
+                            this.leave_out_deleted();
                             if let Some(problem) = this.index.problem.clone() {
                                 this.fail(format!("Session history: {problem}"), cx);
                             }
                             this.publish(cx);
+                            this.show_on_discord(cx);
                             cx.notify();
                         });
                         if applied.is_err() {

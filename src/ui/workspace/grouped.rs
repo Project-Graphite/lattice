@@ -1,6 +1,6 @@
 use super::{Dragged, Panel, View, Workspace};
 use crate::groups::Member;
-use crate::ui::groups::Opened;
+use crate::ui::groups::{Opened, new_group};
 use crate::ui::session::{SessionEvent, SessionTab};
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
@@ -241,10 +241,22 @@ impl Workspace {
         members: Vec<Member>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
-        self.show_panel(Some(Panel::Groups), window, cx);
-        self.groups
-            .update(cx, |groups, cx| groups.create(members, window, cx))
+    ) {
+        let (this, held) = (cx.entity(), members.clone());
+        let space = self.spaces[self.shown].id;
+        let made = move |id, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.show_panel(Some(Panel::Groups), window, cx);
+                let at = this.space_at(space).filter(|_| !held.is_empty());
+                if let Some(at) = at
+                    && this.spaces[at].group.is_none()
+                {
+                    this.spaces[at].group = Some(id);
+                    this.spaces[at].members = held.clone();
+                }
+            });
+        };
+        new_group(&self.hub, members, made, window, cx);
     }
 
     pub(super) fn group_open_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,12 +271,7 @@ impl Workspace {
                 .update(cx, |hub, cx| hub.say("Nothing open can go in a group", cx));
             return;
         }
-        let id = self.new_group(members.clone(), window, cx);
-        let space = &mut self.spaces[self.shown];
-        if space.group.is_none() {
-            space.group = Some(id);
-            space.members = members;
-        }
+        self.new_group(members, window, cx);
     }
 
     pub(super) fn groups_button(
@@ -333,7 +340,7 @@ mod tests {
             state: folder.join("state.json"),
         };
         let mut state = State::default();
-        state.groups.create(files.to_vec());
+        state.groups.create("Notes", files.to_vec());
         let mut workspace = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let hub = cx.new(|cx| {

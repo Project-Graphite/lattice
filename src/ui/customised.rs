@@ -118,7 +118,10 @@ impl Hub {
             .filter(|session| off(session))
             .filter_map(|session| Some(session.beacon.as_ref()?.key.clone()))
             .collect::<HashSet<_>>();
-        live.sessions.retain(|session| !off(session));
+        let deleted = |session: &LiveSession| self.state.deleted.contains(&session.id);
+        live.sessions
+            .retain(|session| !off(session) && !deleted(session));
+        live.hidden.retain(|session| !deleted(session));
         if !self.on("beacon") {
             live.source = Source::Files;
             live.app_open = false;
@@ -162,13 +165,25 @@ impl Hub {
         self.show_on_discord(cx);
     }
 
+    pub(super) fn shown_on_discord(&self) -> Option<Shown> {
+        let today = self.index.usage.iter();
+        let today = today.filter(|row| row.day == self.index.today);
+        Shown::new(
+            &self.settings.discord,
+            &self.live,
+            self.state.folder.as_deref(),
+            today.map(|row| row.usage.total()).sum(),
+            self.opened_ms,
+        )
+    }
+
     pub(super) fn show_on_discord(&mut self, cx: &mut Context<Self>) {
         if !self.on("discord") {
             self.discord = None;
             self.on_discord = false;
             return;
         }
-        let shown = Shown::new(&self.live, self.opened_ms);
+        let shown = self.shown_on_discord();
         if self.discord.is_none() {
             match Discord::start() {
                 Ok((discord, connected)) => {

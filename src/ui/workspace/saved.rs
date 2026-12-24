@@ -3,7 +3,7 @@ use crate::files;
 use crate::groups::Member;
 use crate::panes::Tree;
 use crate::scopes::Scope;
-use crate::settings::{SavedPane, WindowPlace};
+use crate::settings::{SavedPane, SavedTab, WindowPlace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,20 @@ pub struct SavedSpace {
 }
 
 impl SavedSpace {
+    pub fn forget_session(&mut self, session: &str) {
+        let panes = self.panes.iter_mut().flat_map(Tree::leaves_mut);
+        for tab in panes
+            .chain([&mut self.bottom])
+            .flat_map(|pane| &mut pane.tabs)
+        {
+            if matches!(tab, SavedTab::Session { id } if id == session) {
+                *tab = SavedTab::Unknown;
+            }
+        }
+        self.members.retain(|member| !member.is_session(session));
+        self.own.retain(|own| own != session);
+    }
+
     pub fn scope(&self, closed: bool) -> Scope {
         Scope {
             space: self.id,
