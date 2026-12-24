@@ -182,6 +182,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_sample_changes_with_the_settings(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let folder = std::env::temp_dir().join(format!("lattice-sample-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
