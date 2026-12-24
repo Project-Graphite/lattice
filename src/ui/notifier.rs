@@ -45,7 +45,6 @@ pub struct Notifier {
     _settling: Option<Task<()>>,
     _opening: Option<Task<()>>,
     _saving: Option<Task<()>>,
-    _reminding: Option<(u64, Task<()>)>,
     _leaving: Option<Task<()>>,
     _cards: Option<Task<()>>,
     _hub: Subscription,
@@ -95,7 +94,6 @@ impl Notifier {
             _settling: None,
             _opening: None,
             _saving: None,
-            _reminding: None,
             _leaving: None,
             _cards: cards,
         };
@@ -157,7 +155,6 @@ impl Notifier {
             .collect::<Vec<_>>();
         self.hub.update(cx, |hub, cx| hub.keep_alerts(entries, cx));
         self.pass_on(cx);
-        self.remind(cx);
         self.leave_when_unused(cx);
         self.listen(cx);
         let answered = self
@@ -223,51 +220,14 @@ impl Notifier {
         self.hub.update(cx, |hub, cx| hub.keep_alerts(entries, cx));
     }
 
-    fn remind(&mut self, cx: &mut Context<Self>) {
-        let hub = self.hub.read(cx);
-        let minutes = hub.settings.remind_minutes;
-        if minutes == 0 || self.in_front || hub.live.app_open || !needs_you(&hub.live) {
-            self._reminding = None;
-        } else if self
-            ._reminding
-            .as_ref()
-            .is_none_or(|(every, _)| *every != minutes)
-        {
-            let reminding = cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_secs(minutes * 60))
-                        .await;
-                    let told = this.update(cx, |this, cx| {
-                        let hub = this.hub.read(cx);
-                        this.alerts.again(&hub.live);
-                        if hub.settings.sounds {
-                            beep(true);
-                        }
-                        this.notify(cx);
-                    });
-                    if told.is_err() {
-                        break;
-                    }
-                }
-            });
-            self._reminding = Some((minutes, reminding));
-        }
-    }
-
     fn leave_when_unused(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let minutes = hub.settings.quit_unused_minutes;
-        if !self.leaves_when_unused
-            || !self.unopened
-            || minutes == 0
-            || !hub.live.sessions.is_empty()
-        {
+        if !self.leaves_when_unused || !self.unopened || !hub.live.sessions.is_empty() {
             self._leaving = None;
         } else if self._leaving.is_none() {
             self._leaving = Some(cx.spawn(async move |_, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_secs(minutes * 60))
+                    .timer(Duration::from_secs(15 * 60))
                     .await;
                 cx.update(|cx| cx.quit());
             }));

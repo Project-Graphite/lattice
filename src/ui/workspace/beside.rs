@@ -198,7 +198,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::spaces::tests::{Rig, files, names, run, shut};
+    use super::super::spaces::tests::{Rig, files, names, pane, run, shut};
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::handed;
@@ -224,8 +224,7 @@ mod tests {
 
     fn started(rig: &Rig) -> State {
         State {
-            tabs: vec![rig.file("one/a.md")],
-            active_tab: 1,
+            panes: pane(vec![rig.file("one/a.md")], 1),
             folder: Some(rig.at("one")),
             ..State::default()
         }

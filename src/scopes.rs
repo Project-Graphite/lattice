@@ -118,9 +118,7 @@ impl<'a> Sight<'a> {
     }
 
     pub fn has(&self, id: &str, cwd: Option<&Path>) -> bool {
-        self.everything()
-            || self.belongs(id, cwd)
-            || (self.rules.show_unclaimed && homes(self.scopes, id, cwd).is_empty())
+        self.everything() || self.belongs(id, cwd)
     }
 
     pub fn belongs(&self, id: &str, cwd: Option<&Path>) -> bool {
@@ -236,14 +234,10 @@ mod tests {
             ["C:/two", "D:/three"].map(|cwd| sight.has("a", Some(Path::new(cwd))))
         };
         assert_eq!(look(&USUAL, None), [false, false]);
-        let mut rules = WorkspaceSettings {
-            show_unclaimed: true,
-            ..USUAL.clone()
-        };
-        assert_eq!(look(&rules, None), [false, true]);
+        let mut rules = USUAL.clone();
         rules.shared.insert(Shared::Groups);
         assert_eq!(look(&rules, Some(Shared::Groups)), [true, true]);
-        assert_eq!(look(&rules, Some(Shared::Table)), [false, true]);
+        assert_eq!(look(&rules, Some(Shared::Table)), [false, false]);
         let holds = |rules: &WorkspaceSettings| {
             let sight = Sight {
                 rules,

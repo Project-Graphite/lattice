@@ -61,28 +61,15 @@ pub struct Docks {
 }
 
 impl Docks {
-    pub fn before(panel: Option<&str>, mod_panel: Option<&str>, notes_open: bool) -> Self {
+    pub fn standard() -> Self {
         Self {
             left: Dock {
-                open: panel.is_some(),
-                shows: panel
-                    .and_then(|panel| match panel {
-                        "mods" => mod_panel,
-                        panel => Some(panel),
-                    })
-                    .map(str::to_owned),
+                open: true,
+                shows: Some("sessions".to_owned()),
                 size: None,
             },
-            right: Dock {
-                open: notes_open,
-                ..Dock::default()
-            },
-            bottom: Dock::default(),
+            ..Self::default()
         }
-    }
-
-    pub fn standard() -> Self {
-        Self::before(Some("sessions"), None, false)
     }
 
     pub fn at(&self, area: Area) -> &Dock {
@@ -140,25 +127,6 @@ impl Docks {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_state_from_before_opens_with_the_same_look() {
-        let docks = Docks::before(Some("git"), None, true);
-        assert!(docks.left.open && docks.right.open && !docks.bottom.open);
-        assert_eq!(docks.left.shows.as_deref(), Some("git"));
-        assert_eq!(
-            docks.sizes([true, true, false], 1_360., 860.),
-            [Some(300.), Some(320.), None]
-        );
-        assert_eq!(
-            Docks::before(Some("mods"), Some("a/panel/0"), false)
-                .left
-                .shows
-                .as_deref(),
-            Some("a/panel/0")
-        );
-        assert!(!Docks::before(None, None, false).left.open);
-    }
 
     #[test]
     fn a_narrow_window_keeps_room_for_the_tabs() {

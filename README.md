@@ -52,9 +52,9 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 - **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **Settings that show what they do.** The usual values are meant to be left alone, so the seven pages hold only what people often change. The editor's page has a piece of real code that changes as you switch things on, you pick the look from small pictures of the window, and you put the pill where you want it on a small screen. Rarer options are folded under **More**. Type what you want to change, in your own words, and every setting that matches shows up from all pages, ready to change there. What few people change is in a [settings file](docs/settings.md), which Lattice follows as soon as you save it.
-- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and Duet, and Discord are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
+- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate, Duet and Discord are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
-- **On a phone, with the same switch.** Duet, a phone and PC companion app, can also start or continue a session with a first message, send more messages to a session that Lattice runs, and interrupt it.
+- **On a phone, as a mod.** [Duet](https://github.com/Project-Graphite/duet), a phone and PC companion app, can also start or continue a session with a first message, send more messages to a session that Lattice runs, and interrupt it.
 - **On your Discord profile, as a mod.** Others see that you use Lattice, since when, which agents are working and whether one waits for an answer. Under the mod in **Customise** you see your profile as they do and choose what is on it: models, tokens used today, pictures, a link to Lattice, or nothing at all while no agent works. The folder, its branch and the title of a session stay off it until you add them.
 
 ## Screens
@@ -106,25 +106,8 @@ alerts to it, and when the app closes, Lattice takes over. Set `beacon_inside` t
 [settings file](docs/settings.md) to leave it to the app alone: running Claude Code sessions still show
 up, but they can't be answered from here while the app is closed.
 
-With the Slate and Duet mod on, both connect over a named pipe that only your Windows account can open and that asks
-for a token from `%LOCALAPPDATA%\Lattice\endpoint`, new at every start.
-
-The first line of that file is the pipe's name and the second is the token. A client sends `LAT1`, the token and one
-line of JSON, and gets one line back, `{"ok":true}` or `{"ok":false,"error":"..."}`:
-
-| Request | What it does |
-| --- | --- |
-| `{"op":"subscribe"}` | Sends a line with the sessions, usage and limits at every change. `"takes"` lists what this version understands: `text`, `say` and `interrupt`. A running session has `"terminal":true` when Lattice runs its terminal |
-| `{"op":"open","id":"...","resume":false}` | Opens a session. With `"resume":true` it continues it, and `"text"` is its next message |
-| `{"op":"start","agent":"claude","folder":"..."}` | Starts `claude`, `codex` or `antigravity`, with `"text"` as its first message |
-| `{"op":"say","id":"...","text":"..."}` | Types a message into a session that Lattice runs |
-| `{"op":"interrupt","id":"..."}` | Stops the current turn of a session that Lattice runs |
-
-`open` and `start` take `"quiet":true` to leave Lattice's window where it is. A message has up to 8000 characters
-and cannot start with `!`, because agents run that as a command.
-While a turn runs or the agent waits for an answer, Lattice holds a message and types it when the turn ends, one for
-each turn, and replies `{"ok":true,"at_turn_end":true}`. It drops held messages when the terminal closes. Lattice
-refuses `say`, `interrupt` and any request with a message from a program that runs inside an agent session.
+With the Slate or Duet mod on, that app connects over a named pipe that only your Windows account can open and that
+asks for a token, new at every start. [Connecting another program](docs/connection.md) describes it.
 
 It is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Nothing
 animates while the window is in the background.

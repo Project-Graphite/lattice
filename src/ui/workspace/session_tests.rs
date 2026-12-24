@@ -1,12 +1,11 @@
 use super::saved::SavedSpace;
-use super::spaces::tests::{Rig, files, shut};
+use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
 use crate::agents::{Origin, SessionRecord};
 use crate::alerts::Entry;
 use crate::alerts::tests::session as live_session;
 use crate::groups::Member;
-use crate::panes::Tree;
-use crate::settings::{SavedPane, State};
+use crate::settings::State;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
 
@@ -47,7 +46,7 @@ fn a_deleted_session_leaves_every_list_tab_and_group(cx: &mut TestAppContext) {
     let rig = Rig::new("deleted", cx);
     let tab = |id: &str| SavedTab::Session { id: id.to_owned() };
     let mut state = State {
-        tabs: vec![tab("one"), tab("two"), rig.file("one/a.md")],
+        panes: pane(vec![tab("one"), tab("two"), rig.file("one/a.md")], 0),
         folder: Some(rig.at("one")),
         pinned: ["one", "two"].map(str::to_owned).into(),
         archived: ["one".to_owned()].into(),
@@ -73,10 +72,7 @@ fn a_deleted_session_leaves_every_list_tab_and_group(cx: &mut TestAppContext) {
             .into();
         hub.screens.recent.push(SavedSpace {
             id: 70,
-            panes: Some(Tree::Pane(SavedPane {
-                tabs: vec![tab("one"), tab("two")],
-                ..SavedPane::default()
-            })),
+            panes: pane(vec![tab("one"), tab("two")], 0),
             members: vec![member("one"), member("two")],
             ..SavedSpace::default()
         });
@@ -131,7 +127,7 @@ fn a_deleted_session_leaves_every_list_tab_and_group(cx: &mut TestAppContext) {
 fn a_new_group_asks_for_its_name_first(cx: &mut TestAppContext) {
     let rig = Rig::new("named", cx);
     let state = State {
-        tabs: vec![rig.file("one/a.md"), rig.file("one/b.md")],
+        panes: pane(vec![rig.file("one/a.md"), rig.file("one/b.md")], 0),
         folder: Some(rig.at("one")),
         ..State::default()
     };

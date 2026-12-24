@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+const VERSION: u32 = 1;
 const HELLO: usize = 68;
 const LONGEST_REQUEST: u64 = 128 * 1024;
 const LONGEST_TEXT: usize = 8000;
@@ -63,7 +64,8 @@ struct Shared {
     asks: Mailbox<Asked>,
     latest: Mutex<(u64, Arc<str>)>,
     changed: Condvar,
-    watchers: AtomicUsize,
+    watching: Mutex<Vec<String>>,
+    off: Mutex<Vec<String>>,
     name: String,
     closed: AtomicBool,
     endpoint: PathBuf,
@@ -71,12 +73,13 @@ struct Shared {
 }
 
 impl Remote {
-    pub fn start(data: &Path) -> io::Result<(Self, Mailbox<Asked>)> {
-        Self::start_telling_agents_by(data, from_an_agent)
+    pub fn start(data: &Path, off: Vec<String>) -> io::Result<(Self, Mailbox<Asked>)> {
+        Self::start_telling_agents_by(data, off, from_an_agent)
     }
 
     fn start_telling_agents_by(
         data: &Path,
+        off: Vec<String>,
         from_an_agent: fn(&Pipe) -> bool,
     ) -> io::Result<(Self, Mailbox<Asked>)> {
         let mut random = [0; 40];
@@ -85,14 +88,18 @@ impl Remote {
         let (name, token) = hex.split_at(16);
         let name = pipe::name(data, name);
         let mut listener = Listener::new(&name)?;
-        fs::write(data.join("endpoint"), format!("{name}\n{token}\n"))?;
+        fs::write(
+            data.join("endpoint"),
+            format!("{name}\n{token}\n{VERSION}\n"),
+        )?;
         let asks = Mailbox::new();
         let shared = Arc::new(Shared {
             hello: format!("LAT1{token}"),
             asks: asks.clone(),
             latest: Mutex::default(),
             changed: Condvar::new(),
-            watchers: AtomicUsize::new(0),
+            watching: Mutex::default(),
+            off: Mutex::new(off),
             name,
             closed: AtomicBool::new(false),
             endpoint: data.join("endpoint"),
@@ -113,12 +120,22 @@ impl Remote {
     }
 
     pub fn watched(&self) -> bool {
-        self.0.watchers.load(Ordering::Relaxed) > 0
+        !locked(&self.0.watching).is_empty()
+    }
+
+    pub fn watched_by(&self, program: &str) -> bool {
+        locked(&self.0.watching).iter().any(|one| one == program)
+    }
+
+    pub fn refuse(&self, off: Vec<String>) {
+        let _latest = locked(&self.0.latest);
+        *locked(&self.0.off) = off;
+        self.0.changed.notify_all();
     }
 
     pub fn publish(&self, snapshot: &Value) {
         let line: Arc<str> = format!("{}\n", json!({"ok": true, "snapshot": snapshot})).into();
-        let mut latest = self.0.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut latest = locked(&self.0.latest);
         if latest.1 != line {
             *latest = (latest.0 + 1, line);
             self.0.changed.notify_all();
@@ -131,12 +148,20 @@ impl Drop for Remote {
         self.0.closed.store(true, Ordering::SeqCst);
         let _ = fs::remove_file(&self.0.endpoint);
         let _ = pipe::connect(&self.0.name);
-        let _latest = self.0.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let _latest = locked(&self.0.latest);
         self.0.changed.notify_all();
     }
 }
 
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Shared {
+    fn refuses(&self, program: &str) -> bool {
+        locked(&self.off).iter().any(|off| off == program)
+    }
+
     fn serve(&self, mut pipe: Pipe) -> io::Result<()> {
         let mut hello = [0; HELLO];
         pipe.read_exact(&mut hello)?;
@@ -146,19 +171,33 @@ impl Shared {
         let mut line = String::new();
         BufReader::new((&pipe).take(LONGEST_REQUEST)).read_line(&mut line)?;
         let request = serde_json::from_str::<Value>(&line)?;
-        if request["op"] == "subscribe" {
-            self.watchers.fetch_add(1, Ordering::Relaxed);
-            let left = self.follow(&mut pipe);
-            self.watchers.fetch_sub(1, Ordering::Relaxed);
+        let program = caller(&pipe);
+        let is_refused = self.refuses(&program);
+        if request["op"] == "subscribe" && !is_refused {
+            locked(&self.watching).push(program.clone());
+            let left = self.follow(&mut pipe, &program);
+            let mut watching = locked(&self.watching);
+            if let Some(at) = watching.iter().position(|one| *one == program) {
+                watching.remove(at);
+            }
             return left;
         }
         let held = Arc::default();
-        let asked = read(&request, &held).and_then(|ask| {
-            if ask.acts() && (self.from_an_agent)(&pipe) {
-                return Err("Lattice does not take this from inside an agent session".to_owned());
-            }
-            self.ask(ask)
-        });
+        let asked = if is_refused {
+            Err(
+                "Lattice has this app switched off. Switch it on in Lattice under Customise > Mods"
+                    .to_owned(),
+            )
+        } else {
+            read(&request, &held).and_then(|ask| {
+                if ask.acts() && (self.from_an_agent)(&pipe) {
+                    return Err(
+                        "Lattice does not take this from inside an agent session".to_owned()
+                    );
+                }
+                self.ask(ask)
+            })
+        };
         let reply = match asked {
             Ok(()) if held.get().is_some() => json!({"ok": true, "at_turn_end": true}),
             Ok(()) => json!({"ok": true}),
@@ -168,19 +207,19 @@ impl Shared {
         pipe::finish(&pipe)
     }
 
-    fn follow(&self, pipe: &mut Pipe) -> io::Result<()> {
+    fn follow(&self, pipe: &mut Pipe, program: &str) -> io::Result<()> {
         self.ask(Ask::Look).map_err(io::Error::other)?;
         let mut seen = 0;
         loop {
+            let is_over = || self.closed.load(Ordering::SeqCst) || self.refuses(program);
             let line = {
                 let latest = self
                     .changed
-                    .wait_while(
-                        self.latest.lock().unwrap_or_else(PoisonError::into_inner),
-                        |latest| latest.0 == seen && !self.closed.load(Ordering::SeqCst),
-                    )
+                    .wait_while(locked(&self.latest), |latest| {
+                        latest.0 == seen && !is_over()
+                    })
                     .unwrap_or_else(PoisonError::into_inner);
-                if self.closed.load(Ordering::SeqCst) {
+                if is_over() {
                     return Ok(());
                 }
                 seen = latest.0;
@@ -199,6 +238,18 @@ impl Shared {
     }
 }
 
+fn caller(pipe: &Pipe) -> String {
+    pipe::peer(pipe)
+        .ok()
+        .and_then(|client| Some(stem(&system::lineage(client).first()?.1)))
+        .unwrap_or_default()
+}
+
+fn stem(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
 fn from_an_agent(pipe: &Pipe) -> bool {
     let Ok(client) = pipe::peer(pipe) else {
         return true;
@@ -212,10 +263,7 @@ fn from_an_agent(pipe: &Pipe) -> bool {
 
 fn holds_an_agent(lineage: &[(u32, String)], sessions: &[u32]) -> bool {
     lineage.iter().any(|(pid, name)| {
-        sessions.contains(pid)
-            || Path::new(&name.to_ascii_lowercase())
-                .file_stem()
-                .is_some_and(|stem| stem == "claude" || stem == "codex" || stem == "agy")
+        sessions.contains(pid) || ["claude", "codex", "agy"].contains(&stem(name).as_str())
     })
 }
 
@@ -301,7 +349,10 @@ mod tests {
 
         fn connect(&self, token: Option<&str>, request: &Value) -> BufReader<Pipe> {
             let endpoint = fs::read_to_string(self.0.join("endpoint")).unwrap();
-            let (name, known) = endpoint.trim_end().split_once('\n').unwrap();
+            let lines = endpoint.lines().collect::<Vec<_>>();
+            let [name, known, "1"] = lines[..] else {
+                panic!("{endpoint}");
+            };
             let mut pipe = pipe::connect(name).unwrap();
             let hello = format!("LAT1{}{request}\n", token.unwrap_or(known));
             pipe.write_all(hello.as_bytes()).unwrap();
@@ -335,7 +386,7 @@ mod tests {
     #[test]
     fn a_watcher_gets_each_change_once() {
         let home = Home::new("watch");
-        let (remote, asks) = Remote::start(&home.0).unwrap();
+        let (remote, asks) = Remote::start(&home.0, Vec::new()).unwrap();
         assert!(!remote.watched());
         let mut pipe = home.connect(None, &json!({"op": "subscribe"}));
         let (ask, reply) = next(&asks);
@@ -350,9 +401,30 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_is_switched_off_is_let_go_and_told_so() {
+        let home = Home::new("off");
+        let own = stem(&system::lineage(std::process::id())[0].1);
+        let (remote, asks) = Remote::start(&home.0, vec!["another".to_owned()]).unwrap();
+        let subscribe = json!({"op": "subscribe"});
+        let mut pipe = home.connect(None, &subscribe);
+        next(&asks).1.send(Ok(())).unwrap();
+        remote.publish(&json!(1));
+        assert_eq!(line(&mut pipe)["snapshot"], 1);
+        assert!(remote.watched_by(&own) && !remote.watched_by("another"));
+        remote.refuse(vec![own.clone()]);
+        assert!(!matches!(pipe.read_line(&mut String::new()), Ok(1..)));
+        for request in [subscribe, json!({"op": "open", "id": "a"})] {
+            let reply = line(&mut home.connect(None, &request));
+            assert_eq!(reply["ok"], false);
+            assert!(reply["error"].as_str().unwrap().contains("switched off"));
+        }
+        assert!(!remote.watched());
+    }
+
+    #[test]
     fn a_request_is_answered_with_what_came_of_it() {
         let home = Home::new("ask");
-        let (_remote, asks) = Remote::start(&home.0).unwrap();
+        let (_remote, asks) = Remote::start(&home.0, Vec::new()).unwrap();
         let mut pipe = home.connect(None, &json!({"op": "open", "id": "a", "resume": true}));
         let (ask, reply) = next(&asks);
         assert_eq!(
@@ -371,7 +443,8 @@ mod tests {
     #[test]
     fn a_message_is_passed_on_and_says_when_it_waits() {
         let home = Home::new("say");
-        let (_remote, asks) = Remote::start_telling_agents_by(&home.0, |_| false).unwrap();
+        let (_remote, asks) =
+            Remote::start_telling_agents_by(&home.0, Vec::new(), |_| false).unwrap();
         let text = "\u{1f600}".repeat(LONGEST_TEXT);
         let mut pipe = home.connect(None, &json!({"op": "say", "id": "a", "text": text}));
         let (ask, reply) = next(&asks);
@@ -407,7 +480,8 @@ mod tests {
     #[test]
     fn a_start_can_bring_a_first_message_and_stay_quiet() {
         let home = Home::new("first");
-        let (_remote, asks) = Remote::start_telling_agents_by(&home.0, |_| false).unwrap();
+        let (_remote, asks) =
+            Remote::start_telling_agents_by(&home.0, Vec::new(), |_| false).unwrap();
         let request = json!({
             "op": "start", "agent": "claude", "folder": home.0, "text": "Read it", "quiet": true
         });
@@ -430,7 +504,8 @@ mod tests {
     #[test]
     fn an_agent_can_open_but_not_prompt() {
         let home = Home::new("agent");
-        let (_remote, asks) = Remote::start_telling_agents_by(&home.0, |_| true).unwrap();
+        let (_remote, asks) =
+            Remote::start_telling_agents_by(&home.0, Vec::new(), |_| true).unwrap();
         for request in [
             json!({"op": "say", "id": "a", "text": "go"}),
             json!({"op": "interrupt", "id": "a"}),
@@ -467,7 +542,7 @@ mod tests {
     #[test]
     fn a_wrong_token_gets_nothing() {
         let home = Home::new("token");
-        let (_remote, _asks) = Remote::start(&home.0).unwrap();
+        let (_remote, _asks) = Remote::start(&home.0, Vec::new()).unwrap();
         let mut pipe = home.connect(Some(&"0".repeat(64)), &json!({"op": "subscribe"}));
         let mut said = String::new();
         assert!(!matches!(pipe.read_line(&mut said), Ok(1..)));

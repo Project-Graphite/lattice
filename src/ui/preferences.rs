@@ -826,30 +826,6 @@ impl Preferences {
                     });
                 },
             )))
-            .child(fold(
-                "More for workspaces",
-                "Closed workspaces, sessions of no workspace, the dot",
-                v_flex()
-                    .gap_3()
-                    .child(self.switch(
-                        "Closed ones keep their sessions",
-                        rules.closed_keep_theirs,
-                        |now, on| now.workspaces.closed_keep_theirs = on,
-                        cx,
-                    ))
-                    .child(self.switch(
-                        "Show sessions of no workspace",
-                        rules.show_unclaimed,
-                        |now, on| now.workspaces.show_unclaimed = on,
-                        cx,
-                    ))
-                    .child(self.switch(
-                        "Dot when another needs me",
-                        rules.mark_waiting,
-                        |now, on| now.workspaces.mark_waiting = on,
-                        cx,
-                    )),
-            ))
     }
 
     fn share(&self, part: Shared, everywhere: bool, cx: &mut Context<Self>) {

@@ -136,11 +136,6 @@ const KNOWN: &[Known] = &[
         "terminal_history",
     ),
     filed(
-        "Closed workspaces kept",
-        "reopen recent remember how many",
-        "workspaces.closed_kept",
-    ),
-    filed(
         "Indent guides",
         "editor indentation vertical lines",
         "editor.indent_guides",
@@ -175,21 +170,6 @@ const KNOWN: &[Known] = &[
         "Clear finished after",
         "beacon minutes remove done sessions",
         "clear_finished_minutes in Beacon's config.json",
-    ),
-    filed(
-        "While one waits, tell me",
-        "alerts remind again repeat minutes notifications",
-        "remind_minutes",
-    ),
-    filed(
-        "While nothing needs me",
-        "alerts pill transparent opacity solid idle",
-        "pill_idle_percent",
-    ),
-    filed(
-        "Close it when unused for",
-        "alerts start quit exit minutes idle",
-        "quit_unused_minutes",
     ),
     known(
         Page::Editor,
@@ -341,12 +321,7 @@ const KNOWN: &[Known] = &[
         "From other workspaces",
         "notifications pill needs me all none",
     ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "Show the pill",
-        "opens size transparent opacity overlay",
-    ),
+    known(Page::Alerts, ALERTS, "Show the pill", "opens size overlay"),
     known(Page::Alerts, ALERTS, "It opens", "pill click hover point"),
     known(Page::Alerts, ALERTS, "Its size", "pill small medium large"),
     known(
@@ -401,26 +376,8 @@ const KNOWN: &[Known] = &[
     known(
         Page::Workspaces,
         WORKSPACES,
-        "Closed ones keep their sessions",
-        "history hide separate",
-    ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Show sessions of no workspace",
-        "history other folders unclaimed",
-    ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
         "Strip at the top",
         "tabs layouts bar hidden switcher",
-    ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Dot when another needs me",
-        "mark status bar amber waiting",
     ),
     known(Page::Workspaces, WORKSPACES, "Groups", "share all"),
     known(

@@ -431,10 +431,10 @@ fn the_settings_file_counts_when_it_is_saved_and_is_never_overwritten(cx: &mut T
         });
         opened.cx.run_until_parked();
         assert_eq!(fs::read_to_string(&path).unwrap(), typed);
-        hub.read_with(opened.cx, |hub, _| hub.settings.remind_minutes)
+        hub.read_with(opened.cx, |hub, _| hub.settings.terminal_history)
     };
-    assert_eq!(save(r#"{"remind_minutes": 5}"#), 5);
-    let mistaken = r#"{"remind_minutes": 15"#;
+    assert_eq!(save(r#"{"terminal_history": 5}"#), 5);
+    let mistaken = r#"{"terminal_history": 15"#;
     assert_eq!(save(mistaken), 5);
     let mut sounds = |on| {
         hub.update(opened.cx, |hub, cx| {
@@ -442,12 +442,12 @@ fn the_settings_file_counts_when_it_is_saved_and_is_never_overwritten(cx: &mut T
         });
         let kept = settings::load::<Settings>(&path).unwrap();
         assert_eq!(kept.sounds, on);
-        kept.remind_minutes
+        kept.terminal_history
     };
     assert_eq!(sounds(true), 5);
     let aside = fs::read_to_string(path.with_extension("json.bad"));
     assert_eq!(aside.unwrap(), mistaken);
-    fs::write(&path, r#"{"remind_minutes": 2, "sounds": true}"#).unwrap();
+    fs::write(&path, r#"{"terminal_history": 2, "sounds": true}"#).unwrap();
     assert_eq!(sounds(false), 2);
     opened.done();
 }
