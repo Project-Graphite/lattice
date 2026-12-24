@@ -69,6 +69,9 @@ fn own_command(session: &SessionRecord) -> Vec<String> {
 }
 
 pub fn delete(session: &SessionRecord, home: &Path) -> Result<(), String> {
+    if session.id.is_empty() {
+        return Err(format!("{} gave this session no ID", session.agent.name()));
+    }
     match (session.agent, fate(session)) {
         (_, Fate::LeftInItsApp) => Ok(()),
         (Agent::Claude, fate) => {
@@ -184,6 +187,8 @@ mod tests {
         delete(&terminal, &home).unwrap();
         fs::create_dir_all(terminal.transcript.parent().unwrap()).unwrap();
         assert!(!is_already_gone(&terminal));
+        let nameless = session(Agent::Codex, "", codex.transcript.clone());
+        assert!(delete(&nameless, &home).is_err());
         let in_the_app = of("antigravity");
         assert_eq!(fate(&in_the_app), Fate::LeftInItsApp);
         delete(&in_the_app, &home).unwrap();

@@ -390,7 +390,7 @@ impl Customise {
             Activity::Working => ink.positive,
             _ => ink.warning,
         };
-        let line = |text: String| div().truncate().text_size(px(12.5)).child(text);
+        let line = |text: String| div().text_size(px(12.5)).child(text);
         let profile = hub.shown_on_discord().map(|shown| {
             h_flex()
                 .gap_3()
