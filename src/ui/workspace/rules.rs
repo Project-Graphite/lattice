@@ -11,8 +11,6 @@ pub enum Subject {
     Table,
     Settings,
     Customise,
-    Suite,
-    Log,
     Diff(PathBuf, What),
     History(PathBuf, Option<(usize, usize)>),
     Shell(Option<PathBuf>),
@@ -27,7 +25,6 @@ pub enum Sort {
     Diff,
     Web,
     Strata,
-    Log,
     Usage,
     Table,
     Settings,
@@ -43,7 +40,7 @@ enum Kin {
 impl Sort {
     fn kin(self) -> Option<Kin> {
         match self {
-            Self::Terminal | Self::Conversation | Self::Log => Some(Kin::Running),
+            Self::Terminal | Self::Conversation => Some(Kin::Running),
             Self::File | Self::Diff => Some(Kin::Documents),
             Self::Web | Self::Strata => Some(Kin::Pages),
             Self::Usage | Self::Table | Self::Settings => None,
@@ -239,7 +236,6 @@ mod tests {
             file(1, 10, "a"),
             tab(2, 20, Subject::Session("s".into()), Sort::Conversation),
             tab(3, 20, Subject::Page("https://a.test/".into()), Sort::Web),
-            tab(4, 10, Subject::Log, Sort::Log),
             tab(5, 10, Subject::Usage, Sort::Usage),
         ];
         let spots = [spot(10, 1), spot(20, 2)];
@@ -247,7 +243,6 @@ mod tests {
             (Subject::File("a".into()), Sort::File, 1),
             (Subject::Session("s".into()), Sort::Conversation, 2),
             (Subject::Page("https://a.test".into()), Sort::Web, 3),
-            (Subject::Log, Sort::Log, 4),
             (Subject::Usage, Sort::Usage, 5),
         ] {
             assert_eq!(

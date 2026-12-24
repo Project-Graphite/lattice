@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, MapState, PropMode,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, PropMode,
     UNMAP_NOTIFY_EVENT, UnmapNotifyEvent,
 };
 use x11rb::resource_manager::new_from_default;
@@ -179,19 +179,6 @@ impl Frame {
             );
         }
         screen.flush();
-    }
-
-    pub fn is_out_of_sight(self) -> bool {
-        let Some(screen) = screen() else {
-            return false;
-        };
-        let shown = screen
-            .connection
-            .get_window_attributes(self.0)
-            .ok()
-            .and_then(|asked| asked.reply().ok())
-            .is_some_and(|found| found.map_state == MapState::VIEWABLE);
-        !shown || screen.has_state(self.0, "_NET_WM_STATE_HIDDEN")
     }
 
     pub fn hide(self) {

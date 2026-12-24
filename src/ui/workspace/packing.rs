@@ -100,7 +100,6 @@ impl View {
                     lines: view.lines,
                 })
             }
-            Self::Log(view) => Parcel::Open(Open::ServiceLog(view.read(cx).name.clone())),
             Self::Preferences(_) => Parcel::Open(Open::Preferences),
             Self::Customise(_) => Parcel::Open(Open::Customise),
             view => Parcel::Saved(view.saved(cx)?),
@@ -233,9 +232,6 @@ impl Workspace {
                 View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
                     Some("A download is still running in it. Moving stops the download.")
                 }
-                View::Suite(view) if view.read(cx).is_busy(cx) => {
-                    Some("A dev suite command is still running in it. Moving stops the command.")
-                }
                 _ => None,
             });
         match stops {
@@ -343,7 +339,6 @@ impl Workspace {
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
-                View::Suite(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
                 View::File(view) => view.update(cx, |view, cx| view.keep_draft_now(cx)),
                 View::Web(view) | View::Strata(view) => {
                     risks.downloading |= view.read(cx).is_downloading();

@@ -2,7 +2,6 @@ use super::layout::Aim;
 use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace};
 use crate::council::convening;
 use crate::custom::{self, SHORTCUTS};
-use crate::devsuite::ServiceState;
 use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
 use crate::panes::Rect;
@@ -217,7 +216,6 @@ impl Workspace {
             Panel::Git => self.source.clone().into_any_element(),
             Panel::Scripts => self.scripts.clone().into_any_element(),
             Panel::Debug => self.debugging.clone().into_any_element(),
-            Panel::Services => self.services.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
             Panel::Mods => self.mod_panel(key, cx).into_any_element(),
             Panel::Notes => self.notes.clone().into_any_element(),
@@ -716,13 +714,6 @@ impl Workspace {
                     })
                     .then_some(ink.warning)
             }
-            "services" => self
-                .services
-                .read(cx)
-                .services_in(self.desk.read(cx).sight(hub))
-                .iter()
-                .any(|service| service.state == ServiceState::Crashed)
-                .then_some(ink.danger),
             "table" => {
                 let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
                 let mut here = hub.live.sessions.clone();
@@ -1432,7 +1423,7 @@ mod tests {
                     .map(|item| item.key.to_string())
                     .collect::<Vec<_>>()
             };
-            assert_eq!(keys(Area::Left), ["sessions", "search", "services"]);
+            assert_eq!(keys(Area::Left), ["sessions", "search"]);
             assert_eq!(keys(Area::Right), ["notes", "git"]);
             assert_eq!(keys(Area::Hidden), ["files"]);
             (hub.settings.clone(), hub.state.clone())
@@ -1483,16 +1474,16 @@ mod tests {
         release(&mut window, right);
         assert_eq!(area("git", &mut window), Area::Right);
         let sessions = (22., 36. + 8. + 17.);
-        let services = (22., 36. + 8. + 3. * 38. + 17.);
-        drag(&mut window, sessions, services);
-        release(&mut window, services);
+        let groups = (22., 36. + 8. + 3. * 38. + 17.);
+        drag(&mut window, sessions, groups);
+        release(&mut window, groups);
         workspace.read_with(&window, |this, cx| {
             let left = this.hub.read(cx).panels_in(Area::Left);
             let keys = left
                 .iter()
                 .map(|item| item.key.as_ref())
                 .collect::<Vec<_>>();
-            assert_eq!(keys, ["files", "search", "services", "sessions", "groups"]);
+            assert_eq!(keys, ["files", "search", "groups", "sessions"]);
         });
         let edge = (344., 400.);
         let wider = (444., 400.);
@@ -1610,7 +1601,7 @@ mod tests {
             })
         };
         let at = |place: f32, below: f32| (22., 36. + 8. + place * 38. + 17. + below);
-        let standard = ["sessions", "files", "search", "git", "services", "groups"];
+        let standard = ["sessions", "files", "search", "git", "groups"];
         assert_eq!(panels(&mut window), standard);
         drag(&mut window, at(3., 0.), at(1., -8.));
         release(&mut window, at(1., -8.));

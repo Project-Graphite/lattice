@@ -3,7 +3,6 @@ use super::desk::Desk;
 use super::groups::cards;
 use super::motion::{glide, rise, settle};
 use super::requests::{RequestCard, press, sync};
-use super::services::ServicesPanel;
 use super::usage::limits;
 use super::{
     Hub, Open, agent_icon, ago, background, context, empty, heading, icon, now_ms, row, state_mark,
@@ -11,7 +10,6 @@ use super::{
 };
 use crate::agents::{Agent, Origin};
 use crate::council::{Mood, convening, sharing};
-use crate::devsuite::ServiceState;
 use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::theme::{DISPLAY_FONT, ink};
@@ -32,31 +30,23 @@ const WAVE: Duration = Duration::from_millis(1_100);
 pub struct Home {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
-    services: Entity<ServicesPanel>,
     cards: Vec<Entity<RequestCard>>,
     focus: FocusHandle,
     pointer: Option<Point<Pixels>>,
     last_pointer: Point<Pixels>,
-    _observations: [Subscription; 3],
+    _observations: [Subscription; 2],
 }
 
 impl Home {
-    pub fn new(
-        desk: Entity<Desk>,
-        services: Entity<ServicesPanel>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
         Self {
             _observations: [
                 cx.observe_in(&hub, window, |this, _, window, cx| this.call(window, cx)),
                 cx.observe_in(&desk, window, |this, _, window, cx| this.call(window, cx)),
-                cx.observe(&services, |_, _, cx| cx.notify()),
             ],
             hub,
             desk,
-            services,
             cards: Vec::new(),
             focus: cx.focus_handle(),
             pointer: None,
@@ -479,81 +469,6 @@ impl Home {
                 }),
         )
     }
-
-    fn suite(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
-        let sight = self.desk.read(cx).sight(self.hub.read(cx));
-        let services = self.services.read(cx).services_in(sight);
-        if services.is_empty() {
-            return None;
-        }
-        let count = |wanted: fn(ServiceState) -> bool| {
-            services
-                .iter()
-                .filter(|service| wanted(service.state))
-                .count()
-        };
-        let (up, crashed) = (
-            count(ServiceState::is_up),
-            count(|state| state == ServiceState::Crashed),
-        );
-        Some(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(heading("Dev suite", cx))
-                        .child(
-                            tool("home-services", IconName::ArrowRight, "Show its services")
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(workspace::ShowServices), cx);
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(services.iter().enumerate().map(|(at, service)| {
-                            let (name, state) = (service.name.clone(), service.state);
-                            div()
-                                .id(("service", at))
-                                .size(px(14.))
-                                .rounded(px(3.))
-                                .map(|this| match state {
-                                    ServiceState::Running | ServiceState::Outside => {
-                                        this.bg(ink.positive)
-                                    }
-                                    ServiceState::Starting => this.bg(ink.warning),
-                                    ServiceState::Crashed => this.bg(ink.danger),
-                                    ServiceState::Stopped => {
-                                        this.border_1().border_color(ink.outline_strong)
-                                    }
-                                })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(format!(
-                                        "{name}: {}",
-                                        state.label()
-                                    ))
-                                    .build(window, cx)
-                                })
-                        })),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(ink.muted)
-                        .child(match crashed {
-                            0 => format!("{up} of {} running", services.len()),
-                            crashed => {
-                                format!("{up} of {} running, {crashed} crashed", services.len())
-                            }
-                        }),
-                ),
-        )
-    }
 }
 
 fn lattice(color: Hsla) -> Div {
@@ -663,7 +578,6 @@ impl Render for Home {
                 .any(|window| window.resets_ms.is_none_or(|resets| resets > now))
         });
         let limits = limits(plans, cx);
-        let suite = self.suite(cx);
         let look = self.hub.read(cx).look();
         let shows = |part: &str| !look.hide.iter().any(|hidden| hidden == part);
         let hub = self.hub.read(cx);
@@ -782,21 +696,17 @@ impl Render for Home {
                                     .min_w_0()
                                     .when(recent, |this| this.child(self.recent(idle, cx))),
                             )
-                            .child(
-                                v_flex()
-                                    .w(px(340.))
-                                    .flex_shrink_0()
-                                    .gap_8()
-                                    .when(shows("overview-limits") && !limits.is_empty(), |this| {
-                                        this.child(
-                                            v_flex()
-                                                .gap_4()
-                                                .child(heading("Plan limits", cx))
-                                                .children(limits),
-                                        )
-                                    })
-                                    .children(suite.filter(|_| shows("overview-suite"))),
-                            ),
+                            .child(v_flex().w(px(340.)).flex_shrink_0().gap_8().when(
+                                shows("overview-limits") && !limits.is_empty(),
+                                |this| {
+                                    this.child(
+                                        v_flex()
+                                            .gap_4()
+                                            .child(heading("Plan limits", cx))
+                                            .children(limits),
+                                    )
+                                },
+                            )),
                     )),
             )
     }

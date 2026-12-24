@@ -1,9 +1,8 @@
-use super::web_state::{Browser, browsing};
+use super::web_state::Browser;
 use super::{Hub, HubEvent, Open};
 use crate::browsers::{self, Choice, LinksIn};
 use crate::system;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::Arc;
@@ -55,20 +54,6 @@ pub fn labelled(target: &Target) -> Div {
             this.child(img(icon).size(px(14.)))
         })
         .child(target.label.clone())
-}
-
-pub fn open_in_menu(mut menu: PopupMenu, hub: &Entity<Hub>, url: &str, cx: &mut App) -> PopupMenu {
-    let shared = browsing(hub, cx);
-    for target in targets(&shared.read(cx).browsers) {
-        let (hub, url, links) = (hub.clone(), url.to_owned(), target.links.clone());
-        menu = menu.item(
-            PopupMenuItem::element(move |_, _| {
-                h_flex().gap_1().child("Open in").child(labelled(&target))
-            })
-            .on_click(move |_, _, cx| hub.update(cx, |hub, cx| hub.open_in(&links, &url, cx))),
-        );
-    }
-    menu
 }
 
 impl Hub {

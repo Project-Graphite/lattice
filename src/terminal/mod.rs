@@ -27,7 +27,9 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::tty::{self, Options, Shell};
-use alacritty_terminal::vte::ansi::{Processor, Rgb};
+#[cfg(test)]
+use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::Rgb;
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -108,6 +110,7 @@ enum Target {
     File(PathBuf, Option<(u32, u32)>),
 }
 
+#[cfg(test)]
 struct Replay {
     parser: Processor,
     columns: usize,
@@ -117,6 +120,7 @@ struct Replay {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     sender: Option<EventLoopSender>,
+    #[cfg(test)]
     replay: Option<Replay>,
     launch: Launch,
     size: GridSize,
@@ -148,6 +152,56 @@ pub struct Terminal {
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
+
+#[cfg(test)]
+impl Terminal {
+    pub fn replay(
+        (columns, lines): (usize, usize),
+        settings: &Settings,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        cx.new(|cx| {
+            let listener = Listener {
+                events: None,
+                woken: Arc::default(),
+            };
+            let nothing = Launch {
+                program: String::new(),
+                args: Vec::new(),
+                cwd: None,
+                env: HashMap::new(),
+                image_paste: b"",
+            };
+            let mut this = Self::new(
+                screen(listener, FIRST_SIZE, settings),
+                nothing,
+                settings,
+                cx,
+            );
+            this.replay = Some(Replay {
+                parser: Processor::new(),
+                columns,
+                lines,
+            });
+            this.exit_code = Some(0);
+            this
+        })
+    }
+
+    pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if let Some(replay) = &mut self.replay {
+            let mut term = self.term.lock();
+            term.resize(GridSize {
+                columns: replay.columns,
+                lines: replay.lines,
+                ..self.size
+            });
+            replay.parser.advance(&mut *term, bytes);
+            term.resize(self.size);
+            cx.notify();
+        }
+    }
+}
 
 impl Focusable for Terminal {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -273,53 +327,6 @@ impl Terminal {
         }))
     }
 
-    pub fn replay(
-        (columns, lines): (usize, usize),
-        settings: &Settings,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        cx.new(|cx| {
-            let listener = Listener {
-                events: None,
-                woken: Arc::default(),
-            };
-            let nothing = Launch {
-                program: String::new(),
-                args: Vec::new(),
-                cwd: None,
-                env: HashMap::new(),
-                image_paste: b"",
-            };
-            let mut this = Self::new(
-                screen(listener, FIRST_SIZE, settings),
-                nothing,
-                settings,
-                cx,
-            );
-            this.replay = Some(Replay {
-                parser: Processor::new(),
-                columns,
-                lines,
-            });
-            this.exit_code = Some(0);
-            this
-        })
-    }
-
-    pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if let Some(replay) = &mut self.replay {
-            let mut term = self.term.lock();
-            term.resize(GridSize {
-                columns: replay.columns,
-                lines: replay.lines,
-                ..self.size
-            });
-            replay.parser.advance(&mut *term, bytes);
-            term.resize(self.size);
-            cx.notify();
-        }
-    }
-
     fn new(
         term: Arc<FairMutex<Term<Listener>>>,
         launch: Launch,
@@ -329,6 +336,7 @@ impl Terminal {
         Self {
             term,
             sender: None,
+            #[cfg(test)]
             replay: None,
             tags: tags::Tags::new(&launch),
             problems: None,

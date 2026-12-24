@@ -28,7 +28,6 @@ A line you leave out has its usual value, and Lattice adds it again the next tim
 | `pill_idle_percent` | `100` | How solid the pill is while nothing needs you, from `20` to `100` |
 | `quit_unused_minutes` | `15` | When Lattice starts with an agent's session, it closes after this many minutes without use. `0` keeps it open |
 | `discord_project` | `false` | With the Discord mod on, your profile also shows the name of the folder you work in |
-| `dev_suite` | `null` | The folder of your local dev suite, when Lattice doesn't find it by itself |
 | `language.servers` | `{}` | Your own [language servers](#language-servers) |
 | `debug.adapters` | `{}` | Your own [debuggers](../README.md#add-a-debugger) |
 
@@ -81,7 +80,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `strata_url` | `"https://strata.project-graphite.com"` | The address of your Strata |
 | `folders` | `[]` | Folders that come first in the list |
 | `workspaces.keep_apart` | `true` | A workspace shows only its own sessions, agents, groups, alerts and folders. With `false`, every workspace shows everything, unless you choose **Show only its own sessions** in its menu |
-| `workspaces.shared` | `[]` | What to show from every workspace anyway: `"groups"`, `"recent_alerts"`, `"folders"`, `"search"`, `"table"` for the round table and `"dev_suite"` |
+| `workspaces.shared` | `[]` | What to show from every workspace anyway: `"groups"`, `"recent_alerts"`, `"folders"`, `"search"` and `"table"` for the round table |
 | `workspaces.show_unclaimed` | `false` | Every workspace also shows the sessions whose folder is in no workspace |
 | `workspaces.closed_keep_theirs` | `true` | The sessions of a closed workspace stay out of the open ones |
 | `workspaces.strip` | `"layouts"` | The strip at the top of the window: `"layouts"` of the workspace on screen, `"workspaces"` for every workspace and layout in the window, or `"hidden"` |
