@@ -15,7 +15,6 @@ use std::time::Duration;
 
 const REST: Duration = Duration::from_millis(300);
 const LEAVE: Duration = Duration::from_millis(600);
-const LINGER: Duration = Duration::from_secs(5);
 const OPEN_WIDTH: Pixels = px(400.);
 const OPEN_HEIGHT: Pixels = px(560.);
 const GAP: Pixels = px(8.);
@@ -45,7 +44,6 @@ pub struct Pill {
     rows: usize,
     pub open: bool,
     by_itself: bool,
-    sent_away: bool,
     _waiting: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
@@ -179,10 +177,7 @@ impl Pill {
             _subscriptions: [
                 cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
                 cx.observe_window_activation(window, |this, window, cx| {
-                    if !window.is_window_active()
-                        && this.open
-                        && this.opens(cx) != PillOpens::WhileWorking
-                    {
+                    if !window.is_window_active() && this.open {
                         this.turn(false, window, cx);
                     }
                 }),
@@ -206,7 +201,6 @@ impl Pill {
             rows: 0,
             open: false,
             by_itself: false,
-            sent_away: false,
             _waiting: None,
         };
         this.follow(window, cx);
@@ -221,29 +215,12 @@ impl Pill {
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let rows = shown(&hub.in_use()).len();
-        let busy = rows > 0;
         let (size, sits) = (measure(hub.settings.pill_size), hub.settings.pill_place);
         if (size, sits) != (self.size, self.sits) {
             (self.size, self.sits) = (size, sits);
             let wanted = spot(self.area, sits, size).unwrap_or(self.place);
             self.place = place_in(self.area, Some(wanted), size);
             self.arrange(window, cx);
-        }
-        if self.opens(cx) == PillOpens::WhileWorking {
-            self.sent_away &= busy;
-            if busy && !self.open && !self.sent_away {
-                return self.show_by_itself(window, cx);
-            }
-            if busy {
-                self._waiting = None;
-            } else if self.open && self.by_itself && self._waiting.is_none() {
-                self.later(
-                    LINGER,
-                    |this, window, cx| this.turn(false, window, cx),
-                    window,
-                    cx,
-                );
-            }
         }
         if self.open {
             sync(
@@ -312,7 +289,6 @@ impl Pill {
     pub fn turn(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = open;
         self.by_itself = false;
-        self.sent_away = !open;
         self._waiting = None;
         if open {
             window.activate_window();
@@ -330,8 +306,6 @@ impl Pill {
         let live = &hub.in_use();
         let sessions = shown(live);
         let waiting = needs_you(live);
-        let resting = !waiting && !self.open;
-        let idle = f32::from(hub.settings.pill_idle_percent) / 100.;
         let text = match hub.settings.pill_size {
             PillSize::Small => 11.5,
             PillSize::Medium => 12.5,
@@ -353,8 +327,7 @@ impl Pill {
             })
             .text_size(px(text))
             .cursor_pointer()
-            .when(resting, |this| this.opacity(idle))
-            .hover(|style| style.bg(ink.raised).opacity(1.))
+            .hover(|style| style.bg(ink.raised))
             .child(
                 div()
                     .h_full()

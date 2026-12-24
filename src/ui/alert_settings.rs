@@ -437,7 +437,6 @@ impl Render for AlertSettings {
                         &[
                             ("When I click it", PillOpens::OnClick),
                             ("When I point at it", PillOpens::OnHover),
-                            ("While agents work", PillOpens::WhileWorking),
                         ],
                         settings.pill_opens,
                         |settings, opens| settings.pill_opens = opens,

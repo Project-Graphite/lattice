@@ -885,7 +885,7 @@ fn window_controls() -> TitleBar {
 
 #[cfg(test)]
 mod tests {
-    use super::super::spaces::tests::{Rig, files, shut};
+    use super::super::spaces::tests::{Rig, files, pane, shut};
     use super::super::{CloseAll, CloseOthers, PinTab};
     use super::*;
     use crate::docks::RAIL;
@@ -897,10 +897,12 @@ mod tests {
     fn pinned_tabs_stay_in_front_stay_open_and_come_back(cx: &mut TestAppContext) {
         let rig = Rig::new("pinned", cx);
         let state = State {
-            tabs: ["one/a.md", "one/b.md", "one/c.md"]
-                .map(|path| rig.file(path))
-                .to_vec(),
-            active_tab: 3,
+            panes: pane(
+                ["one/a.md", "one/b.md", "one/c.md"]
+                    .map(|path| rig.file(path))
+                    .to_vec(),
+                3,
+            ),
             folder: Some(rig.at("one")),
             ..State::default()
         };

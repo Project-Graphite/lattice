@@ -1,5 +1,5 @@
 use super::saved::SavedSpace;
-use super::spaces::tests::{Rig, files, names, run, shut};
+use super::spaces::tests::{Rig, files, names, pane, run, shut};
 use super::*;
 use crate::agents::{Origin, SessionRecord};
 use crate::alerts::tests::{live, session};
@@ -22,8 +22,7 @@ fn two_open_with(
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, VisualTestContext) {
     let state = State {
-        tabs,
-        active_tab: 1,
+        panes: pane(tabs, 1),
         folder: Some(rig.at("one")),
         ..State::default()
     };
@@ -377,10 +376,6 @@ fn the_settings_decide_how_far_workspaces_are_apart(cx: &mut TestAppContext) {
     assert_eq!(told(&window), ["two"]);
     rule(|rules| rules.alerts = AlertsFrom::Everywhere, &mut window);
     assert_eq!(told(&window), ["one", "two"]);
-    rule(|rules| rules.show_unclaimed = true, &mut window);
-    workspace.read_with(&window, |this, cx| {
-        assert_eq!(seen(this, cx), ["two", "three"])
-    });
     rule(|rules| rules.strip = TopStrip::Workspaces, &mut window);
     workspace.read_with(&window, |this, cx| assert!(this.has_switcher(cx)));
     rule(|rules| rules.keep_apart = false, &mut window);
@@ -388,22 +383,13 @@ fn the_settings_decide_how_far_workspaces_are_apart(cx: &mut TestAppContext) {
         assert_eq!(seen(this, cx), ["one", "two", "three"]);
         assert!(!this.has_switcher(cx));
     });
-    rule(|rules| rules.closed_keep_theirs = false, &mut window);
+    rule(|_| {}, &mut window);
     workspace.update_in(&mut window, |this, window, cx| {
         assert_eq!(seen(this, cx), ["two"]);
         this.close_space(this.spaces[0].id, window, cx);
         assert_eq!(names(this), ["two"]);
-        assert_eq!(seen(this, cx), ["one", "two", "three"]);
+        assert_eq!(seen(this, cx), ["two"]);
         assert_eq!(this.hub.read(cx).screens.recent.len(), 1);
-    });
-    rule(|_| {}, &mut window);
-    workspace.read_with(&window, |this, cx| assert_eq!(seen(this, cx), ["two"]));
-    rule(|rules| rules.closed_kept = 0, &mut window);
-    workspace.update_in(&mut window, |this, window, cx| {
-        this.open(Open::Workspace(rig.at("three")), window, cx);
-        this.close_space(this.spaces[0].id, window, cx);
-        assert_eq!(names(this), ["three"]);
-        assert!(this.hub.read(cx).screens.recent.is_empty());
     });
     drop(workspace);
     shut(&mut window);

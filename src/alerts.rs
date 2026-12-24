@@ -120,15 +120,6 @@ impl Alerts {
         raised
     }
 
-    pub fn again(&mut self, live: &Live) {
-        self.batch = live
-            .sessions
-            .iter()
-            .filter_map(|session| raise(session, live))
-            .filter(|raised| raised.needs != FINISHED)
-            .collect();
-    }
-
     pub fn flush(&mut self, live: &Live, needs_you: bool, finished: bool) -> Option<Notice> {
         let mut batch = std::mem::take(&mut self.batch);
         batch.retain(|raised| {

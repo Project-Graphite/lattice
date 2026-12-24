@@ -546,21 +546,6 @@ impl Workspace {
         self.activate(Some(id), window, cx);
     }
 
-    pub(super) fn as_before(&self, cx: &App) -> (Option<String>, Option<String>, bool) {
-        let left = self.chosen(Area::Left, cx).filter(|_| self.docks.left.open);
-        let (panel, mod_panel) = match left {
-            Some(key) if Panel::of(&key) == Some(Panel::Mods) => {
-                (Some(Panel::Mods.key().to_owned()), Some(key.to_string()))
-            }
-            key => (key.map(|key| key.to_string()), None),
-        };
-        let notes = self.area_of(Panel::Notes.key(), cx);
-        let notes_open = notes != Area::Hidden
-            && self.docks.at(notes).open
-            && self.chosen(notes, cx).as_deref() == Some(Panel::Notes.key());
-        (panel, mod_panel, notes_open)
-    }
-
     fn item_menu(
         &self,
         key: SharedString,
@@ -1277,12 +1262,12 @@ mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::custom::Custom;
+    use crate::docks::Dock;
     use crate::settings::{Settings, State};
     use crate::theme;
     use crate::ui::{Hub, Paths};
     use gpui_kit::component::Root;
     use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
-    use serde::Deserialize;
     use std::path::{Path, PathBuf};
     use std::prelude::v1::test;
     use std::time::{Duration, Instant};
@@ -1384,18 +1369,22 @@ mod tests {
         window.run_until_parked();
     }
 
-    #[derive(Deserialize)]
-    struct Before {
-        panel: Option<String>,
-        notes_open: bool,
-    }
-
     #[gpui_kit::test]
-    fn panels_move_between_areas_and_are_saved_for_both_versions(cx: &mut TestAppContext) {
+    fn panels_move_between_areas_and_are_saved(cx: &mut TestAppContext) {
         let folder = folder("panels", cx);
         let state = State {
-            panel: Some("git".to_owned()),
-            notes_open: true,
+            docks: Some(Docks {
+                left: Dock {
+                    open: true,
+                    shows: Some("git".to_owned()),
+                    size: None,
+                },
+                right: Dock {
+                    open: true,
+                    ..Dock::default()
+                },
+                ..Docks::default()
+            }),
             folder: Some(folder.clone()),
             ..State::default()
         };
@@ -1428,9 +1417,6 @@ mod tests {
             assert_eq!(keys(Area::Hidden), ["files"]);
             (hub.settings.clone(), hub.state.clone())
         });
-        let before: Before = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
-        assert_eq!(before.panel.as_deref(), Some("sessions"));
-        assert!(!before.notes_open);
         close(workspace, window);
         let (workspace, mut window) = open(&folder, settings, state, cx);
         workspace.update_in(&mut window, |this, window, cx| {
@@ -1456,7 +1442,7 @@ mod tests {
     fn a_panel_is_dragged_from_the_rail_and_escape_leaves_it_where_it_was(cx: &mut TestAppContext) {
         let folder = folder("drag", cx);
         let state = State {
-            panel: Some("sessions".to_owned()),
+            docks: Some(Docks::standard()),
             ..State::default()
         };
         let (workspace, mut window) = open(&folder, quiet(), state, cx);
@@ -1559,7 +1545,13 @@ mod tests {
             ..quiet()
         };
         let state = State {
-            notes_open: true,
+            docks: Some(Docks {
+                right: Dock {
+                    open: true,
+                    ..Dock::default()
+                },
+                ..Docks::default()
+            }),
             ..State::default()
         };
         let (workspace, mut window) = open(&folder, settings, state, cx);
@@ -1591,7 +1583,7 @@ mod tests {
     fn an_icon_lands_on_the_side_of_the_one_it_is_dropped_on(cx: &mut TestAppContext) {
         let folder = folder("halves", cx);
         let state = State {
-            panel: Some("sessions".to_owned()),
+            docks: Some(Docks::standard()),
             ..State::default()
         };
         let (workspace, mut window) = open(&folder, quiet(), state, cx);
@@ -1692,7 +1684,7 @@ mod tests {
     fn pinned_sessions_and_an_own_order_stay_as_arranged(cx: &mut TestAppContext) {
         let folder = folder("order", cx);
         let state = State {
-            panel: Some("sessions".to_owned()),
+            docks: Some(Docks::standard()),
             ..State::default()
         };
         let (workspace, mut window) = open(&folder, quiet(), state, cx);

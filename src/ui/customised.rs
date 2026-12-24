@@ -5,12 +5,12 @@ use crate::custom::{self, Custom};
 use crate::discord::{Discord, Shown};
 use crate::docks::Area;
 use crate::features::CONNECTED;
+use crate::handed;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
 use crate::terminal::Launch;
 use crate::watch;
-use crate::{files, handed};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -168,9 +168,7 @@ impl Hub {
             self.on_discord = false;
             return;
         }
-        let folder = self.state.folder.as_deref();
-        let project = folder.filter(|_| self.settings.discord_project);
-        let shown = Shown::new(&self.live, project.map(files::name), self.opened_ms);
+        let shown = Shown::new(&self.live, self.opened_ms);
         if self.discord.is_none() {
             match Discord::start() {
                 Ok((discord, connected)) => {

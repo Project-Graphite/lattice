@@ -237,7 +237,6 @@ impl Hub {
 
     pub(super) fn gather_scopes(&mut self, cx: &mut Context<Self>) {
         let screens = &self.screens;
-        let keeps = self.settings.workspaces.closed_keep_theirs;
         let waiting = screens.waiting.iter().flat_map(|window| &window.open);
         let closed = screens
             .recent
@@ -248,18 +247,7 @@ impl Hub {
             .iter()
             .flat_map(|screen| screen.scopes.clone())
             .chain(waiting.map(|space| space.scope(false)))
-            .chain(closed.map(|space| {
-                let scope = space.scope(true);
-                if keeps {
-                    return scope;
-                }
-                Scope {
-                    folders: Vec::new(),
-                    own: Vec::new(),
-                    open: Vec::new(),
-                    ..scope
-                }
-            }))
+            .chain(closed.map(|space| space.scope(true)))
             .collect();
         cx.notify();
     }

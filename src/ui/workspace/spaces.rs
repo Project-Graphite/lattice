@@ -128,21 +128,9 @@ impl Workspace {
                 shown = self.spaces.len();
                 saved = SavedSpace {
                     folder: state.folder.clone(),
-                    panes: Some(state.panes.clone().unwrap_or_else(|| {
-                        Tree::Pane(SavedPane {
-                            tabs: state.tabs.clone(),
-                            active: state.active_tab,
-                            ..SavedPane::default()
-                        })
-                    })),
+                    panes: state.panes.clone(),
                     focused_pane: state.focused_pane,
-                    docks: Some(state.docks.clone().unwrap_or_else(|| {
-                        Docks::before(
-                            state.panel.as_deref(),
-                            state.mod_panel.as_deref(),
-                            state.notes_open,
-                        )
-                    })),
+                    docks: Some(state.docks.clone().unwrap_or_default()),
                     bottom: state.bottom.clone(),
                     ..saved
                 };
@@ -735,8 +723,7 @@ impl Workspace {
         };
         lead.layouts = layouts.iter().map(|layout| layout.id).collect();
         self.hub.update(cx, |hub, _| {
-            let most = hub.settings.workspaces.closed_kept;
-            hub.screens.keep_closed(lead, layouts, most);
+            hub.screens.keep_closed(lead, layouts, 10);
         });
     }
 
@@ -1131,7 +1118,7 @@ impl Workspace {
 pub(super) mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
-    use crate::docks::Area;
+    use crate::docks::{Area, Dock};
     use crate::settings::{SavedTab, Settings};
     use crate::terminal::tests::waiting;
     use crate::theme;
@@ -1140,6 +1127,14 @@ pub(super) mod tests {
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
     use std::time::{Duration, Instant};
+
+    pub fn pane(tabs: Vec<SavedTab>, active: usize) -> Option<Tree<SavedPane>> {
+        Some(Tree::Pane(SavedPane {
+            tabs,
+            active,
+            ..SavedPane::default()
+        }))
+    }
 
     pub struct Rig {
         folder: PathBuf,
@@ -1267,8 +1262,7 @@ pub(super) mod tests {
     ) {
         let rig = Rig::new("spaces-back", cx);
         let old = State {
-            tabs: vec![rig.file("one/a.md"), rig.file("one/b.md")],
-            active_tab: 2,
+            panes: pane(vec![rig.file("one/a.md"), rig.file("one/b.md")], 2),
             folder: Some(rig.at("one")),
             ..State::default()
         };
@@ -1306,9 +1300,7 @@ pub(super) mod tests {
         shut(&mut window);
         let by_an_older_lattice = State {
             workspace: None,
-            panes: None,
-            tabs: vec![rig.file("two/a.md")],
-            active_tab: 1,
+            panes: pane(vec![rig.file("two/a.md")], 1),
             ..saved
         };
         let (workspace, mut window) = rig.open(by_an_older_lattice, cx);
@@ -1378,13 +1370,22 @@ pub(super) mod tests {
     ) {
         let rig = Rig::new("spaces-removed", cx);
         let state = State {
-            tabs: vec![
-                serde_json::from_str(r#"{"kind": "suite"}"#).unwrap(),
-                rig.file("one/a.md"),
-                rig.file("one/b.md"),
-            ],
-            active_tab: 2,
-            panel: Some("services".to_owned()),
+            panes: pane(
+                vec![
+                    serde_json::from_str(r#"{"kind": "suite"}"#).unwrap(),
+                    rig.file("one/a.md"),
+                    rig.file("one/b.md"),
+                ],
+                2,
+            ),
+            docks: Some(Docks {
+                left: Dock {
+                    open: true,
+                    shows: Some("services".to_owned()),
+                    size: None,
+                },
+                ..Docks::default()
+            }),
             folder: Some(rig.at("one")),
             ..State::default()
         };
@@ -1403,14 +1404,16 @@ pub(super) mod tests {
     fn tabs_move_between_workspaces_and_a_session_is_found_where_it_is(cx: &mut TestAppContext) {
         let rig = Rig::new("spaces-move", cx);
         let state = State {
-            tabs: vec![
-                rig.file("one/a.md"),
-                rig.file("one/b.md"),
-                SavedTab::Session {
-                    id: "made-up".to_owned(),
-                },
-            ],
-            active_tab: 1,
+            panes: pane(
+                vec![
+                    rig.file("one/a.md"),
+                    rig.file("one/b.md"),
+                    SavedTab::Session {
+                        id: "made-up".to_owned(),
+                    },
+                ],
+                1,
+            ),
             folder: Some(rig.at("one")),
             ..State::default()
         };
@@ -1539,13 +1542,15 @@ pub(super) mod tests {
     fn each_group_swaps_to_its_own_panes_and_takes_what_runs_along(cx: &mut TestAppContext) {
         let rig = Rig::new("spaces-groups", cx);
         let mut state = State {
-            tabs: vec![
-                SavedTab::Session {
-                    id: "one".to_owned(),
-                },
-                rig.file("one/a.md"),
-            ],
-            active_tab: 1,
+            panes: pane(
+                vec![
+                    SavedTab::Session {
+                        id: "one".to_owned(),
+                    },
+                    rig.file("one/a.md"),
+                ],
+                1,
+            ),
             folder: Some(rig.at("one")),
             ..State::default()
         };
@@ -1625,8 +1630,7 @@ pub(super) mod tests {
     fn a_new_layout_fills_its_empty_panes_and_stays_after_a_restart(cx: &mut TestAppContext) {
         let rig = Rig::new("spaces-shape", cx);
         let state = State {
-            tabs: vec![rig.file("one/a.md")],
-            active_tab: 1,
+            panes: pane(vec![rig.file("one/a.md")], 1),
             folder: Some(rig.at("one")),
             ..State::default()
         };

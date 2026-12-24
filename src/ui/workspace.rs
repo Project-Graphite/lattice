@@ -2321,7 +2321,6 @@ impl Workspace {
             bottom,
             ..
         } = self.remember_spaces(cx);
-        let (panel, mod_panel, notes_open) = self.as_before(cx);
         let here = self
             .active()
             .and_then(|id| self.view(id))
@@ -2338,36 +2337,18 @@ impl Workspace {
                 &state.folder,
                 &state.panes,
                 state.focused_pane,
-                &state.panel,
-                state.notes_open,
-                &state.mod_panel,
                 &state.docks,
                 &state.bottom,
                 state.workspace,
-            ) != (
-                &folder,
-                &panes,
-                focused,
-                &panel,
-                notes_open,
-                &mod_panel,
-                &docks,
-                &bottom,
-                Some(id),
-            ) {
+            ) != (&folder, &panes, focused, &docks, &bottom, Some(id))
+            {
                 state.workspace = Some(id);
                 state.folder = folder;
                 state.docks = docks;
                 state.bottom = bottom;
-                state.mod_panel = mod_panel;
-                state.tabs = Vec::new();
-                state.active_tab = 0;
                 state.panes = panes;
                 state.focused_pane = focused;
-                state.panel = panel;
-                state.notes_open = notes_open;
                 hub.save_state(cx);
-                hub.show_on_discord(cx);
             }
         });
     }
@@ -3074,8 +3055,7 @@ impl Workspace {
                 .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
                 .count()
         };
-        let calling = hub.settings.workspaces.mark_waiting
-            && !sight.everything()
+        let calling = !sight.everything()
             && hub
                 .neighbours(desk.space)
                 .iter()
@@ -3597,6 +3577,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::spaces::tests::pane;
     use super::*;
     use crate::settings::{Settings, State};
     use crate::ui::Paths;
@@ -3627,8 +3608,7 @@ mod tests {
             state: folder.join("state.json"),
         };
         let state = State {
-            tabs: vec![file("a.md"), file("b.md"), file("c.md")],
-            active_tab: 3,
+            panes: pane(vec![file("a.md"), file("b.md"), file("c.md")], 3),
             folder: Some(folder.clone()),
             ..State::default()
         };
@@ -3829,8 +3809,7 @@ mod tests {
                 state: folder.join("state.json"),
             };
             let state = State {
-                tabs,
-                active_tab: count,
+                panes: pane(tabs, count),
                 folder: Some(folder.clone()),
                 ..State::default()
             };

@@ -13,7 +13,6 @@ const FRAME: u32 = 1;
 const PING: u32 = 3;
 const PONG: u32 = 4;
 const LONGEST: usize = 64 * 1024;
-const LETTERS: usize = 128;
 
 #[derive(Clone, Copy)]
 struct Pace {
@@ -29,12 +28,11 @@ const PACE: Pace = Pace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     agents: Option<String>,
-    project: Option<String>,
     since_ms: u64,
 }
 
 impl Shown {
-    pub fn new(live: &Live, project: Option<String>, since_ms: u64) -> Self {
+    pub fn new(live: &Live, since_ms: u64) -> Self {
         let working = live
             .sessions
             .iter()
@@ -46,17 +44,14 @@ impl Shown {
                 1 => Some("1 agent working".to_owned()),
                 _ => Some(format!("{working} agents working")),
             },
-            project: project.map(|project| project.chars().take(LETTERS).collect()),
             since_ms,
         }
     }
 
     fn command(&self, turn: u64) -> Value {
         let mut activity = json!({ "timestamps": { "start": self.since_ms } });
-        for (field, text) in [("details", &self.agents), ("state", &self.project)] {
-            if let Some(text) = text {
-                activity[field] = json!(text);
-            }
+        if let Some(agents) = &self.agents {
+            activity["details"] = json!(agents);
         }
         json!({
             "cmd": "SET_ACTIVITY",
@@ -182,7 +177,7 @@ mod tests {
     use super::*;
     use crate::pipe::Listener;
 
-    fn shown(agents: usize, project: Option<&str>) -> Shown {
+    fn shown(agents: usize) -> Shown {
         let working = |id: usize| crate::live::LiveSession {
             id: id.to_string(),
             agent: None,
@@ -203,7 +198,7 @@ mod tests {
             sessions: (0..agents).map(working).collect(),
             ..Live::default()
         };
-        Shown::new(&live, project.map(str::to_owned), 1_000)
+        Shown::new(&live, 1_000)
     }
 
     fn welcome(listener: &mut Listener) -> Pipe {
@@ -236,11 +231,10 @@ mod tests {
             again: Duration::from_millis(60),
         };
         let (mut discord, connected) = Discord::follow(vec![name], pace).unwrap();
-        discord.show(shown(2, Some("orchard")));
+        discord.show(shown(2));
         let mut pipe = welcome(&mut listener);
         let first = json!({
             "details": "2 agents working",
-            "state": "orchard",
             "timestamps": { "start": 1_000 },
         });
         assert_eq!(activity(&mut pipe), first);
@@ -249,7 +243,7 @@ mod tests {
         drop(pipe);
         let mut pipe = welcome(&mut listener);
         assert_eq!(activity(&mut pipe), first);
-        discord.show(shown(0, None));
+        discord.show(shown(0));
         let quiet = json!({ "timestamps": { "start": 1_000 } });
         while activity(&mut pipe) != quiet {}
         drop(discord);

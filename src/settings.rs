@@ -70,9 +70,9 @@ impl PillPlace {
 #[serde(rename_all = "snake_case")]
 pub enum PillOpens {
     #[default]
+    #[serde(alias = "while_working")]
     OnClick,
     OnHover,
-    WhileWorking,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,11 +128,7 @@ pub struct WorkspaceSettings {
     pub keep_apart: bool,
     #[serde(deserialize_with = "without_dev_suite")]
     pub shared: BTreeSet<Shared>,
-    pub show_unclaimed: bool,
-    pub closed_keep_theirs: bool,
-    pub closed_kept: usize,
     pub alerts: AlertsFrom,
-    pub mark_waiting: bool,
     pub strip: TopStrip,
 }
 
@@ -147,11 +143,7 @@ impl Default for WorkspaceSettings {
         Self {
             keep_apart: true,
             shared: BTreeSet::new(),
-            show_unclaimed: false,
-            closed_keep_theirs: true,
-            closed_kept: 10,
             alerts: AlertsFrom::NeedsYou,
-            mark_waiting: true,
             strip: TopStrip::Layouts,
         }
     }
@@ -247,15 +239,12 @@ pub struct Settings {
     pub notify_needs_you: bool,
     pub notify_finished: bool,
     pub sounds: bool,
-    pub remind_minutes: u64,
     pub pill: ShowPill,
     pub pill_size: PillSize,
     pub pill_opens: PillOpens,
     pub pill_place: PillPlace,
-    pub pill_idle_percent: u8,
     pub shortcut: Option<String>,
     pub keep_running: bool,
-    pub quit_unused_minutes: u64,
     pub reuse_preview_tabs: bool,
     #[serde(default = "Custom::before_mods")]
     pub custom: Custom,
@@ -269,7 +258,6 @@ pub struct Settings {
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
     pub debug: crate::debug::Config,
-    pub discord_project: bool,
 }
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -320,15 +308,12 @@ impl Default for Settings {
             notify_needs_you: true,
             notify_finished: false,
             sounds: false,
-            remind_minutes: 0,
             pill: ShowPill::WhileWorking,
             pill_size: PillSize::Medium,
             pill_opens: PillOpens::OnClick,
             pill_place: PillPlace::WhereDragged,
-            pill_idle_percent: 100,
             shortcut: Some("ctrl-alt-space".to_owned()),
             keep_running: false,
-            quit_unused_minutes: 15,
             reuse_preview_tabs: true,
             custom: Custom::default(),
             links_in: LinksIn::Lattice,
@@ -341,7 +326,6 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             language: Default::default(),
             debug: Default::default(),
-            discord_project: false,
         }
     }
 }
@@ -434,10 +418,6 @@ pub struct WindowPlace {
 #[serde(default)]
 pub struct State {
     pub window: Option<WindowPlace>,
-    pub tabs: Vec<SavedTab>,
-    pub active_tab: usize,
-    pub panel: Option<String>,
-    pub notes_open: bool,
     pub folder: Option<PathBuf>,
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
@@ -448,7 +428,6 @@ pub struct State {
     pub unfolded: Vec<PathBuf>,
     pub last_started: Option<String>,
     pub groups: Groups,
-    pub mod_panel: Option<String>,
     pub source: Option<PathBuf>,
     pub update_put_off: Option<String>,
     pub workspace: Option<u64>,
@@ -545,10 +524,10 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("lattice-copies-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join("state.json");
-        let read = |returned| open::<State>(&path, returned).map(|state| state.active_tab);
-        fs::write(&path, r#"{"active_tab": 1}"#).unwrap();
+        let read = |returned| open::<State>(&path, returned).map(|state| state.focused_pane);
+        fs::write(&path, r#"{"focused_pane": 1}"#).unwrap();
         keep(&path, true).unwrap();
-        fs::write(&path, r#"{"active_tab": 2}"#).unwrap();
+        fs::write(&path, r#"{"focused_pane": 2}"#).unwrap();
         keep(&path, false).unwrap();
         assert_eq!(read(true).unwrap(), 2);
         fs::write(&path, "unreadable").unwrap();
@@ -609,6 +588,12 @@ mod tests {
         fs::write(&path, r#"{"zoom": 110}"#).unwrap();
         assert_eq!(on(), [true; 2]);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_pill_saved_to_open_while_agents_work_opens_on_a_click() {
+        let saved = serde_json::from_str::<Settings>(r#"{"pill_opens": "while_working"}"#);
+        assert_eq!(saved.unwrap().pill_opens, PillOpens::OnClick);
     }
 
     #[test]
