@@ -29,7 +29,7 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 - **How full it is.** Each session shows how much of its context window is used, and turns yellow and then red as it nears the point where the agent summarises older conversation. Its details add the lines it changed and its pull request, and its menu copies the command that resumes it or opens it in Windows Terminal.
 - **WSL.** Sessions, folders, files, search, terminals, scripts and Git work inside your running Linux distributions, and each one is offered when you start something new. Lattice does not start a stopped one just to look.
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it. Type `@` to name files and folders, and pick the model and what a new session may do without asking you. The choices are the ones the agent you have installed knows, and one that skips the permission checks is marked in red and never remembered.
-- **Tabs for everything.** Sessions, terminals, files, diffs, web pages, logs and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. `Ctrl+Shift+T` brings back what you closed, whatever kind of tab it was, and a tab's menu closes the ones beside it or copies its path. **Pin tab** in that menu keeps a tab small at the start of its row. Closing the others, closing all and the middle button leave it open, and it is still there after a restart. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward through every file and place you visited in the workspace, and open a file again if you closed it. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it, and all dev suite logs share one tab.
+- **Tabs for everything.** Sessions, terminals, files, diffs, web pages and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. `Ctrl+Shift+T` brings back what you closed, whatever kind of tab it was, and a tab's menu closes the ones beside it or copies its path. **Pin tab** in that menu keeps a tab small at the start of its row. Closing the others, closing all and the middle button leave it open, and it is still there after a restart. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward through every file and place you visited in the workspace, and open a file again if you closed it. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it.
 - **Workspaces.** Keep each project to itself, with its own folders, tabs, layouts, split panes and side panels, and its own agents, session history, groups, recent alerts and search. While you work in one, the others stay out of sight, and so does a closed one: its sessions wait for it instead of turning up in another project. The name at the left of the status bar opens the list of workspaces, says what works or waits in each, and shows an amber dot when an agent in another one needs you. Terminals and agents keep running in the ones you are not looking at. Opening a session, or choosing a folder, of another workspace takes you there. Open a folder as a workspace from that list, search, the new tab page or the file list, move a tab to another one from its menu, and reopen a closed one with its tabs and layouts. The same list offers the windows you have in VS Code, with their Claude sessions, files and split.
 - **A window for each workspace.** Work on one project in one window, another in a second, and try things out in a third. Each window has its own tabs and side panels, and shows only what belongs to its workspace. A session belongs where you started it, or else to the workspace that holds its folder. **Show every session here** in the workspace's menu brings the rest in, sessions of no workspace included. Notifications and the pill follow the workspaces on screen, and an agent that needs you still reaches you from any of them. **Settings > Workspaces** changes all of this: click or drag what every workspace should share from one box to the other, and pick what the strip at the top holds from small pictures of the window. **Settings > Alerts** says which alerts cross over. A mod can belong to the workspaces of certain folders. `Ctrl+Alt+M` moves a workspace to a window of its own and its menu moves it back, while its terminals and agents keep running. **New scratch workspace** makes an empty folder in `Scratch` in your user folder. Every window comes back after **Quit Lattice**. Closing one of several windows closes its workspaces, and the last ten closed can be reopened.
 - **Layouts.** Give a workspace several arrangements of tabs, panes and side panels. `Ctrl+Alt+L` shows each as a small picture of its panes and swaps the whole window to the one you pick. Start a new one there with one to four panes, and each empty pane offers a new tab, a terminal or a recent session. The layouts of the workspace you are in line up along the top of the window, where you can drag a tab onto one, and they close and come back with their workspace.
@@ -50,10 +50,9 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 - **Scripts and tests.** The Scripts panel (`Ctrl+Shift+R`) lists what the current folder can run: `package.json`, Cargo, Go, .NET, pytest, Make, just, Deno, Composer, VS Code tasks and PowerShell scripts. Run one with a click or from search, see which passed and how long they took, open the problems it printed at their lines, and when one fails, ask an agent about it with the command and the end of its output already filled in.
 - **Strata, as a mod.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
 - **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
-- **Dev suite, as a mod.** Run a local dev suite from here, found on your PC by its layout, a folder with `dev.ps1` and `console`: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **Settings that show what they do.** The usual values are meant to be left alone, so the seven pages hold only what people often change. The editor's page has a piece of real code that changes as you switch things on, you pick the look from small pictures of the window, and you put the pill where you want it on a small screen. Rarer options are folded under **More**. Type what you want to change, in your own words, and every setting that matches shows up from all pages, ready to change there. What few people change is in a [settings file](docs/settings.md), which Lattice follows as soon as you save it.
-- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and Duet, Discord and the dev suite are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
+- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and Duet, and Discord are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 - **On a phone, with the same switch.** Duet, a phone and PC companion app, can also start or continue a session with a first message, send more messages to a session that Lattice runs, and interrupt it.
 - **On your Discord profile, as a mod.** Others see that you use Lattice, since when, and how many agents are working. The name of the folder you work in is only added if you set `discord_project` in the [settings file](docs/settings.md).
@@ -75,11 +74,10 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
   <img src=".images/groups.png" width="440" alt="Two groups in the side panel, each holding sessions, a terminal, files and folders">
 </p>
 <p align="center">
-  <img src=".images/suite.png" width="440" alt="The dev suite page with its services, what needs fixing and buttons to start and stop them">
   <img src=".images/usage.png" width="440" alt="Token usage for 30 days split by agent, with plan limits and a table of models">
+  <img src=".images/customise.png" width="440" alt="The Customise page, where each feature can be switched off">
 </p>
 <p align="center">
-  <img src=".images/customise.png" width="440" alt="The Customise page, where each feature can be switched off">
   <img src=".images/light.png" width="440" alt="A conversation in the light theme">
 </p>
 
@@ -94,7 +92,6 @@ flowchart LR
     I --> L
     L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
     L -- HTTPS --> S[Strata]
-    L -- localhost --> D[Dev suite]
     L <-- local pipe --> T[Slate, Duet]
 ```
 
@@ -264,7 +261,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | ``Ctrl+Shift+` `` | New terminal at the bottom |
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
 | `Ctrl+Shift+Y` | Send the selection to Strata |
-| `Ctrl+Shift+S`, `E`, `G`, `D` | Sessions, files, Git, dev suite |
+| `Ctrl+Shift+S`, `E`, `G` | Sessions, files, Git |
 | `Ctrl+P`, `Ctrl+Alt+P` | Open a file by name |
 | `Ctrl+Shift+P` | Run a command |
 | `Ctrl+Shift+F` | Search inside files. `F4` and `Shift+F4` step through the results |
@@ -374,10 +371,10 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |
 | `src/updates.rs` | Looks for a new release, downloads it and checks it |
 | `examples/mods/` | Two mods to start from |
-| `src/strata.rs`, `src/devsuite.rs`, `src/git.rs` | The clients for Strata, the dev suite and Git |
+| `src/strata.rs`, `src/git.rs` | The clients for Strata and Git |
 | `src/browsers.rs` | Finds installed browsers and their profiles, bookmarks and history |
 | `src/build_output.rs` | Reads the problems that compilers, linters and tests print |
-| `src/log_text.rs`, `src/pictures.rs` | Searches service logs, and takes page screenshots and program icons |
+| `src/log_text.rs`, `src/pictures.rs` | Tidies what a debugged program prints, and takes page screenshots and program icons |
 | `assets/` | The icon, the Graphite theme and licence texts that packages leave out |
 | `scripts/`, `scripts/linux/` | Builds, installs, makes the setup file, the Linux archive and the third-party notices |
 

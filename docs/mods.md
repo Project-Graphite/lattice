@@ -126,7 +126,7 @@ A folder becomes the folder you work in; a file opens in a tab. They appear in s
 | `size` | The size of the whole window's content in percent, from 80 to 160 |
 | `density` | `compact` or `comfortable`: the space in the side rail, status bar and overview |
 | `radius` | How round buttons, fields, menus and dialogs are, from 0 to 16 |
-| `hide` | Parts to hide: `status-bar`, `workspace-button` (the workspace's name in the status bar), `workspace-strip` (the strip at the top), `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits`, `overview-suite` |
+| `hide` | Parts to hide: `status-bar`, `workspace-button` (the workspace's name in the status bar), `workspace-strip` (the strip at the top), `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits` |
 
 A look change asks for nothing new: it applies while the mod is on. When two mods set the same
 thing, the one later by name wins.

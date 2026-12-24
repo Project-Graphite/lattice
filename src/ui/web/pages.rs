@@ -1,6 +1,5 @@
 use super::{START, WebTab, destination};
 use crate::browsers::{Saved, host, is_local};
-use crate::devsuite;
 use crate::theme::ink;
 use crate::ui::{heading, icon};
 use gpui_kit::assets::IconName;
@@ -51,44 +50,6 @@ impl WebTab {
         if url != START && !url.is_empty() {
             self.go(url, window, cx);
         }
-    }
-
-    pub(super) fn look_around(&mut self, cx: &mut Context<Self>) {
-        let hub = self.hub.read(cx);
-        let Some(folder) = hub.settings.dev_suite.clone() else {
-            return;
-        };
-        let cache = hub.paths.data.join("services.json");
-        let reading = cx.background_spawn(async move { devsuite::read(&folder, &cache) });
-        self._looking = Some(cx.spawn(async move |this, cx| {
-            let suite = reading.await;
-            this.update(cx, |this, cx| {
-                let links = suite
-                    .links
-                    .into_iter()
-                    .filter(|link| link.up)
-                    .map(|link| (link.label, link.url));
-                let services = suite
-                    .services
-                    .into_iter()
-                    .filter(|service| service.state.is_up())
-                    .filter_map(|service| Some((service.name, service.url?)));
-                let mut local: Vec<Saved> = Vec::new();
-                for (title, url) in links.chain(services) {
-                    if !local.iter().any(|known| known.url == url) {
-                        local.push(Saved {
-                            url,
-                            title,
-                            weight: 0,
-                            bookmark: false,
-                        });
-                    }
-                }
-                this.local = local;
-                cx.notify();
-            })
-            .ok();
-        }));
     }
 
     fn row(
@@ -177,7 +138,7 @@ impl WebTab {
             .collect::<Vec<_>>();
         frequent.sort_by_key(|saved| std::cmp::Reverse(saved.weight));
         frequent.truncate(FREQUENT);
-        let mut local = self.local.clone();
+        let mut local: Vec<Saved> = Vec::new();
         let mut visited = visits
             .iter()
             .filter(|saved| is_local(&saved.url))

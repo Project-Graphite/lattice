@@ -34,14 +34,11 @@ mod requests;
 mod saying;
 mod scripts;
 mod search_panel;
-mod service_log;
-mod services;
 mod session;
 mod session_details;
 mod sessions;
 mod snapshot;
 mod source;
-mod suite;
 mod table;
 mod updater;
 mod usage;
@@ -176,7 +173,6 @@ pub enum Open {
         root: PathBuf,
         id: String,
     },
-    ServiceLog(String),
     Kept(Box<Open>),
     Member(Member),
     Group(u64),
@@ -184,7 +180,6 @@ pub enum Open {
         id: u64,
         split: bool,
     },
-    Suite,
     Workspace(PathBuf),
     About(asker::About),
     Script(Box<Script>),

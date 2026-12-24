@@ -12,9 +12,9 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetPropW, GetWindowRect, IsIconic, IsWindowVisible, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
-    SetWindowPos, ShowWindow, WM_DPICHANGED,
+    EnumWindows, GetClientRect, GetPropW, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW, SetWindowPos,
+    ShowWindow, WM_DPICHANGED,
 };
 use windows_sys::core::BOOL;
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -107,11 +107,6 @@ impl Frame {
             );
             SetForegroundWindow(window);
         }
-    }
-
-    pub fn is_out_of_sight(self) -> bool {
-        let window = self.0 as HWND;
-        unsafe { IsIconic(window) != 0 || IsWindowVisible(window) == 0 }
     }
 
     pub fn hide(self) {

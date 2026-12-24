@@ -258,7 +258,6 @@ impl Customise {
             Check::Git => answer(found.git, "Installed", "Not installed"),
             Check::Beacon => answer(found.beacon, "Connected", "No agent connected"),
             Check::Strata => answer(found.strata, "Signed in", "Not signed in"),
-            Check::DevSuite => answer(hub.settings.dev_suite.is_some(), "Found", "Not found yet"),
             Check::Discord => answer(hub.on_discord, "Connected", "Discord is not open"),
             Check::Slate => match hub.tablet() {
                 Some(true) => (true, "Connected"),

@@ -1131,6 +1131,7 @@ impl Workspace {
 pub(super) mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
+    use crate::docks::Area;
     use crate::settings::{SavedTab, Settings};
     use crate::terminal::tests::waiting;
     use crate::theme;
@@ -1367,6 +1368,33 @@ pub(super) mod tests {
             assert!(this.hub.read(cx).screens.recent.is_empty());
         });
         drop((workspace, view));
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_tab_of_a_removed_feature_is_left_out_and_the_others_come_back(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = Rig::new("spaces-removed", cx);
+        let state = State {
+            tabs: vec![
+                serde_json::from_str(r#"{"kind": "suite"}"#).unwrap(),
+                rig.file("one/a.md"),
+                rig.file("one/b.md"),
+            ],
+            active_tab: 2,
+            panel: Some("services".to_owned()),
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            assert_eq!(files(this, 0, cx), ["a.md", "b.md"]);
+            assert_eq!(this.active(), Some(this.tabs_of(0)[0]));
+            assert_eq!(this.shown_in(Area::Left, window, cx), None);
+        });
+        drop(workspace);
         shut(&mut window);
         rig.remove();
     }

@@ -53,12 +53,9 @@ use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
 use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
-use super::service_log::ServiceLog;
-use super::services::ServicesPanel;
 use super::session::{SessionEvent, SessionTab};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::source::{SourceEvent, SourcePanel};
-use super::suite::SuitePage;
 use super::table::TableTab;
 use super::updater;
 use super::usage::UsageTab;
@@ -139,8 +136,6 @@ actions!(
         StepOver,
         StepInto,
         StepOut,
-        ShowServices,
-        ShowSuite,
         ShowUsage,
         ShowTable,
         ShowPreferences,
@@ -277,12 +272,6 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::RedoDot, "Step over", Box::new(StepOver)),
         (IconName::ArrowDownToDot, "Step into", Box::new(StepInto)),
         (IconName::ArrowUpFromDot, "Step out", Box::new(StepOut)),
-        (
-            IconName::ServerCog,
-            "Show dev suite",
-            Box::new(ShowServices),
-        ),
-        (IconName::ServerCog, "Dev suite page", Box::new(ShowSuite)),
         (
             IconName::NotebookPen,
             "Show or hide notes",
@@ -445,7 +434,6 @@ enum Panel {
     Git,
     Scripts,
     Debug,
-    Services,
     Groups,
     Mods,
     Notes,
@@ -453,13 +441,12 @@ enum Panel {
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 10] = [
+    const ALL: [(Self, &'static str); 9] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
         (Self::Scripts, "scripts"),
         (Self::Debug, "debug"),
-        (Self::Services, "services"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
         (Self::Notes, "notes"),
@@ -497,12 +484,10 @@ enum View {
     Strata(Entity<WebTab>),
     Changes(Entity<ChangesTab>),
     History(Entity<HistoryTab>),
-    Log(Entity<ServiceLog>),
     Usage(Entity<UsageTab>),
     Table(Entity<TableTab>),
     Preferences(Entity<Preferences>),
     Customise(Entity<Customise>),
-    Suite(Entity<SuitePage>),
 }
 
 impl View {
@@ -513,12 +498,10 @@ impl View {
             Self::Web(view) | Self::Strata(view) => view.clone().into_any_element(),
             Self::Changes(view) => view.clone().into_any_element(),
             Self::History(view) => view.clone().into_any_element(),
-            Self::Log(view) => view.clone().into_any_element(),
             Self::Usage(view) => view.clone().into_any_element(),
             Self::Table(view) => view.clone().into_any_element(),
             Self::Preferences(view) => view.clone().into_any_element(),
             Self::Customise(view) => view.clone().into_any_element(),
-            Self::Suite(view) => view.clone().into_any_element(),
         }
     }
 
@@ -533,12 +516,10 @@ impl View {
             Self::Strata(_) => IconName::Layers,
             Self::Changes(_) => IconName::GitCommitHorizontal,
             Self::History(_) => IconName::RotateCcwClock,
-            Self::Log(_) => IconName::ScrollText,
             Self::Usage(_) => IconName::ChartColumn,
             Self::Table(_) => IconName::Users,
             Self::Preferences(_) => IconName::Settings,
             Self::Customise(_) => IconName::Blocks,
-            Self::Suite(_) => IconName::ServerCog,
         })
     }
 
@@ -612,12 +593,10 @@ impl View {
             Self::Strata(_) => "Strata".to_owned(),
             Self::Changes(view) => view.read(cx).title(),
             Self::History(view) => view.read(cx).title(),
-            Self::Log(view) => view.read(cx).name.clone(),
             Self::Usage(_) => "Usage".to_owned(),
             Self::Table(_) => "Round table".to_owned(),
             Self::Preferences(_) => "Settings".to_owned(),
             Self::Customise(_) => "Customise".to_owned(),
-            Self::Suite(_) => "Dev suite".to_owned(),
         }
     }
 
@@ -646,7 +625,6 @@ impl View {
             Self::Strata(_) => Some(SavedTab::Strata),
             Self::Usage(_) => Some(SavedTab::Usage),
             Self::Table(_) => Some(SavedTab::Table),
-            Self::Suite(_) => Some(SavedTab::Suite),
             Self::Preferences(_) => Some(SavedTab::Settings),
             Self::Customise(_) => Some(SavedTab::Customise),
             Self::History(view) => {
@@ -668,7 +646,6 @@ impl View {
                     What::File { .. } | What::Stash { .. } | What::Session(_) => None,
                 }
             }
-            Self::Log(_) => None,
         }
     }
 
@@ -684,9 +661,7 @@ impl View {
             }
             Self::File(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::History(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
-            Self::Log(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
-            Self::Suite(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Customise(view) => view.update(cx, |view, cx| view.show(shown, cx)),
             Self::Changes(view) => view.update(cx, |view, cx| view.show(shown, cx)),
             Self::Usage(_) | Self::Preferences(_) => {}
@@ -721,12 +696,10 @@ impl View {
                 let view = view.read(cx);
                 Subject::History(view.path.clone(), view.lines)
             }
-            Self::Log(_) => Subject::Log,
             Self::Usage(_) => Subject::Usage,
             Self::Table(_) => Subject::Table,
             Self::Preferences(_) => Subject::Settings,
             Self::Customise(_) => Subject::Customise,
-            Self::Suite(_) => Subject::Suite,
         }
     }
 
@@ -744,10 +717,9 @@ impl View {
             Self::Web(_) => Sort::Web,
             Self::Strata(_) => Sort::Strata,
             Self::Changes(_) | Self::History(_) => Sort::Diff,
-            Self::Log(_) => Sort::Log,
             Self::Usage(_) => Sort::Usage,
             Self::Table(_) => Sort::Table,
-            Self::Preferences(_) | Self::Customise(_) | Self::Suite(_) => Sort::Settings,
+            Self::Preferences(_) | Self::Customise(_) => Sort::Settings,
         }
     }
 }
@@ -800,7 +772,6 @@ pub struct Workspace {
     source: Entity<SourcePanel>,
     scripts: Entity<ScriptsPanel>,
     debugging: Entity<DebugPanel>,
-    services: Entity<ServicesPanel>,
     notes: Entity<NotesPanel>,
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
     zoomed: u32,
@@ -901,7 +872,6 @@ impl Workspace {
         if let Some(frame) = Frame::of(window) {
             frame.mark();
         }
-        let services = cx.new(|cx| ServicesPanel::new(hub.clone(), cx));
         let sessions = cx.new(|cx| SessionsPanel::new(desk.clone(), window, cx));
         let explorer = cx.new(|cx| Explorer::new(desk.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(desk.clone(), window, cx));
@@ -909,7 +879,7 @@ impl Workspace {
         let scripts = cx.new(|cx| ScriptsPanel::new(desk.clone(), window, cx));
         let debugging = cx.new(|cx| DebugPanel::new(desk.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
-        let home = cx.new(|cx| Home::new(desk.clone(), services.clone(), window, cx));
+        let home = cx.new(|cx| Home::new(desk.clone(), window, cx));
         let groups = cx.new(|cx| GroupsPanel::new(desk.clone(), cx));
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -956,7 +926,6 @@ impl Workspace {
                 }
             }),
             cx.observe(&source, |_, _, cx| cx.notify()),
-            cx.observe(&services, |_, _, cx| cx.notify()),
             cx.subscribe_in(&sessions, window, |this, _, event, window, cx| {
                 let SessionsEvent::Menu(at, menu) = event;
                 this.show_menu(*at, menu.clone(), window, cx);
@@ -1052,7 +1021,6 @@ impl Workspace {
             source,
             scripts,
             debugging,
-            services,
             notes,
             mod_panels: BTreeMap::new(),
             zoomed: 100,
@@ -1129,6 +1097,7 @@ impl Workspace {
         for (at, parcel) in packed.tabs.into_iter().enumerate() {
             let mut known = None;
             let (view, subscription) = match parcel {
+                Parcel::Saved(SavedTab::Unknown) => continue,
                 Parcel::Saved(tab)
                     if saved_feature(&tab)
                         .is_some_and(|feature| !self.hub.read(cx).on(feature)) =>
@@ -1230,16 +1199,6 @@ impl Workspace {
             Open::Review { root, id } => {
                 let view = cx.new(|cx| ChangesTab::new(hub, root, What::Session(id), cx));
                 (View::Changes(view), None)
-            }
-            Open::ServiceLog(name) => {
-                let services = self.services.clone();
-                let view = cx.new(|cx| ServiceLog::new(hub, services, name, cx));
-                (View::Log(view), None)
-            }
-            Open::Suite => {
-                let services = self.services.clone();
-                let view = cx.new(|cx| SuitePage::new(hub, services, cx));
-                (View::Suite(view), None)
             }
             Open::Customise => {
                 let view = cx.new(|cx| Customise::new(hub, window, cx));
@@ -1579,7 +1538,6 @@ impl Workspace {
             Open::Table => (Subject::Table, Sort::Table),
             Open::Preferences => (Subject::Settings, Sort::Settings),
             Open::Customise => (Subject::Customise, Sort::Settings),
-            Open::Suite => (Subject::Suite, Sort::Settings),
             Open::Diff { root, file, staged } => (
                 Subject::Diff(
                     root.clone(),
@@ -1622,7 +1580,6 @@ impl Workspace {
                 Subject::Diff(root.clone(), What::Session(id.clone())),
                 Sort::Diff,
             ),
-            Open::ServiceLog(_) => (Subject::Log, Sort::Log),
             Open::History { path, lines } => (Subject::History(path.clone(), *lines), Sort::Diff),
             Open::Restore { .. }
             | Open::Kept(_)
@@ -1708,9 +1665,6 @@ impl Workspace {
             (View::Strata(view), Open::StrataPage(page)) if known && page != "/" => {
                 let url = self.strata_url(&page, cx);
                 view.update(cx, |view, cx| view.go(url, window, cx));
-            }
-            (View::Log(view), Open::ServiceLog(name)) => {
-                view.update(cx, |view, cx| view.switch(name, cx));
             }
             (View::Changes(view), _) if known => view.update(cx, |view, cx| view.refresh(cx)),
             (View::History(view), _) if known => {
@@ -2052,20 +2006,8 @@ impl Workspace {
 
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
         let awake = window.is_window_active();
-        let overview = self.panes.leaves()[0].active.is_none();
-        let follows_services = self
-            .shown_tabs(cx)
-            .into_iter()
-            .filter_map(|id| self.view(id))
-            .any(|view| matches!(view, View::Suite(_) | View::Log(_)));
         let panels = self.shown_panels(window, cx);
         let shows = |panel: Panel| panels.iter().any(|key| key == panel.key());
-        self.services.update(cx, |services, cx| {
-            services.set_watching(
-                awake && (shows(Panel::Services) || overview || follows_services),
-                cx,
-            );
-        });
         self.source.update(cx, |source, cx| {
             source.set_watching(awake && shows(Panel::Git), cx);
         });
@@ -2146,9 +2088,6 @@ impl Workspace {
                 } else {
                     "Something is still running in this terminal. Closing stops it."
                 })
-            }
-            View::Suite(view) if view.read(cx).is_busy(cx) => {
-                Some("A dev suite command is still running here. Closing stops it.")
             }
             View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
                 Some("A download is still running here. Closing stops it.")
@@ -2588,7 +2527,6 @@ impl Workspace {
             self.working = working;
             self.source.update(cx, |source, cx| source.refresh(cx));
         }
-        self.services.update(cx, |services, cx| services.find(cx));
         self.follow_groups(cx);
         if self.desk.read(cx).folder.is_none()
             && self.spaces[self.shown].folders.is_empty()
@@ -3128,11 +3066,6 @@ impl Workspace {
         let status = self.source.read(cx).own();
         let compact = hub.look().compact == Some(true);
         let sight = desk.sight(hub);
-        let services = self.services.read(cx).services_in(sight);
-        let up = services
-            .iter()
-            .filter(|service| service.state.is_up())
-            .count();
         let count = |wanted: Activity| {
             hub.live
                 .sessions
@@ -3263,17 +3196,6 @@ impl Workspace {
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.activate(None, window, cx);
-                        })),
-                )
-            })
-
-            .when(!services.is_empty(), |this| {
-                this.child(
-                    item("status-services")
-                        .child(icon(IconName::ServerCog, 12.))
-                        .child(format!("{up}/{}", services.len()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_panel(Some(Panel::Services), window, cx);
                         })),
                 )
             })
@@ -3569,14 +3491,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &StepOut, _, cx| {
                 this.debug(|debugger, cx| debugger.go("stepOut", cx), cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowServices, window, cx| {
-                this.show_panel(Some(Panel::Services), window, cx);
-            }))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| {
                 this.open(Open::Usage, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowSuite, window, cx| {
-                this.open(Open::Suite, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowTable, window, cx| {
                 this.open(Open::Table, window, cx);

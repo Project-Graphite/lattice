@@ -41,7 +41,7 @@ pub const COLOURS: [&str; 11] = [
     "warning",
     "danger",
 ];
-pub const PARTS: [&str; 9] = [
+pub const PARTS: [&str; 8] = [
     "status-bar",
     "workspace-button",
     "workspace-strip",
@@ -50,7 +50,6 @@ pub const PARTS: [&str; 9] = [
     "overview-table",
     "overview-recent",
     "overview-limits",
-    "overview-suite",
 ];
 const SHORTEST_INTERVAL: u64 = 10;
 const LONGEST_RUN: Duration = Duration::from_secs(60);
