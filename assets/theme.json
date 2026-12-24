@@ -1,0 +1,249 @@
+{
+  "font.size": 15,
+  "mono_font.size": 13,
+  "radius": 6,
+  "radius.lg": 10,
+  "shadow": true,
+  "colors": {
+    "background": "$background",
+    "foreground": "$text",
+    "border": "$outline",
+    "window.border": "$outline_strong",
+    "accent.background": "$overlay",
+    "accent.foreground": "$text",
+    "accordion.background": "$background",
+    "button.background": "$raised",
+    "button.foreground": "$text",
+    "button.hover.background": "$overlay",
+    "button.active.background": "$outline_strong",
+    "button.primary.background": "$accent",
+    "button.primary.foreground": "$on_accent",
+    "button.primary.hover.background": "$accent_hover",
+    "button.primary.active.background": "$accent_pressed",
+    "button.secondary.background": "$raised",
+    "button.secondary.foreground": "$text",
+    "button.secondary.hover.background": "$overlay",
+    "button.secondary.active.background": "$outline_strong",
+    "button.danger.background": "$danger",
+    "button.danger.foreground": "$on_fill",
+    "button.danger.hover.background": "$danger@E6",
+    "button.danger.active.background": "$danger@CC",
+    "group_box.background": "$surface",
+    "group_box.foreground": "$text",
+    "group_box.title.foreground": "$muted",
+    "caret": "$mark",
+    "chart.1": "$accent",
+    "chart.2": "$muted",
+    "chart.3": "$outline_strong",
+    "chart.4": "$faint",
+    "chart.5": "$overlay",
+    "chart.grid": "$overlay",
+    "danger.background": "$danger",
+    "danger.foreground": "$on_fill",
+    "description_list.label.background": "$surface",
+    "description_list.label.foreground": "$muted",
+    "drag.border": "$muted",
+    "drop_target.background": "$text@14",
+    "info.background": "$muted",
+    "info.foreground": "$on_fill",
+    "input.border": "$outline_strong",
+    "link": "$link",
+    "link.active": "$link",
+    "link.hover": "$muted",
+    "list.background": "$surface",
+    "list.active.background": "$overlay",
+    "list.active.border": "$outline_strong",
+    "list.even.background": "$surface",
+    "list.head.background": "$surface",
+    "list.hover.background": "$raised",
+    "list.highlight.foreground": "$link",
+    "muted.background": "$raised",
+    "muted.foreground": "$muted",
+    "popover.background": "$raised",
+    "popover.foreground": "$text",
+    "primary.background": "$accent",
+    "primary.foreground": "$on_accent",
+    "primary.hover.background": "$accent_hover",
+    "primary.active.background": "$accent_pressed",
+    "progress.bar.background": "$accent",
+    "ring": "$muted",
+    "scrollbar.background": "#00000000",
+    "scrollbar.thumb.background": "$text@26",
+    "scrollbar.thumb.hover.background": "$text@4D",
+    "secondary.background": "$raised",
+    "secondary.foreground": "$text",
+    "secondary.hover.background": "$overlay",
+    "secondary.active.background": "$outline_strong",
+    "selection.background": "$text@33",
+    "sidebar.background": "$surface",
+    "sidebar.foreground": "$text",
+    "sidebar.border": "$outline",
+    "sidebar.accent.background": "$overlay",
+    "sidebar.accent.foreground": "$text",
+    "sidebar.primary.background": "$accent",
+    "sidebar.primary.foreground": "$on_accent",
+    "skeleton.background": "$overlay",
+    "slider.background": "$accent",
+    "slider.thumb.background": "$background",
+    "success.background": "$positive",
+    "success.foreground": "$on_fill",
+    "switch.background": "$outline_strong",
+    "switch.thumb.background": "$background",
+    "tab.background": "$surface",
+    "tab.foreground": "$muted",
+    "tab.active.background": "$background",
+    "tab.active.foreground": "$text",
+    "tab_bar.background": "$surface",
+    "tab_bar.segmented.background": "$raised",
+    "table.background": "$background",
+    "table.active.background": "$overlay",
+    "table.active.border": "$outline_strong",
+    "table.even.background": "$background",
+    "table.head.background": "$surface",
+    "table.head.foreground": "$muted",
+    "table.hover.background": "$raised",
+    "table.row.border": "$outline",
+    "title_bar.background": "$surface",
+    "title_bar.border": "$outline",
+    "status_bar.background": "$surface",
+    "status_bar.border": "$outline",
+    "warning.background": "$warning",
+    "warning.foreground": "$on_fill",
+    "overlay": "$shade",
+    "base.red": "$danger",
+    "base.green": "$positive",
+    "base.yellow": "$warning",
+    "base.blue": "$muted",
+    "base.cyan": "$muted",
+    "base.magenta": "$muted"
+  },
+  "highlight": {
+    "editor.foreground": "$code_text",
+    "editor.background": "$background",
+    "editor.active_line.background": "$surface",
+    "editor.line_number": "$line_number",
+    "editor.active_line_number": "$muted",
+    "editor.invisible": "$outline_strong",
+    "conflict": "$warning",
+    "created": "$positive",
+    "deleted": "$danger",
+    "hidden": "$faint",
+    "hint": "$muted",
+    "modified": "$warning",
+    "predictive": "$faint",
+    "warning": "$warning",
+    "error": "$danger",
+    "info": "$muted",
+    "success": "$positive",
+    "syntax": {
+      "attribute": {
+        "color": "$attribute"
+      },
+      "boolean": {
+        "color": "$constant"
+      },
+      "comment": {
+        "color": "$comment",
+        "font_style": "italic"
+      },
+      "comment.doc": {
+        "color": "$comment",
+        "font_style": "italic"
+      },
+      "constant": {
+        "color": "$constant"
+      },
+      "constructor": {
+        "color": "$type"
+      },
+      "embedded": {
+        "color": "$code_text"
+      },
+      "emphasis": {
+        "font_style": "italic"
+      },
+      "emphasis.strong": {
+        "font_weight": 700
+      },
+      "enum": {
+        "color": "$type"
+      },
+      "function": {
+        "color": "$function"
+      },
+      "keyword": {
+        "color": "$keyword"
+      },
+      "label": {
+        "color": "$attribute"
+      },
+      "link_text": {
+        "color": "$function"
+      },
+      "link_uri": {
+        "color": "$string"
+      },
+      "number": {
+        "color": "$constant"
+      },
+      "operator": {
+        "color": "$operator"
+      },
+      "property": {
+        "color": "$property"
+      },
+      "punctuation": {
+        "color": "$punctuation"
+      },
+      "punctuation.bracket": {
+        "color": "$punctuation"
+      },
+      "punctuation.delimiter": {
+        "color": "$punctuation"
+      },
+      "punctuation.list_marker": {
+        "color": "$keyword"
+      },
+      "punctuation.special": {
+        "color": "$escape"
+      },
+      "string": {
+        "color": "$string"
+      },
+      "string.escape": {
+        "color": "$escape"
+      },
+      "string.regex": {
+        "color": "$escape"
+      },
+      "string.special": {
+        "color": "$string"
+      },
+      "string.special.symbol": {
+        "color": "$escape"
+      },
+      "tag": {
+        "color": "$tag"
+      },
+      "text.literal": {
+        "color": "$string"
+      },
+      "title": {
+        "color": "$function",
+        "font_weight": 700
+      },
+      "type": {
+        "color": "$type"
+      },
+      "variable": {
+        "color": "$code_text"
+      },
+      "variable.special": {
+        "color": "$tag"
+      },
+      "variant": {
+        "color": "$type"
+      }
+    }
+  }
+}

@@ -122,7 +122,7 @@ A folder becomes the folder you work in; a file opens in a tab. They appear in s
 
 | Field | Meaning |
 |---|---|
-| `dark`, `light` | Colours over the Graphite theme, as `#rrggbb`: `background`, `surface`, `raised`, `overlay`, `outline`, `outline_strong`, `text`, `muted`, `positive`, `warning`, `danger` |
+| `dark`, `light` | Colours over the theme chosen in Settings, as `#rrggbb`: `background`, `surface`, `raised`, `overlay`, `outline`, `outline_strong`, `text`, `muted`, `positive`, `warning`, `danger` |
 | `size` | The size of the whole window's content in percent, from 80 to 160 |
 | `density` | `compact` or `comfortable`: the space in the side rail, status bar and overview |
 | `radius` | How round buttons, fields, menus and dialogs are, from 0 to 16 |

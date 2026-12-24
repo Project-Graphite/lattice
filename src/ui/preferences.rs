@@ -1,3 +1,4 @@
+mod themes;
 pub mod wanted;
 
 use super::alert_settings::AlertSettings;
@@ -14,9 +15,9 @@ use super::{
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
 use crate::autostart::{self, Start};
-use crate::settings::{Appearance, Autosave, EditorSettings, Settings, Shared, TopStrip};
+use crate::settings::{Autosave, EditorSettings, Settings, Shared, TopStrip};
 use crate::system;
-use crate::theme::{DISPLAY_FONT, MONO_FONT, dark_and_light, ink};
+use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle};
@@ -34,6 +35,7 @@ const NARROW: f32 = 640.;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
+    Themes,
     Editor,
     Agents,
     Alerts,
@@ -44,8 +46,9 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::General,
+        Self::Themes,
         Self::Editor,
         Self::Agents,
         Self::Alerts,
@@ -58,6 +61,7 @@ impl Page {
     fn shown(self) -> (&'static str, IconName) {
         match self {
             Self::General => ("General", IconName::Settings),
+            Self::Themes => ("Themes", IconName::Palette),
             Self::Editor => ("Editor", IconName::TextCursor),
             Self::Agents => ("Agents", IconName::Bot),
             Self::Alerts => ("Alerts", IconName::Bell),
@@ -347,6 +351,7 @@ impl Preferences {
     fn body(&self, page: Page, cx: &mut Context<Self>) -> Div {
         match page {
             Page::General => self.general(cx),
+            Page::Themes => self.themes(cx),
             Page::Editor => self.editor(cx),
             Page::Agents => self.agents(cx),
             Page::Alerts => div().child(self.alerts.clone()),
@@ -451,51 +456,15 @@ impl Preferences {
 
     fn general(&self, cx: &mut Context<Self>) -> Div {
         let settings = self.hub.read(cx).settings.clone();
-        let hub = self.hub.clone();
-        let half = |ink| {
-            div()
-                .w_1_2()
-                .h_full()
-                .overflow_hidden()
-                .child(small_window(ink, &["Code"], None).w(px(130.)).h_full())
-        };
-        let [dark, light] = dark_and_light(cx);
         v_flex()
             .gap_8()
             .child(
-                settings_section("Look", cx)
-                    .child(setting("Appearance").items_start().child(pictured(
-                        [
-                            (
-                                system::LIKE_IT,
-                                Appearance::System,
-                                h_flex().child(half(dark)).child(half(light)),
-                            ),
-                            (
-                                "Dark",
-                                Appearance::Dark,
-                                small_window(dark, &["Code"], None),
-                            ),
-                            (
-                                "Light",
-                                Appearance::Light,
-                                small_window(light, &["Code"], None),
-                            ),
-                        ],
-                        settings.appearance,
-                        cx,
-                        move |appearance, cx| {
-                            hub.update(cx, |hub, cx| {
-                                hub.change_settings(|now| now.appearance = appearance, cx);
-                            });
-                        },
-                    )))
-                    .child(setting("Zoom").child(self.sizes(
-                        "zoom",
-                        format!("{}%", settings.zoom),
-                        Settings::zoom_by,
-                        cx,
-                    ))),
+                settings_section("Look", cx).child(setting("Zoom").child(self.sizes(
+                    "zoom",
+                    format!("{}%", settings.zoom),
+                    Settings::zoom_by,
+                    cx,
+                ))),
             )
             .child(
                 settings_section("Terminal", cx)

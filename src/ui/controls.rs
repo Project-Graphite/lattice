@@ -45,47 +45,57 @@ pub fn ticks(ticks: impl IntoIterator<Item = Toggle>) -> Div {
     h_flex().flex_1().flex_wrap().gap_2().children(ticks)
 }
 
+pub fn choice(
+    name: &'static str,
+    on: bool,
+    size: Size<Pixels>,
+    picture: Div,
+    cx: &App,
+) -> Stateful<Div> {
+    let ink = ink(cx);
+    v_flex()
+        .id(name)
+        .role(Role::RadioButton)
+        .aria_label(name)
+        .aria_selected(on)
+        .tab_index(0)
+        .p(px(5.))
+        .gap_2()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|style| style.border_color(ink.muted))
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .text_color(if on { ink.text } else { ink.muted })
+        .hover(|style| style.text_color(ink.text))
+        .child(
+            div()
+                .w(size.width)
+                .h(size.height)
+                .p(px(2.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if on { ink.text } else { ink.outline_strong })
+                .child(picture.size_full().rounded(px(5.)).overflow_hidden()),
+        )
+}
+
 pub fn pictured<T: Copy + PartialEq + 'static>(
     options: [(&'static str, T, Div); 3],
     now: T,
     cx: &App,
     pick: impl Fn(T, &mut App) + Clone + 'static,
 ) -> Div {
-    let ink = ink(cx);
     h_flex()
         .flex_1()
         .flex_wrap()
         .gap_2()
         .ml(px(-6.))
         .children(options.map(|(name, option, picture)| {
-            let (on, pick) = (option == now, pick.clone());
-            v_flex()
-                .id(name)
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_selected(on)
-                .tab_index(0)
-                .p(px(5.))
-                .gap_2()
+            let pick = pick.clone();
+            choice(name, option == now, size(px(136.), px(84.)), picture, cx)
                 .items_center()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(transparent_black())
-                .focus_visible(|style| style.border_color(ink.muted))
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .text_color(if on { ink.text } else { ink.muted })
-                .hover(|style| style.text_color(ink.text))
-                .child(
-                    div()
-                        .w(px(136.))
-                        .h(px(84.))
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(if on { ink.text } else { ink.outline_strong })
-                        .child(picture.size_full().rounded(px(5.)).overflow_hidden()),
-                )
                 .child(name)
                 .on_click(move |_, _, cx| pick(option, cx))
         }))

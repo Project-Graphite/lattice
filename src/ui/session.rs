@@ -16,7 +16,7 @@ use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::terminal::{Launch, Terminal, TerminalEvent, tagged};
-use crate::theme::{MONO_FONT, YOURS, ink};
+use crate::theme::{MONO_FONT, ink};
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -1201,8 +1201,8 @@ impl SessionTab {
             Some(Entry::User(text)) => wide()
                 .pt_6()
                 .pb_2()
-                .child(div().px_4().py_3().rounded(px(10.)).bg(rgb(YOURS)).child(
-                    markdown(text.clone()).text_color(gpui_kit::white()).style(
+                .child(div().px_4().py_3().rounded(px(10.)).bg(ink.yours).child(
+                    markdown(text.clone()).text_color(ink.yours_text).style(
                         TextViewStyle::default().inline_code(HighlightStyle {
                             background_color: Some(black().opacity(0.3)),
                             ..Default::default()
