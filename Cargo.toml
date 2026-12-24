@@ -1,6 +1,6 @@
 [package]
 name = "lattice"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 rust-version = "1.100"
 description = "A native workspace for coding agents, terminals, folders, the web and Strata"
@@ -54,7 +54,7 @@ ureq = { version = "3.6", features = ["json"] }
 wry = { version = "0.57", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-graphite-notifications = { git = "https://github.com/Project-Graphite/modules", tag = "notifications/v0.1.0" }
+graphite-notifications = { git = "https://github.com/Project-Graphite/modules", tag = "notifications/v0.2.0" }
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
