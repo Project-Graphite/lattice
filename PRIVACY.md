@@ -23,7 +23,7 @@ Lattice goes on the internet only for the things listed below.
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
 | OpenAI or Google, through Codex's or Antigravity's own program | When you open the list of models for that agent while asking it something | Lattice runs `codex debug models` or `agy models`, which ask for the models your account can use. Lattice doesn't see the sign-in. |
-| The service you choose for alerts on your phone | Only if you turn this on in **Settings > Beacon** | The session's title and project, what it waits for and the start of the request |
+| The service you choose for alerts on your phone | Only if you turn this on in **Settings > Agents** | The session's title and project, what it waits for and the start of the request |
 | Discord, through its app on this PC | Only with the **Discord** mod on in **Customise** | That you use Lattice, since when, and how many agents are working. The name of the folder you work in only if you also set `discord_project` in the settings file. Discord shows it on your profile to the people who can see your activity. |
 | Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
 
@@ -57,7 +57,7 @@ not add to it.
 | `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, an index of your sessions and of the words said in them, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager, or your keyring on Linux | The Strata access token |
-| Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Beacon** |
+| Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Agents** |
 
 On Linux the first two folders are `~/.local/share/lattice` and `~/.local/share/beacon`.
 

@@ -27,6 +27,7 @@ use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+const EVERYDAY: usize = 8;
 const EXAMPLES: [(&str, &str, &str); 2] = [
     (
         "github-pull-requests",
@@ -103,6 +104,8 @@ pub struct Customise {
     found: Option<Found>,
     form: Option<Form>,
     capturing: Option<(SharedString, Subscription)>,
+    find: Entity<InputState>,
+    every_shortcut: bool,
     request: Entity<TextareaState>,
     agent: Option<Agent>,
     level: Level,
@@ -111,7 +114,7 @@ pub struct Customise {
     installing: bool,
     custom_running: bool,
     original_kept: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 fn install() -> Result<Install, String> {
@@ -165,8 +168,11 @@ impl Customise {
                 .placeholder("For example: add a button that opens our team's build page")
                 .auto_grow(3, 10)
         });
+        let find =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find a shortcut by name or keys"));
         let mut this = Self {
             _subscriptions: [
+                cx.observe(&find, |_, _, cx| cx.notify()),
                 cx.observe(&hub, |_, _, cx| cx.notify()),
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
@@ -182,6 +188,8 @@ impl Customise {
             found: None,
             form: None,
             capturing: None,
+            find,
+            every_shortcut: false,
             request,
             agent: None,
             level: Level::Decide,
@@ -292,53 +300,51 @@ impl Customise {
         )
     }
 
-    fn feature(&self, at: usize, feature: &'static Feature, cx: &mut Context<Self>) -> Div {
+    fn feature(&self, feature: &'static Feature, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let on = self.hub.read(cx).settings.custom.on(feature.id);
         let state = self.standing(feature, cx);
+        let is_met = feature.needs == "Nothing" || state.is_some_and(|(yes, _)| yes);
         let remedy = self.remedy(feature, cx);
-        h_flex()
-            .px_4()
-            .py_3()
-            .gap_3()
-            .when(at > 0, |this| this.border_t_1().border_color(ink.outline))
-            .child(icon(feature.icon, 17.).text_color(if on { ink.text } else { ink.muted }))
+        card(cx)
+            .p_3()
+            .gap_1p5()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
+                h_flex()
+                    .gap_2()
+                    .text_color(if on { ink.text } else { ink.muted })
+                    .child(icon(feature.icon, 15.))
+                    .child(div().text_size(px(13.5)).font_medium().child(feature.name))
+                    .children(state.map(|(yes, text)| {
+                        div()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(ink.raised)
+                            .text_size(px(11.))
+                            .text_color(if yes { ink.positive } else { ink.muted })
+                            .child(text)
+                    }))
+                    .child(div().flex_1())
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().text_size(px(13.5)).font_medium().child(feature.name))
-                            .children(state.map(|(yes, text)| {
-                                div()
-                                    .px_1p5()
-                                    .rounded(px(4.))
-                                    .bg(ink.raised)
-                                    .text_size(px(11.))
-                                    .text_color(if yes { ink.positive } else { ink.muted })
-                                    .child(text)
+                        Switch::new(feature.id)
+                            .small()
+                            .checked(on)
+                            .on_click(cx.listener(move |this, &on, _, cx| {
+                                this.hub
+                                    .update(cx, |hub, cx| hub.switch_feature(feature.id, on, cx));
                             })),
-                    )
-                    .child(note(feature.about, cx))
-                    .when(feature.needs != "Nothing", |this| {
-                        this.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(ink.faint)
-                                .child(format!("Needs: {}", feature.needs)),
-                        )
-                    }),
+                    ),
             )
-            .children(remedy)
-            .child(Switch::new(feature.id).checked(on).on_click(cx.listener(
-                move |this, &on, _, cx| {
-                    this.hub
-                        .update(cx, |hub, cx| hub.switch_feature(feature.id, on, cx));
-                },
-            )))
+            .child(note(feature.about, cx))
+            .when(!is_met, |this| {
+                this.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(ink.faint)
+                        .child(format!("Needs: {}", feature.needs)),
+                )
+            })
+            .children(remedy.map(|remedy| h_flex().pt_1().child(remedy)))
     }
 
     fn rows(&self, mods: bool, cx: &mut Context<Self>) -> Div {
@@ -347,10 +353,9 @@ impl Customise {
             .filter(|feature| {
                 feature.is_mod == mods && (system::RUNS_SLATE || feature.check != Check::Slate)
             })
-            .enumerate()
-            .map(|(at, feature)| self.feature(at, feature, cx))
+            .map(|feature| self.feature(feature, cx))
             .collect::<Vec<_>>();
-        card(cx).children(rows)
+        div().grid().grid_cols(2).gap_2().children(rows)
     }
 
     fn features(&self, cx: &mut Context<Self>) -> Div {
@@ -587,28 +592,51 @@ impl Customise {
         }
         let clashes = placed.map(|bound| custom::clashes(&bound));
         let changed = self.hub.read(cx).settings.custom.shortcuts.clone();
+        let is_waiting = |action: &SharedString| {
+            self.capturing
+                .as_ref()
+                .is_some_and(|(known, _)| known == action)
+        };
+        let clash = |action: &str, label: &str, keys: &[String]| {
+            keys.iter().find_map(|keys| {
+                let others = clashes[place(action)]
+                    .get(keys)?
+                    .iter()
+                    .filter(|other| **other != *label)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!others.is_empty()).then(|| {
+                    format!(
+                        "{keys} is also used by {}. Only one of them will work.",
+                        others.join(", ")
+                    )
+                })
+            })
+        };
+        let typed = self.find.read(cx).value().trim().to_lowercase();
+        let count = rows.len();
+        let shortened = typed.is_empty() && !self.every_shortcut;
         let lines = rows
             .into_iter()
             .enumerate()
+            .filter(|(at, (action, label, keys))| {
+                if shortened {
+                    *at < EVERYDAY
+                        || changed.contains_key(action.as_ref())
+                        || is_waiting(action)
+                        || clash(action, label, keys).is_some()
+                } else {
+                    label.to_lowercase().contains(&typed)
+                        || keys
+                            .iter()
+                            .any(|keys| keys.replace('-', "+").contains(&typed.replace(' ', "")))
+                }
+            })
+            .map(|(_, row)| row)
+            .enumerate()
             .map(|(at, (action, label, keys))| {
-                let waiting = self
-                    .capturing
-                    .as_ref()
-                    .is_some_and(|(known, _)| *known == action);
-                let clash = keys.iter().find_map(|keys| {
-                    let others = clashes[place(&action)]
-                        .get(keys)?
-                        .iter()
-                        .filter(|other| **other != *label)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    (!others.is_empty()).then(|| {
-                        format!(
-                            "{keys} is also used by {}. Only one of them will work.",
-                            others.join(", ")
-                        )
-                    })
-                });
+                let waiting = is_waiting(&action);
+                let clash = clash(&action, &label, &keys);
                 let altered = changed.contains_key(action.as_ref());
                 let (change, reset) = (action.clone(), action.clone());
                 v_flex()
@@ -679,21 +707,49 @@ impl Customise {
                 "Inside a terminal, a plain Ctrl and letter goes to the program there. Add Shift or Alt to reach Lattice from a terminal.",
                 cx,
             ))
-            .child(card(cx).children(lines))
-            .when(!changed.is_empty(), |this| {
-                this.child(
-                    h_flex().child(
-                        Button::new("reset-all-keys")
-                            .small()
-                            .label("Reset every shortcut")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.hub.update(cx, |hub, cx| {
-                                    hub.change_custom(|custom| custom.shortcuts.clear(), cx);
-                                });
-                            })),
-                    ),
-                )
+            .child(
+                Input::new(&self.find)
+                    .cleanable(true)
+                    .prefix(icon(IconName::Search, 14.).text_color(ink.muted)),
+            )
+            .map(|this| {
+                if lines.is_empty() {
+                    this.child(note("No shortcut matches. Try another word or its keys.", cx))
+                } else {
+                    this.child(card(cx).children(lines))
+                }
             })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(typed.is_empty(), |this| {
+                        this.child(
+                            Button::new("every-shortcut")
+                                .small()
+                                .label(if shortened {
+                                    format!("Show all {count}")
+                                } else {
+                                    "Show fewer".to_owned()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.every_shortcut ^= true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!changed.is_empty(), |this| {
+                        this.child(
+                            Button::new("reset-all-keys")
+                                .small()
+                                .label("Reset every shortcut")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.hub.update(cx, |hub, cx| {
+                                        hub.change_custom(|custom| custom.shortcuts.clear(), cx);
+                                    });
+                                })),
+                        )
+                    }),
+            )
     }
 
     fn start_form(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {

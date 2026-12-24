@@ -1,7 +1,7 @@
 use super::{View, Workspace, bring_forward};
 use crate::groups::{Member, summary};
 use crate::live::Activity;
-use crate::scopes::{homes, lead};
+use crate::scopes::{holding, homes, lead};
 use crate::ui::windows::Screen;
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
@@ -24,7 +24,6 @@ pub struct ShowWorkspace(pub u64);
 
 pub struct Neighbour {
     pub space: u64,
-    pub name: String,
     pub activity: Activity,
     pub said: String,
 }
@@ -50,7 +49,6 @@ impl Hub {
                 let (activity, said) = summary(&states)?;
                 Some(Neighbour {
                     space: scope.space,
-                    name: scope.name.clone(),
                     activity,
                     said,
                 })
@@ -80,6 +78,13 @@ impl Workspace {
             .cloned()
     }
 
+    pub(super) fn window_of(&self, homes: &[u64], cx: &App) -> Option<Screen> {
+        let has = |this: &Self| homes.iter().any(|&home| this.space_at(home).is_some());
+        (!self.is_home(homes, cx) && !has(self))
+            .then(|| self.window_where(has, cx))
+            .flatten()
+    }
+
     pub(super) fn elsewhere(&self, open: &Open, cx: &App) -> Option<Screen> {
         match open {
             Open::Kept(open) => self.elsewhere(open, cx),
@@ -91,26 +96,20 @@ impl Workspace {
                     return None;
                 }
                 let open_there = self.window_where(|other| other.holds(id, cx), cx);
-                if open_there.is_some()
-                    || matches!(open, Open::Member(_))
-                    || self.spaces[self.shown].arranged
-                {
+                if open_there.is_some() || matches!(open, Open::Member(_)) {
                     return open_there;
                 }
                 let hub = self.hub.read(cx);
-                let homes = homes(&hub.scopes, id, hub.cwd_of(id));
-                let has = |this: &Self| homes.iter().any(|&home| this.space_at(home).is_some());
-                if has(self) {
-                    return None;
-                }
-                self.window_where(has, cx)
+                self.window_of(&homes(&hub.scopes, id, hub.cwd_of(id)), cx)
+            }
+            Open::NewSession { cwd, .. } | Open::Ask { cwd, .. } => {
+                self.window_of(&holding(&self.hub.read(cx).scopes, cwd), cx)
             }
             Open::Workspace(folder) if self.space_for(folder).is_none() => {
                 self.window_where(|other| other.space_for(folder).is_some(), cx)
             }
             Open::Handed(handed) => {
-                let has = |this: &Self| this.space_holding(&handed.path).is_some();
-                (!has(self)).then(|| self.window_where(has, cx)).flatten()
+                self.window_of(&holding(&self.hub.read(cx).scopes, &handed.path), cx)
             }
             Open::Group(id) => {
                 let has = |this: &Self| this.spaces.iter().any(|space| space.group == Some(*id));
@@ -122,12 +121,19 @@ impl Workspace {
 
     pub(super) fn show_workspace(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.space_at(id) {
-            self.show_space(at, window, cx);
+            let shown = if self.is_here(at) {
+                at
+            } else {
+                self.last_shown(at)
+            };
+            self.show_space(shown, window, cx);
         } else if let Some(screen) = self.window_where(|other| other.space_at(id).is_some(), cx) {
             screen.update(cx, move |other, window, cx| {
                 bring_forward(window, cx);
                 other.show_workspace(id, window, cx);
             });
+        } else {
+            self.reopen_space(id, window, cx);
         }
     }
 
@@ -144,6 +150,7 @@ impl Workspace {
         let open = hub
             .scopes
             .iter()
+            .filter(|scope| !scope.closed)
             .flat_map(|scope| scope.folders.clone())
             .collect::<Vec<PathBuf>>();
         let unused = |folder: &PathBuf| {

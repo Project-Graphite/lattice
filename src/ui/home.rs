@@ -14,7 +14,6 @@ use crate::council::{Mood, convening, sharing};
 use crate::devsuite::ServiceState;
 use crate::files;
 use crate::live::{Activity, LiveSession};
-use crate::scopes::Sight;
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
@@ -75,13 +74,7 @@ impl Home {
 
     fn call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let space = self.desk.read(cx).space;
-        let calls = |hub: &Hub, id: &str| {
-            let sight = Sight {
-                scopes: &hub.scopes,
-                space,
-            };
-            sight.calls(id, hub.cwd_of(id))
-        };
+        let calls = |hub: &Hub, id: &str| hub.sight(space).calls(id, hub.cwd_of(id));
         sync(&mut self.cards, &self.hub, calls, true, window, cx);
         cx.notify();
     }
@@ -91,52 +84,6 @@ impl Home {
         let sight = self.desk.read(cx).sight(hub);
         let live = hub.live.sessions.iter();
         live.filter(move |session| sight.has(&session.id, session.cwd.as_deref()))
-    }
-
-    fn neighbours(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
-        let hub = self.hub.read(cx);
-        let desk = self.desk.read(cx);
-        let neighbours = hub.neighbours(desk.space);
-        (!neighbours.is_empty() && !desk.sight(hub).everything()).then(|| {
-            v_flex()
-                .gap_3()
-                .child(heading("Other workspaces", cx))
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(neighbours.into_iter().map(|neighbour| {
-                            let space = neighbour.space;
-                            h_flex()
-                                .id(("neighbour", space as usize))
-                                .h(px(36.))
-                                .px_3()
-                                .gap_2()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(ink.outline_strong)
-                                .bg(ink.background)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(ink.raised))
-                                .child(state_mark(neighbour.activity, cx))
-                                .child(
-                                    div()
-                                        .max_w(px(220.))
-                                        .truncate()
-                                        .font_medium()
-                                        .child(neighbour.name),
-                                )
-                                .child(div().text_color(ink.muted).child(neighbour.said))
-                                .on_click(move |_, window, cx| {
-                                    window.dispatch_action(
-                                        Box::new(workspace::beside::ShowWorkspace(space)),
-                                        cx,
-                                    );
-                                })
-                        })),
-                )
-        })
     }
 
     fn start(&self, cx: &mut Context<Self>) -> Div {
@@ -535,13 +482,13 @@ impl Home {
 
     fn suite(&self, cx: &mut Context<Self>) -> Option<Div> {
         let ink = ink(cx);
-        let suite = &self.services.read(cx).suite;
-        if suite.services.is_empty() {
+        let sight = self.desk.read(cx).sight(self.hub.read(cx));
+        let services = self.services.read(cx).services_in(sight);
+        if services.is_empty() {
             return None;
         }
         let count = |wanted: fn(ServiceState) -> bool| {
-            suite
-                .services
+            services
                 .iter()
                 .filter(|service| wanted(service.state))
                 .count()
@@ -564,42 +511,45 @@ impl Home {
                                 }),
                         ),
                 )
-                .child(div().flex().flex_wrap().gap_1().children(
-                    suite.services.iter().enumerate().map(|(at, service)| {
-                        let (name, state) = (service.name.clone(), service.state);
-                        div()
-                            .id(("service", at))
-                            .size(px(14.))
-                            .rounded(px(3.))
-                            .map(|this| match state {
-                                ServiceState::Running | ServiceState::Outside => {
-                                    this.bg(ink.positive)
-                                }
-                                ServiceState::Starting => this.bg(ink.warning),
-                                ServiceState::Crashed => this.bg(ink.danger),
-                                ServiceState::Stopped => {
-                                    this.border_1().border_color(ink.outline_strong)
-                                }
-                            })
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(format!(
-                                    "{name}: {}",
-                                    state.label()
-                                ))
-                                .build(window, cx)
-                            })
-                    }),
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(services.iter().enumerate().map(|(at, service)| {
+                            let (name, state) = (service.name.clone(), service.state);
+                            div()
+                                .id(("service", at))
+                                .size(px(14.))
+                                .rounded(px(3.))
+                                .map(|this| match state {
+                                    ServiceState::Running | ServiceState::Outside => {
+                                        this.bg(ink.positive)
+                                    }
+                                    ServiceState::Starting => this.bg(ink.warning),
+                                    ServiceState::Crashed => this.bg(ink.danger),
+                                    ServiceState::Stopped => {
+                                        this.border_1().border_color(ink.outline_strong)
+                                    }
+                                })
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                        "{name}: {}",
+                                        state.label()
+                                    ))
+                                    .build(window, cx)
+                                })
+                        })),
+                )
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(ink.muted)
                         .child(match crashed {
-                            0 => format!("{up} of {} running", suite.services.len()),
-                            crashed => format!(
-                                "{up} of {} running, {crashed} crashed",
-                                suite.services.len()
-                            ),
+                            0 => format!("{up} of {} running", services.len()),
+                            crashed => {
+                                format!("{up} of {} running, {crashed} crashed", services.len())
+                            }
                         }),
                 ),
         )
@@ -787,7 +737,6 @@ impl Render for Home {
                                 ),
                         ))
                     })
-                    .children(self.neighbours(cx).map(|row| rise("neighbours", 1, row)))
                     .when(table, |this| {
                         this.children(self.gathering(cx).map(|row| rise("gathering", 1, row)))
                     })

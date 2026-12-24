@@ -41,8 +41,10 @@ pub const COLOURS: [&str; 11] = [
     "warning",
     "danger",
 ];
-pub const PARTS: [&str; 7] = [
+pub const PARTS: [&str; 9] = [
     "status-bar",
+    "workspace-button",
+    "workspace-strip",
     "overview-start",
     "overview-groups",
     "overview-table",
@@ -107,6 +109,7 @@ pub struct Manifest {
     pub name: String,
     pub about: String,
     pub icon: Option<String>,
+    pub only_in: Vec<String>,
     pub pages: Vec<Page>,
     pub commands: Vec<ModCommand>,
     pub panels: Vec<Panel>,
@@ -294,7 +297,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         &value,
         String::new(),
         &[
-            "name", "about", "icon", "pages", "commands", "panels", "places", "look",
+            "name", "about", "icon", "only_in", "pages", "commands", "panels", "places", "look",
         ],
     )
     .map_err(|problem| problem.trim_start_matches(": ").to_owned())?;
@@ -334,6 +337,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         name: top.text("name")?,
         about: top.optional("about")?.unwrap_or_default(),
         icon: top.icon()?,
+        only_in: top.texts("only_in")?,
         pages: top.list("pages", &["title", "url", "icon"], |page| {
             let url = page.text("url")?;
             if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -603,6 +607,12 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
     }
     for place in &manifest.places {
         lines.push((format!("Opens \"{}\"", place.title), place.path.clone()));
+    }
+    if !manifest.only_in.is_empty() {
+        lines.push((
+            "Shows only in workspaces with these folders".to_owned(),
+            manifest.only_in.join(", "),
+        ));
     }
     let others = files
         .iter()

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod apart_tests;
 mod asking;
 pub mod beside;
 mod custom;
@@ -20,7 +22,7 @@ mod tabs;
 mod trail;
 
 use crate::wsl;
-use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything};
+use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything, ShowWorkspace};
 use custom::{RunMod, bind_shortcuts, saved_feature};
 pub use layouts::SwitchWorkspace;
 use packing::{PackedPane, Parcel};
@@ -75,7 +77,8 @@ use crate::git;
 use crate::handed::Handed;
 use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
-use crate::settings::{SavedPane, SavedTab, WindowPlace};
+use crate::scopes::lead;
+use crate::settings::{SavedPane, SavedTab, Shared, WindowPlace};
 use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
@@ -817,7 +820,7 @@ pub struct Workspace {
     palette: Option<(AnyView, Subscription)>,
     searching: Option<Mode>,
     switching: Option<Switching>,
-    trail: trail::Trail,
+    trails: BTreeMap<u64, trail::Trail>,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     message: Option<(SharedString, bool)>,
     messages: usize,
@@ -925,8 +928,9 @@ impl Workspace {
                 HubEvent::Raise => bring_forward(window, cx),
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::Folder(folder) => {
-                    this.desk
-                        .update(cx, |desk, cx| desk.set_folder(folder.clone(), cx));
+                    this.look_in(folder.clone(), window, cx, |this, folder, _, cx| {
+                        this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                    });
                 }
                 HubEvent::Staged => {}
                 HubEvent::Undoable(text) => {
@@ -1068,7 +1072,7 @@ impl Workspace {
             palette: None,
             searching: None,
             switching: None,
-            trail: trail::Trail::default(),
+            trails: BTreeMap::new(),
             menu: None,
             message: None,
             messages: 0,
@@ -1974,7 +1978,9 @@ impl Workspace {
                 });
                 if let Some(cwd) = cwd.filter(|cwd| wsl::is_dir(cwd)) {
                     let folder = git::root(&cwd).unwrap_or(cwd);
-                    self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                    if self.desk.read(cx).sight(self.hub.read(cx)).holds(&folder) {
+                        self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                    }
                 }
             }
             Some(View::File(view)) => {
@@ -2586,9 +2592,9 @@ impl Workspace {
         if self.desk.read(cx).folder.is_none()
             && self.spaces[self.shown].folders.is_empty()
             && let Some(folder) = self
-                .hub
+                .desk
                 .read(cx)
-                .folders()
+                .known_folders(cx)
                 .into_iter()
                 .find(|folder| wsl::split(folder).is_none())
         {
@@ -2821,6 +2827,12 @@ impl Workspace {
 
     fn choices(&self, cx: &App) -> Vec<Choice> {
         let hub = self.hub.read(cx);
+        let everywhere = self
+            .desk
+            .read(cx)
+            .sight(hub)
+            .of(Shared::Search)
+            .everything();
         let mods = [
             ModPart::Command,
             ModPart::Panel,
@@ -2828,7 +2840,7 @@ impl Workspace {
             ModPart::Place,
         ]
         .into_iter()
-        .flat_map(|part| hub.mod_items(part))
+        .flat_map(|part| self.offered(hub.mod_items(part), cx))
         .map(|item| Choice {
             kind: Kind::Action,
             glyph: Glyph::Named(item.icon),
@@ -2841,6 +2853,10 @@ impl Workspace {
             .tabs
             .iter()
             .filter(|tab| Some(tab.id) != self.active())
+            .filter(|tab| {
+                self.space_of(tab.id)
+                    .is_some_and(|at| everywhere || self.is_here(at))
+            })
             .map(|tab| Choice {
                 kind: Kind::Tab,
                 glyph: tab.view.glyph(cx),
@@ -2857,9 +2873,13 @@ impl Workspace {
             .spaces
             .iter()
             .enumerate()
-            .filter(|&(at, _)| at != self.shown)
+            .filter(|&(at, _)| at != self.shown && (self.is_here(at) || self.lead_of(at) == at))
             .map(|(at, space)| Choice {
-                kind: Kind::Workspace,
+                kind: if self.is_here(at) {
+                    Kind::Workspace
+                } else {
+                    Kind::Beside
+                },
                 glyph: Glyph::Named(IconName::AppWindow),
                 text: space.name(),
                 detail: space
@@ -2870,9 +2890,10 @@ impl Workspace {
                     .join(", "),
                 when: self
                     .space_activity(at, cx)
+                    .filter(|_| self.is_here(at))
                     .map(|(_, text)| text)
                     .unwrap_or_default(),
-                act: Act::Dispatch(Box::new(GoToWorkspace(at + 1))),
+                act: Act::Dispatch(Box::new(ShowWorkspace(space.id))),
             });
         let offered = |(_, _, action): &(IconName, &'static str, Box<dyn Action>)| {
             features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
@@ -2946,9 +2967,11 @@ impl Workspace {
 
     fn closed_choices(&self, cx: &App) -> Vec<Choice> {
         let hub = self.hub.read(cx);
+        let here = lead(&hub.scopes, self.spaces[self.shown].id);
         hub.screens
             .recent
             .iter()
+            .filter(|space| space.parent.is_none_or(|parent| parent == here))
             .map(|space| Choice {
                 kind: Kind::Closed,
                 glyph: Glyph::Named(IconName::AppWindow),
@@ -3029,8 +3052,10 @@ impl Workspace {
                 });
                 this.update_in(cx, |this, window, cx| {
                     if launching {
-                        this.desk.update(cx, |desk, cx| desk.set_folder(chosen, cx));
-                        this.show_launcher(window, cx);
+                        this.look_in(chosen, window, cx, |this, folder, window, cx| {
+                            this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                            this.show_launcher(window, cx);
+                        });
                     } else {
                         this.work_in(chosen, window, cx);
                     }
@@ -3094,13 +3119,12 @@ impl Workspace {
         let folder = desk.folder.as_deref().map(files::name);
         let status = self.source.read(cx).own();
         let compact = hub.look().compact == Some(true);
-        let suite = &self.services.read(cx).suite;
-        let up = suite
-            .services
+        let sight = desk.sight(hub);
+        let services = self.services.read(cx).services_in(sight);
+        let up = services
             .iter()
             .filter(|service| service.state.is_up())
             .count();
-        let sight = desk.sight(hub);
         let count = |wanted: Activity| {
             hub.live
                 .sessions
@@ -3109,11 +3133,12 @@ impl Workspace {
                 .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
                 .count()
         };
-        let calling = hub
-            .neighbours(desk.space)
-            .into_iter()
-            .filter(|_| !sight.everything())
-            .find(|neighbour| neighbour.activity == Activity::NeedsYou);
+        let calling = hub.settings.workspaces.mark_waiting
+            && !sight.everything()
+            && hub
+                .neighbours(desk.space)
+                .iter()
+                .any(|neighbour| neighbour.activity == Activity::NeedsYou);
         let (waiting, working_now) = (count(Activity::NeedsYou), count(Activity::Working));
         let now = super::now_ms();
         let limits = hub.limits();
@@ -3135,18 +3160,35 @@ impl Workspace {
             .border_color(ink.outline)
             .text_size(px(11.5))
             .text_color(ink.muted)
-            .child(
+            .when(!hub.hides("workspace-button"), |this| {
+                this.child(
                 item("status-workspace")
+                    .text_color(ink.text)
                     .child(icon(IconName::AppWindow, 12.))
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Switch or open a workspace")
-                            .action(&SwitchWorkspace, Some("Workspace"))
-                            .build(window, cx)
+                    .child(
+                        div()
+                            .max_w(px(180.))
+                            .truncate()
+                            .child(self.spaces[self.lead_of(self.shown)].name()),
+                    )
+                    .when(calling, |this| {
+                        this.child(state_mark(Activity::NeedsYou, cx))
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_layouts(window, cx);
+                    .child(icon(IconName::ChevronUp, 11.).text_color(ink.muted))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if calling {
+                            "An agent in another workspace needs you"
+                        } else {
+                            "Switch workspace"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        let menu = this.workspaces_menu(window, cx);
+                        this.show_menu(event.position(), menu, window, cx);
                     })),
-            )
+                )
+            })
             .child(
                 item("status-folder")
                     .child(icon(IconName::Folder, 12.))
@@ -3216,29 +3258,12 @@ impl Workspace {
                         })),
                 )
             })
-            .children(calling.map(|neighbour| {
-                let space = neighbour.space;
-                item("status-neighbour")
-                    .child(state_mark(Activity::NeedsYou, cx))
-                    .child(
-                        div()
-                            .max_w(px(140.))
-                            .truncate()
-                            .child(format!("In {}", neighbour.name)),
-                    )
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(format!("{}: {}", neighbour.name, neighbour.said))
-                            .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_workspace(space, window, cx);
-                    }))
-            }))
-            .when(!suite.services.is_empty(), |this| {
+
+            .when(!services.is_empty(), |this| {
                 this.child(
                     item("status-services")
                         .child(icon(IconName::ServerCog, 12.))
-                        .child(format!("{up}/{}", suite.services.len()))
+                        .child(format!("{up}/{}", services.len()))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_panel(Some(Panel::Services), window, cx);
                         })),
@@ -3280,7 +3305,7 @@ impl Workspace {
                         } else if beacon::is_connected(&home) {
                             "Beacon is not running, so only Claude Code sessions show live and requests cannot be answered here"
                         } else {
-                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings, Beacon, to answer its requests here"
+                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings, Agents, to answer its requests here"
                         })
                         .build(window, cx)
                     })
@@ -3596,21 +3621,17 @@ impl Render for Workspace {
             .children(switcher)
             .child(body)
             .children(updater::bar(&self.hub, cx))
-            .when(
-                !self
-                    .hub
-                    .read(cx)
-                    .look()
-                    .hide
-                    .iter()
-                    .any(|part| part == "status-bar"),
-                |this| this.child(self.status_bar(cx)),
-            )
+            .when(!self.hub.read(cx).hides("status-bar"), |this| {
+                this.child(self.status_bar(cx))
+            })
             .children(self.menu.as_ref().map(|(at, menu, _)| {
                 deferred(
                     anchored()
                         .position(*at)
-                        .snap_to_window_with_margin(px(8.))
+                        .snap_to_window_with_margin(Edges {
+                            bottom: px(34.),
+                            ..Edges::all(px(8.))
+                        })
                         .child(menu.clone()),
                 )
                 .with_priority(2)

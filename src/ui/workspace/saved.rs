@@ -2,6 +2,7 @@ use crate::docks::Docks;
 use crate::files;
 use crate::groups::Member;
 use crate::panes::Tree;
+use crate::scopes::Scope;
 use crate::settings::{SavedPane, WindowPlace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,22 @@ pub struct SavedSpace {
     pub parent: Option<u64>,
     pub own: Vec<String>,
     pub everything: Option<bool>,
+    pub layouts: Vec<u64>,
+}
+
+impl SavedSpace {
+    pub fn scope(&self, closed: bool) -> Scope {
+        Scope {
+            space: self.id,
+            parent: self.parent,
+            name: name(self.name.as_deref(), &self.folders),
+            folders: self.folders.clone(),
+            own: self.own.clone(),
+            open: Vec::new(),
+            everything: self.everything,
+            closed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

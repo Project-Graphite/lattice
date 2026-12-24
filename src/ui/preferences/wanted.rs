@@ -9,6 +9,20 @@ struct Known {
     key: Option<&'static str>,
 }
 
+impl Known {
+    fn is_here(&self, off: &[&str]) -> bool {
+        let feature = match (self.section, self.name) {
+            (_, "Open with Lattice") => return cfg!(windows),
+            ("Beacon" | "Without a window" | ALERTS, _)
+            | (_, "Start Lattice" | "When I close Lattice") => "beacon",
+            ("Browser" | "Web tabs", _) => "web",
+            ("Strata", _) => "strata",
+            _ => return true,
+        };
+        !off.contains(&feature)
+    }
+}
+
 const fn known(
     page: Page,
     section: &'static str,
@@ -32,7 +46,10 @@ const fn filed(name: &'static str, words: &'static str, key: &'static str) -> Kn
 }
 
 const ALERTS: &str = "Alerts and the pill";
+const ARGUMENTS: &str = "Extra arguments";
 const FILE: &str = "Settings file";
+const START: &str = "Starting and closing";
+const WORKSPACES: &str = "Workspaces";
 
 const KNOWN: &[Known] = &[
     known(
@@ -61,9 +78,21 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::General,
-        "Windows Explorer",
+        START,
+        "Start Lattice",
+        "startup sign in login launch boot close unused",
+    ),
+    known(
+        Page::General,
+        START,
+        "When I close Lattice",
+        "tray background keep running quit exit",
+    ),
+    known(
+        Page::General,
+        START,
         "Open with Lattice",
-        "right click context menu files folders",
+        "windows explorer right click context menu files folders",
     ),
     known(
         Page::General,
@@ -80,6 +109,11 @@ const KNOWN: &[Known] = &[
         "Lines kept",
         "terminal scrollback history memory",
         "terminal_history",
+    ),
+    filed(
+        "Closed workspaces kept",
+        "reopen recent remember how many",
+        "workspaces.closed_kept",
     ),
     filed(
         "Indent guides",
@@ -187,78 +221,78 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::Editor,
-        "Code help",
+        "Text in files",
         "Types and names in the code",
         "inlay hints parameters language server",
     ),
     known(
         Page::Editor,
-        "Code help",
+        "Text in files",
         "Code lens",
         "references uses count language server",
     ),
     known(
         Page::Agents,
-        "Agents",
+        ARGUMENTS,
         "Claude Code",
         "arguments command line flags",
     ),
     known(
         Page::Agents,
-        "Agents",
+        ARGUMENTS,
         "Codex",
         "arguments command line flags",
     ),
     known(
         Page::Agents,
-        "Agents",
+        ARGUMENTS,
         "Antigravity",
         "arguments command line flags",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "Beacon runs",
         "where engine status running",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "Connected agents",
         "connect disconnect repair hooks claude codex antigravity copilot",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "Another Claude folder",
         "account config directory add",
     ),
     known(
-        Page::Beacon,
-        "Beacon",
+        Page::Agents,
+        "Without a window",
         "Headless sessions",
-        "hold requests answer unattended",
+        "beacon hold requests answer unattended",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "When I am away",
         "phone push notifications alerts",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "Send it through",
         "phone away ntfy webhook address",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "Access token",
         "phone away ntfy webhook password",
     ),
     known(
-        Page::Beacon,
+        Page::Agents,
         "Beacon",
         "Away means idle for",
         "phone minutes test",
@@ -268,6 +302,12 @@ const KNOWN: &[Known] = &[
         ALERTS,
         "Notify me",
         "notifications sound finishes needs me",
+    ),
+    known(
+        Page::Alerts,
+        ALERTS,
+        "From other workspaces",
+        "notifications pill needs me all none",
     ),
     known(
         Page::Alerts,
@@ -290,50 +330,99 @@ const KNOWN: &[Known] = &[
         "global hotkey keys keyboard",
     ),
     known(
-        Page::Alerts,
-        ALERTS,
-        "Start Lattice",
-        "startup sign in login launch boot close unused",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "When I close Lattice",
-        "tray background keep running quit exit",
-    ),
-    known(
-        Page::Browser,
+        Page::Web,
         "Browser",
         "Open links in",
         "web edge chrome firefox default",
     ),
     known(
-        Page::Browser,
+        Page::Web,
         "Browser",
         "New web tab shows",
         "start page home page",
     ),
     known(
-        Page::Browser,
+        Page::Web,
         "Browser",
         "Suggest addresses from",
         "bookmarks history profile privacy",
     ),
     known(
-        Page::Browser,
+        Page::Web,
         "Web tabs",
         "Home page",
         "address start web browser",
     ),
-    known(Page::Strata, "Strata", "Address", "server url notes"),
+    known(Page::Web, "Strata", "Address", "server url notes"),
     known(
-        Page::Strata,
+        Page::Web,
         "Strata",
         "Notes",
         "account connect disconnect sign out",
     ),
     known(
-        Page::Folders,
+        Page::Workspaces,
+        WORKSPACES,
+        "Keep them apart",
+        "separate projects isolate sessions agents together",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Closed ones keep their sessions",
+        "history hide separate",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Show sessions of no workspace",
+        "history other folders unclaimed",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Strip at the top",
+        "tabs layouts bar hidden switcher",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Dot when another needs me",
+        "mark status bar amber waiting",
+    ),
+    known(Page::Workspaces, WORKSPACES, "Groups", "share all"),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Recent alerts",
+        "share all notifications",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Folder lists",
+        "share all projects",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Tabs and sessions in search",
+        "share all find",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Round table",
+        "share all agents councils",
+    ),
+    known(
+        Page::Workspaces,
+        WORKSPACES,
+        "Dev suite",
+        "share all services",
+    ),
+    known(
+        Page::Workspaces,
         "Folders",
         "Folders",
         "projects list add remove first",
@@ -363,13 +452,18 @@ struct Wanted(Option<Vec<&'static Known>>);
 
 impl Global for Wanted {}
 
+pub(super) fn has_settings(page: Page, off: &[&str]) -> bool {
+    KNOWN
+        .iter()
+        .any(|known| known.page == page && known.is_here(off))
+}
+
 fn matching(typed: &str) -> Option<Vec<&'static Known>> {
     let typed = typed.to_lowercase();
     let words = typed.split_whitespace().collect::<Vec<_>>();
     (!words.is_empty()).then(|| {
         KNOWN
             .iter()
-            .filter(|known| cfg!(windows) || known.section != "Windows Explorer")
             .filter(|known| {
                 let (page, _) = known.page.shown();
                 let about = format!("{page} {} {} {}", known.section, known.name, known.words)
@@ -380,8 +474,11 @@ fn matching(typed: &str) -> Option<Vec<&'static Known>> {
     })
 }
 
-pub(super) fn look_for(typed: &str, cx: &mut App) -> Option<Vec<Page>> {
-    let found = matching(typed);
+pub(super) fn look_for(typed: &str, off: &[&str], cx: &mut App) -> Option<Vec<Page>> {
+    let mut found = matching(typed);
+    if let Some(found) = &mut found {
+        found.retain(|known| known.is_here(off));
+    }
     let pages = found
         .as_ref()
         .map(|found| found.iter().map(|known| known.page).collect());
@@ -475,9 +572,9 @@ mod tests {
         let described = |key: &str| guide.contains(&format!("| `{key}` |"));
         let settings = serde_json::to_value(Settings::default()).unwrap();
         for (name, value) in settings.as_object().unwrap() {
-            let inner = value
-                .as_object()
-                .filter(|_| ["editor", "language", "debug", "custom"].contains(&name.as_str()));
+            let inner = value.as_object().filter(|_| {
+                ["editor", "language", "debug", "custom", "workspaces"].contains(&name.as_str())
+            });
             let keys = match inner {
                 Some(inner) => inner.keys().map(|key| format!("{name}.{key}")).collect(),
                 None => vec![name.clone()],
@@ -490,6 +587,22 @@ mod tests {
             let key = key.split(' ').next().unwrap();
             assert!(described(key), "docs/settings.md does not describe {key}");
         }
+    }
+
+    #[test]
+    fn a_page_goes_when_everything_on_it_is_turned_off() {
+        assert!(has_settings(Page::Alerts, &["web", "strata"]));
+        assert!(!has_settings(Page::Alerts, &["beacon"]));
+        assert!(has_settings(Page::Web, &["web"]));
+        assert!(!has_settings(Page::Web, &["web", "strata"]));
+        assert!(has_settings(Page::Agents, &["beacon"]));
+        let here = |typed| {
+            matching(typed)
+                .unwrap()
+                .iter()
+                .any(|known| known.is_here(&["beacon"]))
+        };
+        assert!(here("word wrap") && !here("startup") && !here("phone"));
     }
 
     #[test]

@@ -151,7 +151,7 @@ impl Workspace {
         }
     }
 
-    fn with_layouts(&self, id: u64) -> Vec<u64> {
+    pub(super) fn with_layouts(&self, id: u64) -> Vec<u64> {
         self.spaces
             .iter()
             .filter(|space| space.id == id || space.parent == Some(id))
@@ -362,10 +362,11 @@ impl Workspace {
             self.ask_to_leave(reason, window, cx);
             return false;
         }
-        for at in (0..self.spaces.len()).filter(|&at| at != self.shown) {
-            self.keep_recent(at, cx);
+        let here = self.lead_of(self.shown);
+        for lead in self.leads().into_iter().filter(|&lead| lead != here) {
+            self.keep_recent(self.spaces[lead].id, cx);
         }
-        self.keep_recent(self.shown, cx);
+        self.keep_recent(self.spaces[here].id, cx);
         self.gone = true;
         true
     }

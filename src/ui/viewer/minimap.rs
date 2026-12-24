@@ -8,6 +8,7 @@ use gpui_kit::component::highlighter::{DiagnosticSeverity, HighlightTheme, Synta
 use gpui_kit::component::input::{EditorState, Rope, RopeExt};
 use gpui_kit::*;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 const WIDTH: f32 = 90.;
@@ -79,6 +80,45 @@ fn drawn(
         lines.push(line);
     }
     lines
+}
+
+#[derive(Clone)]
+pub struct Sketch(Rc<Vec<Vec<Run>>>);
+
+impl Sketch {
+    pub fn new(language: &str, text: &str, cx: &App) -> Self {
+        let theme = &cx.theme().highlight_theme;
+        let lines = drawn(language, &Rope::from(text), theme, ink(cx).text, 2);
+        Self(Rc::new(lines))
+    }
+
+    pub fn shown(&self) -> impl IntoElement {
+        let lines = self.0.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                for (row, runs) in lines.iter().enumerate() {
+                    for run in runs {
+                        let end = run.end.min((WIDTH - LEFT) as usize);
+                        if run.start < end {
+                            let place =
+                                point(px(LEFT + run.start as f32), px(row as f32 * ROW as f32));
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    bounds.origin + place,
+                                    size(px((end - run.start) as f32), px(ROW as f32)),
+                                ),
+                                run.color.opacity(0.6),
+                            ));
+                        }
+                    }
+                }
+            },
+        )
+        .flex_shrink_0()
+        .w(px(WIDTH))
+        .h_full()
+    }
 }
 
 #[derive(Clone, Copy)]

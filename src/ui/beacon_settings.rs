@@ -1,5 +1,5 @@
 use super::preferences::wanted;
-use super::{Hub, Setting, icon, segments, setting, settings_section};
+use super::{Hub, agent_icon, icon, segments, setting, settings_section};
 use crate::away::{self, Service};
 use crate::beacon::{self, Source};
 use crate::live::Live;
@@ -8,7 +8,7 @@ use crate::theme::{MONO_FONT, ink};
 use beacon_cli::doctor::{self, HooksState, HooksStatus};
 use beacon_cli::integrations::Integration;
 use beacon_cli::{accounts, installer};
-use beacon_core::{LiveConfig, Provider, Request};
+use beacon_core::Provider;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -25,6 +25,15 @@ enum Who {
 }
 
 impl Who {
+    fn agent(&self) -> Option<crate::agents::Agent> {
+        match self {
+            Self::Claude(_) => Some(crate::agents::Agent::Claude),
+            Self::Other(Provider::Codex) => Some(crate::agents::Agent::Codex),
+            Self::Other(Provider::Antigravity) => Some(crate::agents::Agent::Antigravity),
+            Self::Other(_) => None,
+        }
+    }
+
     fn change(&self, connect: bool, apply: bool) -> Result<String, String> {
         match self {
             Self::Claude(account) => {
@@ -321,11 +330,12 @@ impl BeaconSettings {
             .gap_4()
             .text_size(px(13.))
             .child(
-                div()
+                h_flex()
                     .w(px(190.))
                     .flex_shrink_0()
-                    .truncate()
-                    .child(agent.name.clone()),
+                    .gap_2()
+                    .child(agent_icon(agent.who.agent(), 14.))
+                    .child(div().min_w_0().truncate().child(agent.name.clone())),
             )
             .child(
                 div()
@@ -407,28 +417,6 @@ impl BeaconSettings {
                             })),
                     ),
             )
-    }
-
-    fn headless(&self, config: LiveConfig, cx: &mut Context<Self>) -> Setting {
-        setting("Headless sessions").child(
-            Switch::new("headless")
-                .small()
-                .label("Hold their requests for you to answer")
-                .checked(config.answer_unattended)
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.hub.update(cx, |hub, cx| {
-                        hub.tell_beacon(
-                            Request::SetConfig {
-                                stall_minutes: None,
-                                answer_unattended: Some(on),
-                                clear_finished_minutes: None,
-                            },
-                            cx,
-                        );
-                    });
-                })),
-        )
     }
 
     fn away(&self, away: &away::Settings, cx: &mut Context<Self>) -> Div {
@@ -519,7 +507,6 @@ impl Render for BeaconSettings {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let settings = hub.settings.clone();
-        let config = hub.live.config;
         let running = hub.live.source != Source::Files;
         let whereabouts = whereabouts(&hub.live, &settings, &hub.paths.beacon);
         let agents = if wanted::setting("Connected agents", cx) {
@@ -564,7 +551,6 @@ impl Render for BeaconSettings {
                         .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 ),
             )
-            .children(config.map(|config| self.headless(config, cx)))
             .map(|this| match &self.away {
                 Ok(away) => this.child(self.away(away, cx)),
                 Err(problem) => this.child(

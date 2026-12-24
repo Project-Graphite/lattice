@@ -79,14 +79,21 @@ impl Workspace {
         }
     }
 
+    fn trail(&mut self) -> &mut Trail {
+        let lead = self.spaces[self.lead_of(self.shown)].id;
+        self.trails.entry(lead).or_default()
+    }
+
     pub(super) fn note_visit(&mut self, cx: &App) {
         if self.switching.is_none() && !self.is_vacant(self.focused) {
-            self.trail.note(self.visit_to(self.active(), cx), NEAR);
+            let visit = self.visit_to(self.active(), cx);
+            self.trail().note(visit, NEAR);
         }
     }
 
     pub(super) fn note_jump(&mut self, tab: u64, cx: &App) {
-        self.trail.note(self.visit_to(Some(tab), cx), 0);
+        let visit = self.visit_to(Some(tab), cx);
+        self.trail().note(visit, 0);
     }
 
     pub(super) fn arrived(&self, cx: &mut Context<Self>) {
@@ -99,14 +106,15 @@ impl Workspace {
     pub(super) fn travel(&mut self, onward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_switching(cx);
         let files = self.hub.read(cx).on("files");
-        let next = self
-            .trail
-            .step(onward, |visit| match (visit.tab, &visit.file) {
+        let lead = self.spaces[self.lead_of(self.shown)].id;
+        let next = self.trails.get_mut(&lead).and_then(|trail| {
+            trail.step(onward, |visit| match (visit.tab, &visit.file) {
                 (None, _) => self.spaces.iter().any(|space| space.id == visit.space),
                 (Some(tab), _) if self.tabs.iter().any(|known| known.id == tab) => true,
                 (_, Some(file)) => files && (wsl::split(file).is_some() || file.is_file()),
                 _ => false,
-            });
+            })
+        });
         let Some(Visit {
             space,
             tab,

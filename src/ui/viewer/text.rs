@@ -11,7 +11,7 @@ use super::preview::{Preview, Rich};
 use super::safety::Stamp;
 use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
-use crate::theme::ink;
+use crate::theme::{Ink, ink};
 use crate::ui::workspace::AskAgent;
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{
@@ -82,11 +82,11 @@ impl Code {
     }
 }
 
-fn new_editor(
+pub fn new_editor(
     text: String,
     language: &'static str,
     window: &mut Window,
-    cx: &mut Context<FileTab>,
+    cx: &mut App,
 ) -> Entity<EditorState> {
     cx.new(|cx| {
         EditorState::new(window, cx)
@@ -100,7 +100,7 @@ pub fn apply(
     editor: &Entity<EditorState>,
     settings: &EditorSettings,
     window: &mut Window,
-    cx: &mut Context<FileTab>,
+    cx: &mut App,
 ) {
     editor.update(cx, |editor, cx| {
         editor.set_soft_wrap(settings.word_wrap, window, cx);
@@ -109,6 +109,33 @@ pub fn apply(
         editor.set_line_number(settings.line_numbers, window, cx);
         editor.set_auto_close(settings.auto_close, window, cx);
     });
+}
+
+pub fn line_end(
+    editor: &EditorState,
+    area: Bounds<Pixels>,
+    line: usize,
+    hinted: Pixels,
+    ink: &Ink,
+) -> Option<Div> {
+    let end = editor.text().line_end_offset(line);
+    let at = editor.range_to_bounds(&(end..end))?;
+    let top = at.origin.y - area.origin.y;
+    if top < px(0.) || top + at.size.height > area.size.height {
+        return None;
+    }
+    Some(
+        h_flex()
+            .absolute()
+            .top(top)
+            .left(at.origin.x - area.origin.x + hinted + px(32.))
+            .right(px(16.))
+            .h(at.size.height)
+            .gap_4()
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .text_color(ink.faint),
+    )
 }
 
 pub fn set_indent(editor: &Entity<EditorState>, indent: Indent, cx: &mut Context<FileTab>) {
@@ -526,26 +553,8 @@ impl FileTab {
             .unwrap_or_default();
         ends.into_iter()
             .filter_map(|(line, notes)| {
-                let end = editor.text().line_end_offset(line);
-                let at = editor.range_to_bounds(&(end..end))?;
-                let top = at.origin.y - area.origin.y;
-                if top < px(0.) || top + at.size.height > area.size.height {
-                    return None;
-                }
                 let hinted = letter * help.hinted(line) as f32;
-                Some(
-                    h_flex()
-                        .absolute()
-                        .top(top)
-                        .left(at.origin.x - area.origin.x + hinted + px(32.))
-                        .right(px(16.))
-                        .h(at.size.height)
-                        .gap_4()
-                        .overflow_hidden()
-                        .text_size(px(11.5))
-                        .text_color(ink.faint)
-                        .children(notes),
-                )
+                Some(line_end(editor, area, line, hinted, ink)?.children(notes))
             })
             .collect()
     }

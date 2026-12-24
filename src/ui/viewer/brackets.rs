@@ -24,11 +24,23 @@ impl Brackets {
     }
 }
 
-fn colours(ink: &Ink) -> [Hsla; 3] {
-    [ink.ansi[11], ink.ansi[13], ink.ansi[12]]
+pub fn coloured(found: Vec<(usize, usize)>, ink: &Ink) -> Vec<TextDecoration> {
+    let colours = [ink.ansi[11], ink.ansi[13], ink.ansi[12]];
+    found
+        .into_iter()
+        .map(|(at, depth)| {
+            TextDecoration::new(
+                at..at + 1,
+                HighlightStyle {
+                    color: Some(colours[depth % colours.len()]),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect()
 }
 
-fn nested(language: &str, text: &str) -> Vec<(usize, usize)> {
+pub fn nested(language: &str, text: &str) -> Vec<(usize, usize)> {
     let mut highlighter = SyntaxHighlighter::new(language);
     highlighter.update(None, &Rope::from(text), None);
     let Some(tree) = highlighter.tree() else {
@@ -82,19 +94,7 @@ impl FileTab {
                 .background_spawn(async move { nested(language, &text.to_string()) })
                 .await;
             this.update(cx, |this, cx| {
-                let colours = colours(ink(cx));
-                let marks = found
-                    .into_iter()
-                    .map(|(at, depth)| {
-                        TextDecoration::new(
-                            at..at + 1,
-                            HighlightStyle {
-                                color: Some(colours[depth % colours.len()]),
-                                ..HighlightStyle::default()
-                            },
-                        )
-                    })
-                    .collect();
+                let marks = coloured(found, ink(cx));
                 if let Some(code) = this.code_mut() {
                     code.colours.marks.set(marks, cx);
                 }

@@ -1,6 +1,6 @@
 use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown, spot};
 use super::{Hub, now_ms};
-use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting};
+use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_current};
 use crate::autostart::{self, Start};
 use crate::away::{self, Gate};
 use crate::beacon::Source;
@@ -124,8 +124,10 @@ impl Notifier {
         let raised = self.alerts.observe(&hub.live);
         if !raised.is_empty() && !hub.live.app_open && hub.on("beacon") {
             if settings.sounds && !self.in_front {
+                let live = hub.in_use();
+                let mut heard = raised.iter().filter(|raised| is_current(raised, &live));
                 let waiting = raised.iter().any(|raised| raised.needs != FINISHED);
-                if waiting || settings.notify_finished {
+                if waiting || settings.notify_finished && heard.next().is_some() {
                     beep(waiting);
                 }
             }
@@ -319,7 +321,7 @@ impl Notifier {
         self._gathering = None;
         let hub = self.hub.read(cx);
         let notice = self.alerts.flush(
-            &hub.live,
+            &hub.in_use(),
             hub.settings.notify_needs_you,
             hub.settings.notify_finished,
         );
@@ -424,7 +426,7 @@ impl Notifier {
 
     fn show_pill(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let wanted = self.wants_pill(&hub.live, hub.settings.pill);
+        let wanted = self.wants_pill(&hub.in_use(), hub.settings.pill);
         match &self.pill {
             None if wanted && self._opening.is_none() => self.open_pill(cx),
             Some((_, pill, _)) if !wanted && !pill.read(cx).open => {

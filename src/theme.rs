@@ -72,12 +72,14 @@ static LIGHT: LazyLock<Ink> = LazyLock::new(|| Ink {
 });
 
 pub fn ink(cx: &App) -> &'static Ink {
-    let dark = cx.theme().is_dark();
+    let [dark, light] = dark_and_light(cx);
+    if cx.theme().is_dark() { dark } else { light }
+}
+
+pub fn dark_and_light(cx: &App) -> [&'static Ink; 2] {
     match cx.try_global::<Painted>() {
-        Some(Painted(_, inks)) if dark => &inks.0,
-        Some(Painted(_, inks)) => &inks.1,
-        None if dark => &DARK,
-        None => &LIGHT,
+        Some(Painted(_, inks)) => [&inks.0, &inks.1],
+        None => [&DARK, &LIGHT],
     }
 }
 

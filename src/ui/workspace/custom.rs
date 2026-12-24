@@ -293,7 +293,10 @@ impl Workspace {
     }
 
     pub(super) fn run_mod(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) {
+        let space = self.desk.read(cx).space;
+        if !self.hub.read(cx).offers(key, space) {
+            self.say("That mod is for other workspaces".into(), false, cx);
+        } else if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) {
             self.show_key(&key.to_owned().into(), window, cx);
         } else {
             self.hub.update(cx, |hub, cx| hub.run_item(key, cx));
@@ -346,7 +349,7 @@ impl Workspace {
     pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let [top, mut bottom] = hub.rail();
+        let [top, mut bottom] = hub.rail().map(|items| self.offered(items, cx));
         let fits = (top.len() + bottom.len() + 2) as f32 * RAIL_STEP
             <= f32::from(window.viewport_size().height) - AROUND_THE_BOTTOM - RAIL_EDGE;
         let compact = hub.look().compact == Some(true) || !fits;

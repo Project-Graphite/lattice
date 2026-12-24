@@ -77,6 +77,84 @@ pub enum PillOpens {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AlertsFrom {
+    #[default]
+    NeedsYou,
+    OnScreen,
+    Everywhere,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopStrip {
+    #[default]
+    Layouts,
+    Workspaces,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shared {
+    Groups,
+    RecentAlerts,
+    Folders,
+    Search,
+    Table,
+    DevSuite,
+}
+
+impl Shared {
+    pub const ALL: [(&str, Self); 6] = [
+        ("Groups", Self::Groups),
+        ("Recent alerts", Self::RecentAlerts),
+        ("Folder lists", Self::Folders),
+        ("Tabs and sessions in search", Self::Search),
+        ("Round table", Self::Table),
+        ("Dev suite", Self::DevSuite),
+    ];
+
+    pub fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::Groups => Some("groups"),
+            Self::RecentAlerts => Some("beacon"),
+            Self::Table => Some("table"),
+            Self::DevSuite => Some("devsuite"),
+            Self::Folders | Self::Search => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceSettings {
+    pub keep_apart: bool,
+    pub shared: BTreeSet<Shared>,
+    pub show_unclaimed: bool,
+    pub closed_keep_theirs: bool,
+    pub closed_kept: usize,
+    pub alerts: AlertsFrom,
+    pub mark_waiting: bool,
+    pub strip: TopStrip,
+}
+
+impl Default for WorkspaceSettings {
+    fn default() -> Self {
+        Self {
+            keep_apart: true,
+            shared: BTreeSet::new(),
+            show_unclaimed: false,
+            closed_keep_theirs: true,
+            closed_kept: 10,
+            alerts: AlertsFrom::NeedsYou,
+            mark_waiting: true,
+            strip: TopStrip::Layouts,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Autosave {
     #[default]
     Off,
@@ -180,6 +258,7 @@ pub struct Settings {
     pub check_updates: bool,
     pub fetch_by_itself: bool,
     pub zoom: u32,
+    pub workspaces: WorkspaceSettings,
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
     pub debug: crate::debug::Config,
@@ -232,6 +311,7 @@ impl Default for Settings {
             check_updates: true,
             fetch_by_itself: false,
             zoom: 100,
+            workspaces: WorkspaceSettings::default(),
             editor: EditorSettings::default(),
             language: Default::default(),
             debug: Default::default(),

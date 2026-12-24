@@ -1,4 +1,4 @@
-use super::desk::{Desk, elsewhere};
+use super::desk::Desk;
 use super::drag::{Dragged, chip};
 use super::session::SessionTab;
 use super::workspace::GroupOpenTabs;
@@ -7,7 +7,8 @@ use crate::agents::Agent;
 use crate::files;
 use crate::groups::{Group, Groups, Mark, Member, summary};
 use crate::live::{Activity, InBeacon};
-use crate::scopes::{Sight, lead};
+use crate::scopes::{Sight, homes, lead};
+use crate::settings::Shared;
 use crate::theme::ink;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -82,19 +83,21 @@ impl Hub {
     }
 
     pub fn group_belongs(&self, group: &Group, sight: Sight) -> bool {
-        if sight.everything() {
+        if sight.of(Shared::Groups).everything() {
             return true;
         }
-        let made_in = group.space.filter(|&space| sight.knows(space));
-        made_in.map_or_else(
-            || {
-                group.members.iter().any(|member| match member {
-                    Member::Session { id, .. } => sight.belongs(id, self.cwd_of(id)),
-                    member => sight.belongs("", member.path()),
+        let homes = match group.space.filter(|&space| sight.knows(space)) {
+            Some(space) => vec![space],
+            None => group
+                .members
+                .iter()
+                .flat_map(|member| match member {
+                    Member::Session { id, .. } => homes(sight.scopes, id, self.cwd_of(id)),
+                    member => homes(sight.scopes, "", member.path()),
                 })
-            },
-            |space| sight.root().is_some_and(|root| root.space == space),
-        )
+                .collect(),
+        };
+        homes.is_empty() || sight.root().is_some_and(|root| homes.contains(&root.space))
     }
 
     pub fn change_groups(&mut self, change: impl FnOnce(&mut Groups), cx: &mut Context<Self>) {
@@ -454,13 +457,8 @@ pub fn add_menu(
         cx,
         move |menu, _, cx| {
             let known = hub.read(cx);
-            let sight = Sight {
-                scopes: &known.scopes,
-                space: known
-                    .screens
-                    .front()
-                    .map_or(0, |screen| screen.saved.current),
-            };
+            let front = known.screens.front();
+            let sight = known.sight(front.map_or(0, |screen| screen.saved.current));
             let all = known.state.groups.all().iter();
             let groups = all
                 .filter(|group| known.group_belongs(group, sight))
@@ -1227,7 +1225,6 @@ impl Render for GroupsPanel {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let groups = self.desk.read(cx).groups(hub).cloned().collect::<Vec<_>>();
-        let away = hub.state.groups.all().len() - groups.len();
         let new = h_flex()
             .id("new-group-here")
             .h(px(40.))
@@ -1303,8 +1300,7 @@ impl Render for GroupsPanel {
                         )
                     })
                     .children(groups.iter().map(|group| self.group(group, cx)))
-                    .child(takes(new, &self.hub, None, None, cx))
-                    .children(elsewhere(away, &self.desk, cx)),
+                    .child(takes(new, &self.hub, None, None, cx)),
             )
     }
 }
