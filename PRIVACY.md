@@ -27,8 +27,8 @@ Lattice goes on the internet only for the things listed below.
 | Discord, through its app on this PC | Only with the **Discord** mod on in **Customise** | That you use Lattice, since when, and how many agents are working. The name of the folder you work in only if you also set `discord_project` in the settings file. Discord shows it on your profile to the people who can see your activity. |
 | Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
 
-Everything else stays on the PC: your agents' sessions, terminals, folders, Git, usage and limits. The
-dev suite, Slate and Duet connect over your PC only.
+Everything else stays on the PC: your agents' sessions, terminals, folders, Git, usage and limits.
+Slate and Duet connect over your PC only.
 
 Mods can run programs and open pages. A mod does nothing until you allow it, and Lattice shows what it
 wants to run first.

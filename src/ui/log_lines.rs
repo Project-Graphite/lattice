@@ -1,56 +1,14 @@
-use super::{empty, segments};
 use crate::log_text::{Level, Line};
 use crate::theme::{MONO_FONT, ink};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Sizable, h_flex};
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::h_flex;
 use gpui_kit::*;
-
-pub fn filter_bar(
-    search: &Entity<InputState>,
-    level: Level,
-    cx: &App,
-    pick: impl Fn(Level, &mut App) + Clone + 'static,
-) -> Div {
-    h_flex()
-        .min_w_0()
-        .gap_2()
-        .child(
-            div()
-                .w(px(220.))
-                .min_w(px(90.))
-                .child(Input::new(search).small().cleanable(true)),
-        )
-        .child(segments(
-            &[
-                ("All", Level::Plain),
-                ("Warnings", Level::Warning),
-                ("Errors", Level::Error),
-            ],
-            level,
-            cx,
-            pick,
-        ))
-}
 
 pub fn list(
     id: &'static str,
     lines: Vec<Line>,
-    named: bool,
     scroll: &UniformListScrollHandle,
     cx: &App,
 ) -> AnyElement {
-    if lines.is_empty() {
-        return empty(
-            IconName::ScrollText,
-            "No matching lines",
-            "Only the latest output of each service is searched.",
-            None,
-            cx,
-        )
-        .into_any_element();
-    }
     let ink = ink(cx);
     uniform_list(id, lines.len(), move |range, _, _| {
         range
@@ -67,16 +25,6 @@ pub fn list(
                     .text_size(px(12.))
                     .cursor_pointer()
                     .hover(|style| style.bg(ink.raised))
-                    .when(named, |this| {
-                        this.child(
-                            div()
-                                .w(px(130.))
-                                .flex_shrink_0()
-                                .truncate()
-                                .text_color(ink.muted)
-                                .child(line.source.clone()),
-                        )
-                    })
                     .child(
                         div()
                             .flex_1()

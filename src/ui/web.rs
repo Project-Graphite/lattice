@@ -101,12 +101,10 @@ pub struct WebTab {
     shown: bool,
     strip: Option<Strip>,
     suggestions: Option<(Vec<Saved>, Option<usize>)>,
-    local: Vec<Saved>,
     download: Option<Download>,
     downloads: usize,
     last_window: Option<Instant>,
     said: Mailbox<Said>,
-    _looking: Option<Task<()>>,
     _listening: Task<()>,
     _subscriptions: [Subscription; 3],
 }
@@ -192,12 +190,10 @@ impl WebTab {
             shown: false,
             strip: None,
             suggestions: None,
-            local: Vec::new(),
             download: None,
             downloads: 0,
             last_window: None,
             said,
-            _looking: None,
         }
     }
 
@@ -342,16 +338,9 @@ impl WebTab {
     }
 
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let appeared = shown && !self.shown;
         self.shown = shown;
-        if shown && self.view.is_none() && self.problem.is_none() {
-            if self.url == START {
-                if appeared {
-                    self.look_around(cx);
-                }
-            } else {
-                self.build(window, cx);
-            }
+        if shown && self.view.is_none() && self.problem.is_none() && self.url != START {
+            self.build(window, cx);
         }
         self.cover(cx);
     }

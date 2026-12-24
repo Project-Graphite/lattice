@@ -1197,7 +1197,6 @@ impl Debugger {
 
     fn note(&mut self, said: &str, level: Level, cx: &mut Context<Self>) {
         self.output.lines.extend(said.lines().map(|line| Line {
-            source: "lattice".to_owned(),
             text: line.to_owned(),
             level,
         }));

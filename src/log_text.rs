@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 const KEPT: usize = 4_000;
 const UNFINISHED: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
     Plain,
     Warning,
@@ -12,7 +12,6 @@ pub enum Level {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    pub source: String,
     pub text: String,
     pub level: Level,
 }
@@ -46,7 +45,6 @@ impl LogText {
                 continue;
             }
             self.lines.push_back(Line {
-                source: source.to_owned(),
                 level: level(text),
                 text: text.trim_end().to_owned(),
             });
@@ -54,29 +52,6 @@ impl LogText {
         while self.lines.len() > KEPT {
             self.lines.pop_front();
         }
-    }
-
-    pub fn forget(&mut self, source: &str) {
-        self.unfinished.retain(|(known, _)| known != source);
-        self.lines.retain(|line| line.source != source);
-    }
-
-    pub fn matching(
-        &self,
-        query: &str,
-        at_least: Level,
-        hidden: impl Fn(&str) -> bool,
-    ) -> Vec<Line> {
-        let query = query.to_lowercase();
-        self.lines
-            .iter()
-            .filter(|line| {
-                line.level >= at_least
-                    && !hidden(&line.source)
-                    && (query.is_empty() || line.text.to_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect()
     }
 }
 
@@ -171,25 +146,17 @@ mod tests {
     }
 
     #[test]
-    fn a_line_split_between_reads_is_kept_whole_and_filtered() {
+    fn a_line_split_between_reads_is_kept_whole() {
         let mut log = LogText::default();
         log.add("api", b"started\nWARN sl");
         log.add("web", b"ready\n");
         log.add("api", b"ow\n");
-        let texts = |lines: Vec<Line>| lines.into_iter().map(|line| line.text).collect::<Vec<_>>();
         assert_eq!(
-            texts(log.matching("", Level::Plain, |_| false)),
+            log.lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
             ["started", "ready", "WARN slow"]
         );
-        assert_eq!(
-            texts(log.matching("SLOW", Level::Warning, |_| false)),
-            ["WARN slow"]
-        );
-        assert_eq!(
-            texts(log.matching("", Level::Plain, |name| name == "api")),
-            ["ready"]
-        );
-        log.forget("api");
-        assert_eq!(texts(log.matching("", Level::Plain, |_| false)), ["ready"]);
     }
 }

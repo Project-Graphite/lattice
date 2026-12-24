@@ -1,10 +1,8 @@
 use gpui_kit::SharedString;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -23,7 +21,6 @@ pub const KEEPS_SECRETS: &str = "Your keyring keeps it.";
 pub const WEB_ENGINE: &str = "WebKitGTK 4.1";
 pub const GET_GIT: &str = "https://git-scm.com/downloads/linux";
 pub const RUNS_SLATE: bool = false;
-pub const POWERSHELL: &str = "pwsh";
 pub const SHELL_RUN: [&str; 2] = ["sh", "-c"];
 pub const USUAL_SHELL: &str = "The shell you sign in with";
 pub const FONT: Family = Family::Text;
@@ -32,7 +29,6 @@ pub const MONO_FONT: Family = Family::Mono;
 pub const WINDOW_BUTTONS: f32 = 0.;
 
 const TIME_TO_END: Duration = Duration::from_secs(5);
-const LISTENING: &str = "0A";
 
 #[derive(Clone, Copy)]
 pub enum Family {
@@ -65,16 +61,11 @@ impl From<Family> for SharedString {
 
 pub trait Quietly {
     fn quietly(&mut self) -> &mut Self;
-    fn on_its_own(&mut self) -> &mut Self;
 }
 
 impl Quietly for Command {
     fn quietly(&mut self) -> &mut Self {
         self
-    }
-
-    fn on_its_own(&mut self) -> &mut Self {
-        self.process_group(0)
     }
 }
 
@@ -92,10 +83,6 @@ pub fn beacon_is_open() -> bool {
 
 pub fn beacon_is_installed() -> bool {
     false
-}
-
-pub fn open_shared(path: &Path) -> io::Result<File> {
-    File::open(path)
 }
 
 pub fn shift_is_held() -> bool {
@@ -217,44 +204,6 @@ pub fn has_children(pid: u32) -> bool {
     processes().any(|other| stat(other).is_some_and(|stat| stat.parent == pid && !stat.ended))
 }
 
-pub fn listeners() -> HashMap<u16, u32> {
-    let mut sockets = HashMap::<String, u16>::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        for line in fs::read_to_string(table).unwrap_or_default().lines() {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            if let [_, local, _, LISTENING, _, _, _, _, _, inode, ..] = fields[..]
-                && let Some((_, port)) = local.rsplit_once(':')
-                && let Ok(port) = u16::from_str_radix(port, 16)
-            {
-                sockets.insert(format!("socket:[{inode}]"), port);
-            }
-        }
-    }
-    let mut found = HashMap::new();
-    let mut left = sockets.values().copied().collect::<HashSet<_>>();
-    for pid in processes() {
-        if left.is_empty() {
-            break;
-        }
-        for open in fs::read_dir(format!("/proc/{pid}/fd"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if let Ok(target) = fs::read_link(open.path())
-                && let Some(port) = target.to_str().and_then(|target| sockets.get(target))
-            {
-                found.entry(*port).or_insert(pid);
-                left.remove(port);
-            }
-        }
-    }
-    for port in left {
-        found.insert(port, 0);
-    }
-    found
-}
-
 pub fn random(bytes: &mut [u8]) -> io::Result<()> {
     File::open("/dev/urandom")?.read_exact(bytes)
 }
@@ -370,7 +319,6 @@ pub fn start_at_sign_in(command: Option<(&Path, &str)>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
 
     #[test]
     fn a_process_and_its_children_are_known() {
@@ -382,13 +330,6 @@ mod tests {
         end(child.id());
         assert!(!child.wait().unwrap().success());
         assert!(!is_running(child.id()));
-    }
-
-    #[test]
-    fn a_listening_port_names_its_process() {
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = server.local_addr().unwrap().port();
-        assert_eq!(listeners().get(&port), Some(&std::process::id()));
     }
 
     #[test]

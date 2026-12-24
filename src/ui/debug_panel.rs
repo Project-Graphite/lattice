@@ -8,7 +8,6 @@ use super::{Hub, Open, heading, icon, log_lines, panel_header, row, tool};
 use crate::debug::adapters::{for_file, kind, prepared};
 use crate::debug::configs::{self, Choice, Place};
 use crate::files;
-use crate::log_text::Level;
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -631,7 +630,7 @@ impl Render for DebugPanel {
         let ink = ink(cx);
         let debugger = self.debugger.read(cx);
         let going = debugger.session.is_some();
-        let lines = debugger.output.matching("", Level::Plain, |_| false);
+        let lines = debugger.output.lines.iter().cloned().collect::<Vec<_>>();
         let rows = uniform_list(
             "debug-rows",
             self.rows.len(),
@@ -655,7 +654,7 @@ impl Render for DebugPanel {
                     }
                 })
                 .child(div().flex_1().min_h_0().when(!lines.is_empty(), |this| {
-                    this.child(log_lines::list("debug-said", lines, false, &self.said, cx))
+                    this.child(log_lines::list("debug-said", lines, &self.said, cx))
                 }))
                 .when(going, |this| {
                     this.child(

@@ -441,12 +441,6 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::Workspaces,
-        WORKSPACES,
-        "Dev suite",
-        "share all services",
-    ),
-    known(
-        Page::Workspaces,
         "Folders",
         "Folders",
         "projects list add remove first",

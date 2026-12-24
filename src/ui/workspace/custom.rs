@@ -158,7 +158,6 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::Changes(view) if matches!(view.read(cx).what, What::Session(_)) => return None,
         View::Changes(_) => "git",
         View::History(_) => "files",
-        View::Log(_) | View::Suite(_) => "devsuite",
         View::Usage(_) => "usage",
         View::Table(_) => "table",
         View::Preferences(_) | View::Customise(_) => return None,
@@ -173,11 +172,11 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
         SavedTab::Strata => "strata",
         SavedTab::Usage => "usage",
         SavedTab::Table => "table",
-        SavedTab::Suite => "devsuite",
         SavedTab::Session { .. }
         | SavedTab::Shell { .. }
         | SavedTab::Settings
-        | SavedTab::Customise => return None,
+        | SavedTab::Customise
+        | SavedTab::Unknown => return None,
     })
 }
 
@@ -194,7 +193,6 @@ impl Workspace {
             Open::Strata(_) | Open::StrataPage(_) => "strata",
             Open::Script(_) => "scripts",
             Open::Diff { .. } | Open::Commit { .. } | Open::Stash { .. } => "git",
-            Open::ServiceLog(_) | Open::Suite => "devsuite",
             Open::Usage => "usage",
             Open::Table => "table",
             Open::Member(_) | Open::Group(_) | Open::GroupHere { .. } => "groups",
@@ -283,10 +281,6 @@ impl Workspace {
                 self.within(at, Self::join_panes);
             }
         }
-        self.services.update(cx, |services, cx| {
-            services.refresh(cx);
-            services.find(cx);
-        });
         self.settle(window, cx);
         self.remember(cx);
         cx.notify();

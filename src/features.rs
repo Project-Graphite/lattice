@@ -6,7 +6,6 @@ use gpui_kit::assets::IconName;
 pub enum Check {
     Agent(Agent),
     Git,
-    DevSuite,
     Strata,
     Slate,
     Discord,
@@ -130,17 +129,6 @@ pub const FEATURES: &[Feature] = &[
             "editor::ToggleBreakpoint",
             "editor::BreakpointCondition",
         ],
-    },
-    Feature {
-        id: "devsuite",
-        name: "Dev suite",
-        about: "Start, stop and follow the services of a local dev suite.",
-        icon: IconName::ServerCog,
-        needs: "A folder with dev.ps1 and a console",
-        check: Check::DevSuite,
-        get: None,
-        is_mod: true,
-        actions: &["lattice::ShowServices", "lattice::ShowSuite"],
     },
     Feature {
         id: "panes",

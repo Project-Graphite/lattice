@@ -20,7 +20,7 @@ pub struct Custom {
 }
 
 fn mods_that_were_on() -> BTreeSet<String> {
-    ["devsuite", "slate", "strata"].map(str::to_owned).into()
+    ["slate", "strata"].map(str::to_owned).into()
 }
 
 impl Custom {
@@ -157,7 +157,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
     shortcut("lattice::ShowScripts", "Scripts", &["ctrl-shift-r"]),
     shortcut("lattice::ShowDebug", "Debug", &[]),
-    shortcut("lattice::ShowServices", "Dev suite", &["ctrl-shift-d"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
         "lattice::SplitRight",
@@ -186,7 +185,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowGroups", "Groups", &["ctrl-shift-u"]),
     shortcut("lattice::NewGroup", "New group", &[]),
     shortcut("lattice::GroupOpenTabs", "Group the open tabs", &[]),
-    shortcut("lattice::ShowSuite", "Dev suite page", &[]),
     shortcut("lattice::ShowTable", "Round table", &[]),
     shortcut("lattice::ShowOverview", "Overview", &[]),
     shortcut("lattice::ShowUsage", "Usage", &[]),

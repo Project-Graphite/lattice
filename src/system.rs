@@ -1,20 +1,13 @@
 use crate::agents::launch::{on_path, powershell_quoted};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-    NO_ERROR, STILL_ACTIVE, SYSTEMTIME, WAIT_TIMEOUT,
+    STILL_ACTIVE, SYSTEMTIME, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
-    TCP_TABLE_OWNER_PID_LISTENER,
-};
-use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
 };
@@ -28,10 +21,10 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentThread, GetExitCodeProcess,
-    GetProcessTimes, OpenMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE, SetThreadPriority,
-    THREAD_PRIORITY_BELOW_NORMAL, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, GetCurrentThread, GetExitCodeProcess, GetProcessTimes, OpenMutexW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    SYNCHRONIZATION_SYNCHRONIZE, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::System::Time::{
     FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
@@ -53,7 +46,6 @@ pub const KEEPS_SECRETS: &str = "Windows keeps it in Credential Manager.";
 pub const WEB_ENGINE: &str = "The WebView2 runtime of Windows";
 pub const GET_GIT: &str = "https://git-scm.com/downloads/win";
 pub const RUNS_SLATE: bool = true;
-pub const POWERSHELL: &str = "powershell.exe";
 pub const SHELL_RUN: [&str; 3] = ["cmd.exe", "/d", "/c"];
 pub const USUAL_SHELL: &str = "PowerShell";
 pub const FONT: &str = "Segoe UI Variable Text";
@@ -63,7 +55,6 @@ pub const WINDOW_BUTTONS: f32 = 102.;
 
 const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 const DAY: u64 = 864_000_000_000;
-const SHARE_ALL: u32 = 7;
 const TIME_TO_END: u32 = 5_000;
 const BEACON: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Beacon";
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -71,16 +62,11 @@ const RUN_NAME: PCWSTR = w!("Lattice");
 
 pub trait Quietly {
     fn quietly(&mut self) -> &mut Self;
-    fn on_its_own(&mut self) -> &mut Self;
 }
 
 impl Quietly for Command {
     fn quietly(&mut self) -> &mut Self {
         self.creation_flags(CREATE_NO_WINDOW)
-    }
-
-    fn on_its_own(&mut self) -> &mut Self {
-        self.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
     }
 }
 
@@ -90,7 +76,7 @@ pub fn quoted(text: &str) -> String {
 
 pub fn shell() -> String {
     on_path("pwsh").map_or_else(
-        || POWERSHELL.to_owned(),
+        || "powershell.exe".to_owned(),
         |path| path.to_string_lossy().into_owned(),
     )
 }
@@ -138,13 +124,6 @@ pub fn registry_text(root: HKEY, path: &str, name: Option<&str>) -> Option<Strin
     (read == ERROR_SUCCESS).then(|| {
         String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]).to_owned()
     })
-}
-
-pub fn open_shared(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .share_mode(SHARE_ALL)
-        .open(path)
 }
 
 pub fn wide(text: &str) -> Vec<u16> {
@@ -289,53 +268,6 @@ pub fn has_children(pid: u32) -> bool {
         more = unsafe { Process32NextW(snapshot, &mut entry) };
     }
     unsafe { CloseHandle(snapshot) };
-    found
-}
-
-pub fn listeners() -> HashMap<u16, u32> {
-    let mut found = HashMap::new();
-    for (family, row) in [
-        (AF_INET, size_of::<MIB_TCPROW_OWNER_PID>()),
-        (AF_INET6, size_of::<MIB_TCP6ROW_OWNER_PID>()),
-    ] {
-        let mut size = 0;
-        let mut table = Vec::<u32>::new();
-        loop {
-            let result = unsafe {
-                GetExtendedTcpTable(
-                    table.as_mut_ptr().cast(),
-                    &mut size,
-                    0,
-                    family.into(),
-                    TCP_TABLE_OWNER_PID_LISTENER,
-                    0,
-                )
-            };
-            if result == NO_ERROR || table.len() * 4 >= size as usize {
-                break;
-            }
-            table.resize(size as usize / 4 + 64, 0);
-            size = (table.len() * 4) as u32;
-        }
-        let Some(&count) = table.first() else {
-            continue;
-        };
-        for index in 0..count as usize {
-            let start = unsafe { table.as_ptr().cast::<u8>().add(4 + index * row) };
-            let (state, port, pid) = unsafe {
-                if family == AF_INET {
-                    let row = start.cast::<MIB_TCPROW_OWNER_PID>().read_unaligned();
-                    (row.dwState, row.dwLocalPort, row.dwOwningPid)
-                } else {
-                    let row = start.cast::<MIB_TCP6ROW_OWNER_PID>().read_unaligned();
-                    (row.dwState, row.dwLocalPort, row.dwOwningPid)
-                }
-            };
-            if state == MIB_TCP_STATE_LISTEN as u32 {
-                found.insert((port as u16).swap_bytes(), pid);
-            }
-        }
-    }
     found
 }
 

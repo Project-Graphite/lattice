@@ -7,8 +7,8 @@ use crate::debug::Breakpoint;
 use crate::docks::Docks;
 use crate::groups::Groups;
 use crate::panes::Tree;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, IntoDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -101,17 +101,15 @@ pub enum Shared {
     Folders,
     Search,
     Table,
-    DevSuite,
 }
 
 impl Shared {
-    pub const ALL: [(&str, Self); 6] = [
+    pub const ALL: [(&str, Self); 5] = [
         ("Groups", Self::Groups),
         ("Recent alerts", Self::RecentAlerts),
         ("Folder lists", Self::Folders),
         ("Tabs and sessions in search", Self::Search),
         ("Round table", Self::Table),
-        ("Dev suite", Self::DevSuite),
     ];
 
     pub fn feature(self) -> Option<&'static str> {
@@ -119,7 +117,6 @@ impl Shared {
             Self::Groups => Some("groups"),
             Self::RecentAlerts => Some("beacon"),
             Self::Table => Some("table"),
-            Self::DevSuite => Some("devsuite"),
             Self::Folders | Self::Search => None,
         }
     }
@@ -129,6 +126,7 @@ impl Shared {
 #[serde(default)]
 pub struct WorkspaceSettings {
     pub keep_apart: bool,
+    #[serde(deserialize_with = "without_dev_suite")]
     pub shared: BTreeSet<Shared>,
     pub show_unclaimed: bool,
     pub closed_keep_theirs: bool,
@@ -136,6 +134,12 @@ pub struct WorkspaceSettings {
     pub alerts: AlertsFrom,
     pub mark_waiting: bool,
     pub strip: TopStrip,
+}
+
+fn without_dev_suite<'de, D: Deserializer<'de>>(saved: D) -> Result<BTreeSet<Shared>, D::Error> {
+    let mut parts = Vec::<String>::deserialize(saved)?;
+    parts.retain(|part| part != "dev_suite");
+    BTreeSet::deserialize(parts.into_deserializer())
 }
 
 impl Default for WorkspaceSettings {
@@ -236,7 +240,6 @@ pub struct Settings {
     pub conversation_line_spacing: f32,
     pub shell: Option<String>,
     pub folders: Vec<PathBuf>,
-    pub dev_suite: Option<PathBuf>,
     pub home_page: String,
     pub strata_url: String,
     pub agent_args: BTreeMap<String, Vec<String>>,
@@ -310,7 +313,6 @@ impl Default for Settings {
             conversation_line_spacing: 1.6,
             shell: None,
             folders: Vec::new(),
-            dev_suite: None,
             home_page: "https://www.google.com".to_owned(),
             strata_url: "https://strata.project-graphite.com".to_owned(),
             agent_args: BTreeMap::new(),
@@ -362,7 +364,6 @@ pub enum SavedTab {
     Strata,
     Usage,
     Table,
-    Suite,
     Settings,
     Customise,
     History {
@@ -378,6 +379,8 @@ pub enum SavedTab {
         left: Option<PathBuf>,
         right: PathBuf,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 impl From<SavedTab> for crate::ui::Open {
@@ -390,7 +393,6 @@ impl From<SavedTab> for crate::ui::Open {
             SavedTab::Strata => Self::Strata("/"),
             SavedTab::Usage => Self::Usage,
             SavedTab::Table => Self::Table,
-            SavedTab::Suite => Self::Suite,
             SavedTab::Settings => Self::Preferences,
             SavedTab::Customise => Self::Customise,
             SavedTab::History { path, lines } => Self::History { path, lines },
@@ -404,6 +406,7 @@ impl From<SavedTab> for crate::ui::Open {
                 subject,
             },
             SavedTab::Compare { left, right } => Self::Compare { left, right },
+            SavedTab::Unknown => unreachable!(),
         }
     }
 }
@@ -569,19 +572,32 @@ mod tests {
         let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
         let on = || {
             let custom = begin(&path, &state, false).unwrap().custom;
-            ["devsuite", "slate", "strata", "beacon", "git"].map(|feature| custom.on(feature))
+            ["slate", "strata", "beacon", "git"].map(|feature| custom.on(feature))
         };
-        assert_eq!(on(), [false, false, false, true, true]);
+        assert_eq!(on(), [false, false, true, true]);
         fs::write(&state, "{}").unwrap();
-        assert_eq!(on(), [false, false, false, true, true]);
+        assert_eq!(on(), [false, false, true, true]);
         fs::remove_file(&path).unwrap();
-        assert_eq!(on(), [true; 5]);
-        assert_eq!(on(), [true; 5]);
+        assert_eq!(on(), [true; 4]);
+        assert_eq!(on(), [true; 4]);
         fs::write(&path, r#"{"custom": {"off": ["strata", "git"]}}"#).unwrap();
-        assert_eq!(on(), [true, true, false, true, false]);
+        assert_eq!(on(), [true, false, true, false]);
         fs::write(&path, r#"{"zoom": 110}"#).unwrap();
-        assert_eq!(on(), [true; 5]);
+        assert_eq!(on(), [true; 4]);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_the_dev_suite_saved_is_left_out_and_a_mistake_is_still_named() {
+        let read = |shared: &str| {
+            let text = format!(r#"{{"dev_suite": "suite", "workspaces": {{"shared": {shared}}}}}"#);
+            serde_json::from_str::<Settings>(&text).map(|settings| settings.workspaces.shared)
+        };
+        assert_eq!(
+            read(r#"["dev_suite", "groups"]"#).unwrap(),
+            [Shared::Groups].into()
+        );
+        assert!(read(r#"["grops"]"#).is_err());
     }
 
     #[test]
