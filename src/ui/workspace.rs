@@ -110,6 +110,7 @@ actions!(
         Search,
         SwitchFolder,
         AskAgent,
+        TurnSession,
         ChooseFolder,
         NewSession,
         NewTerminal,
@@ -2911,12 +2912,19 @@ impl Workspace {
             });
         let in_front = match self.active().and_then(|id| self.view(id)) {
             Some(View::File(_)) => viewer::palette_commands(),
-            Some(View::Session(view)) => view
-                .read(cx)
-                .terminal
-                .as_ref()
-                .map(|terminal| terminal.read(cx).palette_commands())
-                .unwrap_or_default(),
+            Some(View::Session(view)) => {
+                let view = view.read(cx);
+                let turn: (IconName, _, Box<dyn Action>) = (
+                    IconName::ScrollText,
+                    "Switch between the conversation and its terminal",
+                    Box::new(TurnSession),
+                );
+                view.terminal
+                    .iter()
+                    .flat_map(|terminal| terminal.read(cx).palette_commands())
+                    .chain(view.turns().then_some(turn))
+                    .collect()
+            }
             _ => Vec::new(),
         };
         let in_front = in_front
@@ -3391,6 +3399,11 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &AskAgent, window, cx| {
                 this.ask_about(this.about(cx), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TurnSession, window, cx| {
+                if let Some(View::Session(view)) = this.active().and_then(|id| this.view(id)) {
+                    view.update(cx, |view, cx| view.turn(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &SwitchFolder, window, cx| {
                 this.show_palette(Mode::Folders, window, cx);

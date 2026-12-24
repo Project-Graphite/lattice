@@ -366,6 +366,7 @@ pub mod tests {
             headless: false,
             beacon: Some(InBeacon {
                 key: key.to_owned(),
+                starting: false,
                 needs,
                 alerting: needs.is_some(),
                 snoozed_until_ms: None,

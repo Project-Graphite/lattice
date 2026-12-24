@@ -186,14 +186,15 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> Frame {
         let ink = ink(cx);
-        let font_size = self.terminal.read(cx).font_size;
+        let terminal = self.terminal.read(cx);
+        let (font_size, row) = (terminal.font_size, 1.08 * terminal.line_spacing.max(1.));
         let text = window.text_system().clone();
         let font_id = text.resolve_font(&font(MONO_FONT));
         let cell = size(
             text.ch_advance(font_id, font_size)
                 .unwrap_or(font_size * 0.6),
             window.pixel_snap(
-                (text.ascent(font_id, font_size) + text.descent(font_id, font_size).abs()) * 1.08,
+                (text.ascent(font_id, font_size) + text.descent(font_id, font_size).abs()) * row,
             ),
         );
         let grid = GridSize {

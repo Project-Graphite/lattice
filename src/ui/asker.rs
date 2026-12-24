@@ -2,6 +2,7 @@ use super::desk::Desk;
 use super::kinds::file_icon;
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
+use super::session::PROMPT;
 use super::{Hub, Open, icon};
 use crate::agents::Agent;
 use crate::agents::background::Start;
@@ -886,6 +887,7 @@ impl Render for Asker {
         let targets = self.targets.clone();
         let starts = self.starts();
         v_flex()
+            .key_context(PROMPT)
             .w(px(WIDTH))
             .p_4()
             .gap_3()

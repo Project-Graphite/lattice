@@ -99,6 +99,7 @@ const COMMANDS_KEPT: usize = 20;
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
+    session::bind_keys(cx);
     pill::bind_keys(cx);
 }
 

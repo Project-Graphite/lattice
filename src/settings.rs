@@ -229,7 +229,11 @@ impl Default for EditorSettings {
 pub struct Settings {
     pub appearance: Appearance,
     pub terminal_font_size: f32,
+    pub terminal_line_spacing: f32,
     pub terminal_history: usize,
+    pub conversation_first: bool,
+    pub conversation_text_size: f32,
+    pub conversation_line_spacing: f32,
     pub shell: Option<String>,
     pub folders: Vec<PathBuf>,
     pub dev_suite: Option<PathBuf>,
@@ -267,7 +271,23 @@ pub struct Settings {
 
 const ZOOMS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
 
+fn spaced(now: f32, step: i32, most: f32) -> f32 {
+    (now * 10. + step as f32).round().clamp(10., most * 10.) / 10.
+}
+
 impl Settings {
+    pub fn terminal_lines_by(&mut self, step: i32) {
+        self.terminal_line_spacing = spaced(self.terminal_line_spacing, step, 1.6);
+    }
+
+    pub fn conversation_lines_by(&mut self, step: i32) {
+        self.conversation_line_spacing = spaced(self.conversation_line_spacing, step, 2.4);
+    }
+
+    pub fn conversation_text_by(&mut self, step: i32) {
+        self.conversation_text_size = (self.conversation_text_size + step as f32).clamp(10., 32.);
+    }
+
     pub fn zoom_by(&mut self, step: i32) {
         self.zoom = match step {
             0 => Some(100),
@@ -283,7 +303,11 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             terminal_font_size: 13.,
+            terminal_line_spacing: 1.,
             terminal_history: 5_000,
+            conversation_first: false,
+            conversation_text_size: 14.,
+            conversation_line_spacing: 1.6,
             shell: None,
             folders: Vec::new(),
             dev_suite: None,

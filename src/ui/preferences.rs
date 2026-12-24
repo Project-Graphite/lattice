@@ -521,9 +521,52 @@ impl Preferences {
                                     .child("git commit -m \"Ready\""),
                             ),
                     )
+                    .child(setting("Row spacing").child(self.sizes(
+                        "terminal-rows",
+                        format!("{:.1}", settings.terminal_line_spacing),
+                        Settings::terminal_lines_by,
+                        cx,
+                    )))
                     .child(
                         setting("Program")
                             .child(div().flex_1().child(Input::new(&self.shell).small())),
+                    ),
+            )
+            .child(
+                settings_section("Conversations", cx)
+                    .child(
+                        self.switch(
+                            "Show conversations first",
+                            settings.conversation_first,
+                            |now, on| now.conversation_first = on,
+                            cx,
+                        )
+                        .child("After your first message, a session shows the conversation"),
+                    )
+                    .child(setting("Size of messages").child(self.sizes(
+                        "message-text",
+                        settings.conversation_text_size.to_string(),
+                        Settings::conversation_text_by,
+                        cx,
+                    )))
+                    .child(setting("Space between lines").child(self.sizes(
+                        "message-lines",
+                        format!("{:.1}", settings.conversation_line_spacing),
+                        Settings::conversation_lines_by,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .max_w(px(settings.conversation_text_size * 48.))
+                            .p_3()
+                            .rounded(px(8.))
+                            .bg(ink(cx).surface)
+                            .text_size(px(settings.conversation_text_size))
+                            .line_height(relative(settings.conversation_line_spacing))
+                            .child(
+                                "The gate opens again. The hinge was bent, so I replaced it and \
+                                 painted both posts to match.",
+                            ),
                     ),
             )
             .child(self.starting(&settings, cx))

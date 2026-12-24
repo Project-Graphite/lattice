@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 pub use crate::system::{DISPLAY_FONT, FONT, MONO_FONT};
 
+pub const YOURS: u32 = 0x48605A;
+
 #[derive(Clone)]
 pub struct Ink {
     pub background: Hsla,
@@ -28,22 +30,22 @@ pub struct Ink {
 }
 
 static DARK: LazyLock<Ink> = LazyLock::new(|| Ink {
-    background: rgb(0x0C0C0E).into(),
-    surface: rgb(0x131316).into(),
-    raised: rgb(0x18181C).into(),
-    overlay: rgb(0x1F1F24).into(),
-    outline: rgb(0x1F1F24).into(),
-    outline_strong: rgb(0x2C2C33).into(),
-    text: rgb(0xE8E8EA).into(),
-    muted: rgb(0x8B8B95).into(),
-    faint: rgb(0x81818B).into(),
-    soft: rgba(0xE8E8EA14).into(),
+    background: rgb(0x1E1E22).into(),
+    surface: rgb(0x24242A).into(),
+    raised: rgb(0x2A2A30).into(),
+    overlay: rgb(0x33333A).into(),
+    outline: rgb(0x33333A).into(),
+    outline_strong: rgb(0x45454E).into(),
+    text: rgb(0xD0D0D6).into(),
+    muted: rgb(0xA6A6B0).into(),
+    faint: rgb(0x9C9CA7).into(),
+    soft: rgba(0xD0D0D614).into(),
     positive: rgb(0x46B97A).into(),
     warning: rgb(0xD7A54A).into(),
     danger: rgb(0xF2A09A).into(),
-    selection: rgba(0xE8E8EA33).into(),
+    selection: rgba(0xD0D0D633).into(),
     ansi: [
-        0x26262C, 0xE58A83, 0x6FBF93, 0xD7A54A, 0x93ABCF, 0xBFA3CC, 0x86BDBF, 0xC9C9CF, 0x6E6E78,
+        0x3A3A42, 0xE58A83, 0x6FBF93, 0xD7A54A, 0x93ABCF, 0xBFA3CC, 0x86BDBF, 0xC4C4CC, 0x8E8E99,
         0xF2A09A, 0x8ED6AE, 0xE9C06F, 0xB0C5E4, 0xD5BCE0, 0xA5D6D8, 0xF4F4F6,
     ]
     .map(|hex| rgb(hex).into()),
@@ -261,6 +263,27 @@ mod tests {
             }
         };
         0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5)
+    }
+
+    #[test]
+    fn words_are_readable_and_what_you_said_stands_out() {
+        let file = serde_json::from_str::<Value>(include_str!("../assets/graphite.json")).unwrap();
+        let yours = format!("#{:06X}", super::YOURS);
+        let contrast = |a: &str, b: &str| {
+            let (a, b) = (brightness(a), brightness(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        assert!(contrast(&yours, "#FFFFFF") >= 4.5);
+        for theme in file["themes"].as_array().unwrap() {
+            let colour = |name: &str| theme["colors"][name].as_str().unwrap();
+            assert!(contrast(&yours, colour("background")) >= 2.);
+            for behind in ["background", "sidebar.background", "popover.background"] {
+                for words in ["foreground", "muted.foreground"] {
+                    let contrast = contrast(colour(words), colour(behind));
+                    assert!(contrast >= 4.5, "{words} on {behind}: {contrast:.1}");
+                }
+            }
+        }
     }
 
     #[test]
