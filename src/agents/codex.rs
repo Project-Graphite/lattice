@@ -1,9 +1,10 @@
 use super::index::{Usage, UsageEntry};
-use super::limits::{Limits, Window};
+use super::limits::Limits;
 use super::{Agent, Origin, SessionRecord, Tally, text};
 use crate::wsl;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
@@ -57,7 +58,7 @@ struct Payload {
     response_id: Option<String>,
     model: Option<String>,
     usage: Option<Tokens>,
-    rate_limits: Option<RateLimits>,
+    rate_limits: Option<Value>,
     info: Option<Info>,
     model_context_window: Option<u64>,
 }
@@ -83,19 +84,6 @@ struct Tokens {
     output_tokens: u64,
 }
 
-#[derive(Deserialize)]
-struct RateLimits {
-    primary: Option<RateWindow>,
-    secondary: Option<RateWindow>,
-}
-
-#[derive(Deserialize)]
-struct RateWindow {
-    used_percent: f64,
-    window_minutes: Option<u64>,
-    resets_at: Option<u64>,
-}
-
 pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> Option<UsageEntry> {
     let usage = line.contains(r#""type":"token_usage_record""#);
     if !usage
@@ -117,17 +105,7 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
             .and_then(|info| info.last_token_usage)
             .map(|held| held.total_tokens)
             .or(tally.tokens);
-        let found = line.payload.rate_limits?;
-        let windows = [found.primary, found.secondary]
-            .into_iter()
-            .flatten()
-            .map(|window| Window {
-                minutes: window.window_minutes.unwrap_or_default(),
-                used_percent: window.used_percent,
-                resets_ms: window.resets_at.map(|seconds| seconds * 1_000),
-                scope: None,
-            })
-            .collect::<Vec<_>>();
+        let windows = graphite_usage_limits::codex(&line.payload.rate_limits?);
         if !windows.is_empty() && limits.as_ref().is_none_or(|known| known.at_ms <= at_ms) {
             *limits = Some(Limits {
                 account: None,

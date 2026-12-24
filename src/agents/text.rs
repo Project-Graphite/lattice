@@ -1,3 +1,4 @@
+pub use graphite_usage_limits::iso_ms;
 use std::path::PathBuf;
 
 const TITLE_CHARS: usize = 120;
@@ -53,32 +54,6 @@ pub fn path_from_uri(uri: &str) -> Option<PathBuf> {
             .ok()?
             .replace('/', std::path::MAIN_SEPARATOR_STR),
     ))
-}
-
-pub fn iso_ms(text: &str) -> Option<u64> {
-    let digits = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
-    let (year, month, day) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
-    let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
-    let millis = text
-        .get(20..)
-        .filter(|_| text.as_bytes().get(19) == Some(&b'.'))
-        .map_or(0, |fraction| {
-            fraction
-                .bytes()
-                .take_while(u8::is_ascii_digit)
-                .chain(std::iter::repeat(b'0'))
-                .take(3)
-                .fold(0, |sum, digit| sum * 10 + i64::from(digit - b'0'))
-        });
-    let shifted = (month + 9) % 12;
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
-    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
-        + day_of_year
-        - 719_468;
-    u64::try_from((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + millis).ok()
 }
 
 #[cfg(test)]

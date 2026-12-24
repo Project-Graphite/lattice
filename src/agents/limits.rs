@@ -1,7 +1,7 @@
 use super::{Agent, launch, text};
 use crate::lsp::process;
 use beacon_core::AccountUsage;
-use serde::{Deserialize, Serialize};
+pub use graphite_usage_limits::Window;
 use serde_json::Value;
 use std::fs;
 use std::io::Read;
@@ -12,38 +12,6 @@ use std::time::Duration;
 
 const WEEK_MINUTES: u64 = 7 * 24 * 60;
 const PATIENCE: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Window {
-    pub minutes: u64,
-    pub used_percent: f64,
-    pub resets_ms: Option<u64>,
-    #[serde(default)]
-    pub scope: Option<String>,
-}
-
-impl Window {
-    pub fn label(&self) -> String {
-        let length = match self.minutes {
-            WEEK_MINUTES => "Week".to_owned(),
-            minutes if minutes % 1_440 == 0 => format!("{} days", minutes / 1_440),
-            minutes if minutes % 60 == 0 => format!("{} hours", minutes / 60),
-            minutes => format!("{minutes} minutes"),
-        };
-        match &self.scope {
-            Some(scope) => format!("{length}, {scope}"),
-            None => length,
-        }
-    }
-
-    pub fn used_at(&self, now_ms: u64) -> f64 {
-        if self.resets_ms.is_some_and(|resets| resets <= now_ms) {
-            0.
-        } else {
-            self.used_percent
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
@@ -121,33 +89,7 @@ pub fn claude(home: &Path) -> Vec<Limits> {
 
 fn read_claude(account: Option<String>, config: &Value) -> Option<Limits> {
     let cached = &config["cachedUsageUtilization"];
-    let windows = [("five_hour", 300), ("seven_day", WEEK_MINUTES)]
-        .into_iter()
-        .filter_map(|(key, minutes)| {
-            let window = &cached["utilization"][key];
-            Some(Window {
-                minutes,
-                used_percent: window["utilization"].as_f64()?,
-                resets_ms: window["resets_at"].as_str().and_then(text::iso_ms),
-                scope: None,
-            })
-        })
-        .chain(
-            cached["utilization"]["limits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|limit| limit["kind"] == "weekly_scoped")
-                .filter_map(|limit| {
-                    Some(Window {
-                        minutes: WEEK_MINUTES,
-                        used_percent: limit["percent"].as_f64()?,
-                        resets_ms: limit["resets_at"].as_str().and_then(text::iso_ms),
-                        scope: Some(limit["scope"]["model"]["display_name"].as_str()?.to_owned()),
-                    })
-                }),
-        )
-        .collect::<Vec<_>>();
+    let windows = graphite_usage_limits::claude(&cached["utilization"]);
     (!windows.is_empty()).then_some(Limits {
         agent: Agent::Claude,
         account,
@@ -177,25 +119,7 @@ pub(super) fn said(program: &Path, args: &[String], folder: &Path) -> Option<Vec
 }
 
 fn read_antigravity(reply: &Value, now_ms: u64) -> Option<Limits> {
-    let mut windows = Vec::new();
-    for group in reply["command"]["data"]["groups"].as_array()? {
-        let name = group["name"].as_str()?;
-        let scope = name
-            .to_lowercase()
-            .strip_suffix(" models")
-            .map_or(name, |short| &name[..short.len()]);
-        windows.extend(group["buckets"].as_array()?.iter().filter_map(|bucket| {
-            Some(Window {
-                minutes: match bucket["window"].as_str()? {
-                    "weekly" => WEEK_MINUTES,
-                    window => window.strip_suffix('h')?.parse::<u64>().ok()? * 60,
-                },
-                used_percent: (1. - bucket["remaining_fraction"].as_f64()?) * 100.,
-                resets_ms: bucket["reset_time"].as_str().and_then(text::iso_ms),
-                scope: Some(scope.to_owned()),
-            })
-        }));
-    }
+    let mut windows = graphite_usage_limits::antigravity(reply);
     windows.sort_by_key(|window| window.minutes);
     (!windows.is_empty()).then_some(Limits {
         agent: Agent::Antigravity,

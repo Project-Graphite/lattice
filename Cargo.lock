@@ -3788,6 +3788,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphite-usage-limits"
+version = "0.1.0"
+source = "git+https://github.com/Project-Graphite/modules?rev=752aaa6ced7360b94022709bb02367d10038badc#752aaa6ced7360b94022709bb02367d10038badc"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gtk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4729,6 +4738,7 @@ dependencies = [
  "gpui-kit",
  "gpui-webview",
  "graphite-notifications",
+ "graphite-usage-limits",
  "gtk",
  "libc",
  "lsp-types",
