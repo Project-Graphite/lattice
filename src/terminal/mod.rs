@@ -519,6 +519,10 @@ impl Terminal {
         }
     }
 
+    pub fn takes_a_paste(&self) -> bool {
+        self.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     fn mode(&self) -> TermMode {
         if self.exit_code.is_some() {
             TermMode::empty()

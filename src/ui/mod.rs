@@ -30,6 +30,7 @@ mod pill;
 mod preferences;
 mod request_body;
 mod requests;
+mod saying;
 mod scripts;
 mod search_panel;
 mod service_log;
@@ -74,7 +75,7 @@ use crate::remote::{Ask, Remote};
 use crate::scopes::Scope;
 use crate::scripts::Script;
 use crate::settings::{self, Settings, State};
-use crate::terminal::{Launch, TerminalEvent};
+use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, ink};
 use crate::vscode;
 use beacon_core::Request;
@@ -223,6 +224,7 @@ impl Open {
 
 pub enum HubEvent {
     Open(Open),
+    OpenQuietly(Open),
     Raise,
     Said(SharedString, bool),
     Folder(PathBuf),
@@ -254,6 +256,9 @@ pub struct Hub {
     installed: Vec<Agent>,
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
+    pub terminals: HashMap<String, WeakEntity<Terminal>>,
+    held: HashMap<String, saying::Queue>,
+    pub first_words: HashMap<String, String>,
     pub background: bool,
     pub log: Log,
     pub history: Vec<HistoryEntry>,
@@ -352,6 +357,9 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            terminals: HashMap::new(),
+            held: HashMap::new(),
+            first_words: HashMap::new(),
             screens: Default::default(),
             scopes: Vec::new(),
             _closing: windows::follow_closing(cx),
@@ -367,7 +375,7 @@ impl Hub {
                             if let Some(problem) = this.index.problem.clone() {
                                 this.fail(format!("Session history: {problem}"), cx);
                             }
-                            this.publish();
+                            this.publish(cx);
                             cx.notify();
                         });
                         if applied.is_err() {
@@ -391,7 +399,8 @@ impl Hub {
                                 this.indexer.refresh();
                             }
                             this.live = next;
-                            this.publish();
+                            this.type_held(cx);
+                            this.publish(cx);
                             this.show_on_discord(cx);
                             cx.notify();
                         });
@@ -428,21 +437,43 @@ impl Hub {
         .detach();
     }
 
-    fn publish(&self) {
+    pub fn publish(&self, cx: &App) {
         if let Some(remote) = self.remote.as_ref().filter(|remote| remote.watched()) {
-            remote.publish(&self.snapshot());
+            remote.publish(&self.snapshot(cx));
         }
     }
 
     fn answer(&mut self, ask: Ask, cx: &mut Context<Self>) -> Result<(), String> {
+        let (ask, text, quiet, later) = match ask {
+            Ask::With {
+                ask,
+                text,
+                quiet,
+                held,
+            } => (*ask, text, quiet, held),
+            ask => (ask, None, false, Default::default()),
+        };
         let open = match ask {
             Ask::Look => {
-                self.publish();
+                self.publish(cx);
                 return Ok(());
             }
+            Ask::Say { id, text, held } => {
+                if self.say_to(&id, text, cx)? {
+                    let _ = held.set(());
+                }
+                return Ok(());
+            }
+            Ask::Interrupt { id } => return self.interrupt(&id, cx),
+            Ask::With { .. } => return Err("unknown request".to_owned()),
             Ask::Open { id, resume } => {
                 if self.session(&id).is_none() && self.live_session(&id).is_none() {
                     return Err("Lattice does not have that session".to_owned());
+                }
+                if let Some(text) = text
+                    && self.continue_with(&id, text, cx)?
+                {
+                    let _ = later.set(());
                 }
                 if resume {
                     Open::Resume(id)
@@ -450,14 +481,29 @@ impl Hub {
                     Open::Session(id)
                 }
             }
-            Ask::Start { agent, folder } => Open::NewSession {
-                agent,
-                cwd: folder,
-                account: None,
+            Ask::Start { agent, folder } => match text {
+                Some(text) => {
+                    self.can_be_told(agent, Some(&folder))?;
+                    Open::Ask {
+                        agent,
+                        cwd: folder,
+                        prompt: saying::as_a_prompt(text),
+                        picks: Default::default(),
+                    }
+                }
+                None => Open::NewSession {
+                    agent,
+                    cwd: folder,
+                    account: None,
+                },
             },
         };
-        cx.emit(HubEvent::Raise);
-        self.open(open, cx);
+        if quiet {
+            cx.emit(HubEvent::OpenQuietly(open));
+        } else {
+            cx.emit(HubEvent::Raise);
+            self.open(open, cx);
+        }
         Ok(())
     }
 

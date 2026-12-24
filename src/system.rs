@@ -28,10 +28,10 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentThread, GetExitCodeProcess, OpenMutexW,
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    SYNCHRONIZATION_SYNCHRONIZE, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentThread, GetExitCodeProcess,
+    GetProcessTimes, OpenMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE, SetThreadPriority,
+    THREAD_PRIORITY_BELOW_NORMAL, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::System::Time::{
     FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
@@ -221,6 +221,56 @@ pub fn end_if_it_stays(pid: u32) {
             CloseHandle(process);
         }
     });
+}
+
+fn created(pid: u32) -> Option<u64> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut times = [FILETIME::default(); 4];
+        let [made, ended, kernel, user] = &mut times;
+        let read = GetProcessTimes(process, made, ended, kernel, user) != 0;
+        CloseHandle(process);
+        read.then(|| u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
+    }
+}
+
+pub fn lineage(pid: u32) -> Vec<(u32, String)> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut processes = HashMap::new();
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while more != 0 {
+        let name = entry.szExeFile.split(|&unit| unit == 0).next();
+        processes.insert(
+            entry.th32ProcessID,
+            (
+                entry.th32ParentProcessID,
+                String::from_utf16_lossy(name.unwrap_or_default()),
+            ),
+        );
+        more = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    unsafe { CloseHandle(snapshot) };
+    let mut lineage = Vec::new();
+    let mut child = pid;
+    while let Some((parent, name)) = processes.remove(&child) {
+        lineage.push((child, name));
+        if !matches!((created(parent), created(child)), (Some(first), Some(then)) if first <= then)
+        {
+            break;
+        }
+        child = parent;
+    }
+    lineage
 }
 
 pub fn has_children(pid: u32) -> bool {

@@ -196,7 +196,9 @@ impl Hub {
     }
 
     pub(super) fn pipe(&mut self, cx: &mut Context<Self>) {
+        self.watcher.follow(self.on("slate"));
         if !self.on("slate") {
+            self.held.clear();
             self.remote = None;
             self._asks = None;
             return;
@@ -219,7 +221,7 @@ impl Hub {
                     }
                 }));
             }
-            Err(error) => fail_later(format!("Slate cannot reach Lattice: {error}"), cx),
+            Err(error) => fail_later(format!("Slate and Duet cannot reach Lattice: {error}"), cx),
         }
     }
 

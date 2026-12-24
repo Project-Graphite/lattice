@@ -28,7 +28,7 @@ Lattice goes on the internet only for the things listed below.
 | Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
 
 Everything else stays on the PC: your agents' sessions, terminals, folders, Git, usage and limits. The
-dev suite and Slate connect over your PC only.
+dev suite, Slate and Duet connect over your PC only.
 
 Mods can run programs and open pages. A mod does nothing until you allow it, and Lattice shows what it
 wants to run first.

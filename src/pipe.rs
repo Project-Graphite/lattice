@@ -13,7 +13,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::w;
 
@@ -61,6 +62,14 @@ pub fn of_discord() -> Vec<String> {
 
 pub fn finish(pipe: &Pipe) -> io::Result<()> {
     pipe.sync_all()
+}
+
+pub fn peer(pipe: &Pipe) -> io::Result<u32> {
+    let mut pid = 0;
+    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
 }
 
 fn instance(name: &str, first: u32) -> io::Result<File> {

@@ -1,4 +1,5 @@
 use crate::agents::Agent;
+use crate::live;
 use crate::mailbox::Mailbox;
 use crate::pipe::{self, Listener, Pipe};
 use crate::system;
@@ -8,19 +9,49 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 const HELLO: usize = 68;
-const LONGEST_REQUEST: u64 = 16 * 1024;
+const LONGEST_REQUEST: u64 = 128 * 1024;
+const LONGEST_TEXT: usize = 8000;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
 pub enum Ask {
     Look,
-    Open { id: String, resume: bool },
-    Start { agent: Agent, folder: PathBuf },
+    Open {
+        id: String,
+        resume: bool,
+    },
+    Start {
+        agent: Agent,
+        folder: PathBuf,
+    },
+    With {
+        ask: Box<Ask>,
+        text: Option<String>,
+        quiet: bool,
+        held: Arc<OnceLock<()>>,
+    },
+    Say {
+        id: String,
+        text: String,
+        held: Arc<OnceLock<()>>,
+    },
+    Interrupt {
+        id: String,
+    },
+}
+
+impl Ask {
+    fn acts(&self) -> bool {
+        matches!(
+            self,
+            Self::With { text: Some(_), .. } | Self::Say { .. } | Self::Interrupt { .. }
+        )
+    }
 }
 
 pub type Asked = (Ask, Sender<Result<(), String>>);
@@ -36,10 +67,18 @@ struct Shared {
     name: String,
     closed: AtomicBool,
     endpoint: PathBuf,
+    from_an_agent: fn(&Pipe) -> bool,
 }
 
 impl Remote {
     pub fn start(data: &Path) -> io::Result<(Self, Mailbox<Asked>)> {
+        Self::start_telling_agents_by(data, from_an_agent)
+    }
+
+    fn start_telling_agents_by(
+        data: &Path,
+        from_an_agent: fn(&Pipe) -> bool,
+    ) -> io::Result<(Self, Mailbox<Asked>)> {
         let mut random = [0; 40];
         system::random(&mut random)?;
         let hex = random.map(|byte| format!("{byte:02x}")).concat();
@@ -57,6 +96,7 @@ impl Remote {
             name,
             closed: AtomicBool::new(false),
             endpoint: data.join("endpoint"),
+            from_an_agent,
         });
         let serving = shared.clone();
         thread::Builder::new()
@@ -112,7 +152,15 @@ impl Shared {
             self.watchers.fetch_sub(1, Ordering::Relaxed);
             return left;
         }
-        let reply = match read(&request).and_then(|ask| self.ask(ask)) {
+        let held = Arc::default();
+        let asked = read(&request, &held).and_then(|ask| {
+            if ask.acts() && (self.from_an_agent)(&pipe) {
+                return Err("Lattice does not take this from inside an agent session".to_owned());
+            }
+            self.ask(ask)
+        });
+        let reply = match asked {
+            Ok(()) if held.get().is_some() => json!({"ok": true, "at_turn_end": true}),
             Ok(()) => json!({"ok": true}),
             Err(problem) => json!({"ok": false, "error": problem}),
         };
@@ -151,30 +199,88 @@ impl Shared {
     }
 }
 
-fn read(request: &Value) -> Result<Ask, String> {
-    match request["op"].as_str() {
-        Some("open") => Ok(Ask::Open {
-            id: request["id"]
-                .as_str()
-                .ok_or("a session is needed")?
-                .to_owned(),
-            resume: request["resume"] == true,
-        }),
+fn from_an_agent(pipe: &Pipe) -> bool {
+    let Ok(client) = pipe::peer(pipe) else {
+        return true;
+    };
+    let sessions = system::home()
+        .map(|home| live::claude_pids(&home))
+        .unwrap_or_default();
+    let lineage = system::lineage(client);
+    lineage.is_empty() || holds_an_agent(&lineage, &sessions)
+}
+
+fn holds_an_agent(lineage: &[(u32, String)], sessions: &[u32]) -> bool {
+    lineage.iter().any(|(pid, name)| {
+        sessions.contains(pid)
+            || Path::new(&name.to_ascii_lowercase())
+                .file_stem()
+                .is_some_and(|stem| stem == "claude" || stem == "codex" || stem == "agy")
+    })
+}
+
+fn read(request: &Value, held: &Arc<OnceLock<()>>) -> Result<Ask, String> {
+    let id = || {
+        request["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or("a session is needed")
+    };
+    let text = match &request["text"] {
+        Value::Null => None,
+        Value::String(text) if text.chars().count() > LONGEST_TEXT => {
+            return Err(format!(
+                "A message can be at most {LONGEST_TEXT} characters"
+            ));
+        }
+        Value::String(text) if text.trim_start().starts_with('!') => {
+            return Err("A message that starts with ! would run as a command".to_owned());
+        }
+        Value::String(text) => Some(text.clone()).filter(|text| !text.trim().is_empty()),
+        _ => return Err("The message has to be text".to_owned()),
+    };
+    let ask = match request["op"].as_str() {
+        Some("open") => {
+            let resume = request["resume"] == true;
+            if text.is_some() && !resume {
+                return Err("A message needs resume to be true".to_owned());
+            }
+            Ask::Open { id: id()?, resume }
+        }
         Some("start") => {
             let folder = PathBuf::from(request["folder"].as_str().ok_or("a folder is needed")?);
             if !folder.is_dir() {
                 return Err(format!("{} is not there any more", folder.display()));
             }
-            Ok(Ask::Start {
+            Ask::Start {
                 agent: request["agent"]
                     .as_str()
                     .and_then(Agent::from_key)
                     .ok_or("an agent is needed")?,
                 folder,
-            })
+            }
         }
-        _ => Err("unknown request".to_owned()),
-    }
+        Some("say") => {
+            return Ok(Ask::Say {
+                id: id()?,
+                text: text.ok_or("A message is needed")?,
+                held: held.clone(),
+            });
+        }
+        Some("interrupt") => return Ok(Ask::Interrupt { id: id()? }),
+        _ => return Err("unknown request".to_owned()),
+    };
+    let quiet = request["quiet"] == true;
+    Ok(if text.is_none() && !quiet {
+        ask
+    } else {
+        Ask::With {
+            ask: Box::new(ask),
+            text,
+            quiet,
+            held: held.clone(),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -260,6 +366,102 @@ mod tests {
         assert_eq!(line(&mut pipe), json!({"ok": false, "error": "gone"}));
         let missing = json!({"op": "start", "agent": "claude", "folder": home.0.join("missing")});
         assert_eq!(line(&mut home.connect(None, &missing))["ok"], false);
+    }
+
+    #[test]
+    fn a_message_is_passed_on_and_says_when_it_waits() {
+        let home = Home::new("say");
+        let (_remote, asks) = Remote::start_telling_agents_by(&home.0, |_| false).unwrap();
+        let text = "\u{1f600}".repeat(LONGEST_TEXT);
+        let mut pipe = home.connect(None, &json!({"op": "say", "id": "a", "text": text}));
+        let (ask, reply) = next(&asks);
+        let Ask::Say {
+            id,
+            text: said,
+            held,
+        } = ask
+        else {
+            panic!("{ask:?}");
+        };
+        assert_eq!((id.as_str(), said), ("a", text.clone()));
+        held.set(()).unwrap();
+        reply.send(Ok(())).unwrap();
+        assert_eq!(line(&mut pipe), json!({"ok": true, "at_turn_end": true}));
+        let mut pipe = home.connect(None, &json!({"op": "interrupt", "id": "a"}));
+        let (ask, reply) = next(&asks);
+        assert_eq!(ask, Ask::Interrupt { id: "a".to_owned() });
+        reply.send(Ok(())).unwrap();
+        assert_eq!(line(&mut pipe), json!({"ok": true}));
+        let longer = json!({"op": "say", "id": "a", "text": text + "a"});
+        assert_eq!(
+            line(&mut home.connect(None, &longer))["error"],
+            "A message can be at most 8000 characters"
+        );
+        let command = json!({"op": "say", "id": "a", "text": " !git push"});
+        assert_eq!(
+            line(&mut home.connect(None, &command))["error"],
+            "A message that starts with ! would run as a command"
+        );
+    }
+
+    #[test]
+    fn a_start_can_bring_a_first_message_and_stay_quiet() {
+        let home = Home::new("first");
+        let (_remote, asks) = Remote::start_telling_agents_by(&home.0, |_| false).unwrap();
+        let request = json!({
+            "op": "start", "agent": "claude", "folder": home.0, "text": "Read it", "quiet": true
+        });
+        let _pipe = home.connect(None, &request);
+        let (ask, _reply) = next(&asks);
+        assert_eq!(
+            ask,
+            Ask::With {
+                ask: Box::new(Ask::Start {
+                    agent: Agent::Claude,
+                    folder: home.0.clone()
+                }),
+                text: Some("Read it".to_owned()),
+                quiet: true,
+                held: Arc::default(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_agent_can_open_but_not_prompt() {
+        let home = Home::new("agent");
+        let (_remote, asks) = Remote::start_telling_agents_by(&home.0, |_| true).unwrap();
+        for request in [
+            json!({"op": "say", "id": "a", "text": "go"}),
+            json!({"op": "interrupt", "id": "a"}),
+            json!({"op": "open", "id": "a", "resume": true, "text": "go"}),
+            json!({"op": "start", "agent": "claude", "folder": home.0, "text": "go"}),
+        ] {
+            assert_eq!(
+                line(&mut home.connect(None, &request))["error"],
+                "Lattice does not take this from inside an agent session"
+            );
+        }
+        let _pipe = home.connect(None, &json!({"op": "open", "id": "a"}));
+        assert_eq!(
+            next(&asks).0,
+            Ask::Open {
+                id: "a".to_owned(),
+                resume: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_caller_under_an_agent_is_known_by_its_line_of_parents() {
+        let under = |name: &str| vec![(3, "duet.exe".to_owned()), (2, name.to_owned())];
+        assert!(holds_an_agent(&under("Claude.exe"), &[]));
+        assert!(holds_an_agent(&under("codex"), &[]));
+        assert!(holds_an_agent(&under("node.exe"), &[2]));
+        assert!(!holds_an_agent(&under("explorer.exe"), &[7]));
+        let lineage = system::lineage(std::process::id());
+        assert!(lineage.len() > 1);
+        assert_eq!(lineage[0].0, std::process::id());
     }
 
     #[test]

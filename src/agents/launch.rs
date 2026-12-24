@@ -186,11 +186,15 @@ pub fn ask(
     settings: &Settings,
     home: &Path,
 ) -> Result<Launch, String> {
-    let first: &[&str] = match agent {
-        Agent::Claude | Agent::Codex => &[prompt],
-        Agent::Antigravity => &["--prompt-interactive", prompt],
-    };
-    launch(agent, first, Some(cwd), None, settings, home)
+    let first = first_message(agent, prompt);
+    launch(agent, &first, Some(cwd), None, settings, home)
+}
+
+fn first_message(agent: Agent, prompt: &str) -> Vec<&str> {
+    match agent {
+        Agent::Claude | Agent::Codex => vec![prompt],
+        Agent::Antigravity => vec!["--prompt-interactive", prompt],
+    }
 }
 
 fn resume_args(session: &SessionRecord) -> [&str; 2] {
@@ -255,6 +259,25 @@ pub fn can_resume(session: &SessionRecord) -> bool {
 }
 
 pub fn resume(session: &SessionRecord, settings: &Settings, home: &Path) -> Result<Launch, String> {
+    continued(session, &[], settings, home)
+}
+
+pub fn resume_with(
+    session: &SessionRecord,
+    prompt: &str,
+    settings: &Settings,
+    home: &Path,
+) -> Result<Launch, String> {
+    let message = first_message(session.agent, prompt);
+    continued(session, &message, settings, home)
+}
+
+fn continued(
+    session: &SessionRecord,
+    then: &[&str],
+    settings: &Settings,
+    home: &Path,
+) -> Result<Launch, String> {
     if !can_resume(session) {
         return Err(
             "This session belongs to the Antigravity app and can only continue there".into(),
@@ -262,7 +285,7 @@ pub fn resume(session: &SessionRecord, settings: &Settings, home: &Path) -> Resu
     }
     launch(
         session.agent,
-        &resume_args(session),
+        &[&resume_args(session)[..], then].concat(),
         session.cwd.clone(),
         None,
         settings,
@@ -395,6 +418,20 @@ mod tests {
         assert_eq!(args(Agent::Claude), ["--resume", "abc", "--verbose"]);
         assert_eq!(args(Agent::Codex), ["resume", "abc"]);
         assert_eq!(args(Agent::Antigravity), ["--conversation", "abc"]);
+        let told = |agent| {
+            resume_with(&session(agent, Origin::Terminal), "Go on", &settings, &home)
+                .unwrap()
+                .args
+        };
+        assert_eq!(
+            told(Agent::Claude),
+            ["--resume", "abc", "Go on", "--verbose"]
+        );
+        assert_eq!(told(Agent::Codex), ["resume", "abc", "Go on"]);
+        assert_eq!(
+            told(Agent::Antigravity),
+            ["--conversation", "abc", "--prompt-interactive", "Go on"]
+        );
         assert!(resume(&session(Agent::Antigravity, Origin::App), &settings, &home).is_err());
         let asked = |agent| {
             ask(agent, "Read it", home.clone(), &settings, &home)

@@ -239,10 +239,10 @@ pub const FEATURES: &[Feature] = &[
     },
     Feature {
         id: "slate",
-        name: "Slate",
-        about: "See your sessions, usage and limits on a tablet, and open or start one from there.",
+        name: "Slate and Duet",
+        about: "See your sessions on a tablet or phone, open and start them, and talk to them from there.",
         icon: IconName::Tablet,
-        needs: "Slate on this PC, with its Lattice mod switched on",
+        needs: "Slate on this PC with its Lattice mod switched on, or Duet on this PC",
         check: Check::Slate,
         get: Some("https://github.com/Project-Graphite/slate"),
         is_mod: true,

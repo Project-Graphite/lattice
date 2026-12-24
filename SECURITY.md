@@ -21,8 +21,8 @@ aim to confirm that we got it, keep you informed and, if you like, credit you in
 - **Updates.** Lattice downloads a new version only from this repository's releases over HTTPS, and
   uses it only when it matches the SHA-256 that GitHub publishes for it. The version you had comes back
   if the new one doesn't start.
-- **Slate's pipe.** It is open to your Windows account only and asks for a token that changes at every
-  start.
+- **The pipe for Slate and Duet.** It is open to your Windows account only and asks for a token that changes at every
+  start. It takes no messages for agents from a program that runs inside an agent session.
 - **Strata's token.** Windows Credential Manager, or your keyring on Linux, keeps it with the address that
   accepted it, and Lattice sends it nowhere else. It is never written to a file or a log. Outside this PC
   the address has to use HTTPS.

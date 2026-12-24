@@ -103,6 +103,7 @@ impl Live {
 pub struct Watcher {
     thread: Thread,
     active: Arc<AtomicBool>,
+    followed: Arc<AtomicBool>,
 }
 
 impl Watcher {
@@ -116,6 +117,8 @@ impl Watcher {
         let outbox = updates.clone();
         let active = Arc::new(AtomicBool::new(true));
         let watching = active.clone();
+        let followed = Arc::<AtomicBool>::default();
+        let following = followed.clone();
         let handle = thread::Builder::new()
             .name("live".to_owned())
             .spawn(move || {
@@ -144,7 +147,10 @@ impl Watcher {
                         thread::park_timeout(HAND_OVER);
                         continue;
                     }
-                    if watching.load(Ordering::Relaxed) || std::mem::take(&mut lost) {
+                    if watching.load(Ordering::Relaxed)
+                        || following.load(Ordering::Relaxed)
+                        || std::mem::take(&mut lost)
+                    {
                         let next = if left.out(Agent::Claude) {
                             Live::default()
                         } else {
@@ -160,6 +166,7 @@ impl Watcher {
             Self {
                 thread: handle.thread().clone(),
                 active,
+                followed,
             },
             updates,
         )
@@ -167,6 +174,12 @@ impl Watcher {
 
     pub fn set_active(&self, active: bool) {
         if !self.active.swap(active, Ordering::Relaxed) && active {
+            self.wake();
+        }
+    }
+
+    pub fn follow(&self, followed: bool) {
+        if !self.followed.swap(followed, Ordering::Relaxed) && followed {
             self.wake();
         }
     }
@@ -324,14 +337,7 @@ struct Running {
 }
 
 fn without_beacon(home: &Path, problem: Option<String>) -> Live {
-    let mut sessions = fs::read_dir(home.join(".claude").join("sessions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|end| end == "json"))
-        .filter_map(|path| serde_json::from_slice::<Running>(&fs::read(path).ok()?).ok())
-        .filter(|running| is_running(running.pid))
+    let mut sessions = running(home)
         .map(|running| LiveSession {
             activity: match running.status.as_deref() {
                 Some("busy") => Activity::Working,
@@ -363,6 +369,21 @@ fn without_beacon(home: &Path, problem: Option<String>) -> Live {
         sessions,
         ..Live::default()
     }
+}
+
+pub fn claude_pids(home: &Path) -> Vec<u32> {
+    running(home).map(|running| running.pid).collect()
+}
+
+fn running(home: &Path) -> impl Iterator<Item = Running> {
+    fs::read_dir(home.join(".claude").join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|end| end == "json"))
+        .filter_map(|path| serde_json::from_slice::<Running>(&fs::read(path).ok()?).ok())
+        .filter(|running| is_running(running.pid))
 }
 
 #[derive(Clone, Debug, PartialEq)]

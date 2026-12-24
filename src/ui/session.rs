@@ -479,7 +479,11 @@ impl SessionTab {
     }
 
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal.is_none() {
+        let told = self
+            .id
+            .as_ref()
+            .is_some_and(|id| self.hub.read(cx).first_words.contains_key(id));
+        if self.terminal.is_none() || told {
             self.launch(window, cx);
         }
         if self.terminal.is_some() {
@@ -490,7 +494,7 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn prepare(&self, cx: &App) -> Result<Launch, String> {
+    fn prepare(&self, words: Option<&str>, cx: &App) -> Result<Launch, String> {
         let hub = self.hub.read(cx);
         let home = &hub.paths.home;
         match (self.agent, &self.id) {
@@ -500,12 +504,15 @@ impl SessionTab {
                 &hub.paths.data,
             )),
             (_, Some(id)) if let Some(job) = hub.job(id) => jobs::attach(home, job),
-            (_, Some(id)) => launch::resume(
-                hub.session(id)
-                    .ok_or("Lattice has not read this session's history yet")?,
-                &hub.settings,
-                home,
-            ),
+            (_, Some(id)) => {
+                let session = hub
+                    .session(id)
+                    .ok_or("Lattice has not read this session's history yet")?;
+                match words {
+                    Some(words) => launch::resume_with(session, words, &hub.settings, home),
+                    None => launch::resume(session, &hub.settings, home),
+                }
+            }
             (Some(agent), None) if let Some(prompt) = &self.prompt => launch::ask(
                 agent,
                 prompt,
@@ -525,7 +532,11 @@ impl SessionTab {
 
     fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let named = self.name.clone().filter(|_| self.id.is_none());
-        let opened = self.prepare(cx).and_then(|mut launch| {
+        let words = self
+            .id
+            .as_ref()
+            .and_then(|id| self.hub.update(cx, |hub, _| hub.first_words.remove(id)));
+        let opened = self.prepare(words.as_deref(), cx).and_then(|mut launch| {
             if let Some(name) = named {
                 launch.args.extend(["--name".to_owned(), name]);
             }
@@ -540,10 +551,21 @@ impl SessionTab {
                 self.heading = None;
                 self.problem = None;
                 self.note_run(window, cx);
+                self.offer(cx);
             }
             Err(problem) => self.problem = Some(problem),
         }
         cx.notify();
+    }
+
+    fn offer(&self, cx: &mut Context<Self>) {
+        if let (Some(_), Some(id), Some(terminal)) = (self.agent, &self.id, &self.terminal) {
+            let (id, terminal) = (id.clone(), terminal.downgrade());
+            self.hub.update(cx, |hub, cx| {
+                hub.terminals.insert(id, terminal);
+                hub.publish(cx);
+            });
+        }
     }
 
     fn heard(
@@ -667,6 +689,7 @@ impl SessionTab {
         if let Some(id) = found {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
             self.id = Some(id);
+            self.offer(cx);
             cx.emit(SessionEvent::Changed);
         }
     }

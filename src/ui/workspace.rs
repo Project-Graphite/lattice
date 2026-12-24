@@ -921,6 +921,7 @@ impl Workspace {
                 HubEvent::FilesRemoved(paths) => this.files_removed(paths, window, cx),
                 _ if !this.is_front(cx) => {}
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
+                HubEvent::OpenQuietly(open) => this.open_quietly(open.clone(), window, cx),
                 HubEvent::Raise => bring_forward(window, cx),
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::Folder(folder) => {
@@ -1435,6 +1436,19 @@ impl Workspace {
             });
             return;
         }
+        self.open_here(open, window, cx);
+    }
+
+    fn open_quietly(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        match self.elsewhere(&open, cx) {
+            Some(screen) => screen.update(cx, move |other, window, cx| {
+                other.open_here(open, window, cx);
+            }),
+            None => self.open_here(open, window, cx),
+        }
+    }
+
+    fn open_here(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
         self.route(&open, window, cx);
         if let Some(id) = self.place(open, None, window, cx) {
             self.activate(Some(id), window, cx);

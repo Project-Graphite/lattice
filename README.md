@@ -40,8 +40,9 @@
 - **Dev suite, as a mod.** Run a local dev suite from here, found on your PC by its layout, a folder with `dev.ps1` and `console`: start, stop, restart and set up services, search their logs together, manage what they depend on, and change settings, keys, worktrees and models. Anything that wipes data asks you to type its name first.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
 - **Settings you can search.** Type what you want to change, in your own words, and every setting that matches shows up from all pages, ready to change there. The editor's options have a page too. What few people change is in a [settings file](docs/settings.md), which Lattice follows as soon as you save it.
-- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate, Discord and the dev suite are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
+- **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate and Duet, Discord and the dev suite are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
+- **On a phone, with the same switch.** Duet, a phone and PC companion app, can also start or continue a session with a first message, send more messages to a session that Lattice runs, and interrupt it.
 - **On your Discord profile, as a mod.** Others see that you use Lattice, since when, and how many agents are working. The name of the folder you work in is only added if you set `discord_project` in the [settings file](docs/settings.md).
 
 ## Screens
@@ -81,7 +82,7 @@ flowchart LR
     L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
     L -- HTTPS --> S[Strata]
     L -- localhost --> D[Dev suite]
-    L <-- local pipe --> T[Slate]
+    L <-- local pipe --> T[Slate, Duet]
 ```
 
 Lattice reads the session files each agent already keeps and never writes to them. A small index in
@@ -95,8 +96,25 @@ alerts to it, and when the app closes, Lattice takes over. Set `beacon_inside` t
 [settings file](docs/settings.md) to leave it to the app alone: running Claude Code sessions still show
 up, but they can't be answered from here while the app is closed.
 
-With its mod on, Slate connects over a named pipe that only your Windows account can open and that asks for a token
-from `%LOCALAPPDATA%\Lattice\endpoint`, new at every start.
+With the Slate and Duet mod on, both connect over a named pipe that only your Windows account can open and that asks
+for a token from `%LOCALAPPDATA%\Lattice\endpoint`, new at every start.
+
+The first line of that file is the pipe's name and the second is the token. A client sends `LAT1`, the token and one
+line of JSON, and gets one line back, `{"ok":true}` or `{"ok":false,"error":"..."}`:
+
+| Request | What it does |
+| --- | --- |
+| `{"op":"subscribe"}` | Sends a line with the sessions, usage and limits at every change. `"takes"` lists what this version understands: `text`, `say` and `interrupt`. A running session has `"terminal":true` when Lattice runs its terminal |
+| `{"op":"open","id":"...","resume":false}` | Opens a session. With `"resume":true` it continues it, and `"text"` is its next message |
+| `{"op":"start","agent":"claude","folder":"..."}` | Starts `claude`, `codex` or `antigravity`, with `"text"` as its first message |
+| `{"op":"say","id":"...","text":"..."}` | Types a message into a session that Lattice runs |
+| `{"op":"interrupt","id":"..."}` | Stops the current turn of a session that Lattice runs |
+
+`open` and `start` take `"quiet":true` to leave Lattice's window where it is. A message has up to 8000 characters
+and cannot start with `!`, because agents run that as a command.
+While a turn runs or the agent waits for an answer, Lattice holds a message and types it when the turn ends, one for
+each turn, and replies `{"ok":true,"at_turn_end":true}`. It drops held messages when the terminal closes. Lattice
+refuses `say`, `interrupt` and any request with a message from a program that runs inside an agent session.
 
 It is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Nothing
 animates while the window is in the background.
@@ -135,7 +153,7 @@ Most things work as on Windows. These don't:
 - Files you copy in Lattice paste in Lattice, not in your file manager.
 - Beacon can't jump to an agent's own window and doesn't notice when you step away.
 - The tray icon needs a desktop that shows them. GNOME needs its AppIndicator extension.
-- WSL and Slate are for Windows only.
+- WSL, Slate and Duet are for Windows only.
 
 ### Connect your agents
 
@@ -335,7 +353,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The shortcut that works everywhere, starting by itself, the tray icon and window placement |
 | `src/linux/`, `src/system.rs` | What differs between Windows and Linux: each file in `src/linux/` stands in for the one of the same name |
 | `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
-| `src/remote.rs` | The local pipe that Slate connects to |
+| `src/remote.rs` | The local pipe that Slate and Duet connect to |
 | `src/discord.rs` | Tells the Discord app what your profile shows |
 | `src/features.rs`, `src/custom.rs`, `src/mods.rs` | The features that can be switched off, your changes, and the mod format |
 | `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |

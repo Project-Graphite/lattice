@@ -256,7 +256,7 @@ impl Customise {
                 Some(true) => (true, "Connected"),
                 Some(false) => (
                     false,
-                    answer(found.slate, "Waiting for Slate", "Not installed").1,
+                    answer(found.slate, "Waiting for Slate or Duet", "Not installed").1,
                 ),
                 None => (false, "Could not start"),
             },

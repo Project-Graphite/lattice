@@ -2,6 +2,7 @@ use super::usage::summarise;
 use super::{Hub, now_ms};
 use crate::agents::launch::can_resume;
 use crate::agents::{Agent, Origin};
+use gpui_kit::App;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ const MODELS: usize = 8;
 const DAYS: i64 = 30;
 
 impl Hub {
-    pub fn snapshot(&self) -> Value {
+    pub fn snapshot(&self, cx: &App) -> Value {
         let running = self.live.sessions.iter().filter(|live| !live.headless);
         let known = self
             .live
@@ -44,6 +45,7 @@ impl Hub {
                     "state": live.activity.label(),
                     "doing": live.doing.as_ref().map(|doing| doing.chars().take(240).collect::<String>()),
                     "at": live.since_ms,
+                    "terminal": self.terminal_of(&live.id, cx).is_some(),
                 })
             })
             .chain(past.into_iter().map(|session| {
@@ -84,6 +86,7 @@ impl Hub {
         let used = summarise(usage, self.index.today, DAYS, None);
         let now = now_ms();
         json!({
+            "takes": ["text", "say", "interrupt"],
             "sessions": sessions,
             "folders": folders,
             "agents": self.agents().map(Agent::key).collect::<Vec<_>>(),

@@ -195,6 +195,24 @@ pub fn end_if_it_stays(pid: u32) {
     });
 }
 
+pub fn lineage(pid: u32) -> Vec<(u32, String)> {
+    let mut lineage = Vec::new();
+    let mut child = pid;
+    let mut known = stat(child);
+    while let Some(Stat {
+        name,
+        parent,
+        started,
+        ..
+    }) = known
+    {
+        lineage.push((child, name));
+        child = parent;
+        known = stat(child).filter(|above| above.started <= started);
+    }
+    lineage
+}
+
 pub fn has_children(pid: u32) -> bool {
     processes().any(|other| stat(other).is_some_and(|stat| stat.parent == pid && !stat.ended))
 }
