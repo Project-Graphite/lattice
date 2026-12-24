@@ -136,6 +136,7 @@ pub struct Terminal {
     hovered_link: Option<(GridPoint, GridPoint, Target)>,
     looked_at: Option<(links::Names, Task<()>)>,
     font_size: Pixels,
+    line_spacing: f32,
     _events: Option<Task<()>>,
     pub typed: bool,
     finder: Option<find::Finder>,
@@ -350,6 +351,7 @@ impl Terminal {
             hovered_link: None,
             looked_at: None,
             font_size: px(settings.terminal_font_size),
+            line_spacing: settings.terminal_line_spacing,
             _events: None,
             typed: false,
             finder: None,
@@ -459,6 +461,7 @@ impl Terminal {
 
     pub fn follow(&mut self, settings: &Settings, cx: &mut Context<Self>) {
         self.font_size = px(settings.terminal_font_size);
+        self.line_spacing = settings.terminal_line_spacing;
         self.term.lock().set_options(config(settings));
         self.find_again(cx);
         cx.notify();

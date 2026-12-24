@@ -11,6 +11,7 @@ const DETAIL_CHARS: usize = 4_000;
 pub enum Entry {
     User(String),
     Reply(String),
+    Note(String),
     Tool { name: String, detail: String },
 }
 
@@ -107,7 +108,7 @@ pub fn said(agent: Agent, line: &str) -> Option<Said> {
     let text = entries
         .into_iter()
         .filter_map(|entry| match entry {
-            Entry::User(text) | Entry::Reply(text) => Some(text),
+            Entry::User(text) | Entry::Reply(text) | Entry::Note(text) => Some(text),
             Entry::Tool { .. } => None,
         })
         .collect::<Vec<_>>()
@@ -138,9 +139,14 @@ fn user(text: &str, entries: &mut Vec<Entry>) {
     }
 }
 
-fn reply(text: &str, entries: &mut Vec<Entry>) {
-    if !text.trim().is_empty() {
-        entries.push(Entry::Reply(text.trim().to_owned()));
+fn reply(text: &str, on_the_way: bool, entries: &mut Vec<Entry>) {
+    let text = text.trim().to_owned();
+    if !text.is_empty() {
+        entries.push(if on_the_way {
+            Entry::Note(text)
+        } else {
+            Entry::Reply(text)
+        });
     }
 }
 
@@ -196,9 +202,14 @@ fn claude(line: &Value, entries: &mut Vec<Entry>) {
             }
         }
         ("assistant", Value::Array(blocks)) => {
+            let on_the_way = line["message"]["stop_reason"] == "tool_use";
             for block in blocks {
                 match block["type"].as_str() {
-                    Some("text") => reply(block["text"].as_str().unwrap_or_default(), entries),
+                    Some("text") => reply(
+                        block["text"].as_str().unwrap_or_default(),
+                        on_the_way,
+                        entries,
+                    ),
                     Some("tool_use") => tool(
                         block["name"].as_str().unwrap_or("Tool"),
                         &block["input"],
@@ -223,7 +234,7 @@ fn codex(line: &Value, entries: &mut Vec<Entry>) {
                 let text = part["text"].as_str().unwrap_or_default();
                 match item["role"].as_str() {
                     Some("user") => user(text, entries),
-                    Some("assistant") => reply(text, entries),
+                    Some("assistant") => reply(text, item["phase"] == "commentary", entries),
                     _ => {}
                 }
             }
@@ -246,7 +257,7 @@ fn antigravity(line: &Value, entries: &mut Vec<Entry>) {
     match line["type"].as_str() {
         Some("USER_INPUT") => user(line["content"].as_str().unwrap_or_default(), entries),
         Some("PLANNER_RESPONSE") => {
-            reply(line["content"].as_str().unwrap_or_default(), entries);
+            reply(line["content"].as_str().unwrap_or_default(), false, entries);
             for call in line["tool_calls"].as_array().into_iter().flatten() {
                 tool(
                     call["name"].as_str().unwrap_or("Tool"),
@@ -290,6 +301,43 @@ mod tests {
         let (text, again, _) = read(said("Other"), to);
         assert_eq!((text.as_str(), again), ("Other", true));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn what_is_said_on_the_way_is_kept_apart_from_the_answer() {
+        let said = |text: &str, stopped: &str| json!({"type":"assistant","message":{"stop_reason":stopped,"content":[{"type":"text","text":text}]}});
+        let spoken = |text: &str, phase: &str| json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":phase,"content":[{"text":text}]}});
+        for (agent, lines) in [
+            (
+                Agent::Claude,
+                [said("Looking", "tool_use"), said("Done", "end_turn")],
+            ),
+            (
+                Agent::Codex,
+                [
+                    spoken("Looking", "commentary"),
+                    spoken("Done", "final_answer"),
+                ],
+            ),
+        ] {
+            let read = lines
+                .iter()
+                .flat_map(|line| entries(agent, line))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                read,
+                [
+                    Entry::Note("Looking".to_owned()),
+                    Entry::Reply("Done".to_owned())
+                ]
+            );
+            let found = said_in(agent, &lines[0]);
+            assert_eq!(found.as_deref(), Some("Looking"));
+        }
+    }
+
+    fn said_in(agent: Agent, line: &Value) -> Option<String> {
+        super::said(agent, &line.to_string()).map(|said| said.text)
     }
 
     #[test]

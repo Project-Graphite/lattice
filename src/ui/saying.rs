@@ -11,6 +11,7 @@ use std::time::Duration;
 const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
 const NOT_HERE: &str = "This session does not run in Lattice";
+const NOT_READY: &str = "This agent is not ready for a message yet";
 
 pub struct Queue {
     terminal: WeakEntity<Terminal>,
@@ -47,6 +48,24 @@ fn rests(activity: Activity) -> bool {
     )
 }
 
+pub(super) fn type_into(
+    terminal: &Entity<Terminal>,
+    text: &str,
+    cx: &mut App,
+) -> Result<(), String> {
+    if !terminal.read(cx).takes_a_paste() {
+        return Err(NOT_READY.to_owned());
+    }
+    terminal.update(cx, |terminal, cx| terminal.paste_text(text, cx));
+    let pasted = terminal.downgrade();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(PASTE_LANDS).await;
+        pasted.update(cx, |terminal, _| terminal.write(b"\r")).ok();
+    })
+    .detach();
+    Ok(())
+}
+
 pub fn as_a_prompt(text: String) -> String {
     let one_word = !text.contains(char::is_whitespace) && !text.starts_with('/');
     if one_word || text.starts_with('-') {
@@ -70,7 +89,7 @@ impl Hub {
             .iter()
             .chain(&self.live.hidden)
             .find(|session| session.id == id)
-            .map(|session| (session.activity, session.since_ms))
+            .map(|session| (session.turn(), session.since_ms))
     }
 
     fn known_state(&self, id: &str) -> Result<Activity, String> {
@@ -87,7 +106,7 @@ impl Hub {
     ) -> Result<bool, String> {
         let terminal = self.terminal_of(id, cx).ok_or(NOT_HERE)?;
         if rests(self.known_state(id)?) && !terminal.read(cx).takes_a_paste() {
-            return Err("This agent is not ready for a message yet".to_owned());
+            return Err(NOT_READY.to_owned());
         }
         let queue = self
             .held
@@ -102,6 +121,17 @@ impl Hub {
             .held
             .get(id)
             .is_some_and(|queue| !queue.texts.is_empty()))
+    }
+
+    pub(super) fn waiting_for(&self, id: &str) -> impl Iterator<Item = &String> {
+        self.held.get(id).into_iter().flat_map(|queue| &queue.texts)
+    }
+
+    pub(super) fn unsay(&mut self, id: &str, at: usize, cx: &mut Context<Self>) {
+        if let Some(queue) = self.held.get_mut(id) {
+            queue.texts.remove(at);
+            cx.notify();
+        }
     }
 
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
@@ -120,14 +150,8 @@ impl Hub {
             };
             if terminal.read(cx).takes_a_paste()
                 && let Some(text) = queue.due(state)
+                && type_into(&terminal, &text, cx).is_ok()
             {
-                terminal.update(cx, |terminal, cx| terminal.paste_text(&text, cx));
-                let pasted = terminal.downgrade();
-                cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(PASTE_LANDS).await;
-                    pasted.update(cx, |terminal, _| terminal.write(b"\r")).ok();
-                })
-                .detach();
                 let session = id.clone();
                 queue.waiting = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(TURN_STARTS).await;
@@ -204,7 +228,7 @@ impl Hub {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::live::LiveSession;
     use crate::terminal::Launch;
@@ -213,7 +237,7 @@ mod tests {
     use std::collections::HashMap;
     use std::prelude::v1::test;
 
-    fn echoing() -> Launch {
+    pub fn echoing() -> Launch {
         let (program, args): (&str, &[&str]) = if cfg!(windows) {
             (
                 "powershell.exe",
@@ -236,24 +260,28 @@ mod tests {
         }
     }
 
+    pub fn live(id: &str, activity: Activity, since_ms: u64) -> LiveSession {
+        LiveSession {
+            id: id.to_owned(),
+            agent: Some(Agent::Claude),
+            activity,
+            title: String::new(),
+            cwd: None,
+            branch: None,
+            doing: None,
+            model: None,
+            account: None,
+            since_ms,
+            context_tokens: None,
+            tasks: (0, 0),
+            headless: false,
+            beacon: None,
+        }
+    }
+
     fn now(told: &mut Told, activity: Activity, since_ms: u64) {
         told.hub.clone().update(told.cx, |hub, cx| {
-            hub.live.sessions = vec![LiveSession {
-                id: "a".to_owned(),
-                agent: Some(Agent::Claude),
-                activity,
-                title: String::new(),
-                cwd: None,
-                branch: None,
-                doing: None,
-                model: None,
-                account: None,
-                since_ms,
-                context_tokens: None,
-                tasks: (0, 0),
-                headless: false,
-                beacon: None,
-            }];
+            hub.live.sessions = vec![live("a", activity, since_ms)];
             hub.type_held(cx);
         });
     }

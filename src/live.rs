@@ -62,9 +62,20 @@ pub struct LiveSession {
     pub beacon: Option<InBeacon>,
 }
 
+impl LiveSession {
+    pub fn turn(&self) -> Activity {
+        if self.beacon.as_ref().is_some_and(|beacon| beacon.starting) {
+            Activity::Idle
+        } else {
+            self.activity
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct InBeacon {
     pub key: String,
+    pub starting: bool,
     pub needs: Option<&'static str>,
     pub alerting: bool,
     pub snoozed_until_ms: Option<u64>,
@@ -274,6 +285,7 @@ fn live_session(session: &Session) -> LiveSession {
         headless: session.unattended(),
         beacon: Some(InBeacon {
             key: session.session_id.clone(),
+            starting: session.state == SessionState::Starting,
             needs: needs(session.state),
             alerting: session.alerting,
             snoozed_until_ms: session.snoozed_until_ms,

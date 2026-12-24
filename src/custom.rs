@@ -92,6 +92,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["ctrl-i", "ctrl-alt-i"],
     ),
     shortcut(
+        "lattice::TurnSession",
+        "Switch between the conversation and its terminal",
+        &["ctrl-shift-i"],
+    ),
+    shortcut(
         "lattice::NewTerminal",
         "New terminal",
         &["ctrl-t", "ctrl-alt-t"],

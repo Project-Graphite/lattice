@@ -78,6 +78,30 @@ const KNOWN: &[Known] = &[
     ),
     known(
         Page::General,
+        "Terminal",
+        "Row spacing",
+        "line height apart gap reading",
+    ),
+    known(
+        Page::General,
+        "Conversations",
+        "Show conversations first",
+        "session view chat reading instead of terminal",
+    ),
+    known(
+        Page::General,
+        "Conversations",
+        "Size of messages",
+        "font text bigger smaller reading",
+    ),
+    known(
+        Page::General,
+        "Conversations",
+        "Space between lines",
+        "line height spacing apart reading",
+    ),
+    known(
+        Page::General,
         START,
         "Start Lattice",
         "startup sign in login launch boot close unused",
