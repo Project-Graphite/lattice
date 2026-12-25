@@ -170,7 +170,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "table",
         name: "Round table",
-        about: "Your agents as characters that work, wait for you and rest.",
+        about: "Your agents as characters, gathered when one delegates to others.",
         icon: IconName::Users,
         needs: "Nothing",
         check: Check::Nothing,

@@ -1,6 +1,6 @@
 # Lattice privacy policy
 
-Last updated: 24 December 2026
+Last updated: 25 December 2026
 
 This policy covers Lattice for Windows and Linux, published by Project Graphite at
 <https://github.com/Project-Graphite/lattice>.
@@ -20,16 +20,19 @@ Lattice goes on the internet only for the things listed below.
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
 | GitHub, through the GitHub CLI | Only if `gh` is installed and signed in: at most once a minute while the Git panel shows a GitHub repository, and when you press a pull request button | `gh` asks for that repository's pull requests with its own sign-in, and sends what you type when you create one. Lattice doesn't see the sign-in. |
 | Anthropic or OpenAI, through Claude Code or Codex | Only when you press the button that lets an agent write a commit message or a pull request | For a commit message, the staged changes, or every change with the contents of new files when nothing is staged. For a pull request, the changes on its branch. Also the names of the changed files, recent commit messages, the repository's pull request template and what you typed. Lattice starts the agent's own program with the sign-in it already has, and doesn't see that sign-in. |
+| Your repository's remote, through Git | When you press **Fetch**, **Pull** or **Push**, and in the background only if you turn that on in the Git panel | Git sends the commits you push and asks for new ones, with the sign-in it already has. Lattice doesn't see that sign-in. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
 | Anthropic, through Claude Code's own program | Every 15 minutes while you use Lattice, every 5 while a session works, and when you press the button in Usage, only if you have Claude Code sessions. Switch **Usage** or **Claude Code** off in **Customise** to stop it. | Lattice runs `claude` with a question about your plan limits and what you spent. It uses the sign-in Claude Code already has and no tokens. Lattice doesn't see that sign-in. |
 | OpenAI or Google, through Codex's or Antigravity's own program | When you open the list of models for that agent while asking it something | Lattice runs `codex debug models` or `agy models`, which ask for the models your account can use. Lattice doesn't see the sign-in. |
-| The service you choose for alerts on your phone | Only if you turn this on in **Settings > Agents** | The session's title and project, what it waits for and the start of the request |
+| The service you choose for alerts on your phone | Only if you turn this on in **Settings > Agents** | The session's title and project, what it waits for and the start of the request. A webhook also gets the session's id and the time. Your access token goes with it, if you set one. |
 | Discord, through its app on this PC | Only with the **Discord** mod on in **Customise** | That you use Lattice, its version, since when, how many agents are working or waiting for an answer, and which ones. Only if you switch them on under the mod: their models, how many tokens you used today, the name of your open folder, the branch of a session in it and the title of a session. You can switch any of it off there. Discord shows it on your profile to the people who can see your activity, and gets the pictures on it from GitHub. |
+| Your tablet or phone, through Slate or Duet | Only with the **Slate** or **Duet** mod on in **Customise** | Lattice gives the app on your PC your sessions with their title, agent, folder, branch, model, state and what a running one is doing, the folders you can start in, your token use by day and model, and your plan limits. The app can pass these to your tablet or phone, under its own privacy policy. |
 | Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
 
-Everything else stays on the PC: your agents' sessions, terminals, folders, Git, usage and limits.
-Slate and Duet connect over your PC only.
+Everything else stays on the PC: your agents' sessions, terminals, folders, usage and limits. The
+exception is the **Slate** and **Duet** mods. With one on, your tablet or phone gets your sessions,
+folders, usage and limits through that app, and can open, continue or start a session on this PC.
 
 Mods can run programs and open pages. A mod does nothing until you allow it, and Lattice shows what it
 wants to run first.

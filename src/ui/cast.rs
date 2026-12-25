@@ -1,5 +1,5 @@
 use crate::agents::Agent;
-use crate::seats::Mood;
+use crate::council::Mood;
 use crate::theme::Ink;
 use gpui_kit::*;
 use std::f32::consts::{PI, TAU};
@@ -226,7 +226,7 @@ impl Pen<'_> {
     }
 }
 
-fn along(from: At, over: At, to: At, share: f32) -> At {
+pub fn along(from: At, over: At, to: At, share: f32) -> At {
     let rest = 1. - share;
     (
         rest * rest * from.0 + 2. * rest * share * over.0 + share * share * to.0,

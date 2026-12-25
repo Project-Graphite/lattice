@@ -260,7 +260,7 @@ impl Workspace {
                 ))
                 .when(across, |menu| {
                     menu.item(item(
-                        "Move to other side",
+                        "Move the tab to the other side",
                         IconName::ArrowRight,
                         |this, id, window, cx| this.move_across(id, window, cx),
                     ))
