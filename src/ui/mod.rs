@@ -444,6 +444,9 @@ impl Hub {
         this.watch_releases(cx);
         this.follow_jobs(cx);
         this.follow_wsl(cx);
+        let data = this.paths.data.clone();
+        cx.background_spawn(async move { composer::forget_pictures(&data) })
+            .detach();
         this
     }
 

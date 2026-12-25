@@ -6,7 +6,7 @@ use crate::agents::{Agent, options};
 use crate::risk;
 use beacon_core::PermissionKind;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ enum Asking {
     Models,
     Skills,
     Background,
-    Message,
+    Message(Option<String>),
     Order { id: String, begins: bool },
     Change,
 }
@@ -99,7 +99,8 @@ pub struct Codex {
     asked: HashMap<u64, Asking>,
     open: HashMap<String, (Value, Reply)>,
     models: Vec<Value>,
-    skills: Vec<(String, String)>,
+    skills: Option<Vec<(String, String)>>,
+    later: VecDeque<Command>,
     background: usize,
     turn: Option<String>,
     is_busy: bool,
@@ -396,7 +397,8 @@ impl Codex {
             asked: HashMap::new(),
             open: HashMap::new(),
             models: Vec::new(),
-            skills: Vec::new(),
+            skills: None,
+            later: VecDeque::new(),
             background: 0,
             turn: None,
             is_busy: false,
@@ -523,21 +525,22 @@ impl Codex {
                 }));
             }
             Asking::Skills => {
-                let mut skills = Vec::new();
-                self.skills.clear();
+                let (mut skills, mut paths) = (Vec::new(), Vec::<(String, String)>::new());
                 for skill in list(&result["data"][0]["skills"]) {
                     let name = text(&skill["name"]);
-                    let is_known = self.skills.iter().any(|(known, _)| *known == name);
+                    let is_known = paths.iter().any(|(known, _)| *known == name);
                     if skill["enabled"] == true && !is_known {
                         let about = text(&skill["description"]);
                         skills.push(offer(&name, &format!("/{name}"), &about));
-                        self.skills.push((name, text(&skill["path"])));
+                        paths.push((name, text(&skill["path"])));
                     }
                 }
+                self.skills = Some(paths);
                 out.tell(Event::Offers(Offers {
                     commands: Some(commands().chain(skills).collect()),
                     ..Offers::default()
                 }));
+                self.go_on(out);
             }
             Asking::Background => {
                 let count = list(&result["data"]).count();
@@ -548,7 +551,7 @@ impl Codex {
                     }));
                 }
             }
-            Asking::Message => {
+            Asking::Message(_) => {
                 if self
                     .over
                     .as_ref()
@@ -581,23 +584,44 @@ impl Codex {
                 };
                 out.tell(Event::Gone(Some(problem)));
             }
-            Asking::Message => {
+            Asking::Message(id) => {
                 out.tell(Event::Problem(if problem.contains("NotSteerable") {
                     "This step takes no messages. Send it again when the step is done".to_owned()
                 } else {
                     format!("The message was not sent: {problem}")
                 }));
+                out.events.extend(id.map(Event::Refused));
                 self.no_turn(Ending::Failed, out);
             }
-            Asking::Order { .. } => {
+            Asking::Order { id, .. } => {
                 out.tell(Event::Problem(format!("This did not work: {problem}")));
+                out.tell(Event::Refused(id));
                 self.no_turn(Ending::Failed, out);
             }
             Asking::Change => {
                 out.tell(Event::Problem(format!("Nothing was changed: {problem}")));
                 out.tell(Event::Status(self.now.clone()));
             }
-            Asking::Models | Asking::Skills | Asking::Background => {}
+            Asking::Skills => {
+                self.skills.get_or_insert_default();
+                self.go_on(out);
+            }
+            Asking::Models | Asking::Background => {}
+        }
+    }
+
+    fn go_on(&mut self, out: &mut Out) {
+        for command in mem::take(&mut self.later) {
+            self.obey(command, out);
+        }
+    }
+
+    fn comes_too_early(&self, command: &Command) -> bool {
+        let is_named = |text: &str| text.trim_start().starts_with('/');
+        match command {
+            Command::Send { text, .. } if is_named(text) && self.skills.is_none() => true,
+            Command::Answer { .. } | Command::Front(_) | Command::End => false,
+            _ => !self.is_ready || !self.later.is_empty(),
         }
     }
 
@@ -654,6 +678,7 @@ impl Codex {
         }
         self.ask(Asking::Models, "model/list", json!({}), out);
         self.ask_skills(out);
+        self.go_on(out);
     }
 
     fn told(&mut self, method: &str, params: &Value, out: &mut Out) {
@@ -759,7 +784,7 @@ impl Codex {
 
     fn is_sending(&self) -> bool {
         let mut asked = self.asked.values();
-        asked.any(|what| matches!(what, Asking::Message))
+        asked.any(|what| matches!(what, Asking::Message(_)))
     }
 
     fn rest(&mut self, out: &mut Out) {
@@ -1068,12 +1093,8 @@ impl Codex {
 
     fn say(&mut self, id: Option<String>, input: Vec<Value>, out: &mut Out) {
         self.is_stopping = false;
-        self.ask(
-            Asking::Message,
-            "turn/start",
-            json!({"threadId": self.id, "clientUserMessageId": id, "input": input}),
-            out,
-        );
+        let params = json!({"threadId": self.id, "clientUserMessageId": id, "input": input});
+        self.ask(Asking::Message(id), "turn/start", params, out);
     }
 
     fn send(&mut self, id: String, said: &str, pictures: &[PathBuf], out: &mut Out) {
@@ -1092,6 +1113,7 @@ impl Codex {
                 out.tell(Event::Problem(format!(
                     "Wait until the answer is done, then send {first} again"
                 )));
+                out.tell(Event::Refused(id));
                 return;
             }
             ("/compact", "") => Some(("thread/compact/start", json!({}))),
@@ -1134,11 +1156,13 @@ impl Codex {
                 let rest = line[1..].strip_prefix(skill);
                 rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
             };
-            let called = self.skills.iter().filter(|(skill, _)| is_called(skill));
+            let skills = self.skills.iter().flatten();
+            let called = skills.filter(|(skill, _)| is_called(skill));
             let Some((name, path)) = called.max_by_key(|(skill, _)| skill.len()) else {
                 out.tell(Event::Problem(format!(
                     "{first} works only in the terminal"
                 )));
+                out.tell(Event::Refused(id));
                 self.no_turn(Ending::Failed, out);
                 return;
             };
@@ -1182,6 +1206,9 @@ impl Protocol for Codex {
     }
 
     fn obey(&mut self, command: Command, out: &mut Out) {
+        if self.comes_too_early(&command) {
+            return self.later.push_back(command);
+        }
         match command {
             Command::Send { id, text, pictures } => self.send(id, &text, &pictures, out),
             Command::Stop => self.stop(out),
@@ -1241,6 +1268,7 @@ mod tests {
                 "model/list",
                 json!({"data": [model("gpt-a", &["low", "high"]), model("gpt-b", &["medium"])]}),
             );
+            talk.skills(&[]);
             talk.sent.clear();
             talk
         }
@@ -1266,6 +1294,10 @@ mod tests {
             let mut sent = self.sent.iter().rev();
             line["id"] = sent.find(|line| line["method"] == method).unwrap()["id"].clone();
             self.hear(&[line])
+        }
+
+        fn skills(&mut self, skills: &[Value]) -> Vec<Event> {
+            self.answer("skills/list", json!({"data": [{"skills": skills}]}))
         }
 
         fn answer(&mut self, method: &str, result: Value) -> Vec<Event> {
@@ -1613,6 +1645,7 @@ mod tests {
             ),
             [
                 problem("This step takes no messages. Send it again when the step is done"),
+                Event::Refused("m3".to_owned()),
                 Event::Over(Ending::Failed)
             ]
         );
@@ -1966,11 +1999,27 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_waits_until_the_skills_are_known() {
+        let mut talk = Talk::open();
+        talk.codex.skills = None;
+        talk.codex.ask_skills(&mut talk.out);
+        assert_eq!(talk.send("m1", "/tidy the tests"), []);
+        assert_eq!(talk.send("m2", "And then this"), []);
+        assert_eq!(talk.last()["method"], "skills/list");
+        talk.skills(&[json!({"name": "tidy", "path": "/s/SKILL.md", "enabled": true})]);
+        let [.., first, second] = &talk.sent[..] else {
+            panic!("{:?}", talk.sent);
+        };
+        assert_eq!(first["params"]["input"][1]["path"], "/s/SKILL.md");
+        assert_eq!(second["params"]["input"][0]["text"], "And then this");
+    }
+
+    #[test]
     fn commands_of_the_terminal_become_requests_or_are_refused() {
         let mut talk = Talk::open();
-        talk.codex.skills = [("tidy", "/s/SKILL.md"), ("tidy up", "/u/SKILL.md")]
-            .map(|(name, path)| (name.to_owned(), path.to_owned()))
-            .to_vec();
+        let skills = [("tidy", "/s/SKILL.md"), ("tidy up", "/u/SKILL.md")]
+            .map(|(name, path)| (name.to_owned(), path.to_owned()));
+        talk.codex.skills = Some(skills.to_vec());
         for (text, method, params) in [
             (
                 "/compact",
@@ -2029,9 +2078,10 @@ mod tests {
         talk.hear(&[began("a")]);
         assert_eq!(
             talk.send("m4", "/compact"),
-            [problem(
-                "Wait until the answer is done, then send /compact again"
-            )]
+            [
+                problem("Wait until the answer is done, then send /compact again"),
+                Event::Refused("m4".to_owned())
+            ]
         );
         talk.obey(Command::Send {
             id: "m5".to_owned(),
@@ -2049,27 +2099,26 @@ mod tests {
     fn a_message_that_starts_no_turn_is_over_unless_one_runs() {
         let mut talk = Talk::open();
         let over = |ending: Ending| [Event::Over(ending)];
+        let refused = |id: &str| Event::Refused(id.to_owned());
+        let failed = |id: &str| [refused(id), Event::Over(Ending::Failed)];
         talk.send("m1", "/rename Tidy up");
         assert_eq!(
             talk.answer("thread/name/set", json!({}))[1..],
             over(Ending::Done)
         );
         talk.send("m2", "Look");
-        assert_eq!(talk.refuse("turn/start", "no")[1..], over(Ending::Failed));
+        assert_eq!(talk.refuse("turn/start", "no")[1..], failed("m2"));
         talk.send("m3", "/compact");
-        assert_eq!(
-            talk.refuse("thread/compact/start", "no")[1..],
-            over(Ending::Failed)
-        );
-        assert_eq!(talk.send("m4", "/theme")[1..], over(Ending::Failed));
+        assert_eq!(talk.refuse("thread/compact/start", "no")[1..], failed("m3"));
+        assert_eq!(talk.send("m4", "/theme")[1..], failed("m4"));
         talk.send("m5", "/compact");
         assert_eq!(talk.answer("thread/compact/start", json!({}))[1..], []);
         talk.send("m6", "Look");
-        assert_eq!(talk.send("m7", "/compact")[1..], []);
+        assert_eq!(talk.send("m7", "/compact")[1..], [refused("m7")]);
         assert_eq!(talk.last()["method"], "turn/start");
         assert_eq!(talk.answer("turn/start", json!({"turn": {"id": "a"}})), []);
         talk.hear(&[began("a")]);
-        assert_eq!(talk.send("m8", "/theme")[1..], []);
+        assert_eq!(talk.send("m8", "/theme")[1..], [refused("m8")]);
         talk.send("m9", "/rename Tidy up");
         assert_eq!(talk.answer("thread/name/set", json!({}))[1..], []);
         assert_eq!(talk.hear(&[done("a", "completed")]), over(Ending::Done));

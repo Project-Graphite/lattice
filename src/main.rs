@@ -94,6 +94,8 @@ fn paths() -> Result<Paths, String> {
         .or_else(|| system::data(TITLE))
         .ok_or_else(missing)?;
     std::fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700)).ok();
     Ok(Paths {
         home: system::home().ok_or_else(missing)?,
         beacon: beacon_core::home_dir().ok_or_else(missing)?,

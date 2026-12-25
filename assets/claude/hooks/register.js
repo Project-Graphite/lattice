@@ -15,10 +15,10 @@ const allowed = new Set()
 const exactly = ({ tool, input }) => JSON.stringify([tool, { ...input, description: undefined }])
 
 function tell(said, agent) {
-  if (!isConnected) return
+  if (!isConnected || agent !== undefined) return
   const last = waiting.at(-1)
   if (last && 'piece' in said && last.k === said.k && last.at === said.at) last.piece += said.piece
-  else if (waiting.length < MOST_WAITING) waiting.push(agent === undefined ? said : { ...said, agent })
+  else if (waiting.length < MOST_WAITING) waiting.push(said)
   else isConnected = false
   wake()
 }
@@ -74,8 +74,9 @@ async function connect($) {
   program = (await $.env.get('LATTICE_PROGRAM')) ?? ''
   const isInside = await $.env.get('CLAUDECODE')
   if (!address || !program || isInside) return
+  let token
   try {
-    const { token } = await $.process.open({ argv: [program, '--bridge'] })
+    token = (await $.process.open({ argv: [program, '--bridge'] })).token
     isConnected = true
     waiting = [{ address, role: 'tell' }]
     void introduce($).catch(() => {})
@@ -86,6 +87,7 @@ async function connect($) {
     isInFront = false
     waiting = []
     wake()
+    if (token) await $.process.close({ token }).catch(() => {})
   }
 }
 

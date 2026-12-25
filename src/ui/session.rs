@@ -98,6 +98,7 @@ pub struct SessionTab {
     unfolded: Unfolded,
     cards: Vec<Entity<RequestCard>>,
     focus: FocusHandle,
+    window: AnyWindowHandle,
     pub shown: bool,
     pub rang: bool,
     problem: Option<String>,
@@ -143,11 +144,7 @@ impl SessionTab {
                 this.follow(window, cx);
             }),
             _told: cx.subscribe_in(&hub, window, Self::told),
-            _closing: cx.on_release(|this, cx| {
-                if let Some(id) = this.id.clone().filter(|_| this.direct.link.is_some()) {
-                    this.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
-                }
-            }),
+            _closing: cx.on_release(Self::let_go),
             hub,
             agent,
             id: None,
@@ -180,6 +177,7 @@ impl SessionTab {
             unfolded: Unfolded::default(),
             cards: Vec::new(),
             focus: cx.focus_handle(),
+            window: window.window_handle(),
             shown: false,
             rang: false,
             problem: None,
@@ -192,6 +190,7 @@ impl SessionTab {
     }
 
     pub fn settle_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = window.window_handle();
         let composer = self.composer.read(cx);
         let (text, pictures) = (composer.text(cx), composer.pictures());
         (self.composer, self._composer) = Self::message_box(&self.hub.clone(), window, cx);
@@ -229,11 +228,7 @@ impl SessionTab {
                 cx.notify();
             }
             HubEvent::Deliver(id, message) if self.id.as_ref() == Some(id) => {
-                if self.has_taken_over() {
-                    self.deliver(message.clone(), cx);
-                } else {
-                    self.take_over(message.clone(), window, cx);
-                }
+                self.receive(message.clone(), window, cx);
             }
             HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_from_afar(),
             _ => {}
@@ -682,6 +677,7 @@ impl SessionTab {
                     terminal.update(cx, |terminal, _| terminal.tells_in(file));
                 }
                 self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
+                self.learn_from_launch(&terminal, cx);
                 self.terminal = Some(terminal);
                 self.heading = None;
                 self.problem = None;
@@ -824,6 +820,7 @@ impl SessionTab {
                 window,
                 cx,
             );
+            self.show_keys(cx);
             if self.reading {
                 self.read(cx);
             }
@@ -999,14 +996,17 @@ impl SessionTab {
             cx.background_spawn(async move { (transcript::read(agent, &path, from), path) });
         self._reading = Some(cx.spawn(async move |this, cx| {
             let (read, path) = reading.await;
-            if let Ok(Some((window, events))) = this.read_with(cx, |this, _| this.unheard()) {
+            if let Ok(window) = this.read_with(cx, |this, _| this.window) {
                 cx.update_window(window, |_, window, cx| {
-                    this.update(cx, |this, cx| this.hear(events, window, cx))
+                    this.update(cx, |this, cx| this.catch_up(window, cx))
                 })
                 .ok();
             }
             this.update(cx, |this, cx| {
                 this._reading = None;
+                if this.transcript(cx).is_none_or(|(_, now, _)| now != path) {
+                    return this.read_again(cx);
+                }
                 let same = read
                     .as_ref()
                     .is_ok_and(|read| read.entries.is_empty() && !read.from_the_start)

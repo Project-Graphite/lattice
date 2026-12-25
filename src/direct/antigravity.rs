@@ -55,7 +55,7 @@ pub struct Antigravity {
     requests: Vec<Request>,
     refused: HashSet<String>,
     plan: Option<(String, String)>,
-    stops: bool,
+    stops: usize,
 }
 
 fn trouble(error: &Value) -> String {
@@ -319,8 +319,9 @@ impl Antigravity {
         }
     }
 
-    fn refuse(&self, problem: String, out: &mut Out) {
+    fn refuse(&self, id: String, problem: String, out: &mut Out) {
         out.tell(Event::Problem(problem));
+        out.tell(Event::Refused(id));
         self.end_message(Ending::Failed, out);
     }
 
@@ -366,13 +367,18 @@ impl Antigravity {
                 what => what,
             };
             let why = message["error"]["message"].as_str();
-            out.tell(Event::Problem(format!(
+            let problem = format!(
                 "The {what} could not be changed to {}{}",
                 setting.value,
                 why.map_or(String::new(), |why| format!(": {why}"))
-            )));
-            if !setting.message.is_empty() {
-                self.end_message(Ending::Failed, out);
+            );
+            if what == "mode" && !self.is_ready {
+                return out.tell(Event::Gone(Some(problem)));
+            }
+            if setting.message.is_empty() {
+                out.tell(Event::Problem(problem));
+            } else {
+                self.refuse(setting.message, problem, out);
             }
         }
         self.go_on(out);
@@ -471,7 +477,7 @@ impl Antigravity {
                     && commands.is_some_and(|known| known.iter().all(|one| one.key != name)) =>
                 {
                     let problem = "does not work here. Open the terminal to use it";
-                    return self.refuse(format!("/{name} {problem}"), out);
+                    return self.refuse(id, format!("/{name} {problem}"), out);
                 }
                 _ => {}
             }
@@ -488,7 +494,7 @@ impl Antigravity {
                 })),
                 Err(error) => {
                     let problem = format!("{} could not be read: {error}", picture.display());
-                    return self.refuse(problem, out);
+                    return self.refuse(id, problem, out);
                 }
             }
         }
@@ -511,6 +517,9 @@ impl Antigravity {
     fn replied(&mut self, at: usize, message: &Value, out: &mut Out) {
         self.answered += 1;
         let prompt = self.prompts.remove(at);
+        if at < self.stops {
+            self.stops -= 1;
+        }
         let failed = |problem: &str| (Ending::Failed, Some(problem.to_owned()));
         let (ending, problem) = match message["result"]["stopReason"].as_str() {
             _ if message["error"].is_object() => failed(&trouble(&message["error"])),
@@ -520,16 +529,19 @@ impl Antigravity {
             Some("refusal") => failed("The model refused to go on"),
             _ => (Ending::Done, None),
         };
-        if message["error"].is_null() {
-            taken(prompt.map(|prompt| prompt.message).unwrap_or_default(), out);
+        let id = prompt.map(|prompt| prompt.message).unwrap_or_default();
+        let is_taken = message["error"].is_null();
+        if is_taken {
+            taken(id.clone(), out);
         }
         out.events.extend(problem.map(Event::Problem));
+        if !is_taken && !id.is_empty() {
+            out.tell(Event::Refused(id));
+        }
         if self.prompts.is_empty() {
             self.over(ending, out);
         } else if ending == Ending::Done {
             self.confirm(out);
-        } else if ending == Ending::Stopped {
-            self.stops = false;
         }
     }
 
@@ -543,7 +555,7 @@ impl Antigravity {
         for request in mem::take(&mut self.requests) {
             out.tell(Event::Settled(request.key()));
         }
-        self.stops = false;
+        self.stops = 0;
         self.refused.clear();
         out.tell(Event::Over(ending));
         if let Some((key, plan)) = &self.plan {
@@ -600,7 +612,7 @@ impl Antigravity {
         step.id = id.to_owned();
         let status = match update["status"].as_str() {
             Some("completed") => "DONE",
-            Some("failed") if self.stops => "CANCELED",
+            Some("failed") if self.stops > 0 => "CANCELED",
             Some("failed") => "ERROR",
             _ => return out.tell(Event::Step(step)),
         };
@@ -801,7 +813,7 @@ impl Antigravity {
             self.stop(out);
         }
         match message.map(unnamed) {
-            Some(send) if self.stops => self.later.push_back(send),
+            Some(send) if self.stops > 0 => self.later.push_back(send),
             Some(send) => self.obey(send, out),
             None => {}
         }
@@ -829,7 +841,7 @@ impl Antigravity {
     }
 
     fn stop(&mut self, out: &mut Out) {
-        self.stops = !self.prompts.is_empty();
+        self.stops = self.prompts.len();
         out.notify("session/cancel", json!({"sessionId": self.id}));
         for request in mem::take(&mut self.requests) {
             out.answer(
@@ -1183,23 +1195,33 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_that_is_refused_is_said_and_the_session_goes_on() {
-        let mut talk = Talk::new(Status {
-            mode: Some("auto".to_owned()),
+    fn a_refused_effort_is_said_but_a_refused_mode_ends_the_move() {
+        let refused = |known: Status, why: &str| {
+            let mut talk = Talk::new(known);
+            talk.meet("default");
+            talk.hear(json!({"id": 3, "error": {"code": -32602, "message": why}}))
+        };
+        let effort = Status {
+            effort: Some("max".to_owned()),
             ..Status::default()
-        });
-        talk.meet("default");
-        let events =
-            talk.hear(json!({"id": 3, "error": {"code": -32602, "message": "Unknown mode: auto"}}));
+        };
+        let problem = "The effort could not be changed to max: Unknown effort";
         assert_eq!(
-            events[..3],
+            refused(effort, "Unknown effort")[..3],
             [
-                Event::Problem(
-                    "The mode could not be changed to auto: Unknown mode: auto".to_owned()
-                ),
+                Event::Problem(problem.to_owned()),
                 Event::Ready,
                 Event::Status(status("gemini-4-neon", "high", "default")),
             ]
+        );
+        let mode = Status {
+            mode: Some("plan".to_owned()),
+            ..Status::default()
+        };
+        let problem = "The mode could not be changed to plan: Unknown mode";
+        assert_eq!(
+            refused(mode, "Unknown mode"),
+            [Event::Gone(Some(problem.to_owned()))]
         );
     }
 
@@ -1376,6 +1398,7 @@ mod tests {
             talk.hear(json!({"id": 3, "error": {"code": -32603, "message": "Your limit is used up until 15:00"}})),
             [
                 Event::Problem("Your limit is used up until 15:00".to_owned()),
+                Event::Refused("m1".to_owned()),
                 Event::Over(Ending::Failed)
             ]
         );
@@ -1664,10 +1687,15 @@ mod tests {
         );
         assert_eq!(talk.update(commands), []);
         let events = talk.obey(message("m1", "/rewind"));
-        let [Event::Problem(why), Event::Over(Ending::Failed)] = &events[..] else {
+        let [
+            Event::Problem(why),
+            Event::Refused(id),
+            Event::Over(Ending::Failed),
+        ] = &events[..]
+        else {
             panic!("{events:?}");
         };
-        assert!(why.contains("/rewind"));
+        assert!(why.contains("/rewind") && id == "m1");
         assert!(talk.lines().is_empty());
         talk.obey(message("m2", "/effort low"));
         assert_eq!(talk.lines()[0]["params"]["value"], "low");
@@ -1698,7 +1726,11 @@ mod tests {
         let mut talk = Talk::idle();
         assert!(matches!(
             &talk.obey(send())[..],
-            [Event::Problem(_), Event::Over(Ending::Failed)]
+            [
+                Event::Problem(_),
+                Event::Refused(_),
+                Event::Over(Ending::Failed)
+            ]
         ));
         assert!(talk.lines().is_empty());
         fs::write(&path, "hi").unwrap();

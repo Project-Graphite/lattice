@@ -17,6 +17,7 @@ pub enum Event {
     Saved,
     Began,
     Taken(String),
+    Refused(String),
     Text {
         at: String,
         piece: String,

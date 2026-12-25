@@ -33,6 +33,10 @@ impl Message {
             at_ms: now_ms(),
         }
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.pictures.is_empty()
+    }
 }
 
 pub struct Queue {

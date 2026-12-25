@@ -572,13 +572,13 @@ impl Terminal {
     }
 
     pub fn seems(&self, agent: Agent) -> Option<Activity> {
+        if self.exit_code.is_some() {
+            return None;
+        }
         if let Some(activity) = self.told().and_then(|told| told.activity) {
             let asks = activity == Activity::Working
                 && self.last_lines(BOTTOM_LINES).contains("↑/↓ Navigate");
             return Some(if asks { Activity::NeedsYou } else { activity });
-        }
-        if self.exit_code.is_some() {
-            return None;
         }
         let title = self.title().unwrap_or_default();
         let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);

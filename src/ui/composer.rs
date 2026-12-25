@@ -67,7 +67,7 @@ enum Listing {
 
 struct Attached {
     path: PathBuf,
-    image: Arc<Image>,
+    image: Option<Arc<Image>>,
 }
 
 pub struct Composer {
@@ -91,6 +91,14 @@ fn is_picture(path: &Path) -> bool {
     })
 }
 
+pub fn kept_in(data: &Path) -> PathBuf {
+    data.join("pictures")
+}
+
+pub fn forget_pictures(data: &Path) {
+    forget_older(&kept_in(data), PICTURES_KEPT);
+}
+
 fn loaded(path: &Path) -> Option<Arc<Image>> {
     let format = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
         "jpg" | "jpeg" => ImageFormat::Jpeg,
@@ -103,7 +111,6 @@ fn loaded(path: &Path) -> Option<Arc<Image>> {
 
 fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
-    forget_older(folder, PICTURES_KEPT);
     let end = match image.format {
         ImageFormat::Jpeg => "jpg",
         ImageFormat::Gif => "gif",
@@ -250,7 +257,8 @@ impl Composer {
         let written = self.text(cx);
         let texts = texts
             .into_iter()
-            .chain((!written.trim().is_empty()).then_some(written))
+            .chain([written])
+            .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>();
         self.write(&texts.join("\n\n"), window, cx);
         self.attach(&pictures, cx);
@@ -540,19 +548,40 @@ impl Composer {
 
     pub fn attach(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         for path in paths.iter().filter(|path| is_picture(path)) {
-            let is_known = self.pictures.iter().any(|known| known.path == *path);
-            match loaded(path) {
-                Some(image) if !is_known => self.pictures.push(Attached {
-                    path: path.clone(),
-                    image,
-                }),
-                Some(_) => {}
-                None => self.hub.update(cx, |hub, cx| {
-                    hub.fail(format!("{} could not be read", path.display()), cx);
-                }),
+            if self.pictures.iter().any(|known| known.path == *path) {
+                continue;
             }
+            self.pictures.push(Attached {
+                path: path.clone(),
+                image: None,
+            });
+            let read = path.clone();
+            let loading = cx.background_spawn(async move { loaded(&read) });
+            let path = path.clone();
+            cx.spawn(async move |this, cx| {
+                let image = loading.await;
+                this.update(cx, |this, cx| this.show_picture(&path, image, cx))
+                    .ok();
+            })
+            .detach();
         }
         cx.emit(ComposerEvent::Changed);
+        cx.notify();
+    }
+
+    fn show_picture(&mut self, path: &Path, image: Option<Arc<Image>>, cx: &mut Context<Self>) {
+        let Some(at) = self.pictures.iter().position(|known| known.path == path) else {
+            return;
+        };
+        if image.is_some() {
+            self.pictures[at].image = image;
+        } else {
+            self.pictures.remove(at);
+            cx.emit(ComposerEvent::Changed);
+            self.hub.update(cx, |hub, cx| {
+                hub.fail(format!("{} could not be read", path.display()), cx);
+            });
+        }
         cx.notify();
     }
 
@@ -588,7 +617,7 @@ impl Composer {
                     if self.situation.takes_pictures
                         && item.text().is_none_or(|text| text.is_empty()) =>
                 {
-                    let folder = self.hub.read(cx).paths.data.join("pictures");
+                    let folder = kept_in(&self.hub.read(cx).paths.data);
                     match keep(&folder, image) {
                         Ok(path) => self.attach(&[path], cx),
                         Err(error) => self.hub.update(cx, |hub, cx| {
@@ -718,10 +747,16 @@ impl Composer {
                 div()
                     .relative()
                     .child(
-                        img(picture.image.clone())
+                        div()
                             .size(px(THUMBNAIL))
-                            .object_fit(ObjectFit::Cover)
-                            .rounded(px(8.)),
+                            .rounded(px(8.))
+                            .bg(ink.raised)
+                            .children(picture.image.clone().map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .rounded(px(8.))
+                            })),
                     )
                     .child(
                         div()

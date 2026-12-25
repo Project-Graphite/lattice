@@ -1,4 +1,4 @@
-use crate::files::forget_older;
+use crate::files::{forget_older, write};
 use crate::live::Activity;
 use crate::terminal::Launch;
 use crate::versions::program;
@@ -30,7 +30,8 @@ pub fn keep(told: &str) -> Option<()> {
         "state": told["agent_state"],
         "asks": told["tool_confirmation_pending"],
     });
-    fs::write(std::env::var_os(FILE)?, kept.to_string()).ok()
+    let file = PathBuf::from(std::env::var_os(FILE)?);
+    write(&file, kept.to_string().as_bytes()).ok()
 }
 
 pub fn read(file: &Path) -> Option<Told> {
@@ -56,9 +57,28 @@ fn has_its_own(home: &Path) -> bool {
         .is_some_and(|settings| !settings["statusLine"].is_null())
 }
 
+fn take_settings(launch: &mut Launch) -> Option<Value> {
+    let is_named = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
+    let Some(at) = launch.args.iter().position(is_named) else {
+        return Some(json!({}));
+    };
+    let (given, end) = match launch.args[at].split_once('=') {
+        Some((_, given)) => (given, at + 1),
+        None => (launch.args.get(at + 1)?.as_str(), at + 2),
+    };
+    let text = if given.trim_start().starts_with('{') {
+        given.to_owned()
+    } else {
+        fs::read_to_string(launch.cwd.clone().unwrap_or_default().join(given)).ok()?
+    };
+    let settings = serde_json::from_str(&text).ok().filter(Value::is_object)?;
+    launch.args.drain(at..end);
+    Some(settings)
+}
+
 pub fn equip(launch: &mut Launch, data: &Path, home: &Path, is_live: bool) -> Option<PathBuf> {
     static STARTED: AtomicU64 = AtomicU64::new(0);
-    let mut settings = json!({});
+    let mut settings = take_settings(launch)?;
     let usual = launch
         .args
         .windows(2)
@@ -67,11 +87,12 @@ pub fn equip(launch: &mut Launch, data: &Path, home: &Path, is_live: bool) -> Op
         launch.args.drain(at..at + 2);
         settings["agentMode"] = "".into();
     }
-    if launch.args.iter().any(|arg| arg.starts_with("--settings")) {
-        return None;
+    if is_live {
+        settings["sharedServer"] = "off".into();
     }
+    let has_its_own = !settings["statusLine"].is_null() || has_its_own(home);
     let folder = data.join("antigravity");
-    let file = (is_live && launch.program != "wsl.exe" && !has_its_own(home))
+    let file = (is_live && launch.program != "wsl.exe" && !has_its_own)
         .then(|| {
             fs::create_dir_all(&folder).ok()?;
             forget_older(&folder, KEPT);
@@ -125,7 +146,10 @@ mod tests {
         let file = equip(&mut started, &folder, &folder, true).unwrap();
         assert_eq!(started.args[..3], ["--conversation", "abc", "--settings"]);
         let given: Value = serde_json::from_str(&started.args[3]).unwrap();
-        assert_eq!(given["agentMode"], "");
+        assert_eq!(
+            (&given["agentMode"], &given["sharedServer"]),
+            (&json!(""), &json!("off"))
+        );
         assert!(
             given["statusLine"]["command"]
                 .as_str()
@@ -135,7 +159,16 @@ mod tests {
         assert_eq!(started.env[FILE], file.to_string_lossy());
         assert_eq!(read(&file), None);
 
-        let mut started = launch(&["--mode", "plan", "--settings", "{}"]);
+        let own_settings = r#"--settings={"theme":"light","statusLine":{"command":"mine"}}"#;
+        let mut started = launch(&[own_settings, "--mode", "default"]);
+        assert_eq!(equip(&mut started, &folder, &folder, true), None);
+        let given: Value = serde_json::from_str(&started.args[1]).unwrap();
+        assert_eq!(
+            (&given["theme"], &given["agentMode"]),
+            (&json!("light"), &json!(""))
+        );
+        assert_eq!(given["statusLine"]["command"], "mine");
+        let mut started = launch(&["--mode", "plan", "--settings", "{"]);
         assert_eq!(equip(&mut started, &folder, &folder, true), None);
         assert_eq!(started.args.len(), 4);
 
@@ -145,7 +178,7 @@ mod tests {
         )
         .unwrap();
         let mut started = launch(&["--mode", "default"]);
-        assert_eq!(equip(&mut started, &folder, &folder, true), None);
+        assert_eq!(equip(&mut started, &folder, &folder, false), None);
         assert_eq!(started.args, ["--settings", r#"{"agentMode":""}"#]);
         assert!(started.env.is_empty());
         fs::remove_dir_all(folder).unwrap();

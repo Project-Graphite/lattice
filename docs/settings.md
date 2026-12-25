@@ -47,7 +47,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `terminal_font_size` | `13.0` | The size of a terminal's text, from `8` to `28` |
 | `terminal_line_spacing` | `1.0` | How far apart a terminal's rows are, from `1.0` to `1.6` |
 | `conversation_first` | `false` | After your first message, a session shows the conversation instead of its terminal |
-| `live_view` | `true` | A conversation connects to its agent: words appear as they are written, and you answer requests and change the model there. Off, it reads the saved history. An open Claude Code session follows a change the next time it starts |
+| `live_view` | `true` | A conversation connects to its agent: words appear as they are written, and you answer requests and change the model there. Off, it reads the saved history. An open Claude Code session follows a change the next time it starts. While it is on, Antigravity runs on its own in each terminal instead of through a shared `agy server`, so a session can move between the terminal and the conversation |
 
 | `conversation_text_size` | `14.0` | The size of the text in a conversation, from `10` to `32` |
 | `conversation_line_spacing` | `1.6` | How far apart the lines of a conversation are, from `1.0` to `2.4` |

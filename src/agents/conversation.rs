@@ -105,7 +105,8 @@ impl Conversation {
     }
 
     pub fn place(&self, index: usize) -> Option<u64> {
-        self.places.get(index).copied()
+        let place = self.places.get(index).copied();
+        place.filter(|&place| place != NOT_SAVED)
     }
 
     pub fn state(&self, index: usize) -> Option<State> {
@@ -271,6 +272,19 @@ impl Conversation {
         self.live = waiting;
     }
 
+    pub fn forget(&mut self) {
+        let pieces = self.entries.split_off(self.saved());
+        self.gone.clear();
+        for (piece, live) in pieces.into_iter().zip(std::mem::take(&mut self.live)) {
+            if live.state == State::Sending {
+                self.entries.push(piece);
+                self.live.push(live);
+            } else {
+                self.gone.insert(live.key);
+            }
+        }
+    }
+
     pub fn say(&mut self, key: String, text: String) {
         self.push(key, Entry::User(text), State::Sending);
     }
@@ -348,6 +362,12 @@ impl Conversation {
             Event::Taken(key) => {
                 if let Some((_, live)) = self.piece(&key) {
                     live.state = State::Over;
+                }
+            }
+            Event::Refused(key) => {
+                if let Some(at) = self.live.iter().position(|live| live.key == key) {
+                    self.live.remove(at);
+                    self.entries.remove(self.saved() + at);
                 }
             }
             Event::Text { at, piece } => self.write(at, &piece, Entry::Reply),
@@ -583,7 +603,7 @@ mod tests {
         talk.hear(text("a", "All of it"));
         talk.hear(wrote("a", false));
         talk.finish();
-        assert_eq!(talk.place(1), Some(NOT_SAVED));
+        assert_eq!((talk.places.len(), talk.place(1)), (2, None));
         talk.take(read(vec![reply("All of it")], false));
         assert_eq!((talk.entries.len(), talk.place(1)), (2, Some(1)));
         let mut talk = Conversation::default();
@@ -726,6 +746,26 @@ mod tests {
                 reply("Done")
             ]
         );
+    }
+
+    #[test]
+    fn a_turn_nobody_watched_is_read_from_the_file_alone() {
+        let mut talk = Conversation::default();
+        for (at, words) in [("a", "One"), ("b", "Two")] {
+            talk.forget();
+            talk.hear(Event::Began);
+            talk.hear(text(at, words));
+            talk.hear(wrote(at, false));
+            talk.hear(Event::Over(Ending::Done));
+        }
+        talk.hear(wrote("a", false));
+        assert_eq!(talk.entries, [reply("Two")]);
+        let saved = vec![user("1"), reply("One"), user("2"), reply("Two")];
+        talk.take(read(saved.clone(), true));
+        assert_eq!(talk.entries, saved);
+        talk.say("m".to_owned(), "3".to_owned());
+        talk.forget();
+        assert_eq!(talk.entries.last(), Some(&user("3")));
     }
 
     #[test]

@@ -230,13 +230,15 @@ impl Picks {
             replaced.push(("--model", true));
             added.extend(["--model", model]);
         }
-        if let Some(mode) = self.mode(agent) {
+        if self.permissions.is_some() {
             replaced.extend(
                 modes(agent)
                     .iter()
                     .flat_map(|mode| mode.flags)
                     .map(|(flag, value)| (*flag, !value.is_empty())),
             );
+        }
+        if let Some(mode) = self.mode(agent) {
             added.extend(
                 mode.flags
                     .iter()
@@ -539,6 +541,8 @@ mod tests {
             picks(None, Some("skip")).over(Agent::Codex, &args(&["--yolo"])),
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
+        let of_its_own = picks(None, Some("custom")).over(Agent::Codex, &own);
+        assert_eq!(of_its_own, ["-m", "gpt-6-sol", "--search"]);
     }
 
     #[test]

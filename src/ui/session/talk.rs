@@ -58,6 +58,9 @@ impl SessionTab {
             window,
             |this, _, event, window, cx| match event {
                 ComposerEvent::Changed => {
+                    if this.composer.read(cx).is_empty(cx) {
+                        this.direct.notice = None;
+                    }
                     this.keep_draft(cx);
                     cx.emit(SessionEvent::Changed);
                 }
@@ -203,17 +206,30 @@ impl SessionTab {
             .all(|known| known.opens_terminal)
     }
 
-    pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn written(&self, cx: &App) -> Option<Message> {
         let composer = self.composer.read(cx);
-        let (text, pictures) = (composer.text(cx).trim().to_owned(), composer.pictures());
-        if text.is_empty() && pictures.is_empty() || self.direct.is_moving() {
-            return;
+        let text = composer.text(cx).trim().to_owned();
+        let message = Message {
+            takes_over: self.reading && self.can_take_over(cx),
+            ..Message::new(text, composer.pictures())
+        };
+        Some(message).filter(|message| !message.is_empty() && !self.direct.is_moving())
+    }
+
+    fn send_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.direct.notice = None;
+        if let Some(message) = self.written(cx).filter(|_| self.takes_messages(cx)) {
+            self.tell(message, false, window, cx);
         }
-        let mut message = Message::new(text, pictures);
-        if self.takes_words()
-            && let Some(terminal) = &self.terminal
-        {
-            match type_into(terminal, &message, cx) {
+        cx.notify();
+    }
+
+    pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.written(cx) else {
+            return;
+        };
+        if self.takes_words() {
+            match self.answer_in_words(&message, cx) {
                 Ok(()) => self.clear_box(window, cx),
                 Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
             }
@@ -223,8 +239,7 @@ impl SessionTab {
             return self.go_on(message, window, cx);
         }
         if self.takes_messages(cx) {
-            message.takes_over = self.reading && self.can_take_over(cx);
-            if now || self.look_before(&message, window, cx) {
+            if self.look_before(message.takes_over, window, cx) {
                 self.tell(message, now, window, cx);
             }
             return;
@@ -274,12 +289,16 @@ impl SessionTab {
         let is_claude = self.agent == Some(Agent::Claude);
         let is_owned = self.has_taken_over();
         let moves = self.can_take_over(cx);
+        let is_steered = here && (is_claude || moves || is_owned) || goes_on && moves;
         let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
         let model = status
             .model
             .clone()
             .or_else(|| live.and_then(|live| live.model.clone()))
-            .or_else(|| record.and_then(|record| record.model.clone()));
+            .or_else(|| {
+                let record = record?;
+                record.tally.model.clone().or_else(|| record.model.clone())
+            });
         Some(Situation {
             agent: self.agent,
             folder: self.cwd.clone(),
@@ -301,8 +320,8 @@ impl SessionTab {
             is_sending: self.sending || self.direct.is_moving(),
             can_stop: here && is_working,
             can_send_now,
-            takes_pictures: here && (is_claude || moves || is_owned) || goes_on && moves,
-            has_settings: here || goes_on && moves,
+            takes_pictures: is_steered,
+            has_settings: is_steered,
             has_modes: !is_claude || self.is_linked(),
             model_name: model.as_deref().map(model_name),
             model,
@@ -426,27 +445,16 @@ impl SessionTab {
     fn notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let ink = ink(cx);
         let agent = self.agent.map_or("The agent", Agent::name);
-        let (words, message) = match self.direct.notice.as_ref()? {
-            Notice::Unsent(message) if message.takes_over => (
-                "The terminal holds a message with a picture or a long paste that you have not sent. Moving the session here loses it".to_owned(),
-                Some(message),
-            ),
-            Notice::Unsent(_) => (
-                "The terminal holds a message with a picture or a long paste that you have not sent. Send or clear it first".to_owned(),
-                None,
-            ),
-            Notice::Background(message) => (
-                format!("{agent} still runs a command in the background of its terminal. Moving the session here stops it"),
-                Some(message),
-            ),
+        let notice = self.direct.notice?;
+        let words = match notice {
+            Notice::Lost => "The terminal holds a message with a picture or a long paste that you have not sent. Moving the session here loses it".to_owned(),
+            Notice::Unsent => "The terminal holds a message with a picture or a long paste that you have not sent. Send or clear it first".to_owned(),
+            Notice::Background => format!("{agent} still runs a command in the background of its terminal. Moving the session here stops it"),
         };
-        let anyway = message.cloned().map(|message| {
+        let anyway = (notice != Notice::Unsent).then(|| {
             Button::new("anyway")
                 .label("Send anyway")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.direct.notice = None;
-                    this.tell(message.clone(), false, window, cx);
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.send_anyway(window, cx)))
         });
         Some(
             self.bar("notice", IconName::TriangleAlert, ink.warning, words)

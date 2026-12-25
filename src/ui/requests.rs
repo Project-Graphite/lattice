@@ -194,7 +194,6 @@ impl RequestCard {
                 lasting: asked.lasting,
                 answer,
             }),
-            keys: Some(WITH_ALT),
             ..Self::new(hub, request, window, cx)
         }
     }
@@ -229,7 +228,7 @@ impl RequestCard {
     }
 
     fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
-        if !self.settled() {
+        if self.sending || !self.settled() {
             return;
         }
         self.sending = true;
@@ -296,7 +295,8 @@ impl RequestCard {
     }
 
     fn allow_from_now_on(&mut self, key: String, cx: &mut Context<Self>) {
-        if let Some(here) = self.here.as_ref().filter(|_| self.settled()) {
+        let is_open = !self.sending && self.settled();
+        if let Some(here) = self.here.as_ref().filter(|_| is_open) {
             let answering = here.answer.clone();
             self.sending = true;
             cx.notify();
@@ -331,7 +331,8 @@ impl RequestCard {
             _ if self.request.kind == PermissionKind::Question => {
                 let at = self.asks_now();
                 let option = key.parse::<usize>().ok().and_then(|number| {
-                    let (label, _) = self.questions[at].options.get(number.checked_sub(1)?)?;
+                    let options = &self.questions.get(at)?.options;
+                    let (label, _) = options.get(number.checked_sub(1)?)?;
                     Some(label.clone())
                 });
                 if let Some(label) = option {
@@ -837,11 +838,16 @@ pub fn sync<V: 'static>(
     if moved {
         settle(cards, cx);
     }
+    show_keys(cards, keys, cx);
+}
+
+pub fn show_keys(cards: &[Entity<RequestCard>], keys: Option<Keys>, cx: &mut App) {
     for (at, card) in cards.iter().enumerate() {
         let keys = keys.filter(|_| at == 0);
         if card.read(cx).keys != keys {
             card.update(cx, |card, cx| {
                 card.keys = keys;
+                card.came = Instant::now();
                 cx.notify();
             });
         }

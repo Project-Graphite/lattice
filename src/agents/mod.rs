@@ -1,7 +1,7 @@
 mod antigravity;
 pub mod background;
 mod claude;
-mod codex;
+pub mod codex;
 pub mod conversation;
 pub mod deleting;
 pub mod edits;
@@ -29,6 +29,10 @@ pub struct Tally {
     pub pull_request: Option<(u64, String)>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub set_ms: Option<u64>,
     pub started_ms: Option<u64>,
 }
 

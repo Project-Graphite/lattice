@@ -262,11 +262,14 @@ pub fn output(text: &str) -> (String, usize) {
     let start = &start[..start.rfind('\n').unwrap_or(start.len())];
     let end = &text[at(letters - OUTPUT_END)..];
     let end = &end[end.find('\n').map_or(0, |line| line + 1)..];
-    let left_out = text.lines().count() - start.lines().count() - end.lines().count();
-    (
-        format!("{start}\n… {left_out} lines left out …\n{end}"),
-        left_out,
-    )
+    let kept = start.lines().count() + end.lines().count();
+    let left_out = text.lines().count().saturating_sub(kept);
+    let gap = if left_out > 0 {
+        format!("{left_out} lines left out")
+    } else {
+        "the middle is left out".to_owned()
+    };
+    (format!("{start}\n… {gap} …\n{end}"), left_out)
 }
 
 fn texts(content: &Value) -> String {
@@ -753,6 +756,8 @@ mod tests {
         assert!(kept.starts_with("line 0\n") && kept.ends_with("line 8999"));
         assert!(kept.contains(&format!("… {left_out} lines left out …")));
         assert_eq!(kept.lines().count() - 1 + left_out, 9000);
+        let (kept, left_out) = output(&"a".repeat(20_001));
+        assert!(left_out == 0 && kept.contains("… the middle is left out …"));
         assert_eq!(output("short\n"), ("short".to_owned(), 0));
     }
 

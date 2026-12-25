@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const ARG: &str = "--bridge";
 const CONNECTS_WITHIN: Duration = Duration::from_secs(3);
+const ANSWERED_WITHIN: Duration = Duration::from_secs(590);
 
 struct Asking {
     is_of_turn: bool,
@@ -27,7 +28,7 @@ struct Shared {
     is_taken: AtomicBool,
     is_closed: AtomicBool,
     in_front: AtomicBool,
-    hears: Mutex<Option<Pipe>>,
+    hears: Mutex<Option<Sender<Value>>>,
     asked: Mutex<HashMap<String, Asking>>,
 }
 
@@ -96,8 +97,12 @@ impl Shared {
             }
             Some("hear") => {
                 drop(lines);
-                *locked(&self.hears) = Some(pipe);
-                self.say(&json!({"k": "front", "on": self.in_front.load(Ordering::SeqCst)}));
+                let (says, said) = channel();
+                *locked(&self.hears) = Some(says);
+                self.say(json!({"k": "front", "on": self.in_front.load(Ordering::SeqCst)}));
+                for said in said {
+                    (&pipe).write_all(format!("{said}\n").as_bytes())?;
+                }
             }
             Some("ask") => {
                 let answer = self.wait(&first);
@@ -127,14 +132,17 @@ impl Shared {
             );
         }
         self.told.send(Event::Asks(asked));
-        let answer = answer.recv().map_or(json!({}), reply);
+        let answer = answer
+            .recv_timeout(ANSWERED_WITHIN)
+            .map_or(json!({}), reply);
+        locked(&self.asked).remove(&key);
         self.told.send(Event::Settled(key));
         answer
     }
 
-    fn say(&self, said: &Value) {
-        if let Some(pipe) = &mut *locked(&self.hears) {
-            let _ = pipe.write_all(format!("{said}\n").as_bytes());
+    fn say(&self, said: Value) {
+        if let Some(hears) = &*locked(&self.hears) {
+            let _ = hears.send(said);
         }
     }
 
@@ -143,13 +151,13 @@ impl Shared {
             Command::Front(on) => {
                 let mut waiting = locked(&self.asked);
                 if self.in_front.swap(on, Ordering::SeqCst) != on {
-                    self.say(&json!({"k": "front", "on": on}));
+                    self.say(json!({"k": "front", "on": on}));
                 }
                 if !on {
                     waiting.clear();
                 }
             }
-            Command::Stop => self.say(&json!({"k": "stop"})),
+            Command::Stop => self.say(json!({"k": "stop"})),
             Command::Answer { key, answer } => {
                 if let Some(asking) = locked(&self.asked).remove(&key) {
                     let _ = asking.answers.send(answer);

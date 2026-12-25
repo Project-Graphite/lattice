@@ -115,7 +115,7 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
     }
     let (mut running, input, output) = start_command(command, Stdio::piped())?;
     let complaints = Arc::new(Mutex::new(String::new()));
-    if let Some(errors) = running.errors() {
+    let complains = running.errors().map(|errors| {
         let complaints = complaints.clone();
         thread::spawn(move || {
             for line in BufReader::new(errors).lines().map_while(Result::ok) {
@@ -123,8 +123,8 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
                     *complaints.lock().unwrap_or_else(PoisonError::into_inner) = line;
                 }
             }
-        });
-    }
+        })
+    });
     let running = Arc::new(Mutex::new(Some(running)));
     let (hears, heard) = channel();
     let reads = hears.clone();
@@ -150,7 +150,11 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
     thread::spawn(move || {
         let ending = talk(protocol, input, &heard, &tells);
         let since = Instant::now();
-        while !reader.is_finished() && since.elapsed() < ENDS_WITHIN {
+        let is_over = || {
+            let complains = complains.as_ref();
+            reader.is_finished() && complains.is_none_or(|complains| complains.is_finished())
+        };
+        while !is_over() && since.elapsed() < ENDS_WITHIN {
             thread::sleep(Duration::from_millis(20));
         }
         end(&holds);

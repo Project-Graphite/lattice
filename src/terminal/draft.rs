@@ -82,6 +82,9 @@ struct Draft {
 
 impl Draft {
     fn read<T>(term: &Term<T>) -> Option<Self> {
+        if term.columns() < 2 * INDENT {
+            return None;
+        }
         let grid = term.grid();
         let cursor = grid.cursor.point;
         let first = |line: i32| grid[Line(line)][Column(0)].c;

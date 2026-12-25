@@ -5,7 +5,11 @@ use crate::wsl;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+const TAIL_BYTES: u64 = 1024 * 1024;
 
 pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
     let database = home.join("state_5.sqlite");
@@ -67,20 +71,53 @@ struct Payload {
     sandbox_policy: Value,
     #[serde(default)]
     approvals_reviewer: Value,
+    #[serde(default)]
+    thread_settings: Value,
+}
+
+fn mode(asks: &Value, sandbox: &str, reviewer: &Value) -> String {
+    let is_reviewed = reviewer == "auto_review";
+    let mode = match sandbox {
+        "read-only" if asks == "on-request" && !is_reviewed => "read-only",
+        "workspace-write" if asks == "on-request" && is_reviewed => "approve-for-me",
+        "workspace-write" if asks == "on-request" => "workspace-write",
+        "danger-full-access" if asks == "never" => "skip",
+        _ => "custom",
+    };
+    mode.to_owned()
 }
 
 impl Payload {
     fn mode(&self) -> Option<String> {
-        let asks = self.approval_policy.as_ref()?;
-        let is_reviewed = self.approvals_reviewer == "auto_review";
-        let mode = match self.sandbox_policy["type"].as_str()? {
-            "read-only" if asks == "on-request" && !is_reviewed => "read-only",
-            "workspace-write" if asks == "on-request" && is_reviewed => "approve-for-me",
-            "workspace-write" if asks == "on-request" => "workspace-write",
-            "danger-full-access" if asks == "never" => "skip",
-            _ => "custom",
+        let set = &self.thread_settings;
+        if set.is_null() {
+            let sandbox = self.sandbox_policy["type"].as_str()?;
+            return Some(mode(
+                self.approval_policy.as_ref()?,
+                sandbox,
+                &self.approvals_reviewer,
+            ));
+        }
+        let sandbox = match set["active_permission_profile"]["id"].as_str() {
+            Some(":read-only") => "read-only",
+            Some(":workspace") => "workspace-write",
+            Some(":danger-full-access") => "danger-full-access",
+            Some(own) => own,
+            None if set["permission_profile"]["type"] == "disabled" => "danger-full-access",
+            None => {
+                let allowed = set["permission_profile"]["file_system"]["entries"].as_array()?;
+                if allowed.iter().any(|entry| entry["access"] == "write") {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                }
+            }
         };
-        Some(mode.to_owned())
+        Some(mode(
+            &set["approval_policy"],
+            sandbox,
+            &set["approvals_reviewer"],
+        ))
     }
 }
 
@@ -110,6 +147,7 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     if !usage
         && tally.started_ms.is_some()
         && !line.contains(r#""type":"turn_context""#)
+        && !line.contains(r#""type":"thread_settings_applied""#)
         && !line.contains(r#""rate_limits":{"#)
         && !line.contains(r#""model_context_window":"#)
     {
@@ -119,8 +157,15 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     let at_ms = text::iso_ms(&line.timestamp)?;
     tally.started_ms.get_or_insert(at_ms);
     if !usage {
+        let set = &line.payload.thread_settings;
+        if set.is_object() {
+            tally.set_ms = Some(at_ms);
+        }
+        let effort = set["reasoning_effort"].as_str().map(str::to_owned);
+        let model = set["model"].as_str().map(str::to_owned);
         tally.mode = line.payload.mode().or(tally.mode.take());
-        tally.effort = line.payload.effort.or(tally.effort.take());
+        tally.model = line.payload.model.or(model).or(tally.model.take());
+        tally.effort = line.payload.effort.or(effort).or(tally.effort.take());
         let info = line.payload.info;
         tally.window = info
             .as_ref()
@@ -158,6 +203,20 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
             cache_write: tokens.cache_write_input_tokens,
         },
     })
+}
+
+pub fn set_ms(transcript: &Path) -> Option<u64> {
+    let mut file = File::open(transcript).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let mut tally = Tally::default();
+    for line in String::from_utf8_lossy(&tail).lines() {
+        read_line(line, &mut None, &mut tally);
+    }
+    tally.set_ms
 }
 
 #[cfg(test)]
@@ -215,6 +274,40 @@ mod tests {
             read_line(&line, &mut None, &mut tally);
             assert_eq!(tally.mode.as_deref(), Some(mode));
         }
+    }
+
+    #[test]
+    fn codex_says_at_once_what_you_changed_in_its_terminal() {
+        let mut tally = Tally {
+            started_ms: Some(1),
+            mode: Some("skip".to_owned()),
+            ..Tally::default()
+        };
+        let mut set = |asks: &str, profile: &str| {
+            let line = format!(
+                r#"{{"timestamp":"1970-01-03T00:00:00Z","type":"event_msg","payload":{{"type":"thread_settings_applied","thread_settings":{{"approval_policy":"{asks}","approvals_reviewer":"user",{profile},"reasoning_effort":"low"}}}}}}"#
+            );
+            read_line(&line, &mut None, &mut tally);
+            tally.mode.clone().unwrap()
+        };
+        let managed = r#""permission_profile":{"type":"managed"}"#;
+        let active = |id: &str| format!(r#"{managed},"active_permission_profile":{{"id":"{id}"}}"#);
+        assert_eq!(set("on-request", managed), "skip");
+        let of = |access: &str| {
+            let entries = format!(r#""entries":[{{"access":"read"}},{{"access":"{access}"}}]"#);
+            format!(r#""permission_profile":{{"type":"managed","file_system":{{{entries}}}}}"#)
+        };
+        assert_eq!(set("on-request", &of("read")), "read-only");
+        assert_eq!(set("on-request", &of("write")), "workspace-write");
+        assert_eq!(set("on-request", &active(":read-only")), "read-only");
+        assert_eq!(set("on-request", &active(":workspace")), "workspace-write");
+        assert_eq!(set("on-request", &active("mine")), "custom");
+        assert_eq!(
+            set("never", r#""permission_profile":{"type":"disabled"}"#),
+            "skip"
+        );
+        assert_eq!(tally.set_ms, Some(2 * 86_400_000));
+        assert_eq!(tally.effort.as_deref(), Some("low"));
     }
 
     #[test]
