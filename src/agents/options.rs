@@ -21,10 +21,10 @@ const UNCHECKED: [&str; 4] = [
     "danger-full-access",
 ];
 
-struct Mode {
-    key: &'static str,
-    name: &'static str,
-    about: &'static str,
+pub struct Mode {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
     flags: &'static [(&'static str, &'static str)],
 }
 
@@ -133,7 +133,7 @@ const ANTIGRAVITY: [Mode; 5] = [
     },
 ];
 
-fn modes(agent: Agent) -> &'static [Mode] {
+pub fn modes(agent: Agent) -> &'static [Mode] {
     match agent {
         Agent::Claude => &CLAUDE,
         Agent::Codex => &CODEX,

@@ -76,10 +76,13 @@ fn is_same(live: &Live, piece: &Entry, saved: &Entry) -> bool {
 
 fn join(piece: Entry, saved: &mut Entry, numbers: &mut HashMap<String, String>) {
     match (saved, piece) {
-        (Entry::Step(saved), Entry::Step(mut piece)) if piece.id == saved.id => {
+        (Entry::Step(saved), Entry::Step(mut piece))
+            if piece.id == saved.id && saved.outcome.is_some() =>
+        {
             piece.learn(std::mem::take(saved));
             **saved = *piece;
         }
+        (Entry::Step(saved), Entry::Step(piece)) if piece.id == saved.id => saved.learn(*piece),
         (Entry::Step(saved), Entry::Step(piece)) => {
             let outcome = saved.outcome.take();
             numbers.insert(piece.id.clone(), saved.id.clone());
@@ -204,6 +207,14 @@ impl Conversation {
                 self.entries.remove(at + 1);
                 self.places.remove(at + 1);
             }
+            return;
+        }
+        if let Entry::Step(step) = &mut entry
+            && step.outcome.is_some()
+            && !step.id.is_empty()
+            && let Some(known) = self.step(&step.id)
+        {
+            known.learn(std::mem::take(step));
             return;
         }
         let found = (0..pieces.len()).find(|&at| is_same(&self.live[at], &pieces[at], &entry));

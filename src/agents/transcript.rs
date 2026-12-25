@@ -288,7 +288,13 @@ fn codex(line: &Value, read: &mut Found) {
                 let text = part["text"].as_str().unwrap_or_default();
                 match item["role"].as_str() {
                     Some("user") => user(text, entries),
-                    Some("assistant") => reply(text, item["phase"] == "commentary", entries),
+                    Some("assistant") => {
+                        for text in text.split("<proposed_plan>") {
+                            for text in text.split("</proposed_plan>") {
+                                reply(text, item["phase"] == "commentary", entries);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -299,7 +305,14 @@ fn codex(line: &Value, read: &mut Found) {
                 Value::Null => &item["input"],
                 arguments => arguments,
             };
-            if !["exec", "wait"].contains(&name) {
+            if ![
+                "exec",
+                "wait",
+                "request_user_input_async",
+                "send_message_to_user_async",
+            ]
+            .contains(&name)
+            {
                 let id = item["call_id"].as_str().unwrap_or_default();
                 step(Step::new(id, name, input), line, entries);
             }
@@ -327,23 +340,23 @@ fn codex_item(line: &Value, read: &mut Found) {
             thought(&parts.join("\n\n"), &mut read.entries);
         }
         Some("ContextCompaction") => read.entries.push(Entry::Mark(SUMMARISED.to_owned())),
+        Some("AgentMessage") if item["delivery"] == "async" => {
+            for part in item["content"].as_array().into_iter().flatten() {
+                let text = part["text"].as_str().unwrap_or_default();
+                reply(text, item["phase"] == "commentary", &mut read.entries);
+            }
+        }
         _ => {
-            let Some(mut done) = steps::codex_item(item) else {
+            let Some(done) = steps::codex_item(item) else {
                 return;
             };
-            let known = read
-                .entries
-                .iter()
-                .any(|entry| matches!(entry, Entry::Step(step) if step.id == done.id));
-            match done.outcome.take() {
-                Some(mut outcome) if known => {
-                    outcome.changes = done.changes;
-                    read.outcomes.push((done.id, outcome));
-                }
-                outcome => {
-                    done.outcome = outcome;
-                    step(done, line, &mut read.entries);
-                }
+            let known = read.entries.iter_mut().find_map(|entry| match entry {
+                Entry::Step(step) if step.id == done.id => Some(step),
+                _ => None,
+            });
+            match known {
+                Some(known) => known.learn(done),
+                None => step(done, line, &mut read.entries),
             }
         }
     }
@@ -544,7 +557,7 @@ mod tests {
         let (path, read) = written("codex-steps", Agent::Codex, &lines);
         assert_eq!(
             endings(&read.entries),
-            [("Shell", "a.rs"), ("shell_command", "b.rs")]
+            [("Shell", "a.rs"), ("Shell", "b.rs")]
         );
         assert_eq!(read.entries[0], Entry::Thought("**Looking**".to_owned()));
         assert_eq!(read.entries.last(), Some(&Entry::Mark(STOPPED.to_owned())));

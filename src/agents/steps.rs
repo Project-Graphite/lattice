@@ -45,6 +45,7 @@ pub struct Outcome {
     pub left_out: usize,
     pub changes: Vec<Change>,
     pub pictures: Vec<Picture>,
+    pub raw: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,6 +99,9 @@ impl Step {
     }
 
     pub fn end(&mut self, mut outcome: Outcome) {
+        if outcome.raw && self.outcome.is_some() {
+            return;
+        }
         if outcome.output.is_empty() {
             (outcome.output, outcome.left_out) = output(&std::mem::take(&mut self.printed));
         }
@@ -380,6 +384,7 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         left_out,
         changes,
         pictures: pictures(&block["content"]),
+        raw: false,
     }
 }
 
@@ -400,7 +405,11 @@ pub fn codex_output(line: &Value) -> Outcome {
         .as_ref()
         .and_then(|parsed| parsed["output"].as_str().map(str::to_owned))
         .unwrap_or_else(|| texts(output));
-    let (output, left_out) = self::output(&said);
+    let (head, said) = match said.split_once("\nOutput:\n") {
+        Some((head, said)) if head.starts_with("Chunk ID: ") => (head, said),
+        _ => ("", said.as_str()),
+    };
+    let (output, left_out) = self::output(said);
     Outcome {
         ending: if code.is_some_and(|code| code != 0) {
             Ending::Failed
@@ -409,8 +418,12 @@ pub fn codex_output(line: &Value) -> Outcome {
         },
         code: code.filter(|code| *code != 0),
         at_ms: line["timestamp"].as_str().and_then(text::iso_ms),
+        summary: head
+            .contains("\nProcess running with session ID ")
+            .then(|| "runs in the background".to_owned()),
         output,
         left_out,
+        raw: true,
         ..Outcome::default()
     }
 }
@@ -466,8 +479,13 @@ fn codex_change(path: &str, change: &Value) -> Option<Change> {
     Some(match kind["type"].as_str()? {
         "add" => Change::made(path, text("content")?),
         "delete" => Change::new(path, Did::Deleted(text("content")?.to_owned())),
-        _ => Change::new(path, Did::Changed(edits::parts(text("unified_diff")?))),
+        _ => Change::new(path, Did::Changed(codex_parts(text("unified_diff")?))),
     })
+}
+
+pub fn codex_parts(diff: &str) -> Vec<Part> {
+    let moved = diff.find("\n\nMoved to: ").unwrap_or(diff.len());
+    edits::parts(&diff[..moved])
 }
 
 pub fn codex_item(item: &Value) -> Option<Step> {
@@ -508,7 +526,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
             (name, detail, outcome)
         }
         "FileChange" => {
-            let changes = match &item["changes"] {
+            let mut changes = match &item["changes"] {
                 Value::Object(changes) => changes
                     .iter()
                     .filter_map(|(path, change)| codex_change(path, change))
@@ -520,6 +538,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
                     .filter_map(|change| codex_change(change["path"].as_str()?, change))
                     .collect(),
             };
+            changes.sort_by(|one, other| one.path.cmp(&other.path));
             let paths = changes.iter().map(|change| change.path.clone());
             let detail = paths.collect::<Vec<_>>().join(", ");
             let outcome = Outcome {
@@ -552,7 +571,11 @@ pub fn codex_item(item: &Value) -> Option<Step> {
         },
         "CollabAgentToolCall" | "SubAgentActivity" => (
             "Subagent".to_owned(),
-            item["prompt"].as_str().unwrap_or_default().to_owned(),
+            ["prompt", "agent_path", "agentPath", "tool"]
+                .iter()
+                .find_map(|key| item[key].as_str())
+                .unwrap_or_default()
+                .to_owned(),
             said(""),
         ),
         "DynamicToolCall" => (
@@ -580,8 +603,11 @@ fn path_of(item: &Value) -> String {
     ["path", "savedPath", "saved_path"]
         .iter()
         .find_map(|key| item[key].as_str())
+        .map(|path| match text::path_from_uri(path) {
+            Some(path) => path.display().to_string(),
+            None => path.to_owned(),
+        })
         .unwrap_or_default()
-        .to_owned()
 }
 
 fn argument(call: &Value, name: &str) -> Option<String> {
