@@ -439,7 +439,7 @@ const KNOWN: &[Known] = &[
         Page::Workspaces,
         WORKSPACES,
         "Round table",
-        "share all agents",
+        "share all agents councils",
     ),
     known(
         Page::Workspaces,

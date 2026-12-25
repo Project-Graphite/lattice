@@ -1,9 +1,11 @@
 use super::layout::Aim;
 use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace};
+use crate::council::convening;
 use crate::custom::{self, SHORTCUTS};
 use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
 use crate::panes::Rect;
+use crate::settings::Shared;
 use crate::theme::ink;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
@@ -703,6 +705,21 @@ impl Workspace {
                         .child(calling.to_string()),
                 ),
             },
+            "table" => {
+                let hub = self.hub.read(cx);
+                let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
+                let mut here = hub.live.sessions.clone();
+                here.retain(|session| sight.calls(&session.id, session.cwd.as_deref()));
+                convening(&here).then(|| {
+                    div()
+                        .absolute()
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(ink.surface)
+                        .bg(ink.text)
+                })
+            }
             _ => None,
         }
     }

@@ -9,9 +9,9 @@ use super::{
     tool, workspace,
 };
 use crate::agents::{Agent, Origin};
+use crate::council::{Mood, convening};
 use crate::files;
 use crate::live::{Activity, LiveSession};
-use crate::seats::Mood;
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
@@ -404,14 +404,18 @@ impl Home {
 
     fn gathering(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let ink = ink(cx);
-        let working = self
-            .live_here(cx)
+        let live = self.live_here(cx).cloned().collect::<Vec<_>>();
+        let working = live
+            .iter()
             .filter(|session| session.activity == Activity::Working)
             .collect::<Vec<_>>();
-        if working.len() < 2 {
+        let news = if convening(&live) {
+            "A council is sitting".to_owned()
+        } else if working.len() > 1 {
+            format!("{} agents are at work", working.len())
+        } else {
             return None;
-        }
-        let news = format!("{} agents are at work", working.len());
+        };
         let tones = Tones::of(ink, cx.theme().is_dark());
         let faces = working
             .iter()

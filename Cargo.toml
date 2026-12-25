@@ -57,6 +57,7 @@ wry = { version = "0.57", default-features = false }
 [target.'cfg(windows)'.dependencies]
 graphite-notifications = { git = "https://github.com/Project-Graphite/modules", tag = "notifications/v0.2.0" }
 windows-sys = { version = "0.61", features = [
+    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
