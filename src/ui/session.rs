@@ -630,7 +630,7 @@ impl SessionTab {
             .as_ref()
             .and_then(|id| self.hub.update(cx, |hub, _| hub.first_words.remove(id)));
         self.disconnect(cx);
-        let mut bridge = None;
+        let (mut bridge, mut told) = (None, None);
         let opened = self.prepare(words.as_deref(), cx).and_then(|mut launch| {
             if let Some(name) = named {
                 launch.args.extend(["--name".to_owned(), name]);
@@ -641,6 +641,7 @@ impl SessionTab {
                 });
             }
             bridge = self.offer_a_bridge(&mut launch, cx);
+            told = self.listen_to_terminal(&mut launch, cx);
             let settings = self.hub.read(cx).settings.clone();
             Terminal::open(launch, &settings, cx)
                 .map_err(|error| format!("The terminal could not start: {error}"))
@@ -649,6 +650,9 @@ impl SessionTab {
             Ok(terminal) => {
                 if self.agent.is_some() && self.cwd.as_deref().and_then(wsl::split).is_some() {
                     wsl::expect_a_session();
+                }
+                if let Some(file) = told {
+                    terminal.update(cx, |terminal, _| terminal.tells_in(file));
                 }
                 self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
                 self.terminal = Some(terminal);
@@ -833,6 +837,7 @@ impl SessionTab {
     }
 
     fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.learn_from_terminal(cx);
         let unknown = self.awaits.is_some() || self.transcript(cx).is_none();
         if unknown && self.turn_state(cx) == Some(Activity::Working) {
             self.hub.read(cx).indexer.refresh();

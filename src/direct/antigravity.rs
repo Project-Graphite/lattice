@@ -313,11 +313,29 @@ impl Antigravity {
         }
     }
 
+    fn end_message(&self, ending: Ending, out: &mut Out) {
+        if self.prompts.is_empty() {
+            out.tell(Event::Over(ending));
+        }
+    }
+
+    fn refuse(&self, problem: String, out: &mut Out) {
+        out.tell(Event::Problem(problem));
+        self.end_message(Ending::Failed, out);
+    }
+
+    fn settle(&self, message: String, out: &mut Out) {
+        if !message.is_empty() {
+            taken(message, out);
+            self.end_message(Ending::Done, out);
+        }
+    }
+
     fn go_on(&mut self, out: &mut Out) {
         while self.waits.is_none() {
             if let Some(setting) = self.settings.pop_front() {
                 if self.options.get(setting.what) == Some(&setting.value) {
-                    taken(setting.message, out);
+                    self.settle(setting.message, out);
                     continue;
                 }
                 let call = out.ask(
@@ -341,7 +359,7 @@ impl Antigravity {
     fn set(&mut self, setting: Setting, message: &Value, out: &mut Out) {
         self.read_options(&message["result"]["configOptions"], out);
         if self.options.get(setting.what) == Some(&setting.value) {
-            taken(setting.message, out);
+            self.settle(setting.message, out);
         } else {
             let what = match setting.what {
                 "thought_level" => "effort",
@@ -353,6 +371,9 @@ impl Antigravity {
                 setting.value,
                 why.map_or(String::new(), |why| format!(": {why}"))
             )));
+            if !setting.message.is_empty() {
+                self.end_message(Ending::Failed, out);
+            }
         }
         self.go_on(out);
     }
@@ -449,9 +470,8 @@ impl Antigravity {
                 _ if is_command(name)
                     && commands.is_some_and(|known| known.iter().all(|one| one.key != name)) =>
                 {
-                    return out.tell(Event::Problem(format!(
-                        "/{name} does not work here. Open the terminal to use it"
-                    )));
+                    let problem = "does not work here. Open the terminal to use it";
+                    return self.refuse(format!("/{name} {problem}"), out);
                 }
                 _ => {}
             }
@@ -467,10 +487,8 @@ impl Antigravity {
                     "data": base64::encode(&bytes)
                 })),
                 Err(error) => {
-                    return out.tell(Event::Problem(format!(
-                        "{} could not be read: {error}",
-                        picture.display()
-                    )));
+                    let problem = format!("{} could not be read: {error}", picture.display());
+                    return self.refuse(problem, out);
                 }
             }
         }
@@ -1646,14 +1664,17 @@ mod tests {
         );
         assert_eq!(talk.update(commands), []);
         let events = talk.obey(message("m1", "/rewind"));
-        assert!(matches!(&events[..], [Event::Problem(why)] if why.contains("/rewind")));
+        let [Event::Problem(why), Event::Over(Ending::Failed)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(why.contains("/rewind"));
         assert!(talk.lines().is_empty());
         talk.obey(message("m2", "/effort low"));
         assert_eq!(talk.lines()[0]["params"]["value"], "low");
         let options = configured("gemini-4-neon", "low", "default");
         assert_eq!(
-            talk.hear(json!({"id": 3, "result": {"configOptions": options}}))[1],
-            taken("m2")
+            talk.hear(json!({"id": 3, "result": {"configOptions": options}}))[1..],
+            [taken("m2"), Event::Over(Ending::Done)]
         );
         for (at, line) in ["/usage", "/usage", "/home/me is full"].iter().enumerate() {
             assert_eq!(talk.obey(message("m3", line)), [Event::Began]);
@@ -1675,7 +1696,10 @@ mod tests {
             pictures: vec![path.clone()],
         };
         let mut talk = Talk::idle();
-        assert!(matches!(&talk.obey(send())[..], [Event::Problem(_)]));
+        assert!(matches!(
+            &talk.obey(send())[..],
+            [Event::Problem(_), Event::Over(Ending::Failed)]
+        ));
         assert!(talk.lines().is_empty());
         fs::write(&path, "hi").unwrap();
         assert_eq!(talk.obey(send()), [Event::Began]);

@@ -217,17 +217,18 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
     [flag, &session.id]
 }
 
-pub fn serve(session: &SessionRecord, home: &Path) -> Result<Launch, String> {
-    let command = match session.agent {
-        Agent::Codex => "app-server",
-        _ => "acp",
+pub fn serve(session: &SessionRecord, is_unchecked: bool, home: &Path) -> Result<Launch, String> {
+    let args = match session.agent {
+        Agent::Codex => vec!["app-server"],
+        _ if is_unchecked => vec!["acp", "--dangerously-skip-permissions"],
+        _ => vec!["acp"],
     };
     if let Some(cwd) = session.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
         return Err(format!("{} no longer exists", cwd.display()));
     }
     call(
         session.agent,
-        vec![command.to_owned()],
+        args.into_iter().map(str::to_owned).collect(),
         session.cwd.clone(),
         home,
     )

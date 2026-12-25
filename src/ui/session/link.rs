@@ -1,7 +1,8 @@
 use super::{SessionEvent, SessionTab};
-use crate::agents::options::Picks;
+
 use crate::agents::steps::Ending;
-use crate::agents::{Agent, launch};
+use crate::agents::terminal_state::{self, Told};
+use crate::agents::{Agent, launch, options};
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::{Asked, Command, Connection, Event, Offers, Status, bridge, claude, rpc};
@@ -16,6 +17,7 @@ use crate::ui::saying::Message;
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -67,6 +69,7 @@ pub struct Direct {
     said_at: Option<Instant>,
     sent: usize,
     told: Option<(Activity, Option<Instant>)>,
+    terminal_told: Option<Told>,
     meant: Option<String>,
     wants_mode: Option<(String, u8, Instant)>,
     _taking: Option<Task<()>>,
@@ -87,11 +90,23 @@ impl Direct {
         let Some(status) = &self.returns_with else {
             return settings.clone();
         };
-        let picks = Picks {
-            model: status.model.clone(),
+        let effort = status.effort.as_ref().filter(|effort| !effort.is_empty());
+        let picks = options::Picks {
+            model: match (agent, &status.model, effort) {
+                (Agent::Antigravity, Some(model), Some(effort)) => {
+                    Some(format!("{model}-{effort}"))
+                }
+                (_, model, _) => model.clone(),
+            },
             permissions: status.mode.clone(),
         };
-        picks.settings(agent, settings)
+        let mut settings = picks.settings(agent, settings);
+        if let Some(effort) = effort.filter(|_| agent == Agent::Codex) {
+            let own = settings.agent_args.entry(agent.key().to_owned());
+            let effort = format!("model_reasoning_effort=\"{effort}\"");
+            own.or_default().extend(["-c".to_owned(), effort]);
+        }
+        settings
     }
 }
 
@@ -134,6 +149,40 @@ impl SessionTab {
         let (address, connection) = bridge::open(data).ok()?;
         claude::equip(launch, data, &address).ok()?;
         Some(connection)
+    }
+
+    pub(super) fn listen_to_terminal(&self, launch: &mut Launch, cx: &App) -> Option<PathBuf> {
+        let hub = self.hub.read(cx);
+        let paths = &hub.paths;
+        if self.agent != Some(Agent::Antigravity) {
+            return None;
+        }
+        terminal_state::equip(launch, &paths.data, &paths.home, hub.settings.live_view)
+    }
+
+    pub(super) fn learn_from_terminal(&mut self, cx: &mut Context<Self>) {
+        let (Some(agent), Some(terminal)) = (self.agent, &self.terminal) else {
+            return;
+        };
+        let terminal = terminal.read(cx);
+        let started = options::mode_of(agent, terminal.args());
+        let told = terminal.told();
+        let status = &mut self.direct.status;
+        if agent != Agent::Claude && status.mode.is_none() {
+            status.mode = started.clone();
+        }
+        if told.is_none() || self.direct.terminal_told == told {
+            return;
+        }
+        if let Some(told) = &told {
+            status.model = told.model.clone().or(status.model.take());
+            status.effort = told.effort.clone();
+            if started.as_deref() != Some("skip") {
+                status.mode = Some(told.mode.clone());
+            }
+        }
+        self.direct.terminal_told = told;
+        cx.notify();
     }
 
     pub(super) fn connect(
@@ -200,7 +249,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         let turn = self.conversation.turn();
-        let mut is_saved = false;
+        let (mut is_saved, mut has_failed) = (false, false);
         for event in events {
             match &event {
                 Event::Ready => self.ready(cx),
@@ -217,6 +266,7 @@ impl SessionTab {
                 }
                 Event::Over(ending) => {
                     is_saved = true;
+                    has_failed = *ending == Ending::Failed;
                     let began = self.direct.began.take();
                     self.direct.over = Some(Over {
                         at: Instant::now(),
@@ -249,6 +299,9 @@ impl SessionTab {
                 _ => {}
             }
             self.conversation.hear(event);
+        }
+        if has_failed && self.has_taken_over() {
+            self.give_back(window, cx);
         }
         if self.direct.is_returning && self.direct.began.is_none() {
             self.leave(cx);
@@ -487,16 +540,24 @@ impl SessionTab {
         let session = self.id.as_ref().and_then(|id| hub.session(id));
         let session = session.ok_or("Lattice has not read this session's history yet")?;
         let status = &self.direct.status;
+        let usual = hub.settings.agent_args.get(session.agent.key());
         let known = Status {
             model: status.model.clone().or_else(|| session.model.clone()),
             effort: status
                 .effort
                 .clone()
                 .or_else(|| session.tally.effort.clone()),
-            mode: status.mode.clone(),
+            mode: status
+                .mode
+                .clone()
+                .or_else(|| options::mode_of(session.agent, usual?)),
             ..Status::default()
         };
-        Ok((launch::serve(session, &hub.paths.home)?, known))
+        let is_unchecked = known.mode.as_deref() == Some("skip");
+        Ok((
+            launch::serve(session, is_unchecked, &hub.paths.home)?,
+            known,
+        ))
     }
 
     fn join(
@@ -530,6 +591,7 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.learn_from_terminal(cx);
         let (launch, known) = match self.serve(cx) {
             Ok(serving) => serving,
             Err(problem) => {
@@ -886,12 +948,9 @@ mod tests {
 
         wire.send(&mut told, "Close the gate");
         let trouble = Event::Problem("The model is busy".to_owned());
-        wire.say(
-            &mut told,
-            [Event::Began, trouble, Event::Over(Ending::Failed)],
-        );
+        wire.say(&mut told, [trouble, Event::Over(Ending::Failed)]);
         assert_eq!(wire.sent().len(), 2);
-        assert_eq!(wire.written(&mut told), "Close the gate");
+        assert_eq!(wire.written(&mut told), "Paint the post\n\nClose the gate");
         wire.tab.read_with(told.cx, |tab, _| {
             assert_eq!(tab.direct.failed.as_deref(), Some("The model is busy"));
         });

@@ -217,6 +217,13 @@ fn main() {
         }
         return;
     }
+    if first == Some(agents::terminal_state::ARG) {
+        let mut told = String::new();
+        if std::io::stdin().read_to_string(&mut told).is_ok() {
+            agents::terminal_state::keep(&told);
+        }
+        return;
+    }
     if first == Some(direct::bridge::ARG) {
         std::process::exit(match direct::bridge::help() {
             Ok(()) => 0,

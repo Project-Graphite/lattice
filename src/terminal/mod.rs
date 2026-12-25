@@ -11,6 +11,7 @@ mod tags;
 
 use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
+use crate::agents::terminal_state::{Told, read};
 use crate::live::Activity;
 use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
@@ -134,6 +135,7 @@ pub struct Terminal {
     exit_code: Option<i32>,
     stopped: bool,
     pid: Option<u32>,
+    tells: Option<PathBuf>,
     marked: Option<String>,
     chosen: Option<draft::Chosen>,
     selecting: bool,
@@ -355,6 +357,7 @@ impl Terminal {
             exit_code: None,
             stopped: false,
             pid: None,
+            tells: None,
             marked: None,
             chosen: None,
             selecting: false,
@@ -554,7 +557,22 @@ impl Terminal {
         }
     }
 
+    pub fn args(&self) -> &[String] {
+        &self.launch.args
+    }
+
+    pub fn tells_in(&mut self, file: PathBuf) {
+        self.tells = Some(file);
+    }
+
+    pub fn told(&self) -> Option<Told> {
+        read(self.tells.as_deref()?)
+    }
+
     pub fn seems(&self, agent: Agent) -> Option<Activity> {
+        if let Some(activity) = self.told().and_then(|told| told.activity) {
+            return Some(activity);
+        }
         let title = self.title().unwrap_or_default();
         let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);
         match agent {

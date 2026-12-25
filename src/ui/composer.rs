@@ -4,6 +4,7 @@ use super::{Hub, icon, tool};
 use crate::agents::Agent;
 use crate::agents::options::{Choice, What};
 use crate::direct::{Model, Offer, Offers};
+use crate::files::forget_older;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -17,7 +18,7 @@ use gpui_kit::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PICTURES_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -102,13 +103,7 @@ fn loaded(path: &Path) -> Option<Arc<Image>> {
 
 fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
-    for old in fs::read_dir(folder)?.flatten() {
-        let written = old.metadata().and_then(|about| about.modified());
-        let age = written.map(|written| SystemTime::now().duration_since(written));
-        if matches!(age, Ok(Ok(age)) if age > PICTURES_KEPT) {
-            let _ = fs::remove_file(old.path());
-        }
-    }
+    forget_older(folder, PICTURES_KEPT);
     let end = match image.format {
         ImageFormat::Jpeg => "jpg",
         ImageFormat::Gif => "gif",
@@ -136,7 +131,7 @@ fn commands(offers: &Offers, query: &str) -> Vec<Item> {
         .take(MOST_COMMANDS)
         .map(|(_, command)| Item {
             glyph: IconName::Slash,
-            text: format!("/{}", command.name),
+            text: format!("/{}", command.key),
             detail: command.about.lines().next().unwrap_or_default().to_owned(),
             unchecked: false,
             value: format!("/{} ", command.key),
@@ -654,7 +649,9 @@ impl Composer {
                 }))
         };
         let skips = self.situation.mode.as_deref() == Some("skip");
-        let has_efforts = self.situation.effort.is_some() || !self.efforts().is_empty();
+        let effort = self.situation.effort.as_deref();
+        let effort = effort.filter(|effort| !effort.is_empty());
+        let has_efforts = effort.is_some() || !self.efforts().is_empty();
         h_flex()
             .min_w_0()
             .gap_0p5()
@@ -684,7 +681,6 @@ impl Composer {
                 "Its model. Alt+M",
             ))
             .when(has_efforts, |this| {
-                let effort = self.situation.effort.as_deref();
                 this.child(pill(
                     "effort",
                     Listing::Efforts,

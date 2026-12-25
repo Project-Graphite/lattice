@@ -9,6 +9,7 @@ use crate::wsl;
 use std::fs;
 use std::io;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 pub use write::write;
 
 const HUBS: [&str; 2] = [".agents", ".archive"];
@@ -20,6 +21,16 @@ pub struct Item {
     pub name: String,
     pub folder: bool,
     pub quiet: bool,
+}
+
+pub fn forget_older(folder: &Path, kept: Duration) {
+    for old in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let written = old.metadata().and_then(|about| about.modified());
+        let age = written.map(|written| SystemTime::now().duration_since(written));
+        if matches!(age, Ok(Ok(age)) if age > kept) {
+            let _ = fs::remove_file(old.path());
+        }
+    }
 }
 
 pub fn list(folder: &Path) -> io::Result<Vec<Item>> {

@@ -12,6 +12,7 @@ pub mod options;
 pub mod review;
 pub mod said;
 pub mod steps;
+pub mod terminal_state;
 pub mod text;
 pub mod transcript;
 pub mod words;
