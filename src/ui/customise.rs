@@ -1,3 +1,7 @@
+use super::background::{
+    HubExt, ask_for_folders, button, confirm, headline, one_line, picks, quiet, small_button,
+    spawn_then, tinted,
+};
 use super::controls::{ticks, toggle};
 use super::customised::{ModPart, mod_icon};
 use super::workspace::ResetLayout;
@@ -16,7 +20,7 @@ use crate::live::Activity;
 use crate::mods::{self, Mod, Run};
 use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
-use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
+use crate::theme::{MONO_FONT, ink};
 use crate::versions::{self, Install};
 use crate::{beacon, settings, system};
 use gpui_kit::assets::IconName;
@@ -25,7 +29,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -164,10 +168,7 @@ fn card(cx: &App) -> Div {
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(px(12.5))
-        .text_color(ink(cx).muted)
-        .child(text.into())
+    quiet(12.5, text.into(), cx)
 }
 
 fn title_block(title: &'static str, text: &'static str, cx: &App) -> Div {
@@ -237,7 +238,7 @@ impl Customise {
             hub.reload_mods(cx);
             hub.look_for_agents(cx);
         });
-        let looking = cx.background_spawn(async move {
+        let looking = async move {
             let found = Found {
                 git: mods::program("git", &home, std::env::var_os("PATH").as_deref()).is_file(),
                 slate: system::data("Programs")
@@ -249,16 +250,12 @@ impl Customise {
             };
             let versions = install().map(|install| (install.is_custom(), install.has_original()));
             (found, versions, has_newer_build(&source))
-        });
-        cx.spawn(async move |this, cx| {
-            let (found, versions, ready) = looking.await;
-            this.update(cx, |this, cx| {
-                this.found = Some(found);
-                (this.custom_running, this.original_kept) = versions.unwrap_or_default();
-                this.ready = ready;
-                cx.notify();
-            })
-            .ok();
+        };
+        spawn_then(cx, looking, |this, (found, versions, ready), cx| {
+            this.found = Some(found);
+            (this.custom_running, this.original_kept) = versions.unwrap_or_default();
+            this.ready = ready;
+            cx.notify();
         })
         .detach();
     }
@@ -306,14 +303,11 @@ impl Customise {
             _ => return None,
         };
         Some(
-            Button::new(SharedString::from(format!("get-{}", feature.id)))
-                .small()
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let address = address.clone();
-                    this.hub
-                        .update(cx, |hub, cx| hub.open(Open::Web(address), cx));
-                })),
+            button(SharedString::from(format!("get-{}", feature.id)), label).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.hub.open(Open::Web(address.clone()), cx);
+                },
+            )),
         )
     }
 
@@ -354,12 +348,7 @@ impl Customise {
             )
             .child(note(feature.about, cx))
             .when(!is_met, |this| {
-                this.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(ink.faint)
-                        .child(format!("Needs: {}", feature.needs)),
-                )
+                this.child(tinted(11.5, ink.faint, format!("Needs: {}", feature.needs)))
             })
             .children(remedy.map(|remedy| h_flex().pt_1().child(remedy)))
     }
@@ -457,9 +446,7 @@ impl Customise {
         let choices = DiscordSettings::FLAGS.map(|(name, flag)| {
             let hub = self.hub.clone();
             toggle(name, *flag(&mut wanted.clone()), cx, move |on, cx| {
-                hub.update(cx, |hub, cx| {
-                    hub.change_settings(|settings| *flag(&mut settings.discord) = on, cx);
-                });
+                hub.change_settings(|settings| *flag(&mut settings.discord) = on, cx);
             })
             .label(name)
         });
@@ -525,10 +512,8 @@ impl Customise {
     fn area_picker(&self, key: SharedString, panel: bool, cx: &App) -> impl IntoElement + use<> {
         let area = self.hub.read(cx).custom().area(&key);
         let hub = self.hub.clone();
-        Button::new(SharedString::from(format!("area-{key}")))
+        small_button(SharedString::from(format!("area-{key}")), area.name())
             .ghost()
-            .xsmall()
-            .label(area.name())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                 for known in [Area::Left, Area::Right, Area::Bottom, Area::Hidden] {
                     let (hub, key) = (hub.clone(), key.clone());
@@ -576,13 +561,7 @@ impl Customise {
                         .hover(|style| style.bg(ink.raised))
                         .child(icon(IconName::GripVertical, 13.).text_color(ink.faint))
                         .child(icon(item.icon, 14.).text_color(ink.muted))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(item.title.clone()),
-                        )
+                        .child(one_line(item.title.clone()))
                         .children(picker)
                         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                         .drag_over::<Dragged>(move |style, dragged, _, _| {
@@ -610,9 +589,7 @@ impl Customise {
                     ))
                     .child(
                         h_flex().child(
-                            Button::new("reset-layout")
-                                .small()
-                                .label("Reset the layout")
+                            button("reset-layout", "Reset the layout")
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(ResetLayout), cx);
                                 }),
@@ -691,19 +668,17 @@ impl Customise {
     }
 
     fn set_shortcut(&mut self, action: &str, keys: Option<String>, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_custom(
-                |custom| match keys {
-                    Some(keys) => {
-                        custom.shortcuts.insert(action.to_owned(), keys);
-                    }
-                    None => {
-                        custom.shortcuts.remove(action);
-                    }
-                },
-                cx,
-            );
-        });
+        self.hub.change_custom(
+            |custom| match keys {
+                Some(keys) => {
+                    custom.shortcuts.insert(action.to_owned(), keys);
+                }
+                None => {
+                    custom.shortcuts.remove(action);
+                }
+            },
+            cx,
+        );
     }
 
     fn shortcuts(&self, cx: &mut Context<Self>) -> Div {
@@ -786,22 +761,16 @@ impl Customise {
                             .min_h(px(28.))
                             .gap_2()
                             .text_size(px(13.))
-                            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                            .child(one_line(label.clone()))
                             .map(|this| {
                                 if waiting {
-                                    this.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(ink.warning)
-                                            .child("Press the new keys, or Esc"),
-                                    )
+                                    this.child(tinted(
+                                        12.,
+                                        ink.warning,
+                                        "Press the new keys, or Esc",
+                                    ))
                                 } else if keys.is_empty() {
-                                    this.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(ink.faint)
-                                            .child("None"),
-                                    )
+                                    this.child(tinted(12., ink.faint, "None"))
                                 } else {
                                     this.children(
                                         keys.iter()
@@ -830,12 +799,7 @@ impl Customise {
                                     })),
                             ),
                     )
-                    .children(clash.map(|clash| {
-                        div()
-                            .text_size(px(12.))
-                            .text_color(ink.warning)
-                            .child(clash)
-                    }))
+                    .children(clash.map(|clash| tinted(12., ink.warning, clash)))
             });
         let lines = lines.collect::<Vec<_>>();
         v_flex()
@@ -862,9 +826,7 @@ impl Customise {
                     .gap_2()
                     .when(typed.is_empty(), |this| {
                         this.child(
-                            Button::new("every-shortcut")
-                                .small()
-                                .label(if shortened {
+                            button("every-shortcut", if shortened {
                                     format!("Show all {count}")
                                 } else {
                                     "Show fewer".to_owned()
@@ -877,13 +839,10 @@ impl Customise {
                     })
                     .when(!changed.is_empty(), |this| {
                         this.child(
-                            Button::new("reset-all-keys")
-                                .small()
-                                .label("Reset every shortcut")
+                            button("reset-all-keys", "Reset every shortcut")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.hub.update(cx, |hub, cx| {
-                                        hub.change_custom(|custom| custom.shortcuts.clear(), cx);
-                                    });
+                                    this.hub
+                                        .change_custom(|custom| custom.shortcuts.clear(), cx);
                                 })),
                         )
                     }),
@@ -937,25 +896,21 @@ impl Customise {
 
     fn add_mod(&mut self, title: String, manifest: String, turn_on: bool, cx: &mut Context<Self>) {
         let folder = self.hub.read(cx).mods_folder();
-        let writing = cx.background_spawn(async move {
+        let writing = async move {
             let name = mods::folder_name(&title, |name| folder.join(name).exists());
             let target = folder.join(name);
             std::fs::create_dir_all(&target)
                 .and_then(|()| std::fs::write(target.join(mods::MANIFEST), manifest))
                 .map_err(|error| format!("{}: {error}", target.display()))?;
             Ok::<_, String>(mods::read(&target))
-        });
-        let hub = self.hub.clone();
-        cx.spawn(async move |_, cx| {
-            let written = writing.await;
-            hub.update(cx, |hub, cx| match written {
+        };
+        self.hub.update(cx, |_, cx| {
+            spawn_then(cx, writing, move |hub, written, cx| match written {
                 Ok(found) => {
                     if turn_on {
                         hub.change_custom(
                             |custom| {
-                                custom
-                                    .mods
-                                    .insert(found.id.clone(), found.fingerprint.clone());
+                                custom.mods.insert(found.id, found.fingerprint);
                             },
                             cx,
                         );
@@ -963,40 +918,37 @@ impl Customise {
                     hub.reload_mods(cx);
                 }
                 Err(problem) => hub.fail(problem, cx),
-            });
-        })
-        .detach();
+            })
+            .detach();
+        });
     }
 
     fn remove(&mut self, found: &Mod, window: &mut Window, cx: &mut Context<Self>) {
-        let (hub, id, folder) = (self.hub.clone(), found.id.clone(), found.folder.clone());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (hub, id, folder) = (hub.clone(), id.clone(), folder.clone());
-            dialog
-                .title("Remove this mod?")
-                .description(format!("Its folder, {}, is deleted.", folder.display()))
-                .ok_text("Remove it")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let (id, folder) = (id.clone(), folder.clone());
-                    hub.update(cx, |hub, cx| {
-                        hub.change_custom(
-                            |custom| {
-                                custom.mods.remove(&id);
-                            },
-                            cx,
-                        );
-                        hub.in_background(
-                            move || {
-                                std::fs::remove_dir_all(&folder)
-                                    .map_err(|error| format!("{}: {error}", folder.display()))
-                            },
-                            cx,
-                        );
-                    });
-                    true
-                })
-        });
+        let (id, folder) = (found.id.clone(), found.folder.clone());
+        confirm(
+            &self.hub,
+            "Remove this mod?",
+            format!("Its folder, {}, is deleted.", folder.display()),
+            "Remove it",
+            move |hub, _, cx| {
+                let folder = folder.clone();
+                hub.change_custom(
+                    |custom| {
+                        custom.mods.remove(&id);
+                    },
+                    cx,
+                );
+                hub.in_background(
+                    move || {
+                        std::fs::remove_dir_all(&folder)
+                            .map_err(|error| format!("{}: {error}", folder.display()))
+                    },
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -1019,42 +971,33 @@ impl Customise {
                         &[("In a terminal tab", false), ("Quietly", true)],
                         form.quietly,
                         cx,
-                        {
-                            let this = cx.weak_entity();
-                            move |quietly, cx| {
-                                this.update(cx, |this, cx| {
-                                    if let Some(form) = &mut this.form {
-                                        form.quietly = quietly;
-                                    }
-                                    cx.notify();
-                                })
-                                .ok();
+                        picks(cx, |this, quietly, cx| {
+                            if let Some(form) = &mut this.form {
+                                form.quietly = quietly;
                             }
-                        },
+                            cx.notify();
+                        }),
                     )))
             })
-            .children(form.problem.clone().map(|problem| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(ink.danger)
-                    .child(problem)
-            }))
+            .children(
+                form.problem
+                    .clone()
+                    .map(|problem| tinted(12., ink.danger, problem)),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("add-mod")
-                            .small()
+                        button("add-mod", "Add and turn on")
                             .primary()
-                            .label("Add and turn on")
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     )
-                    .child(Button::new("cancel-mod").small().label("Cancel").on_click(
-                        cx.listener(|this, _, _, cx| {
+                    .child(button("cancel-mod", "Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.form = None;
                             cx.notify();
-                        }),
-                    )),
+                        },
+                    ))),
             )
     }
 
@@ -1119,9 +1062,7 @@ impl Customise {
                     .child(
                         tool(("mod-edit", at), IconName::SquarePen, "Edit mod.json").on_click(
                             cx.listener(move |this, _, _, cx| {
-                                let path = edited.clone();
-                                this.hub
-                                    .update(cx, |hub, cx| hub.open(Open::File(path), cx));
+                                this.hub.open(Open::File(edited.clone()), cx);
                             }),
                         ),
                     )
@@ -1140,33 +1081,25 @@ impl Customise {
                             .checked(on)
                             .disabled(manifest.is_none())
                             .on_click(cx.listener(move |this, &on, _, cx| {
-                                this.hub.update(cx, |hub, cx| {
-                                    hub.change_custom(
-                                        |custom: &mut Custom| {
-                                            if on {
-                                                custom.mods.insert(id.clone(), fingerprint.clone());
-                                            } else {
-                                                custom.mods.remove(&id);
-                                            }
-                                        },
-                                        cx,
-                                    );
-                                });
+                                this.hub.change_custom(
+                                    |custom| {
+                                        if on {
+                                            custom.mods.insert(id.clone(), fingerprint.clone());
+                                        } else {
+                                            custom.mods.remove(&id);
+                                        }
+                                    },
+                                    cx,
+                                );
                             })),
                     ),
             )
             .children(found.manifest.as_ref().err().map(|problem| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(ink.danger)
-                    .child(problem.clone())
+                tinted(12., ink.danger, problem.clone())
             }))
             .when(changed, |this| {
                 this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(ink.warning)
-                        .child("What it runs has changed since you turned it on. Read it again, then turn it back on."),
+                    tinted(12., ink.warning, "What it runs has changed since you turned it on. Read it again, then turn it back on."),
                 )
             })
             .children(lines.map(|lines| {
@@ -1201,20 +1134,16 @@ impl Customise {
             .map(|(at, found)| self.one_mod(at, found, cx))
             .collect::<Vec<_>>();
         let add = |id: &'static str, label: &'static str, adding, cx: &mut Context<Self>| {
-            Button::new(id).small().label(label).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.start_form(adding, window, cx);
-                },
-            ))
+            button(id, label).on_click(cx.listener(move |this, _, window, cx| {
+                this.start_form(adding, window, cx);
+            }))
         };
         let examples = EXAMPLES
             .iter()
             .filter(|(id, ..)| !found.iter().any(|known| known.id == *id))
             .map(|&(id, name, manifest)| {
-                Button::new(id)
-                    .small()
+                button(id, name)
                     .ghost()
-                    .label(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.add_mod(id.to_owned(), manifest.to_owned(), false, cx);
                     }))
@@ -1245,10 +1174,8 @@ impl Customise {
                     .child(add("new-place", "Add a folder or file", Adding::Place, cx))
                     .child(div().flex_1())
                     .child(
-                        Button::new("open-mods")
-                            .small()
+                        button("open-mods", "Open the mods folder")
                             .ghost()
-                            .label("Open the mods folder")
                             .on_click(move |_, _, cx| cx.open_with_system(&folder)),
                     ),
             )
@@ -1265,20 +1192,20 @@ impl Customise {
             })
     }
 
+    fn chosen_agent(&self, cx: &App) -> Option<Agent> {
+        let hub = self.hub.read(cx);
+        self.agent
+            .filter(|agent| hub.agents().any(|known| known == *agent))
+            .or_else(|| hub.agents().next())
+    }
+
     fn change_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.request.read(cx).value().trim().to_owned();
-        let agents = self.hub.read(cx).agents().collect::<Vec<_>>();
-        let Some(agent) = self
-            .agent
-            .filter(|agent| agents.contains(agent))
-            .or(agents.first().copied())
-        else {
+        let Some(agent) = self.chosen_agent(cx) else {
             return;
         };
         if request.is_empty() {
-            self.hub.update(cx, |hub, cx| {
-                hub.fail("Write what you want changed first", cx)
-            });
+            self.hub.fail("Write what you want changed first", cx);
             return;
         }
         let source = source_of(self.hub.read(cx));
@@ -1286,24 +1213,20 @@ impl Customise {
             self.start(agent, request, cx);
             return;
         }
-        let this = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, request) = (this.clone(), request.clone());
-            dialog
-                .title("Copy Lattice's source?")
-                .description(format!(
-                    "Lattice clones {} into {} and {} works on a branch there. Building it needs Rust and the Visual Studio Build Tools.",
-                    ask::REPOSITORY,
-                    source.display(),
-                    agent.name()
-                ))
-                .ok_text("Copy and start")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.start(agent, request.clone(), cx));
-                    true
-                })
-        });
+        confirm(
+            &cx.entity(),
+            "Copy Lattice's source?",
+            format!(
+                "Lattice clones {} into {} and {} works on a branch there. Building it needs Rust and the Visual Studio Build Tools.",
+                ask::REPOSITORY,
+                source.display(),
+                agent.name()
+            ),
+            "Copy and start",
+            move |this, _, cx| this.start(agent, request.clone(), cx),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -1317,7 +1240,7 @@ impl Customise {
         );
         self.preparing = true;
         cx.notify();
-        let preparing = cx.background_spawn(async move {
+        let preparing = async move {
             let lattice = versions::program().map_err(|error| error.to_string())?;
             let (cwd, brief) = if level == Level::App {
                 ask::prepare_source(&source, ask::REPOSITORY)?;
@@ -1328,58 +1251,41 @@ impl Customise {
                 (mods_folder, brief)
             };
             Ok::<_, String>((cwd, ask::prompt(&data, &brief)?))
-        });
-        cx.spawn(async move |this, cx| {
-            let prepared = preparing.await;
-            this.update(cx, |this, cx| {
-                this.preparing = false;
-                this.hub.update(cx, |hub, cx| match prepared {
-                    Ok((cwd, prompt)) => hub.open(
-                        Open::Ask {
-                            agent,
-                            cwd,
-                            prompt,
-                            picks: Picks::default(),
-                        },
-                        cx,
-                    ),
-                    Err(problem) => hub.fail(problem, cx),
-                });
-                cx.notify();
-            })
-            .ok();
+        };
+        spawn_then(cx, preparing, move |this, prepared, cx| {
+            this.preparing = false;
+            this.hub.update(cx, |hub, cx| match prepared {
+                Ok((cwd, prompt)) => hub.open(
+                    Open::Ask {
+                        agent,
+                        cwd,
+                        prompt,
+                        picks: Picks::default(),
+                    },
+                    cx,
+                ),
+                Err(problem) => hub.fail(problem, cx),
+            });
+            cx.notify();
         })
         .detach();
     }
 
     fn choose_source(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Use this source".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(folders))) = chosen.await else {
+        ask_for_folders(cx, "Use this source", false, |this, folders, cx| {
+            let Some(folder) = folders.into_iter().next() else {
                 return;
             };
-            this.update(cx, |this, cx| {
-                let Some(folder) = folders.into_iter().next() else {
-                    return;
-                };
-                this.hub.update(cx, |hub, cx| {
-                    if ask::is_source(&folder) {
-                        hub.state.source = Some(folder);
-                        hub.save_state(cx);
-                    } else {
-                        hub.fail("That folder does not hold Lattice's source", cx);
-                    }
-                });
-                this.look_around(cx);
-            })
-            .ok();
-        })
-        .detach();
+            this.hub.update(cx, |hub, cx| {
+                if ask::is_source(&folder) {
+                    hub.state.source = Some(folder);
+                    hub.save_state(cx);
+                } else {
+                    hub.fail("That folder does not hold Lattice's source", cx);
+                }
+            });
+            this.look_around(cx);
+        });
     }
 
     fn switch_version(&mut self, back: bool, cx: &mut Context<Self>) {
@@ -1388,7 +1294,7 @@ impl Customise {
         let saved = [hub.paths.settings.clone(), hub.paths.state.clone()];
         self.installing = true;
         cx.notify();
-        let switching = cx.background_spawn(async move {
+        let switching = async move {
             let install = install()?;
             if back {
                 return install.go_back().map_err(|error| error.to_string());
@@ -1408,55 +1314,37 @@ impl Customise {
                     .map_err(|error| format!("{}: {error}", file.display()))?;
             }
             install.install(&build).map_err(|error| error.to_string())
-        });
-        cx.spawn(async move |this, cx| {
-            let switched = switching.await;
-            this.update(cx, |this, cx| {
-                this.installing = false;
-                this.hub.update(cx, |hub, cx| match switched {
-                    Ok(()) => hub.say("Done. It starts the next time you open Lattice", cx),
-                    Err(problem) => hub.fail(problem, cx),
-                });
-                this.look_around(cx);
-            })
-            .ok();
+        };
+        spawn_then(cx, switching, |this, switched, cx| {
+            this.installing = false;
+            this.hub.update(cx, |hub, cx| match switched {
+                Ok(()) => hub.say("Done. It starts the next time you open Lattice", cx),
+                Err(problem) => hub.fail(problem, cx),
+            });
+            this.look_around(cx);
         })
         .detach();
     }
 
     fn ask(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let agents = self.hub.read(cx).agents().collect::<Vec<_>>();
-        let agent = self
-            .agent
-            .filter(|agent| agents.contains(agent))
-            .or(agents.first().copied());
+        let agent = self.chosen_agent(cx);
         let hub = self.hub.read(cx);
         let source = source_of(hub);
         let chosen = hub.state.source.is_some();
         let shown = hub.short(&source);
-        let this = cx.weak_entity();
-        let options = agents
-            .iter()
-            .map(|&agent| (agent.name(), agent))
+        let options = hub
+            .agents()
+            .map(|agent| (agent.name(), agent))
             .collect::<Vec<_>>();
-        let pick_agent = {
-            let this = this.clone();
-            move |agent, cx: &mut App| {
-                this.update(cx, |this, cx| {
-                    this.agent = Some(agent);
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        let pick_level = move |level, cx: &mut App| {
-            this.update(cx, |this, cx| {
-                this.level = level;
-                cx.notify();
-            })
-            .ok();
-        };
+        let pick_agent = picks(cx, |this: &mut Self, agent, cx| {
+            this.agent = Some(agent);
+            cx.notify();
+        });
+        let pick_level = picks(cx, |this: &mut Self, level, cx| {
+            this.level = level;
+            cx.notify();
+        });
         v_flex()
             .gap_6()
             .child(
@@ -1492,17 +1380,16 @@ impl Customise {
                     .when(self.level == Level::App, |block| {
                         block.child(
                             setting("Source")
-                                .child(div().flex_1().min_w_0().truncate().text_color(ink.muted).child(
-                                    if chosen {
+                                .child(
+                                    one_line(if chosen {
                                         shown.clone()
                                     } else {
                                         format!("A copy in {shown}")
-                                    },
-                                ))
+                                    })
+                                    .text_color(ink.muted),
+                                )
                                 .child(
-                                    Button::new("choose-source")
-                                        .small()
-                                        .label("Choose a folder")
+                                    button("choose-source", "Choose a folder")
                                         .on_click(cx.listener(|this, _, _, cx| this.choose_source(cx))),
                                 ),
                         )
@@ -1533,16 +1420,12 @@ impl Customise {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("use-version")
-                                    .small()
-                                    .label(if self.installing { "Checking" } else { "Use this version" })
+                                button("use-version", if self.installing { "Checking" } else { "Use this version" })
                                     .disabled(!self.ready || self.installing)
                                     .on_click(cx.listener(|this, _, _, cx| this.switch_version(false, cx))),
                             )
                             .child(
-                                Button::new("go-back")
-                                    .small()
-                                    .label("Go back to the original")
+                                button("go-back", "Go back to the original")
                                     .disabled(!(self.custom_running && self.original_kept) || self.installing)
                                     .on_click(cx.listener(|this, _, _, cx| this.switch_version(true, cx))),
                             )
@@ -1606,39 +1489,35 @@ impl Customise {
                 .await;
             this.update_in(cx, |_, window, cx| match read {
                 Ok(bundle) => {
-                    let bundle = std::rc::Rc::new(bundle);
-                    window.open_alert_dialog(cx, move |dialog, _, _| {
-                        let (hub, bundle) = (hub.clone(), bundle.clone());
-                        let names = bundle.mods.keys().cloned().collect::<Vec<_>>().join(", ");
-                        dialog
-                            .title("Import this customisation?")
-                            .description(format!(
-                                "It replaces your features, rail, shortcuts and look. Mods with these names are replaced and arrive turned off: {}",
-                                if names.is_empty() { "none" } else { &names }
-                            ))
-                            .ok_text("Import")
-                            .show_cancel(true)
-                            .on_ok(move |_, _, cx| {
-                                hub.update(cx, |hub, cx| {
-                                    let folder = hub.mods_folder();
-                                    let mut restored = Ok(());
-                                    hub.change_settings(
-                                        |settings| {
-                                            restored = custom::restore(&bundle, settings, &folder);
-                                        },
-                                        cx,
-                                    );
-                                    if let Err(problem) = restored {
-                                        hub.fail(problem, cx);
-                                    }
-                                    hub.reload_mods(cx);
-                                });
-                                true
-                            })
-                    });
+                    let names = bundle.mods.keys().cloned().collect::<Vec<_>>().join(", ");
+                    confirm(
+                        &hub,
+                        "Import this customisation?",
+                        format!(
+                            "It replaces your features, rail, shortcuts and look. Mods with these names are replaced and arrive turned off: {}",
+                            if names.is_empty() { "none" } else { &names }
+                        ),
+                        "Import",
+                        move |hub, _, cx| {
+                            let folder = hub.mods_folder();
+                            let mut restored = Ok(());
+                            hub.change_settings(
+                                |settings| {
+                                    restored = custom::restore(&bundle, settings, &folder);
+                                },
+                                cx,
+                            );
+                            if let Err(problem) = restored {
+                                hub.fail(problem, cx);
+                            }
+                            hub.reload_mods(cx);
+                        },
+                        window,
+                        cx,
+                    );
                     cx.notify();
                 }
-                Err(problem) => hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                Err(problem) => hub.fail(problem, cx),
             })
             .ok();
         })
@@ -1646,27 +1525,23 @@ impl Customise {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let hub = self.hub.clone();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let hub = hub.clone();
-            dialog
-                .title("Reset to standard?")
-                .description("Every feature goes back on, the rail and shortcuts go back to standard and every mod is turned off. Mod folders are kept.")
-                .ok_text("Reset")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    hub.update(cx, |hub, cx| {
-                        hub.change_settings(
-                            |settings| {
-                                settings.custom = Custom::default();
-                                settings.beacon_inside = true;
-                            },
-                            cx,
-                        );
-                    });
-                    true
-                })
-        });
+        confirm(
+            &self.hub,
+            "Reset to standard?",
+            "Every feature goes back on, the rail and shortcuts go back to standard and every mod is turned off. Mod folders are kept.".to_owned(),
+            "Reset",
+            |hub, _, cx| {
+                hub.change_settings(
+                    |settings| {
+                        settings.custom = Custom::default();
+                        settings.beacon_inside = true;
+                    },
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
         cx.notify();
     }
 }
@@ -1693,7 +1568,6 @@ impl Render for Customise {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let plain = self.hub.read(cx).plain;
-        let this = cx.weak_entity();
         let body = match self.section {
             Section::Features => self.features(cx),
             Section::Mods => self.mods(cx),
@@ -1701,11 +1575,7 @@ impl Render for Customise {
             Section::Ask => self.ask(cx),
         };
         let tool_button = |id: &'static str, label: &'static str, glyph: IconName| {
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .icon(icon(glyph, 13.))
-                .label(label)
+            small_button(id, label).ghost().icon(icon(glyph, 13.))
         };
         div()
             .id("customise")
@@ -1722,13 +1592,7 @@ impl Render for Customise {
                             .flex_wrap()
                             .justify_between()
                             .gap_2()
-                            .child(
-                                div()
-                                    .font_family(DISPLAY_FONT)
-                                    .font_semibold()
-                                    .text_size(px(22.))
-                                    .child("Customise"),
-                            )
+                            .child(headline(22., "Customise"))
                             .child(
                                 h_flex()
                                     .gap_1()
@@ -1770,24 +1634,18 @@ impl Render for Customise {
                         ],
                         self.section,
                         cx,
-                        move |section, cx| {
-                            this.update(cx, |this, cx| {
-                                this.section = section;
-                                this.capturing = None;
-                                if section == Section::Ask {
-                                    this.look_around(cx);
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        },
+                        picks(cx, |this, section, cx| {
+                            this.section = section;
+                            this.capturing = None;
+                            if section == Section::Ask {
+                                this.look_around(cx);
+                            }
+                            cx.notify();
+                        }),
                     )))
                     .child(body)
                     .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(ink.faint)
-                            .child("If something goes wrong, hold Shift while Lattice starts, or start it with --plain: it opens with everything here switched off."),
+                        tinted(11.5, ink.faint, "If something goes wrong, hold Shift while Lattice starts, or start it with --plain: it opens with everything here switched off."),
                     ),
             )
     }
