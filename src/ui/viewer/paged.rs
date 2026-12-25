@@ -1,3 +1,4 @@
+use super::after;
 use crate::files;
 use crate::theme::ink;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -26,7 +27,7 @@ pub struct Paged {
     chunks: HashMap<usize, Vec<SharedString>>,
     asked: HashSet<usize>,
     scroll: UniformListScrollHandle,
-    going_to: Option<usize>,
+    going_to: Option<u32>,
     problem: Option<SharedString>,
     _indexing: Task<()>,
 }
@@ -120,19 +121,15 @@ impl Paged {
                 index(&reading)
             }
         });
-        let indexing = cx.spawn(async move |this, cx| {
-            let counted = counting.await;
-            this.update(cx, |this, cx| {
-                match counted {
-                    Ok(index) => this.index = Some(index),
-                    Err(error) => this.problem = Some(error.to_string().into()),
-                }
-                if let Some(line) = this.going_to.take() {
-                    this.go_to(line as u32, cx);
-                }
-                cx.notify();
-            })
-            .ok();
+        let indexing = after(counting, cx, |this: &mut Self, counted, cx| {
+            match counted {
+                Ok(index) => this.index = Some(index),
+                Err(error) => this.problem = Some(error.to_string().into()),
+            }
+            if let Some(line) = this.going_to.take() {
+                this.go_to(line, cx);
+            }
+            cx.notify();
         });
         Self {
             path,
@@ -155,7 +152,7 @@ impl Paged {
                 self.scroll.scroll_to_item(row, ScrollStrategy::Center);
                 cx.notify();
             }
-            None => self.going_to = Some(line as usize),
+            None => self.going_to = Some(line),
         }
     }
 
@@ -179,29 +176,20 @@ impl Paged {
             };
             let (path, bytes) = (self.path.clone(), self.bytes);
             let reading = cx.background_spawn(async move { chunk(&path, from, to, bytes) });
-            cx.spawn(async move |this, cx| {
-                let read = reading.await;
-                this.update(cx, |this, cx| {
-                    if this.chunks.len() >= KEPT {
-                        let far = this
-                            .chunks
-                            .keys()
-                            .copied()
-                            .max_by_key(|key| key.abs_diff(which));
-                        if let Some(far) = far {
-                            this.chunks.remove(&far);
-                            this.asked.remove(&far);
-                        }
+            after(reading, cx, move |this, read, cx| {
+                if this.chunks.len() >= KEPT
+                    && let Some(&far) = this.chunks.keys().max_by_key(|key| key.abs_diff(which))
+                {
+                    this.chunks.remove(&far);
+                    this.asked.remove(&far);
+                }
+                match read {
+                    Ok(lines) => {
+                        this.chunks.insert(which, lines);
                     }
-                    match read {
-                        Ok(lines) => {
-                            this.chunks.insert(which, lines);
-                        }
-                        Err(error) => this.problem = Some(error.to_string().into()),
-                    }
-                    cx.notify();
-                })
-                .ok();
+                    Err(error) => this.problem = Some(error.to_string().into()),
+                }
+                cx.notify();
             })
             .detach();
         }

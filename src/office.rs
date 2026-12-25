@@ -46,7 +46,7 @@ pub struct Answer {
     pub body: Vec<u8>,
 }
 
-fn ending(path: &Path) -> String {
+pub fn ending(path: &Path) -> String {
     path.extension()
         .map(|end| end.to_string_lossy().to_lowercase())
         .unwrap_or_default()
@@ -115,12 +115,12 @@ impl Office {
         };
         match kind {
             Kind::Word => {
-                let read = word::read(&office.package, &main).ok_or_else(damaged)?;
-                (office.page, office.changes) = (read.html, read.changes);
+                (office.page, office.changes) =
+                    word::read(&office.package, &main).ok_or_else(damaged)?;
             }
             Kind::Slides => {
-                let read = slides::read(&office.package, &main).ok_or_else(damaged)?;
-                (office.page, office.count) = (read.html, read.count);
+                (office.page, office.count) =
+                    slides::read(&office.package, &main).ok_or_else(damaged)?;
             }
             Kind::Sheets => {
                 let book = sheets::Book::read(&office.package, &main).ok_or_else(damaged)?;

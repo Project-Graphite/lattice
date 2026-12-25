@@ -1,3 +1,4 @@
+use super::xml::{Node, link, parse};
 use flate2::read::DeflateDecoder;
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -99,6 +100,10 @@ impl Package {
         })
     }
 
+    pub fn linked_text(&self, links: &Links, kind: &str) -> Option<String> {
+        self.text(linked(links, kind)?)
+    }
+
     pub fn links(&self, part: &str) -> Links {
         let (folder, name) = part.rsplit_once('/').unwrap_or(("", part));
         let listed = if folder.is_empty() {
@@ -106,10 +111,8 @@ impl Package {
         } else {
             format!("{folder}/_rels/{name}.rels")
         };
-        let Some(text) = self.text(&listed) else {
-            return Links::new();
-        };
-        let Ok(document) = roxmltree::Document::parse(&text) else {
+        let text = self.text(&listed).unwrap_or_default();
+        let Some(document) = parse(&text) else {
             return Links::new();
         };
         document
@@ -152,6 +155,10 @@ pub fn linked<'a>(links: &'a Links, kind: &str) -> Option<&'a str> {
         .values()
         .find(|link| link.kind == kind && !link.outside)
         .map(|link| link.target.as_str())
+}
+
+pub fn followed<'a>(links: &'a Links, node: Option<Node>) -> Option<&'a Link> {
+    links.get(link(node, "id")?)
 }
 
 fn joined(folder: &str, target: &str) -> String {

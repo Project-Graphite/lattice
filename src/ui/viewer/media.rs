@@ -1,3 +1,6 @@
+use super::after;
+use crate::base64;
+use crate::office::ending;
 use crate::theme::ink;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
@@ -9,6 +12,7 @@ use std::sync::Arc;
 
 const CHECK: f32 = 10.;
 
+#[derive(Default)]
 pub struct Picture {
     image: Option<Arc<Image>>,
     weight: usize,
@@ -21,7 +25,7 @@ pub struct Picture {
 }
 
 fn format(path: &Path) -> ImageFormat {
-    match super::extension(path).as_str() {
+    match ending(path).as_str() {
         "jpg" | "jpeg" => ImageFormat::Jpeg,
         "gif" => ImageFormat::Gif,
         "webp" => ImageFormat::Webp,
@@ -34,7 +38,7 @@ fn format(path: &Path) -> ImageFormat {
 pub fn inline_picture(link: &SharedUri) -> ImageSource {
     let bytes = link
         .split_once("base64,")
-        .and_then(|(_, data)| from_base64(data))
+        .and_then(|(_, data)| base64::decode(data))
         .unwrap_or_default();
     let format = if link.starts_with("data:image/svg") {
         ImageFormat::Svg
@@ -46,65 +50,25 @@ pub fn inline_picture(link: &SharedUri) -> ImageSource {
     Arc::new(Image::from_bytes(format, bytes)).into()
 }
 
-fn from_base64(data: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(data.len() / 4 * 3);
-    let (mut held, mut bits) = (0u32, 0);
-    for c in data.bytes().filter(|c| !c.is_ascii_whitespace()) {
-        let value = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        };
-        held = held << 6 | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push((held >> bits) as u8);
-        }
-    }
-    Some(bytes)
-}
-
 impl Picture {
-    fn empty() -> Self {
-        Self {
-            image: None,
-            weight: 0,
-            problem: false,
-            zoom: None,
-            offset: Point::default(),
-            held: None,
-            area: Rc::default(),
-            _reading: None,
-        }
-    }
-
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let kind = format(&path);
         let reading = cx.background_spawn(async move { std::fs::read(path) });
-        let task = cx.spawn(async move |this, cx| {
-            let read = reading.await;
-            this.update(cx, |this, cx| {
-                match read {
-                    Ok(bytes) => this.take(kind, bytes),
-                    Err(_) => this.problem = true,
-                }
-                cx.notify();
-            })
-            .ok();
+        let task = after(reading, cx, move |this: &mut Self, read, cx| {
+            match read {
+                Ok(bytes) => this.take(kind, bytes),
+                Err(_) => this.problem = true,
+            }
+            cx.notify();
         });
         Self {
             _reading: Some(task),
-            ..Self::empty()
+            ..Self::default()
         }
     }
 
     pub fn drawing(source: &str) -> Self {
-        let mut picture = Self::empty();
+        let mut picture = Self::default();
         picture.take(ImageFormat::Svg, source.as_bytes().to_vec());
         picture
     }
@@ -329,11 +293,11 @@ fn weight(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::from_base64;
+    use crate::base64::decode;
 
     #[test]
     fn inline_pictures_are_decoded() {
-        assert_eq!(from_base64("aGVs\nbG8=").unwrap(), b"hello");
-        assert!(from_base64("*").is_none());
+        assert_eq!(decode("aGVs\nbG8=").unwrap(), b"hello");
+        assert!(decode("*").is_none());
     }
 }

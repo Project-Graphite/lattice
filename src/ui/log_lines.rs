@@ -1,16 +1,14 @@
-use crate::log_text::{Level, Line};
+use super::debugger::Debugger;
+use crate::log_text::Level;
 use crate::theme::{MONO_FONT, ink};
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
-pub fn list(
-    id: &'static str,
-    lines: Vec<Line>,
-    scroll: &UniformListScrollHandle,
-    cx: &App,
-) -> AnyElement {
+pub fn list(debugger: Entity<Debugger>, scroll: &UniformListScrollHandle, cx: &App) -> UniformList {
     let ink = ink(cx);
-    uniform_list(id, lines.len(), move |range, _, _| {
+    let count = debugger.read(cx).output.lines.len();
+    uniform_list("debug-said", count, move |range, _, cx| {
+        let lines = &debugger.read(cx).output.lines;
         range
             .map(|at| {
                 let line = &lines[at];
@@ -40,11 +38,9 @@ pub fn list(
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     })
-                    .into_any_element()
             })
             .collect()
     })
     .track_scroll(scroll)
     .size_full()
-    .into_any_element()
 }

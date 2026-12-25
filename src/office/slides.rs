@@ -1,20 +1,17 @@
 use super::chart;
 use super::color::{Color, Theme};
-use super::package::{Links, Package, linked};
-use super::shapes::{Art, Fill, Place, pixels};
+use super::package::{Links, Package, followed, linked};
+use super::shapes::{Art, Fill, Place, padding, pair, pixels};
 use super::text::{Around, has_words};
 use super::xml::{
-    self, Node, attr, escaped, find, is_on, kid, kids, link, name, numeric, parse, under,
+    Node, attr, escaped, find, inner_text, is_on, is_set, kid, kids, link, name, named, numeric,
+    parse, under, words,
 };
 use std::cell::Cell;
 use std::fmt::Write as _;
+use std::vec::IntoIter;
 
 const DEEPEST: usize = 24;
-
-pub struct Read {
-    pub html: String,
-    pub count: usize,
-}
 
 #[derive(Clone, Copy)]
 struct Zoom {
@@ -46,11 +43,12 @@ struct Holder<'a> {
     index: Option<&'a str>,
 }
 
+fn about(shape: Node) -> Option<Node> {
+    kids(shape).find(|node| name(*node).starts_with("nv"))
+}
+
 fn holder(shape: Node) -> Option<Holder> {
-    let node = kids(shape)
-        .into_iter()
-        .find(|node| name(*node).starts_with("nv"))
-        .and_then(|node| under(node, &["nvPr", "ph"]))?;
+    let node = under(about(shape), &["nvPr", "ph"])?;
     Some(Holder {
         kind: match attr(node, "type").unwrap_or("body") {
             "ctrTitle" => "title",
@@ -61,40 +59,43 @@ fn holder(shape: Node) -> Option<Holder> {
     })
 }
 
-fn shapes(root: Node) -> Vec<Node> {
-    under(root, &["cSld", "spTree"])
-        .map(kids)
-        .unwrap_or_default()
+fn shapes(root: Node) -> IntoIter<Node> {
+    kids(under(root, &["cSld", "spTree"]))
 }
 
-fn hidden(shape: Node) -> bool {
-    kids(shape)
-        .into_iter()
-        .find(|node| name(*node).starts_with("nv"))
-        .and_then(|node| kid(node, "cNvPr"))
-        .and_then(|node| attr(node, "hidden"))
-        .is_some_and(|on| is_on(Some(on)))
+fn placed(line: &[Node], zoom: Zoom) -> Option<Place> {
+    line.iter()
+        .find_map(|node| Place::read(under(*node, &["spPr", "xfrm"])?))
+        .map(|place| zoom.place(place))
+}
+
+fn bare(art: Art, size: f32) -> Slide {
+    Slide {
+        art,
+        parents: Vec::new(),
+        styles: None,
+        usual: None,
+        tables: None,
+        number: None,
+        size,
+    }
 }
 
 impl<'a> Slide<'a> {
-    fn inherited(&self, shape: Node<'a>) -> Vec<Node<'a>> {
+    fn line(&self, shape: Node<'a>) -> Vec<Node<'a>> {
+        let mut found = vec![shape];
         let Some(own) = holder(shape) else {
-            return Vec::new();
+            return found;
         };
-        let mut found = Vec::new();
         let mut kind = own.kind;
         for (at, parent) in self.parents.iter().enumerate() {
             let known = shapes(*parent)
-                .into_iter()
                 .filter_map(|shape| Some((holder(shape)?, shape)))
                 .collect::<Vec<_>>();
-            let by_index = (at == 0 && self.parents.len() > 1)
-                .then(|| {
-                    known
-                        .iter()
-                        .find(|(known, _)| own.index.is_some() && known.index == own.index)
-                })
-                .flatten();
+            let by_index = known
+                .iter()
+                .filter(|_| at == 0 && self.parents.len() > 1 && own.index.is_some())
+                .find(|(known, _)| known.index == own.index);
             let chosen = by_index.or_else(|| known.iter().find(|(known, _)| known.kind == kind));
             if let Some((known, shape)) = chosen {
                 if by_index.is_some() {
@@ -152,9 +153,13 @@ impl<'a> Slide<'a> {
         })
     }
 
+    fn whole(&self, nodes: IntoIter<Node<'a>>, own: bool, out: &mut String) {
+        self.tree(nodes, WHOLE, None, own, 0, out);
+    }
+
     fn tree(
         &self,
-        nodes: Vec<Node<'a>>,
+        nodes: IntoIter<Node<'a>>,
         zoom: Zoom,
         group: Option<&Fill>,
         own: bool,
@@ -165,19 +170,16 @@ impl<'a> Slide<'a> {
             return;
         }
         for node in nodes {
-            if hidden(node) || (!own && holder(node).is_some()) {
+            if is_set(kid(about(node), "cNvPr"), "hidden") || (!own && holder(node).is_some()) {
                 continue;
             }
             match name(node) {
                 "sp" | "cxnSp" => self.shape(node, zoom, group, out),
                 "pic" => {
-                    let parents = self.inherited(node);
-                    let Some(place) = self.place(node, &parents, "spPr", zoom) else {
+                    let Some(place) = placed(&self.line(node), zoom) else {
                         continue;
                     };
-                    let about = find(node, "cNvPr")
-                        .and_then(|about| attr(about, "descr"))
-                        .unwrap_or_default();
+                    let about = attr(find(node, "cNvPr"), "descr").unwrap_or_default();
                     let drawn = self.art.image(node, kid(node, "spPr"), &place, about);
                     write!(
                         out,
@@ -188,22 +190,15 @@ impl<'a> Slide<'a> {
                 }
                 "grpSp" => {
                     let looks = kid(node, "grpSpPr");
-                    let Some(xfrm) = looks.and_then(|looks| kid(looks, "xfrm")) else {
+                    let Some(xfrm) = kid(looks, "xfrm") else {
                         self.tree(kids(node), zoom, group, own, deep + 1, out);
                         continue;
                     };
                     let Some(place) = Place::read(xfrm).map(|place| zoom.place(place)) else {
                         continue;
                     };
-                    let pair = |which: &str, names: [&str; 2]| {
-                        let held = kid(xfrm, which)?;
-                        Some((
-                            pixels(numeric(held, names[0])?),
-                            pixels(numeric(held, names[1])?),
-                        ))
-                    };
-                    let from = pair("chOff", ["x", "y"]).unwrap_or_default();
-                    let whole = pair("chExt", ["cx", "cy"])
+                    let from = pair(xfrm, "chOff", ["x", "y"]).unwrap_or_default();
+                    let whole = pair(xfrm, "chExt", ["cx", "cy"])
                         .filter(|(width, height)| *width > 0. && *height > 0.)
                         .unwrap_or((place.width.max(0.1), place.height.max(0.1)));
                     let inner = Zoom {
@@ -212,7 +207,7 @@ impl<'a> Slide<'a> {
                         across: place.width / whole.0,
                         down: place.height / whole.1,
                     };
-                    let fill = looks.and_then(|looks| self.art.fill(looks, None));
+                    let fill = self.art.fill(looks, None);
                     write!(
                         out,
                         r#"<div class="s" style="{}"><div class="s" style="inset:0;{}">"#,
@@ -236,33 +231,18 @@ impl<'a> Slide<'a> {
         }
     }
 
-    fn place(
-        &self,
-        node: Node<'a>,
-        parents: &[Node<'a>],
-        looks: &str,
-        zoom: Zoom,
-    ) -> Option<Place> {
-        std::iter::once(node)
-            .chain(parents.iter().copied())
-            .find_map(|node| Place::read(under(node, &[looks, "xfrm"])?))
-            .map(|place| zoom.place(place))
-    }
-
     fn shape(&self, node: Node<'a>, zoom: Zoom, group: Option<&Fill>, out: &mut String) {
-        let parents = self.inherited(node);
-        let Some(place) = self.place(node, &parents, "spPr", zoom) else {
+        let line = self.line(node);
+        let Some(place) = placed(&line, zoom) else {
             return;
         };
         let style = kid(node, "style");
         write!(out, r#"<div class="s" style="{}">"#, place.css()).ok();
-        let looks = std::iter::once(node)
-            .chain(parents.iter().copied())
-            .filter_map(|node| kid(node, "spPr"))
+        let looks = line
+            .iter()
+            .filter_map(|node| kid(*node, "spPr"))
             .find(|looks| {
-                kids(*looks)
-                    .iter()
-                    .any(|part| name(*part).ends_with("Fill") || name(*part) == "ln")
+                kids(*looks).any(|part| name(part).ends_with("Fill") || name(part) == "ln")
             })
             .or_else(|| kid(node, "spPr"));
         if let Some(looks) = looks {
@@ -275,38 +255,31 @@ impl<'a> Slide<'a> {
             ));
         }
         if let Some(text) = kid(node, "txBody").filter(|text| has_words(*text)) {
-            let kind = holder(node).map(|holder| {
-                parents
-                    .first()
-                    .and_then(|parent| self::holder(*parent))
-                    .map_or(holder.kind, |parent| parent.kind)
-            });
+            let kind = line
+                .get(1)
+                .and_then(|parent| holder(*parent))
+                .or_else(|| holder(node))
+                .map(|holder| holder.kind);
             let list = match kind {
                 Some("title") => "titleStyle",
                 Some("body") => "bodyStyle",
                 _ => "otherStyle",
             };
-            let lists = self
-                .usual
-                .into_iter()
-                .chain(self.styles.and_then(|styles| kid(styles, list)))
-                .chain(
-                    parents
-                        .iter()
-                        .rev()
-                        .filter_map(|parent| under(*parent, &["txBody", "lstStyle"])),
-                )
-                .collect();
-            let around = Around {
-                lists,
-                bodies: parents
+            let from_parents = |which| {
+                line[1..]
                     .iter()
                     .rev()
-                    .filter_map(|parent| under(*parent, &["txBody", "bodyPr"]))
+                    .filter_map(move |parent| under(*parent, &["txBody", which]))
+            };
+            let around = Around {
+                lists: self
+                    .usual
+                    .into_iter()
+                    .chain(kid(self.styles, list))
+                    .chain(from_parents("lstStyle"))
                     .collect(),
-                color: style
-                    .and_then(|style| kid(style, "fontRef"))
-                    .and_then(|font| self.art.theme.color_in(font, None)),
+                bodies: from_parents("bodyPr").collect(),
+                color: self.art.theme.color_in(kid(style, "fontRef"), None),
                 slide: self.number,
                 size: self.size,
             };
@@ -316,11 +289,10 @@ impl<'a> Slide<'a> {
     }
 
     fn frame(&self, node: Node<'a>, zoom: Zoom, out: &mut String) {
-        let parents = self.inherited(node);
         let Some(place) = kid(node, "xfrm")
             .and_then(Place::read)
             .map(|place| zoom.place(place))
-            .or_else(|| self.place(node, &parents, "spPr", zoom))
+            .or_else(|| placed(&self.line(node), zoom))
         else {
             return;
         };
@@ -335,17 +307,7 @@ impl<'a> Slide<'a> {
         for part in kids(data) {
             let drawn = match name(part) {
                 "tbl" => Some(self.table(part, place.width)),
-                "chart" => link(part, "id")
-                    .and_then(|id| self.art.links.get(id))
-                    .and_then(|link| {
-                        chart::drawn(
-                            self.art.package,
-                            &link.target,
-                            self.art.theme,
-                            place.width,
-                            place.height,
-                        )
-                    }),
+                "chart" => chart::linked(&self.art, part, place.width, place.height),
                 "relIds" => diagram(&self.art, part, place.width, place.height),
                 "oleObj" => find(part, "pic")
                     .map(|picture| self.art.image(picture, kid(picture, "spPr"), &place, "")),
@@ -363,22 +325,11 @@ impl<'a> Slide<'a> {
 
     fn table(&self, table: Node<'a>, width: f32) -> String {
         let set = kid(table, "tblPr");
-        let on = |which| {
-            set.and_then(|set| attr(set, which))
-                .is_some_and(|on| is_on(Some(on)))
-        };
-        let style = set
-            .and_then(|set| kid(set, "tableStyleId"))
-            .map(xml::inner_text)
-            .and_then(|id| {
-                kids(self.tables?)
-                    .into_iter()
-                    .find(|style| attr(*style, "styleId") == Some(id.trim()))
-            });
-        let grid = kid(table, "tblGrid")
-            .map(kids)
-            .unwrap_or_default()
-            .into_iter()
+        let on = |which| is_set(set, which);
+        let id = kid(set, "tableStyleId").map(inner_text);
+        let style = kids(self.tables)
+            .find(|style| id.is_some() && attr(*style, "styleId") == id.as_deref().map(str::trim));
+        let grid = kids(kid(table, "tblGrid"))
             .filter_map(|column| numeric::<f32>(column, "w").map(pixels))
             .collect::<Vec<_>>();
         let scale = width / grid.iter().sum::<f32>().max(1.);
@@ -387,10 +338,7 @@ impl<'a> Slide<'a> {
             write!(out, r#"<col style="width:{:.1}px">"#, column * scale).ok();
         }
         out.push_str("</colgroup>");
-        let rows = kids(table)
-            .into_iter()
-            .filter(|node| name(*node) == "tr")
-            .collect::<Vec<_>>();
+        let rows = named(table, "tr").collect::<Vec<_>>();
         for (at, row) in rows.iter().enumerate() {
             write!(
                 out,
@@ -398,15 +346,9 @@ impl<'a> Slide<'a> {
                 numeric::<f32>(*row, "h").map_or(0., pixels)
             )
             .ok();
-            let cells = kids(*row)
-                .into_iter()
-                .filter(|node| name(*node) == "tc")
-                .collect::<Vec<_>>();
+            let cells = named(*row, "tc").collect::<Vec<_>>();
             for (column, cell) in cells.iter().enumerate() {
-                if ["hMerge", "vMerge"]
-                    .iter()
-                    .any(|which| attr(*cell, which).is_some_and(|on| is_on(Some(on))))
-                {
+                if is_set(*cell, "hMerge") || is_set(*cell, "vMerge") {
                     continue;
                 }
                 let banded = at - usize::from(on("firstRow") && at > 0);
@@ -422,40 +364,28 @@ impl<'a> Slide<'a> {
                 ]
                 .into_iter()
                 .filter(|(on, _)| *on)
-                .filter_map(|(_, part)| kid(style?, part))
+                .filter_map(|(_, part)| kid(style, part))
                 .collect::<Vec<_>>();
                 let own = kid(*cell, "tcPr");
                 let mut css = String::new();
-                let fill = own.and_then(|own| self.art.fill(own, None)).or_else(|| {
-                    parts.iter().find_map(|part| {
-                        let looks = kid(*part, "tcStyle")?;
-                        self.art.fill(kid(looks, "fill")?, None)
-                    })
+                let fill = self.art.fill(own, None).or_else(|| {
+                    parts
+                        .iter()
+                        .find_map(|part| self.art.fill(under(*part, &["tcStyle", "fill"]), None))
                 });
                 if let Some(Fill::Color(color)) = fill {
                     write!(css, "background:{};", color.css()).ok();
                 }
-                for (side, short, long) in [
-                    ("left", "lnL", "left"),
-                    ("right", "lnR", "right"),
-                    ("top", "lnT", "top"),
-                    ("bottom", "lnB", "bottom"),
+                for (side, short, inside, between) in [
+                    ("left", "lnL", column > 0, "insideV"),
+                    ("right", "lnR", column + 1 < cells.len(), "insideV"),
+                    ("top", "lnT", at > 0, "insideH"),
+                    ("bottom", "lnB", at + 1 < rows.len(), "insideH"),
                 ] {
-                    let line = own.and_then(|own| kid(own, short)).or_else(|| {
-                        let inside = match side {
-                            "left" => column > 0,
-                            "right" => column + 1 < cells.len(),
-                            "top" => at > 0,
-                            _ => at + 1 < rows.len(),
-                        };
-                        let between = if matches!(side, "left" | "right") {
-                            "insideV"
-                        } else {
-                            "insideH"
-                        };
+                    let line = kid(own, short).or_else(|| {
                         parts.iter().find_map(|part| {
                             let lines = under(*part, &["tcStyle", "tcBdr"])?;
-                            let line = kid(lines, long)
+                            let line = kid(lines, side)
                                 .filter(|_| !inside || name(*part) != "wholeTbl")
                                 .or_else(|| kid(lines, between).filter(|_| inside))?;
                             kid(line, "ln")
@@ -473,36 +403,25 @@ impl<'a> Slide<'a> {
                         .ok();
                     }
                 }
-                let inset = |which: &str, usual: f32| {
-                    own.and_then(|own| numeric::<f32>(own, which))
-                        .map_or(usual, pixels)
-                };
                 write!(
                     css,
-                    "padding:{:.1}px {:.1}px {:.1}px {:.1}px;vertical-align:{};",
-                    inset("marT", 4.8),
-                    inset("marR", 9.6),
-                    inset("marB", 4.8),
-                    inset("marL", 9.6),
-                    match own.and_then(|own| attr(own, "anchor")) {
+                    "{}vertical-align:{};",
+                    padding(["marT", "marR", "marB", "marL"], |which| numeric(
+                        own, which
+                    )),
+                    match attr(own, "anchor") {
                         Some("ctr") => "middle",
                         Some("b") => "bottom",
                         _ => "top",
                     }
                 )
                 .ok();
-                let worded = |part: &&Node<'a>| kid(**part, "tcTxStyle");
-                let color = parts
-                    .iter()
-                    .filter_map(|part| worded(&part))
+                let mut worded = parts.iter().filter_map(|part| kid(*part, "tcTxStyle"));
+                let color = worded
+                    .clone()
                     .find_map(|text| self.art.theme.color_in(text, None))
                     .or_else(|| self.art.theme.scheme("tx1"));
-                let bold = parts
-                    .iter()
-                    .filter_map(|part| worded(&part))
-                    .find_map(|text| attr(text, "b"))
-                    == Some("on");
-                if bold {
+                if worded.find_map(|text| attr(text, "b")) == Some("on") {
                     css.push_str("font-weight:700;");
                 }
                 let span = |which: &str, called: &str| {
@@ -569,42 +488,24 @@ pub fn diagram(art: &Art, ids: Node, width: f32, height: f32) -> Option<String> 
     let text = art.package.text(part)?;
     let document = parse(&text)?;
     let links = art.package.links(part);
-    let slide = Slide {
-        art: Art {
-            links: &links,
-            ..*art
-        },
-        parents: Vec::new(),
-        styles: None,
-        usual: None,
-        tables: None,
-        number: None,
-        size: 18.,
+    let art = Art {
+        links: &links,
+        ..*art
     };
     let mut out =
         format!(r#"<div class="s" style="left:0;top:0;width:{width:.1}px;height:{height:.1}px">"#);
-    slide.tree(
-        kids(kid(document.root_element(), "spTree")?),
-        WHOLE,
-        None,
-        true,
-        0,
-        &mut out,
-    );
+    let nodes = kids(kid(document.root_element(), "spTree")?);
+    bare(art, 18.).whole(nodes, true, &mut out);
     Some(out + "</div>")
 }
 
-pub fn drawing(art: Art, nodes: Vec<Node>, size: (f32, f32)) -> String {
+pub fn drawing<'a>(
+    art: Art<'a>,
+    nodes: impl Iterator<Item = Node<'a>>,
+    size: (f32, f32),
+) -> String {
     let mut out = String::new();
-    let slide = Slide {
-        art,
-        parents: Vec::new(),
-        styles: None,
-        usual: None,
-        tables: None,
-        number: None,
-        size: 11.,
-    };
+    let slide = bare(art, 11.);
     for node in nodes {
         if name(node) == "graphicFrame" {
             let place = Place {
@@ -616,8 +517,7 @@ pub fn drawing(art: Art, nodes: Vec<Node>, size: (f32, f32)) -> String {
             continue;
         }
         let looks = kid(node, "spPr").or_else(|| kid(node, "grpSpPr"));
-        let zoom = looks
-            .and_then(|looks| kid(looks, "xfrm"))
+        let zoom = kid(looks, "xfrm")
             .and_then(Place::read)
             .filter(|place| place.width > 0. && place.height > 0.)
             .map(|place| Zoom {
@@ -626,7 +526,8 @@ pub fn drawing(art: Art, nodes: Vec<Node>, size: (f32, f32)) -> String {
                 across: size.0 / place.width,
                 down: size.1 / place.height,
             });
-        slide.tree(vec![node], zoom.unwrap_or(WHOLE), None, true, 0, &mut out);
+        let nodes = vec![node].into_iter();
+        slide.tree(nodes, zoom.unwrap_or(WHOLE), None, true, 0, &mut out);
     }
     out
 }
@@ -646,45 +547,31 @@ impl Texts {
 }
 
 fn notes(package: &Package, links: &Links) -> Option<String> {
-    let text = package.text(linked(links, "notesSlide")?)?;
+    let text = package.linked_text(links, "notesSlide")?;
     let document = parse(&text)?;
     let lines = shapes(document.root_element())
-        .into_iter()
         .filter(|shape| holder(*shape).is_some_and(|holder| holder.kind == "body"))
-        .filter_map(|shape| kid(shape, "txBody"))
-        .flat_map(kids)
-        .filter(|node| name(*node) == "p")
-        .map(|line| {
-            line.descendants()
-                .filter(|node| name(*node) == "t")
-                .map(xml::inner_text)
-                .collect::<String>()
-        })
+        .flat_map(|shape| named(kid(shape, "txBody"), "p"))
+        .map(words)
         .collect::<Vec<_>>();
-    let text = lines.join("\n");
-    (!text.trim().is_empty()).then(|| text.trim().to_owned())
+    let text = lines.join("\n").trim().to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
-pub fn read(package: &Package, main: &str) -> Option<Read> {
+pub fn read(package: &Package, main: &str) -> Option<(String, usize)> {
     let links = package.links(main);
     let text = package.text(main)?;
     let document = parse(&text)?;
     let root = document.root_element();
     let size = kid(root, "sldSz");
-    let far = |which: &str, usual: f32| {
-        size.and_then(|size| numeric::<f32>(size, which))
-            .map_or(usual, pixels)
-    };
+    let far = |which: &str, usual: f32| numeric::<f32>(size, which).map_or(usual, pixels);
     let (width, height) = (far("cx", 960.), far("cy", 720.));
-    let table_text = linked(&links, "tableStyles").and_then(|part| package.text(part));
+    let table_text = package.linked_text(&links, "tableStyles");
     let tables = table_text.as_deref().and_then(parse);
     let ids = Cell::new(0);
     let mut html = String::from(r#"<div class="slides">"#);
-    let slides = kid(root, "sldIdLst")
-        .map(kids)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|slide| Some(links.get(link(slide, "id")?)?.target.clone()))
+    let slides = kids(kid(root, "sldIdLst"))
+        .filter_map(|slide| Some(&followed(&links, Some(slide))?.target))
         .collect::<Vec<_>>();
     for (at, part) in slides.iter().enumerate() {
         let drawn = slide(
@@ -719,10 +606,7 @@ pub fn read(package: &Package, main: &str) -> Option<Read> {
         .ok();
     }
     html.push_str("</div>");
-    Some(Read {
-        html,
-        count: slides.len(),
-    })
+    Some((html, slides.len()))
 }
 
 type Drawn = (String, String, bool, Option<String>);
@@ -758,63 +642,52 @@ fn slide(
             .collect();
     }
     let level = |links, parents| Slide {
-        art: Art {
-            package,
-            theme: &theme,
-            links,
-            ids,
-        },
         parents,
         styles: kid(master_root, "txStyles"),
         usual,
         tables,
         number: Some(number),
-        size: 18.,
+        ..bare(
+            Art {
+                package,
+                theme: &theme,
+                links,
+                ids,
+            },
+            18.,
+        )
+    };
+    let levels = [
+        (level(&own.links, vec![layout_root, master_root]), root),
+        (level(&layout.links, vec![master_root]), layout_root),
+        (level(&master.links, Vec::new()), master_root),
+    ];
+    let shows = |root: Node| is_on(attr(root, "showMasterSp"));
+    let shown = match (shows(root), shows(layout_root)) {
+        (false, _) => 1,
+        (true, false) => 2,
+        _ => 3,
     };
     let mut out = String::new();
-    let shows = |root: Node| attr(root, "showMasterSp").is_none_or(|on| is_on(Some(on)));
-    if shows(root) {
-        if shows(layout_root) {
-            level(&master.links, Vec::new()).tree(
-                shapes(master_root),
-                WHOLE,
-                None,
-                false,
-                0,
-                &mut out,
-            );
-        }
-        level(&layout.links, vec![master_root]).tree(
-            shapes(layout_root),
-            WHOLE,
-            None,
-            false,
-            0,
-            &mut out,
-        );
+    for (at, (level, root)) in levels[..shown].iter().enumerate().rev() {
+        level.whole(shapes(*root), at == 0, &mut out);
     }
-    let slide = level(&own.links, vec![layout_root, master_root]);
-    slide.tree(shapes(root), WHOLE, None, true, 0, &mut out);
-    let back = [
-        (&own.links, vec![], root),
-        (&layout.links, vec![], layout_root),
-        (&master.links, vec![], master_root),
-    ]
-    .into_iter()
-    .find_map(|(links, parents, root)| level(links, parents).background(root))
-    .unwrap_or_else(|| {
-        format!(
-            "background:{};",
-            theme
-                .scheme("bg1")
-                .unwrap_or(Color::from_number(0xFFFFFF))
-                .css()
-        )
-    });
+    let back = levels
+        .iter()
+        .find_map(|(level, root)| level.background(*root))
+        .unwrap_or_else(|| {
+            format!(
+                "background:{};",
+                theme
+                    .scheme("bg1")
+                    .unwrap_or(Color::from_number(0xFFFFFF))
+                    .css()
+            )
+        });
     Some((
         out,
         back,
-        attr(root, "show").is_some_and(|on| !is_on(Some(on))),
+        !is_on(attr(root, "show")),
         notes(package, &own.links),
     ))
 }

@@ -1,3 +1,4 @@
+use crate::lsp::text::alike;
 use std::ops::Range;
 
 pub type Selections = Vec<(Range<usize>, bool)>;
@@ -113,20 +114,11 @@ pub fn difference(old: &str, new: &str, selections: Selections) -> Option<Change
     if old == new {
         return None;
     }
-    let mut head = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let mut head = alike(old.bytes(), new.bytes());
     while !old.is_char_boundary(head) || !new.is_char_boundary(head) {
         head -= 1;
     }
-    let mut tail = old[head..]
-        .bytes()
-        .rev()
-        .zip(new[head..].bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let mut tail = alike(old[head..].bytes().rev(), new[head..].bytes().rev());
     while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
         tail -= 1;
     }

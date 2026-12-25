@@ -51,130 +51,134 @@ actions!(
     ]
 );
 
-pub fn palette_commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
-    let mut commands: Vec<(IconName, &'static str, Box<dyn Action>)> = vec![
-        (IconName::Search, "Find in this file", Box::new(Find)),
-        (IconName::Replace, "Replace in this file", Box::new(Replace)),
-        (IconName::ArrowDown, "Next match", Box::new(FindNext)),
-        (IconName::ArrowUp, "Previous match", Box::new(FindPrevious)),
-        (IconName::Hash, "Go to line", Box::new(GoToLine)),
-        (
+pub type Command = (IconName, &'static str, Box<dyn Action>);
+
+pub fn command(icon: IconName, label: &'static str, action: impl Action) -> Command {
+    (icon, label, Box::new(action))
+}
+
+pub struct Handles<T> {
+    pub root: Div,
+    pub owner: WeakEntity<T>,
+}
+
+impl<T: 'static> Handles<T> {
+    pub fn on<A: Action>(
+        mut self,
+        run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> Self {
+        let owner = self.owner.clone();
+        self.root = self.root.on_action(move |_: &A, window, cx| {
+            owner.update(cx, |owner, cx| run(owner, window, cx)).ok();
+        });
+        self
+    }
+}
+
+impl Handles<FileTab> {
+    fn edit<A: Action>(self, make: fn(&str, &Selections) -> Option<Change>) -> Self {
+        self.on::<A>(move |this, window, cx| {
+            this.change_text(make, window, cx);
+        })
+    }
+}
+
+pub fn palette_commands() -> Vec<Command> {
+    let mut commands = vec![
+        command(IconName::Search, "Find in this file", Find),
+        command(IconName::Replace, "Replace in this file", Replace),
+        command(IconName::ArrowDown, "Next match", FindNext),
+        command(IconName::ArrowUp, "Previous match", FindPrevious),
+        command(IconName::Hash, "Go to line", GoToLine),
+        command(
             IconName::TextCursor,
             "Select the next match",
-            Box::new(SelectNextMatch),
+            SelectNextMatch,
         ),
-        (
-            IconName::TextCursor,
-            "Select every match",
-            Box::new(SelectAllMatches),
-        ),
-        (
-            IconName::TextCursor,
-            "Select the line",
-            Box::new(SelectLine),
-        ),
-        (IconName::ArrowUp, "Move the line up", Box::new(MoveLineUp)),
-        (
-            IconName::ArrowDown,
-            "Move the line down",
-            Box::new(MoveLineDown),
-        ),
-        (IconName::Copy, "Copy the line up", Box::new(CopyLineUp)),
-        (IconName::Copy, "Copy the line down", Box::new(CopyLineDown)),
-        (IconName::Trash, "Delete the line", Box::new(DeleteLine)),
-        (
+        command(IconName::TextCursor, "Select every match", SelectAllMatches),
+        command(IconName::TextCursor, "Select the line", SelectLine),
+        command(IconName::ArrowUp, "Move the line up", MoveLineUp),
+        command(IconName::ArrowDown, "Move the line down", MoveLineDown),
+        command(IconName::Copy, "Copy the line up", CopyLineUp),
+        command(IconName::Copy, "Copy the line down", CopyLineDown),
+        command(IconName::Trash, "Delete the line", DeleteLine),
+        command(
             IconName::CornerDownLeft,
             "Insert a line below",
-            Box::new(InsertLineBelow),
+            InsertLineBelow,
         ),
-        (
+        command(
             IconName::CornerUpLeft,
             "Insert a line above",
-            Box::new(InsertLineAbove),
+            InsertLineAbove,
         ),
-        (
+        command(
             IconName::Brackets,
             "Jump to the matching bracket",
-            Box::new(JumpToBracket),
+            JumpToBracket,
         ),
-        (
-            IconName::Code,
-            "Comment or uncomment",
-            Box::new(ToggleComment),
-        ),
-        (IconName::ChevronRight, "Fold", Box::new(Fold)),
-        (IconName::ChevronDown, "Unfold", Box::new(Unfold)),
-        (IconName::ChevronRight, "Fold all", Box::new(FoldAll)),
-        (IconName::ChevronDown, "Unfold all", Box::new(UnfoldAll)),
-        (
+        command(IconName::Code, "Comment or uncomment", ToggleComment),
+        command(IconName::ChevronRight, "Fold", Fold),
+        command(IconName::ChevronDown, "Unfold", Unfold),
+        command(IconName::ChevronRight, "Fold all", FoldAll),
+        command(IconName::ChevronDown, "Unfold all", UnfoldAll),
+        command(
             IconName::CornerDownLeft,
             "Word wrap on or off",
-            Box::new(ToggleWordWrap),
+            ToggleWordWrap,
         ),
-        (IconName::Eye, "Preview or source", Box::new(TogglePreview)),
-        (
+        command(IconName::Eye, "Preview or source", TogglePreview),
+        command(
             IconName::GitCompare,
             "Compare with the last commit",
-            Box::new(CompareWithCommit),
+            CompareWithCommit,
         ),
-        (IconName::ArrowDown, "Next change", Box::new(NextChange)),
-        (
-            IconName::ArrowUp,
-            "Previous change",
-            Box::new(PreviousChange),
-        ),
-        (IconName::Braces, "Format file", Box::new(FormatJson)),
-        (
-            IconName::RotateCcwClock,
-            "File history",
-            Box::new(FileHistory),
-        ),
-        (
+        command(IconName::ArrowDown, "Next change", NextChange),
+        command(IconName::ArrowUp, "Previous change", PreviousChange),
+        command(IconName::Braces, "Format file", FormatJson),
+        command(IconName::RotateCcwClock, "File history", FileHistory),
+        command(
             IconName::RotateCcwClock,
             "History of these lines",
-            Box::new(LinesHistory),
+            LinesHistory,
         ),
-        (
+        command(
             IconName::Code,
             "Edit snippets for this kind of file",
-            Box::new(EditSnippets),
+            EditSnippets,
         ),
-        (
+        command(
             IconName::Maximize,
             "Select more around the cursor",
-            Box::new(SelectMore),
+            SelectMore,
         ),
-        (
+        command(
             IconName::Minimize,
             "Select less around the cursor",
-            Box::new(SelectLess),
+            SelectLess,
         ),
-        (IconName::CornerDownLeft, "Join lines", Box::new(JoinLines)),
-        (
+        command(IconName::CornerDownLeft, "Join lines", JoinLines),
+        command(
             IconName::ArrowDown,
             "Sort the selected lines, A to Z",
-            Box::new(SortLines),
+            SortLines,
         ),
-        (
+        command(
             IconName::ArrowUp,
             "Sort the selected lines, Z to A",
-            Box::new(SortLinesBackwards),
+            SortLinesBackwards,
         ),
-        (IconName::ArrowUp, "Make uppercase", Box::new(MakeUppercase)),
-        (
-            IconName::ArrowDown,
-            "Make lowercase",
-            Box::new(MakeLowercase),
-        ),
-        (
+        command(IconName::ArrowUp, "Make uppercase", MakeUppercase),
+        command(IconName::ArrowDown, "Make lowercase", MakeLowercase),
+        command(
             IconName::Bug,
             "Add or remove a breakpoint",
-            Box::new(ToggleBreakpoint),
+            ToggleBreakpoint,
         ),
-        (
+        command(
             IconName::Bug,
             "Breakpoint with a condition",
-            Box::new(BreakpointCondition),
+            BreakpointCondition,
         ),
     ];
     commands.extend(language::commands());
@@ -221,15 +225,6 @@ impl FileTab {
                 editor.set_selections(selections, cx);
             });
         }
-    }
-
-    fn lines(
-        &mut self,
-        make: fn(&str, &Selections) -> Option<Change>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_text(make, window, cx);
     }
 
     fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,21 +290,9 @@ impl FileTab {
             .iter()
             .map(|(range, _)| {
                 let start = value[..range.start].rfind('\n').map_or(0, |at| at + 1);
-                let from = if range.end > start && value[..range.end].ends_with('\n') {
-                    range.end - 1
-                } else {
-                    range.end
-                };
-                let next = value[from..]
+                let end = value[range.end..]
                     .find('\n')
-                    .map_or(value.len(), |at| from + at + 1);
-                let end = if range.end > range.start && value[..range.end].ends_with('\n') {
-                    value[range.end..]
-                        .find('\n')
-                        .map_or(value.len(), |at| range.end + at + 1)
-                } else {
-                    next
-                };
+                    .map_or(value.len(), |at| range.end + at + 1);
                 (start..end, false)
             })
             .collect();
@@ -427,124 +410,67 @@ impl FileTab {
     }
 
     pub(super) fn bind_commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
-        macro_rules! on {
-            ($root:ident, $action:ident, |$this:ident, $window:ident, $cx:ident| $body:expr) => {
-                $root.on_action(cx.listener(|$this, _: &$action, $window, $cx| $body))
-            };
+        let root = Handles {
+            root,
+            owner: cx.weak_entity(),
         }
-        let root = on!(root, Find, |this, window, cx| this
-            .open_find(false, window, cx));
-        let root = on!(root, Replace, |this, window, cx| this
-            .open_find(true, window, cx));
-        let root = on!(root, FindNext, |this, window, cx| {
-            this.find_step(true, window, cx)
-        });
-        let root = on!(root, FindPrevious, |this, window, cx| {
-            this.find_step(false, window, cx)
-        });
-        let root = on!(root, GoToLine, |this, window, cx| this
-            .open_go_to(window, cx));
-        let root = on!(root, SelectNextMatch, |this, _window, cx| this
-            .select_next(cx));
-        let root = on!(root, SelectAllMatches, |this, _window, cx| {
-            this.select_all_matches(cx)
-        });
-        let root = on!(root, MoveLineUp, |this, window, cx| {
-            this.lines(|t, s| edit::move_lines(t, s, false), window, cx)
-        });
-        let root = on!(root, MoveLineDown, |this, window, cx| {
-            this.lines(|t, s| edit::move_lines(t, s, true), window, cx)
-        });
-        let root = on!(root, CopyLineUp, |this, window, cx| {
-            this.lines(|t, s| edit::copy_lines(t, s, false), window, cx)
-        });
-        let root = on!(root, CopyLineDown, |this, window, cx| {
-            this.lines(|t, s| edit::copy_lines(t, s, true), window, cx)
-        });
-        let root = on!(root, DeleteLine, |this, window, cx| {
-            this.lines(edit::delete_lines, window, cx)
-        });
-        let root = on!(root, InsertLineBelow, |this, window, cx| {
-            this.lines(|t, s| edit::insert_line(t, s, true), window, cx)
-        });
-        let root = on!(root, InsertLineAbove, |this, window, cx| {
-            this.lines(|t, s| edit::insert_line(t, s, false), window, cx)
-        });
-        let root = on!(root, ToggleComment, |this, window, cx| this
-            .comment(window, cx));
-        let root = on!(root, SelectLine, |this, _window, cx| this.select_line(cx));
-        let root = on!(root, SelectMore, |this, _window, cx| this.select_more(cx));
-        let root = on!(root, SelectLess, |this, _window, cx| this.select_less(cx));
-        let root = on!(root, JoinLines, |this, window, cx| {
-            this.lines(edit::join_lines, window, cx)
-        });
-        let root = on!(root, SortLines, |this, window, cx| {
-            this.lines(|t, s| edit::sort_lines(t, s, false), window, cx)
-        });
-        let root = on!(root, SortLinesBackwards, |this, window, cx| {
-            this.lines(|t, s| edit::sort_lines(t, s, true), window, cx)
-        });
-        let root = on!(root, MakeUppercase, |this, window, cx| {
-            this.lines(
-                |t, s| edit::change_case(t, s, str::to_uppercase),
-                window,
-                cx,
-            )
-        });
-        let root = on!(root, MakeLowercase, |this, window, cx| {
-            this.lines(
-                |t, s| edit::change_case(t, s, str::to_lowercase),
-                window,
-                cx,
-            )
-        });
-        let root = on!(root, JumpToBracket, |this, _window, cx| this
-            .jump_to_bracket(cx));
-        let root = on!(root, Fold, |this, _window, cx| this.fold(true, cx));
-        let root = on!(root, Unfold, |this, _window, cx| this.fold(false, cx));
-        let root = on!(root, FoldAll, |this, _window, cx| {
+        .on::<Find>(|this, window, cx| this.open_find(false, window, cx))
+        .on::<Replace>(|this, window, cx| this.open_find(true, window, cx))
+        .on::<FindNext>(|this, window, cx| this.find_step(true, window, cx))
+        .on::<FindPrevious>(|this, window, cx| this.find_step(false, window, cx))
+        .on::<GoToLine>(Self::open_go_to)
+        .on::<SelectNextMatch>(|this, _, cx| this.select_next(cx))
+        .on::<SelectAllMatches>(|this, _, cx| this.select_all_matches(cx))
+        .edit::<MoveLineUp>(|text, held| edit::move_lines(text, held, false))
+        .edit::<MoveLineDown>(|text, held| edit::move_lines(text, held, true))
+        .edit::<CopyLineUp>(|text, held| edit::copy_lines(text, held, false))
+        .edit::<CopyLineDown>(|text, held| edit::copy_lines(text, held, true))
+        .edit::<DeleteLine>(edit::delete_lines)
+        .edit::<InsertLineBelow>(|text, held| edit::insert_line(text, held, true))
+        .edit::<InsertLineAbove>(|text, held| edit::insert_line(text, held, false))
+        .on::<ToggleComment>(Self::comment)
+        .on::<SelectLine>(|this, _, cx| this.select_line(cx))
+        .on::<SelectMore>(|this, _, cx| this.select_more(cx))
+        .on::<SelectLess>(|this, _, cx| this.select_less(cx))
+        .edit::<JoinLines>(edit::join_lines)
+        .edit::<SortLines>(|text, held| edit::sort_lines(text, held, false))
+        .edit::<SortLinesBackwards>(|text, held| edit::sort_lines(text, held, true))
+        .edit::<MakeUppercase>(|text, held| edit::change_case(text, held, str::to_uppercase))
+        .edit::<MakeLowercase>(|text, held| edit::change_case(text, held, str::to_lowercase))
+        .on::<JumpToBracket>(|this, _, cx| this.jump_to_bracket(cx))
+        .on::<Fold>(|this, _, cx| this.fold(true, cx))
+        .on::<Unfold>(|this, _, cx| this.fold(false, cx))
+        .on::<FoldAll>(|this, _, cx| {
             if let Some(editor) = this.editor() {
                 editor.update(cx, EditorState::fold_all);
             }
-        });
-        let root = on!(root, UnfoldAll, |this, _window, cx| {
+        })
+        .on::<UnfoldAll>(|this, _, cx| {
             if let Some(editor) = this.editor() {
                 editor.update(cx, EditorState::unfold_all);
             }
-        });
-        let root = on!(root, ToggleWordWrap, |this, _window, cx| {
+        })
+        .on::<ToggleWordWrap>(|this, _, cx| {
             this.change_editor(|settings| settings.word_wrap = !settings.word_wrap, cx)
-        });
-        let root = on!(root, TogglePreview, |this, window, cx| {
+        })
+        .on::<TogglePreview>(|this, window, cx| {
             let next = if this.shown == Shown::Source {
                 Shown::Preview
             } else {
                 Shown::Source
             };
             this.show_as(next, window, cx)
-        });
-        let root = on!(root, NextChange, |this, _window, cx| this
-            .jump_to_change(true, cx));
-        let root = on!(root, PreviousChange, |this, _window, cx| {
-            this.jump_to_change(false, cx)
-        });
-        let root = on!(root, CompareWithCommit, |this, window, cx| {
-            this.compare(window, cx)
-        });
-        let root = on!(root, FormatJson, |this, window, cx| this.format(window, cx));
-        let root = on!(root, FileHistory, |this, _window, cx| this.show_history(cx));
-        let root = on!(root, EditSnippets, |this, _window, cx| {
-            this.edit_snippets(cx)
-        });
-        let root = on!(root, LinesHistory, |this, _window, cx| {
-            this.show_line_history(cx)
-        });
-        let root = on!(root, ToggleBreakpoint, |this, _window, cx| {
-            this.toggle_breakpoint_here(cx)
-        });
-        let root = on!(root, BreakpointCondition, |this, window, cx| {
-            this.ask_condition(window, cx)
-        });
+        })
+        .on::<NextChange>(|this, _, cx| this.jump_to_change(true, cx))
+        .on::<PreviousChange>(|this, _, cx| this.jump_to_change(false, cx))
+        .on::<CompareWithCommit>(Self::compare)
+        .on::<FormatJson>(Self::format)
+        .on::<FileHistory>(|this, _, cx| this.show_history(cx))
+        .on::<EditSnippets>(|this, _, cx| this.edit_snippets(cx))
+        .on::<LinesHistory>(|this, _, cx| this.show_line_history(cx))
+        .on::<ToggleBreakpoint>(|this, _, cx| this.toggle_breakpoint_here(cx))
+        .on::<BreakpointCondition>(Self::ask_condition)
+        .root;
         match self.help() {
             Some(help) => language::bind(&help, root),
             None => root,

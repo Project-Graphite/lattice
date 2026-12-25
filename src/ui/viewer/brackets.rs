@@ -1,4 +1,4 @@
-use super::FileTab;
+use super::{FileTab, after};
 use crate::theme::{Ink, ink};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{EditorState, Rope, TextDecoration, TextDecorationCollection};
@@ -88,18 +88,16 @@ impl FileTab {
             return;
         }
         let language = code.language;
-        code.colours._marking = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(AFTER).await;
-            let found = cx
-                .background_spawn(async move { nested(language, &text.to_string()) })
-                .await;
-            this.update(cx, |this, cx| {
-                let marks = coloured(found, ink(cx));
-                if let Some(code) = this.code_mut() {
-                    code.colours.marks.set(marks, cx);
-                }
-            })
-            .ok();
+        let pause = cx.background_executor().timer(AFTER);
+        let finding = cx.background_spawn(async move {
+            pause.await;
+            nested(language, &text.to_string())
+        });
+        code.colours._marking = Some(after(finding, cx, |this, found, cx| {
+            let marks = coloured(found, ink(cx));
+            if let Some(code) = this.code_mut() {
+                code.colours.marks.set(marks, cx);
+            }
         }));
     }
 }

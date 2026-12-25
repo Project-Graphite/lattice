@@ -1,6 +1,7 @@
 use super::safety::Stamp;
-use super::{Hub, Open, empty, tool};
+use super::{Hub, Open, after, empty, tool};
 use crate::engine;
+use crate::lsp::client::lock;
 use crate::mailbox::Mailbox;
 use crate::office::{Kind, Office};
 use crate::theme::ink;
@@ -10,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Selectable, Theme};
 use gpui_kit::*;
 use gpui_webview::WebView;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use wry::http::Response;
 use wry::{NewWindowResponse, PageLoadEvent};
 
@@ -190,19 +191,13 @@ impl Page {
         self.stamp = found;
         let path = self.path.clone();
         let reading = cx.background_spawn(async move { Office::open(&path) });
-        cx.spawn(async move |this, cx| {
-            if let Ok(office) = reading.await {
-                this.update(cx, |this, cx| {
-                    this.has_changes = office.changes;
-                    this.count = office.count;
-                    this.held
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .office = Arc::new(office);
-                    this.run("location.reload()", cx);
-                    cx.notify();
-                })
-                .ok();
+        after(reading, cx, |this, read, cx| {
+            if let Ok(office) = read {
+                this.has_changes = office.changes;
+                this.count = office.count;
+                lock(&this.held).office = Arc::new(office);
+                this.run("location.reload()", cx);
+                cx.notify();
             }
         })
         .detach();
@@ -250,10 +245,7 @@ impl Page {
         let looks = looks(self.original, cx);
         let dim = looks.ends_with('1');
         self.run(&format!("window.office?.looks({looks:?}, {dim})"), cx);
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .looks = looks;
+        lock(&self.held).looks = looks;
         cx.notify();
     }
 
@@ -306,29 +298,21 @@ impl Page {
                             answering
                                 .spawn(async move {
                                     let (office, looks) = {
-                                        let held =
-                                            held.lock().unwrap_or_else(PoisonError::into_inner);
+                                        let held = lock(&held);
                                         (held.office.clone(), held.looks.clone())
                                     };
-                                    let answer = office.answer(request.uri().path(), &looks);
-                                    let found = answer.is_some();
-                                    let (kind, body) = answer
-                                        .map(|answer| (answer.kind, answer.body))
-                                        .unwrap_or(("text/plain", Vec::new()));
-                                    let mut response = Response::new(body);
-                                    if !found {
-                                        *response.status_mut() = wry::http::StatusCode::NOT_FOUND;
-                                    }
-                                    for (name, value) in [
-                                        ("content-type", kind),
-                                        ("cache-control", "no-store"),
-                                        ("x-content-type-options", "nosniff"),
-                                    ] {
-                                        response.headers_mut().insert(
-                                            name,
-                                            wry::http::HeaderValue::from_static(value),
-                                        );
-                                    }
+                                    let (status, kind, body) = office
+                                        .answer(request.uri().path(), &looks)
+                                        .map_or((404, "text/plain", Vec::new()), |answer| {
+                                            (200, answer.kind, answer.body)
+                                        });
+                                    let response = Response::builder()
+                                        .status(status)
+                                        .header("content-type", kind)
+                                        .header("cache-control", "no-store")
+                                        .header("x-content-type-options", "nosniff")
+                                        .body(body)
+                                        .expect("the headers are fixed and valid");
                                     responder.respond(response);
                                 })
                                 .detach();

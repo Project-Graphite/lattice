@@ -1,6 +1,6 @@
 use super::look::{Para, Run};
 use crate::office::color::Theme;
-use crate::office::xml::{Node, attr, flag, kid, kids, name, val};
+use crate::office::xml::{Node, attr, flag, kid, named, numeric, val, valued};
 use std::collections::{HashMap, HashSet};
 
 const LEVELS: usize = 9;
@@ -33,9 +33,7 @@ pub struct Numbering {
 
 fn level(node: Node, theme: &Theme) -> Level {
     Level {
-        start: val(node, "start")
-            .and_then(|start| start.parse().ok())
-            .unwrap_or(0),
+        start: valued(node, "start").unwrap_or(0),
         kind: val(node, "numFmt").unwrap_or("decimal").to_owned(),
         text: val(node, "lvlText").unwrap_or_default().to_owned(),
         after: match val(node, "suff") {
@@ -43,23 +41,22 @@ fn level(node: Node, theme: &Theme) -> Level {
             Some("nothing") => "nothing",
             _ => "tab",
         },
-        para: kid(node, "pPr").map(Para::read).unwrap_or_default(),
-        run: kid(node, "rPr")
-            .map(|run| Run::read(run, theme))
-            .unwrap_or_default(),
-        restarts: val(node, "lvlRestart").and_then(|level| level.parse().ok()),
+        para: Para::read(kid(node, "pPr")),
+        run: Run::read(kid(node, "rPr"), theme),
+        restarts: valued(node, "lvlRestart"),
         plain: flag(node, "isLgl").unwrap_or(false),
         style: val(node, "pStyle").map(str::to_owned),
     }
 }
 
+fn place(level: Node) -> Option<usize> {
+    numeric(level, "ilvl").filter(|at| *at < LEVELS)
+}
+
 fn levels(node: Node, theme: &Theme) -> Vec<Option<Level>> {
     let mut found = vec![None; LEVELS];
-    for part in kids(node).into_iter().filter(|part| name(*part) == "lvl") {
-        if let Some(at) = attr(part, "ilvl")
-            .and_then(|at| at.parse::<usize>().ok())
-            .filter(|at| *at < LEVELS)
-        {
+    for part in named(node, "lvl") {
+        if let Some(at) = place(part) {
             found[at] = Some(level(part, theme));
         }
     }
@@ -69,15 +66,10 @@ fn levels(node: Node, theme: &Theme) -> Vec<Option<Level>> {
 impl Numbering {
     pub fn read(root: Option<Node>, theme: &Theme) -> Self {
         let mut numbering = Self::default();
-        let Some(root) = root else {
-            return numbering;
-        };
-        let families = kids(root)
-            .into_iter()
-            .filter(|node| name(*node) == "abstractNum")
+        let families = named(root, "abstractNum")
             .filter_map(|node| Some((attr(node, "abstractNumId")?, node)))
             .collect::<HashMap<_, _>>();
-        for list in kids(root).into_iter().filter(|node| name(*node) == "num") {
+        for list in named(root, "num") {
             let (Some(id), Some(mut family)) = (attr(list, "numId"), val(list, "abstractNumId"))
             else {
                 continue;
@@ -95,22 +87,14 @@ impl Numbering {
                 .get(family)
                 .map_or_else(|| vec![None; LEVELS], |node| levels(*node, theme));
             let mut starts = HashMap::new();
-            for change in kids(list)
-                .into_iter()
-                .filter(|node| name(*node) == "lvlOverride")
-            {
-                let Some(at) = attr(change, "ilvl")
-                    .and_then(|at| at.parse::<usize>().ok())
-                    .filter(|at| *at < LEVELS)
-                else {
+            for change in named(list, "lvlOverride") {
+                let Some(at) = place(change) else {
                     continue;
                 };
                 if let Some(own) = kid(change, "lvl") {
                     found[at] = Some(level(own, theme));
                 }
-                if let Some(start) =
-                    val(change, "startOverride").and_then(|start| start.parse().ok())
-                {
+                if let Some(start) = valued(change, "startOverride") {
                     starts.insert(at, start);
                 }
             }

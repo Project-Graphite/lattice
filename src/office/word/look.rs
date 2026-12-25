@@ -1,15 +1,26 @@
 use crate::office::color::{Color, Theme};
-use crate::office::xml::{self, Node, attr, flag, kid, kids, name, numeric, val};
+use crate::office::xml::{
+    self, Node, attr, flag, is_set, kid, kids, name, numeric, under, val, valued,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+pub const SIDES: [[&str; 2]; 6] = [
+    ["top", "top"],
+    ["right", "end"],
+    ["bottom", "bottom"],
+    ["left", "start"],
+    ["insideH", "insideH"],
+    ["insideV", "insideV"],
+];
+
 pub fn pixels(twips: f32) -> f32 {
     twips / 15.
 }
 
-fn twips(node: Node, wanted: &str) -> Option<f32> {
+fn twips(node: Option<Node>, wanted: &str) -> Option<f32> {
     let value = attr(node, wanted)?;
     if let Some(points) = value.strip_suffix("pt") {
         return Some(points.parse::<f32>().ok()? * 20.);
@@ -65,7 +76,7 @@ layered!(Para {
     backwards: bool,
 });
 
-pub fn border(node: Node) -> Option<String> {
+fn border(node: Node) -> Option<String> {
     let kind = match attr(node, "val")? {
         "nil" | "none" => return Some("none".to_owned()),
         "double" | "triple" => "double",
@@ -85,22 +96,16 @@ pub fn border(node: Node) -> Option<String> {
     Some(format!("{width:.1}px {kind} {color}"))
 }
 
-pub fn borders(node: Node) -> [Option<String>; 4] {
-    [
-        ["top", "top"],
-        ["right", "end"],
-        ["bottom", "bottom"],
-        ["left", "start"],
-    ]
-    .map(|names| {
-        names
+pub fn borders<const N: usize>(holder: Option<Node>) -> [Option<String>; N] {
+    std::array::from_fn(|side| {
+        SIDES[side]
             .iter()
-            .find_map(|side| kid(node, side))
+            .find_map(|name| kid(holder, name))
             .and_then(border)
     })
 }
 
-pub fn shade(node: Node) -> Option<String> {
+pub fn shade(node: Option<Node>) -> Option<String> {
     let shade = kid(node, "shd")?;
     let fill = attr(shade, "fill").and_then(Color::from_hex);
     match attr(shade, "val") {
@@ -111,7 +116,7 @@ pub fn shade(node: Node) -> Option<String> {
 }
 
 impl Run {
-    pub fn read(node: Node, theme: &Theme) -> Self {
+    pub fn read(node: Option<Node>, theme: &Theme) -> Self {
         let fonts = kid(node, "rFonts");
         Self {
             bold: flag(node, "b"),
@@ -133,20 +138,18 @@ impl Run {
             back: val(node, "highlight")
                 .map(|name| Color::named(name).map_or("transparent".to_owned(), Color::css))
                 .or_else(|| shade(node)),
-            font: fonts.and_then(|fonts| {
-                attr(fonts, "asciiTheme")
-                    .map(|name| theme.face(name))
-                    .filter(|name| !name.is_empty())
-                    .or_else(|| attr(fonts, "ascii").map(str::to_owned))
-                    .or_else(|| attr(fonts, "hAnsi").map(str::to_owned))
-            }),
-            size: val(node, "sz").and_then(|size| Some(size.parse::<f32>().ok()? / 2.)),
+            font: attr(fonts, "asciiTheme")
+                .map(|name| theme.face(name))
+                .filter(|name| !name.is_empty())
+                .or_else(|| attr(fonts, "ascii").map(str::to_owned))
+                .or_else(|| attr(fonts, "hAnsi").map(str::to_owned)),
+            size: valued::<f32>(node, "sz").map(|size| size / 2.),
             raised: val(node, "vertAlign").map(|place| match place {
                 "superscript" => "super",
                 "subscript" => "sub",
                 _ => "baseline",
             }),
-            spacing: val(node, "spacing").and_then(|space| Some(space.parse::<f32>().ok()? / 20.)),
+            spacing: valued::<f32>(node, "spacing").map(|space| space / 20.),
         }
     }
 
@@ -202,14 +205,11 @@ impl Run {
 }
 
 impl Para {
-    pub fn read(node: Node) -> Self {
+    pub fn read(node: Option<Node>) -> Self {
         let (indent, spacing) = (kid(node, "ind"), kid(node, "spacing"));
-        let indented = |names: [&str; 2]| {
-            indent.and_then(|indent| names.iter().find_map(|name| twips(indent, name)))
-        };
+        let indented = |names: [&str; 2]| names.iter().find_map(|name| twips(indent, name));
         let spaced = |name: &str, automatic: &str| {
-            let spacing = spacing?;
-            if attr(spacing, automatic).is_some_and(|on| xml::is_on(Some(on))) {
+            if is_set(spacing, automatic) {
                 return Some(280.);
             }
             twips(spacing, name)
@@ -224,40 +224,31 @@ impl Para {
             }),
             left: indented(["left", "start"]),
             right: indented(["right", "end"]),
-            first: indent.and_then(|indent| {
-                twips(indent, "hanging")
-                    .map(|hanging| -hanging)
-                    .or_else(|| twips(indent, "firstLine"))
-            }),
+            first: twips(indent, "hanging")
+                .map(|hanging| -hanging)
+                .or_else(|| twips(indent, "firstLine")),
             before: spaced("before", "beforeAutospacing"),
             after: spaced("after", "afterAutospacing"),
-            line: spacing.and_then(|spacing| {
-                let line = twips(spacing, "line")?;
-                Some(match attr(spacing, "lineRule") {
-                    Some("exact") => format!("{}pt", line / 20.),
-                    Some("atLeast") => format!("max(1.2em,{}pt)", line / 20.),
-                    _ if (line - 240.).abs() < 1. => "normal".to_owned(),
-                    _ => format!("{:.3}", line / 240. * 1.2),
-                })
+            line: twips(spacing, "line").map(|line| match attr(spacing, "lineRule") {
+                Some("exact") => format!("{}pt", line / 20.),
+                Some("atLeast") => format!("max(1.2em,{}pt)", line / 20.),
+                _ if (line - 240.).abs() < 1. => "normal".to_owned(),
+                _ => format!("{:.3}", line / 240. * 1.2),
             }),
             back: shade(node),
-            borders: kid(node, "pBdr").map(|lines| Rc::new(borders(lines))),
-            list: list.and_then(|list| val(list, "numId")).map(str::to_owned),
-            level: list
-                .and_then(|list| val(list, "ilvl"))
-                .and_then(|level| level.parse().ok()),
-            outline: val(node, "outlineLvl").and_then(|level| level.parse().ok()),
+            borders: kid(node, "pBdr").map(|lines| Rc::new(borders(Some(lines)))),
+            list: val(list, "numId").map(str::to_owned),
+            level: valued(list, "ilvl"),
+            outline: valued(node, "outlineLvl"),
             breaks: flag(node, "pageBreakBefore"),
             stops: kid(node, "tabs").map(|stops| {
                 Rc::new(
                     kids(stops)
-                        .into_iter()
                         .filter_map(|stop| {
                             let kind = match attr(stop, "val")? {
                                 "clear" | "bar" => return None,
-                                "right" | "end" => "right",
+                                "right" | "end" | "decimal" => "right",
                                 "center" => "center",
-                                "decimal" => "right",
                                 _ => "left",
                             };
                             let leader = match attr(stop, "leader") {
@@ -266,7 +257,7 @@ impl Para {
                                 Some("hyphen") => "dash",
                                 _ => "",
                             };
-                            Some((pixels(twips(stop, "pos")?), kind, leader))
+                            Some((pixels(twips(Some(stop), "pos")?), kind, leader))
                         })
                         .collect(),
                 )
@@ -304,7 +295,7 @@ impl Para {
             write!(css, "background:{back};").ok();
         }
         if let Some(borders) = &self.borders {
-            for (side, line) in ["top", "right", "bottom", "left"].iter().zip(&**borders) {
+            for ([side, _], line) in SIDES.iter().zip(&**borders) {
                 if let Some(line) = line {
                     write!(css, "border-{side}:{line};padding-{side}:2px;").ok();
                 }
@@ -346,20 +337,17 @@ impl<'a> Styles<'a> {
                 ..Style::default()
             },
         };
-        for node in root.map(kids).unwrap_or_default() {
+        for node in kids(root) {
             match name(node) {
                 "docDefaults" => {
-                    if let Some(run) = xml::under(node, &["rPrDefault", "rPr"]) {
-                        styles.base.run = Run::read(run, theme).over(&styles.base.run);
-                    }
-                    if let Some(para) = xml::under(node, &["pPrDefault", "pPr"]) {
-                        styles.base.para = Para::read(para);
-                    }
+                    let run = Run::read(under(node, &["rPrDefault", "rPr"]), theme);
+                    styles.base.run = run.over(&styles.base.run);
+                    styles.base.para = Para::read(under(node, &["pPrDefault", "pPr"]));
                 }
                 "style" => {
                     if let Some(id) = attr(node, "styleId") {
                         styles.nodes.insert(id, node);
-                        if attr(node, "default").is_some_and(|on| xml::is_on(Some(on)))
+                        if is_set(node, "default")
                             && let Some(kind) = attr(node, "type")
                         {
                             styles.usual.insert(kind, id);
@@ -382,12 +370,8 @@ impl<'a> Styles<'a> {
             if style.chain.len() > 20 {
                 break;
             }
-            if let Some(para) = kid(*node, "pPr") {
-                style.para = style.para.over(&Para::read(para));
-            }
-            if let Some(run) = kid(*node, "rPr") {
-                style.run = style.run.over(&Run::read(run, theme));
-            }
+            style.para = style.para.over(&Para::read(kid(*node, "pPr")));
+            style.run = style.run.over(&Run::read(kid(*node, "rPr"), theme));
             style.chain.push(*node);
             next = val(*node, "basedOn");
         }

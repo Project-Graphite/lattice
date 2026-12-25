@@ -1,10 +1,9 @@
-use crate::lsp::client::{Answer, Pending, lock, read, write};
+use crate::lsp::client::{Answer, Wire, listen};
 use crate::mailbox::Mailbox;
 use serde_json::{Value, json};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,13 +24,6 @@ pub enum Event {
     Exited,
 }
 
-struct Shared {
-    next: AtomicI64,
-    pending: Mutex<Pending>,
-    out: Mutex<Option<mpsc::Sender<Value>>>,
-    events: Mailbox<Event>,
-}
-
 fn refusal(message: &Value) -> String {
     let error = &message["body"]["error"];
     let Some(format) = error["format"].as_str() else {
@@ -48,89 +40,46 @@ fn refusal(message: &Value) -> String {
     )
 }
 
-impl Shared {
-    fn send(&self, message: Value) {
-        if let Some(out) = lock(&self.out).as_ref() {
-            let _ = out.send(message);
-        }
-    }
-
-    fn receive(&self, message: &Value) {
-        let text = |field: &str| message[field].as_str().unwrap_or_default().to_owned();
-        match message["type"].as_str() {
-            Some("response") => {
-                let waiting = message["request_seq"]
-                    .as_i64()
-                    .and_then(|seq| lock(&self.pending).waiting.remove(&seq));
-                if let Some(waiting) = waiting {
-                    waiting.send(if message["success"] == true {
-                        Ok(message["body"].clone())
-                    } else {
-                        Err(refusal(message))
-                    });
-                }
-            }
-            Some("event") => self.events.send(Event::Told {
-                event: text("event"),
-                body: message["body"].clone(),
-            }),
-            Some("request") => self.events.send(Event::Asked {
-                seq: message["seq"].as_i64().unwrap_or_default(),
-                command: text("command"),
-                arguments: message["arguments"].clone(),
-            }),
-            _ => {}
-        }
-    }
-
-    fn close(&self) {
-        let mut pending = lock(&self.pending);
-        pending.closed = true;
-        for (_, waiting) in pending.waiting.drain() {
-            waiting.send(Err(GONE.to_owned()));
-        }
-        drop(pending);
-        lock(&self.out).take();
-        self.events.send(Event::Exited);
+fn receive(wire: &Wire<Event>, message: &Value) {
+    let text = |field: &str| message[field].as_str().unwrap_or_default().to_owned();
+    match message["type"].as_str() {
+        Some("response") => wire.answer(
+            &message["request_seq"],
+            if message["success"] == true {
+                Ok(message["body"].clone())
+            } else {
+                Err(refusal(message))
+            },
+        ),
+        Some("event") => wire.events.send(Event::Told {
+            event: text("event"),
+            body: message["body"].clone(),
+        }),
+        Some("request") => wire.events.send(Event::Asked {
+            seq: message["seq"].as_i64().unwrap_or_default(),
+            command: text("command"),
+            arguments: message["arguments"].clone(),
+        }),
+        _ => {}
     }
 }
 
 #[derive(Clone)]
-pub struct Connection(Arc<Shared>);
+pub struct Connection(Arc<Wire<Event>>);
 
 impl Connection {
     pub fn new(
         reader: impl Read + Send + 'static,
-        mut writer: impl Write + Send + 'static,
+        writer: impl Write + Send + 'static,
         events: Mailbox<Event>,
     ) -> io::Result<Self> {
-        let (out, outgoing) = mpsc::channel::<Value>();
-        let shared = Arc::new(Shared {
-            next: AtomicI64::new(1),
-            pending: Mutex::default(),
-            out: Mutex::new(Some(out)),
-            events,
-        });
-        thread::Builder::new()
-            .name("debugger-write".to_owned())
-            .spawn(move || {
-                for message in outgoing {
-                    if write(&mut writer, &message).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        let reading = shared.clone();
-        thread::Builder::new()
-            .name("debugger-read".to_owned())
-            .spawn(move || {
-                let mut reader = BufReader::new(reader);
-                while let Ok(Some(message)) = read(&mut reader) {
-                    reading.receive(&message);
-                }
-                reading.close();
-            })?;
-        Ok(Self(shared))
+        let wire = Arc::new(Wire::new("debugger", GONE, writer, events)?);
+        let hearing = wire.clone();
+        listen("debugger", reader, move |message| match message {
+            Some(message) => receive(&hearing, &message),
+            None => hearing.close(Event::Exited),
+        })?;
+        Ok(Self(wire))
     }
 
     pub fn dial(port: u16, events: Mailbox<Event>) -> io::Result<Self> {
@@ -149,33 +98,22 @@ impl Connection {
         command: &str,
         arguments: Value,
     ) -> impl Future<Output = Answer> + Send + use<> {
-        let inbox = Mailbox::new();
-        let mut message = json!({ "type": "request", "command": command });
+        let seq = self.0.number();
+        let mut message = json!({ "seq": seq, "type": "request", "command": command });
         if !arguments.is_null() {
             message["arguments"] = arguments;
         }
-        let mut pending = lock(&self.0.pending);
-        if pending.closed {
-            inbox.send(Err(GONE.to_owned()));
-        } else {
-            let seq = self.0.next.fetch_add(1, Ordering::Relaxed);
-            message["seq"] = seq.into();
-            pending.waiting.insert(seq, inbox.clone());
-            self.0.send(message);
-        }
-        drop(pending);
+        let inbox = self.0.wait_for(seq);
+        self.0.send(message);
         async move {
-            inbox
-                .receive()
-                .await
-                .pop_front()
-                .unwrap_or_else(|| Err(GONE.to_owned()))
+            let answer = inbox.receive().await.pop_front();
+            answer.expect("a mailbox is never empty when it wakes")
         }
     }
 
     pub fn respond(&self, seq: i64, command: &str, refused: Option<&str>) {
         self.0.send(json!({
-            "seq": self.0.next.fetch_add(1, Ordering::Relaxed),
+            "seq": self.0.number(),
             "type": "response",
             "request_seq": seq,
             "command": command,
@@ -189,7 +127,8 @@ impl Connection {
 pub mod tests {
     use super::*;
     use crate::lsp::client::tests::wait;
-    use std::io::{PipeReader, PipeWriter};
+    use crate::lsp::client::{read, write};
+    use std::io::{BufReader, PipeReader, PipeWriter};
     use std::net::TcpListener;
 
     pub struct Adapter {

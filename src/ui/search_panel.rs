@@ -1,7 +1,8 @@
 use super::asker::About;
+use super::debug_panel::follow_width;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::parts::{HubExt, one_line};
+use super::viewer::after;
 use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
@@ -9,12 +10,14 @@ use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ElementExt, Selectable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +25,6 @@ const ASKED_ABOUT: usize = 40;
 const ROW: Pixels = px(26.);
 const PAGE: isize = 12;
 const PAUSE: Duration = Duration::from_millis(150);
-const WIDE: Pixels = px(600.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -35,13 +37,6 @@ pub enum Target {
 enum Row {
     File(usize),
     Hit(usize, usize),
-}
-
-#[derive(Clone, Copy)]
-enum Toggle {
-    Case,
-    Word,
-    Regex,
 }
 
 pub struct SearchPanel {
@@ -69,7 +64,7 @@ pub struct SearchPanel {
     scroll: UniformListScrollHandle,
     stop: Stop,
     undo: Vec<Change>,
-    wide: bool,
+    wide: Rc<Cell<bool>>,
     _running: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -139,7 +134,7 @@ impl SearchPanel {
             scroll: UniformListScrollHandle::new(),
             stop: Stop::default(),
             undo: Vec::new(),
-            wide: false,
+            wide: Rc::default(),
             _running: None,
             _subscriptions: subscriptions,
         }
@@ -195,7 +190,7 @@ impl SearchPanel {
         }
     }
 
-    fn search(&mut self, after: Duration, cx: &mut Context<Self>) {
+    fn search(&mut self, pause: Duration, cx: &mut Context<Self>) {
         let query = self.asked(cx);
         let roots = self.desk.read(cx).roots(cx);
         self.stop.stop();
@@ -209,28 +204,25 @@ impl SearchPanel {
             return;
         }
         let stop = self.stop.clone();
-        self._running = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(after).await;
-            let asked = query.clone();
-            let result = cx
-                .background_spawn(async move { search::run(&roots, &asked, &stop) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.searching = false;
-                this.query = query;
-                this.folded.clear();
-                this.current = None;
-                this.selected = 0;
-                match result {
-                    Ok(found) => this.found = Some(Arc::new(found)),
-                    Err(problem) => {
-                        this.found = None;
-                        this.problem = Some(problem);
-                    }
+        let pause = cx.background_executor().timer(pause);
+        let searching = cx.background_spawn(async move {
+            pause.await;
+            (search::run(&roots, &query, &stop), query)
+        });
+        self._running = Some(after(searching, cx, |this, (result, query), cx| {
+            this.searching = false;
+            this.query = query;
+            this.folded.clear();
+            this.current = None;
+            this.selected = 0;
+            match result {
+                Ok(found) => this.found = Some(Arc::new(found)),
+                Err(problem) => {
+                    this.found = None;
+                    this.problem = Some(problem);
                 }
-                this.arrange(cx);
-            })
-            .ok();
+            }
+            this.arrange(cx);
         }));
         cx.notify();
     }
@@ -281,7 +273,7 @@ impl SearchPanel {
         } else {
             open
         };
-        self.hub.open(open, cx);
+        self.hub.update(cx, |hub, cx| hub.open(open, cx));
     }
 
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -359,7 +351,7 @@ impl SearchPanel {
         let typed = self.replacement.read(cx).value().to_string();
         let with = match With::new(&self.query, &typed) {
             Ok(with) => with,
-            Err(problem) => return self.hub.fail(problem, cx),
+            Err(problem) => return self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
         };
         let working = cx.background_spawn(async move {
             let (mut changes, mut problems, mut count) = (Vec::new(), Vec::new(), 0);
@@ -385,24 +377,20 @@ impl SearchPanel {
             }
             (changes, problems, count)
         });
-        cx.spawn(async move |this, cx| {
-            let (changes, problems, count) = working.await;
-            this.update(cx, |this, cx| {
-                let files = changes.len();
-                if files > 0 {
-                    this.undo = changes;
-                    cx.emit(SearchEvent::Written);
+        after(working, cx, |this, (changes, problems, count), cx| {
+            let files = changes.len();
+            if files > 0 {
+                this.undo = changes;
+                cx.emit(SearchEvent::Written);
+            }
+            this.hub.update(cx, |hub, cx| {
+                if !problems.is_empty() {
+                    hub.fail(problems.join(". "), cx);
+                } else {
+                    hub.say(format!("Replaced {count} in {files} files"), cx);
                 }
-                this.hub.update(cx, |hub, cx| {
-                    if !problems.is_empty() {
-                        hub.fail(problems.join(". "), cx);
-                    } else {
-                        hub.say(format!("Replaced {count} in {files} files"), cx);
-                    }
-                });
-                this.search(Duration::ZERO, cx);
-            })
-            .ok();
+            });
+            this.search(Duration::ZERO, cx);
         })
         .detach();
     }
@@ -410,17 +398,13 @@ impl SearchPanel {
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         let changes = std::mem::take(&mut self.undo);
         let working = cx.background_spawn(async move { search::undo(&changes) });
-        cx.spawn(async move |this, cx| {
-            let result = working.await;
-            this.update(cx, |this, cx| {
-                cx.emit(SearchEvent::Written);
-                this.hub.update(cx, |hub, cx| match result {
-                    Ok(()) => hub.say("Replace undone", cx),
-                    Err(problem) => hub.fail(problem, cx),
-                });
-                this.search(Duration::ZERO, cx);
-            })
-            .ok();
+        after(working, cx, |this, result, cx| {
+            cx.emit(SearchEvent::Written);
+            this.hub.update(cx, |hub, cx| match result {
+                Ok(()) => hub.say("Replace undone", cx),
+                Err(problem) => hub.fail(problem, cx),
+            });
+            this.search(Duration::ZERO, cx);
         })
         .detach();
     }
@@ -457,53 +441,31 @@ impl SearchPanel {
         });
     }
 
-    fn toggle(
-        &self,
-        toggle: Toggle,
-        id: &'static str,
-        glyph: IconName,
-        tip: &'static str,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        tool(id, glyph, tip)
-            .selected(on)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let flag = match toggle {
-                    Toggle::Case => &mut this.case,
-                    Toggle::Word => &mut this.word,
-                    Toggle::Regex => &mut this.regex,
-                };
-                *flag = !*flag;
-                this.search(Duration::ZERO, cx);
-            }))
-    }
-
     fn form(&self, cx: &mut Context<Self>) -> Div {
+        let toggle = |button: Button, on: bool, flag: fn(&mut Self) -> &mut bool| {
+            button
+                .selected(on)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let flag = flag(this);
+                    *flag = !*flag;
+                    this.search(Duration::ZERO, cx);
+                }))
+        };
         let toggles = h_flex()
-            .child(self.toggle(
-                Toggle::Case,
-                "match-case",
-                IconName::CaseSensitive,
-                "Match case",
+            .child(toggle(
+                tool("match-case", IconName::CaseSensitive, "Match case"),
                 self.case,
-                cx,
+                |this| &mut this.case,
             ))
-            .child(self.toggle(
-                Toggle::Word,
-                "whole-word",
-                IconName::WholeWord,
-                "Whole word",
+            .child(toggle(
+                tool("whole-word", IconName::WholeWord, "Whole word"),
                 self.word,
-                cx,
+                |this| &mut this.word,
             ))
-            .child(self.toggle(
-                Toggle::Regex,
-                "regex",
-                IconName::Regex,
-                "Regular expression",
+            .child(toggle(
+                tool("regex", IconName::Regex, "Regular expression"),
                 self.regex,
-                cx,
+                |this| &mut this.regex,
             ));
         v_flex()
             .px_2()
@@ -543,9 +505,11 @@ impl SearchPanel {
             })
     }
 
-    fn about(&self) -> Option<About> {
-        let found = self.found.as_ref().filter(|found| found.count > 0)?;
-        Some(About::list(
+    fn ask(&self, cx: &mut Context<Self>) {
+        let Some(found) = &self.found else {
+            return;
+        };
+        let about = About::list(
             self.summary(),
             &format!("This is about where “{}” was found:", self.query.text),
             found.files.iter().take(ASKED_ABOUT).map(|file| {
@@ -557,7 +521,9 @@ impl SearchPanel {
                     .collect::<Vec<_>>();
                 format!("{}: line {}", file.path.display(), lines.join(", "))
             }),
-        ))
+        );
+        self.hub
+            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
 
     fn summary(&self) -> String {
@@ -581,7 +547,20 @@ impl SearchPanel {
         }
     }
 
-    fn line(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn put(&self, cx: &App) -> Option<(String, Option<With>)> {
+        self.replacing.then(|| {
+            let typed = self.replacement.read(cx).value().to_string();
+            let with = With::new(&self.query, &typed).ok();
+            (typed, with)
+        })
+    }
+
+    fn line(
+        &self,
+        at: usize,
+        put: Option<&(String, Option<With>)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (Some(found), Some(&shown)) = (&self.found, self.rows.get(at)) else {
             return div().into_any_element();
         };
@@ -660,12 +639,10 @@ impl SearchPanel {
             }
             Row::Hit(file, hit) => {
                 let [before, matched, after] = &found.files[file].hits[hit].preview;
-                let put = self.replacing.then(|| {
-                    let typed = self.replacement.read(cx).value().to_string();
-                    With::new(&self.query, &typed)
-                        .ok()
+                let put = put.map(|(typed, with)| {
+                    with.as_ref()
                         .and_then(|with| with.put(matched, &(0..matched.len())))
-                        .unwrap_or(typed)
+                        .unwrap_or_else(|| typed.clone())
                 });
                 let marked = before.len()..before.len() + matched.len();
                 let mut text = format!("{before}{matched}");
@@ -698,7 +675,13 @@ impl SearchPanel {
                 text.push_str(after);
                 base.pl(px(34.))
                     .pr_2()
-                    .child(one_line(StyledText::new(text).with_highlights(highlights)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(StyledText::new(text).with_highlights(highlights)),
+                    )
                     .when(self.replacing, |this| {
                         this.child(replace(Target::Hit(file, hit), "Replace this one", cx))
                     })
@@ -711,22 +694,22 @@ impl SearchPanel {
 impl Render for SearchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let this = cx.entity();
         let header = panel_header(
             "Search",
             h_flex()
-                .when_some(self.about(), |tools, about| {
-                    tools.child(
-                        tool(
-                            "ask",
-                            IconName::BotMessageSquare,
-                            "Ask an agent about these",
+                .when(
+                    self.found.as_ref().is_some_and(|found| found.count > 0),
+                    |tools| {
+                        tools.child(
+                            tool(
+                                "ask",
+                                IconName::BotMessageSquare,
+                                "Ask an agent about these",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.open(Open::About(about.clone()), cx);
-                        })),
-                    )
-                })
+                    },
+                )
                 .when(!self.undo.is_empty(), |tools| {
                     tools.child(
                         tool("undo-replace", IconName::Undo2, "Undo replace")
@@ -782,7 +765,8 @@ impl Render for SearchPanel {
                     "results",
                     self.rows.len(),
                     cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|at| this.line(at, cx)).collect()
+                        let put = this.put(cx);
+                        range.map(|at| this.line(at, put.as_ref(), cx)).collect()
                     }),
                 )
                 .track_scroll(&self.scroll)
@@ -797,7 +781,7 @@ impl Render for SearchPanel {
                 None,
                 cx,
             )
-        } else if self.wide {
+        } else if self.wide.get() {
             h_flex()
                 .flex_1()
                 .min_h_0()
@@ -815,18 +799,7 @@ impl Render for SearchPanel {
             .size_full()
             .track_focus(&self.focus)
             .key_context("Search")
-            .on_prepaint(move |bounds, _, cx| {
-                let wide = bounds.size.width >= WIDE;
-                if this.read(cx).wide != wide {
-                    let this = this.clone();
-                    cx.defer(move |cx| {
-                        this.update(cx, |this, cx| {
-                            this.wide = wide;
-                            cx.notify();
-                        });
-                    });
-                }
-            })
+            .map(|this| follow_width(this, &self.wide, cx))
             .child(header)
             .child(body)
     }
