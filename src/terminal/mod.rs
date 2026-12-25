@@ -6,6 +6,7 @@ mod keys;
 mod links;
 mod marks;
 mod problems;
+mod question;
 mod shells;
 mod tags;
 
@@ -17,6 +18,7 @@ use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
+pub use question::Question;
 pub use shells::tagged;
 
 use crate::mailbox::Mailbox;
@@ -580,7 +582,9 @@ impl Terminal {
         let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);
         match agent {
             Agent::Claude => None,
-            _ if title.starts_with("[ ! ]") => Some(Activity::NeedsYou),
+            _ if title.starts_with("[ ! ]") || title.starts_with("[ . ]") => {
+                Some(Activity::NeedsYou)
+            }
             _ if title.starts_with(spins) || self.last_lines(BOTTOM_LINES).contains("esc to ") => {
                 Some(Activity::Working)
             }

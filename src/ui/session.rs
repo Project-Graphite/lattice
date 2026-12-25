@@ -764,12 +764,7 @@ impl SessionTab {
         {
             self.adopt(cx);
         }
-        let is_working = self.works(cx);
-        if self.is_working != is_working {
-            self.is_working = is_working;
-            self.arrange();
-            self.measure_from(self.conversation.turn());
-        }
+        self.look_at_terminal(cx);
         self.be_in_front(cx);
         let Some(id) = self.id.clone() else {
             return cx.notify();
@@ -813,6 +808,15 @@ impl SessionTab {
             self.keep_up(cx);
         }
         cx.notify();
+    }
+
+    fn keep_working(&mut self, cx: &App) {
+        let is_working = self.works(cx);
+        if self.is_working != is_working {
+            self.is_working = is_working;
+            self.arrange();
+            self.measure_from(self.conversation.turn());
+        }
     }
 
     fn has_begun(&self, since: u64, cx: &App) -> bool {
@@ -860,6 +864,11 @@ impl SessionTab {
 
     fn look_again(&mut self, cx: &mut Context<Self>) {
         self.learn_from_terminal(cx);
+        let was_working = self.is_working;
+        self.look_at_terminal(cx);
+        if was_working || self.is_working {
+            cx.notify();
+        }
         if self.is_unnamed() {
             self.look_for_its_name(cx);
         }
@@ -869,9 +878,6 @@ impl SessionTab {
         }
         if self.reading && self._reading.is_none() {
             self.read_again(cx);
-        }
-        if self.is_working != self.works(cx) || self.is_working {
-            cx.notify();
         }
         self.keep_up(cx);
     }
@@ -1372,13 +1378,7 @@ impl Render for SessionTab {
                 .asks
                 .clone()
         });
-        let elsewhere = self.reading
-            && self.is_running(cx)
-            && self.cards.is_empty()
-            && self.asks_here().is_empty()
-            && !self.has_taken_over()
-            && asks.is_none()
-            && self.activity(cx) == Some(Activity::NeedsYou);
+        let elsewhere = asks.is_none() && self.asks_in_terminal(cx);
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -1406,7 +1406,14 @@ impl Render for SessionTab {
                         },
                         ..event.clone()
                     };
-                    press(&this.asking(), &pressed, window, cx);
+                    let asking = this.asking();
+                    match key.parse::<usize>().ok().and_then(|key| key.checked_sub(1)) {
+                        Some(at) if asking.is_empty() && this.asks_in_terminal(cx) => {
+                            cx.stop_propagation();
+                            this.choose_in_terminal(at, cx);
+                        }
+                        _ => press(&asking, &pressed, window, cx),
+                    }
                 }
             }))
             .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
@@ -1536,33 +1543,7 @@ impl Render for SessionTab {
                     .child(state_mark(Activity::NeedsYou, cx))
                     .child(div().flex_1().min_w_0().child(asks))
             }))
-            .when(elsewhere, |this| {
-                this.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_2()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(ink.outline_strong)
-                        .bg(ink.surface)
-                        .text_size(px(12.5))
-                        .child(state_mark(Activity::NeedsYou, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child("It asks you something in the terminal"),
-                        )
-                        .child(
-                            Button::new("show-terminal")
-                                .primary()
-                                .small()
-                                .label("Show the terminal")
-                                .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
-                        ),
-                )
-            })
+            .children(elsewhere.then(|| self.question_in_terminal(cx)))
             .children(talk)
             .children(ending)
             .font_normal()

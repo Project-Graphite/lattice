@@ -119,10 +119,8 @@ impl Step {
         self.outcome = Some(outcome);
     }
 
-    pub fn failed(&self) -> bool {
-        self.outcome
-            .as_ref()
-            .is_some_and(|outcome| outcome.ending != Ending::Done)
+    pub fn ending(&self) -> Option<Ending> {
+        self.outcome.as_ref().map(|outcome| outcome.ending)
     }
 
     pub fn lines(&self) -> (usize, usize) {

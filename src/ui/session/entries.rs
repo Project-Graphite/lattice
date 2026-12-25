@@ -374,11 +374,12 @@ impl SessionTab {
             Entry::Step(step) => Some(step),
             _ => None,
         });
-        let (mut count, mut failed, mut added, mut removed) = (0, 0, 0, 0);
+        let (mut count, mut failed, mut refused, mut added, mut removed) = (0, 0, 0, 0, 0);
         for step in steps {
             let (more, less) = step.lines();
             count += 1;
-            failed += usize::from(step.failed());
+            failed += usize::from(step.ending() == Some(Ending::Failed));
+            refused += usize::from(step.ending() == Some(Ending::Refused));
             added += more;
             removed += less;
         }
@@ -407,14 +408,17 @@ impl SessionTab {
                     ))
                     .child(div().flex_shrink_0().child(counted(count)))
                     .child(div().flex_1().min_w_0().truncate().child(used(entries)))
-                    .when(failed > 0, |this| {
-                        this.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(ink.danger)
-                                .child(format!("{failed} failed")),
-                        )
-                    })
+                    .children(
+                        [(failed, "failed"), (refused, "not allowed")]
+                            .into_iter()
+                            .filter(|(steps, _)| *steps > 0)
+                            .map(|(steps, how)| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(ink.danger)
+                                    .child(format!("{steps} {how}"))
+                            }),
+                    )
                     .child(plus_minus(added, removed, ink).flex_shrink_0())
                     .children(
                         worth_telling(took(entries))

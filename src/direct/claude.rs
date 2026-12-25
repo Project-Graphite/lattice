@@ -141,6 +141,8 @@ impl Told {
                 })]
             }
             Some("saved") => vec![Event::Saved],
+            Some("plan") => vec![Event::Plan(text("text"))],
+            Some("state") => vec![Event::AsksInTerminal(said["status"] == "waiting")],
             Some("session") => vec![
                 Event::Session(text("id")),
                 Event::Ready,
@@ -286,6 +288,23 @@ mod tests {
         let over = |reason: &str| Told::default().hear(&json!({"k":"done","reason":reason}));
         assert_eq!(over("aborted"), [Event::Over(Ending::Stopped)]);
         assert_eq!(over("answer"), [Event::Over(Ending::Done)]);
+    }
+
+    #[test]
+    fn what_the_terminal_asks_is_told() {
+        let hear = |said: Value| Told::default().hear(&said);
+        assert_eq!(
+            hear(json!({"k":"state","status":"waiting"})),
+            [Event::AsksInTerminal(true)]
+        );
+        assert_eq!(
+            hear(json!({"k":"state","status":"busy"})),
+            [Event::AsksInTerminal(false)]
+        );
+        assert_eq!(
+            hear(json!({"k":"plan","text":"# Oil the hinge"})),
+            [Event::Plan("# Oil the hinge".to_owned())]
+        );
     }
 
     #[test]

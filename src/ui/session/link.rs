@@ -11,11 +11,11 @@ use crate::direct::{
 use crate::live::Activity;
 use crate::settings::Settings;
 use crate::system::is_running;
-use crate::terminal::Launch;
+use crate::terminal::{Launch, Question};
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::requests::RequestCard;
-use crate::ui::saying::Message;
+use crate::ui::saying::{Message, type_into};
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::VecDeque;
@@ -31,6 +31,7 @@ const TAKEN_WITHIN: Duration = Duration::from_secs(20);
 const MODE_TURNS_WITHIN: Duration = Duration::from_secs(3);
 const MODES_TRIED: u8 = 6;
 const NEXT_MODE: &[u8] = b"\x1b[Z";
+const BACK_UP: &[u8] = b"\x1b[A";
 
 pub struct Link {
     connection: Connection,
@@ -65,6 +66,11 @@ pub struct Direct {
     pub over: Option<Over>,
     pub failed: Option<String>,
     pub notice: Option<Notice>,
+    pub asks_in_terminal: bool,
+    pub plan: Option<String>,
+    pub question: Option<Question>,
+    chose: Option<usize>,
+    seems: Option<Activity>,
     pub is_returning: bool,
     pub is_stale: bool,
     returns_with: Option<Status>,
@@ -130,6 +136,64 @@ impl SessionTab {
     pub(super) fn asks_here(&self) -> &[(String, Entity<RequestCard>)] {
         let link = self.direct.link.as_ref();
         link.map(|link| &link.cards[..]).unwrap_or_default()
+    }
+
+    pub(super) fn asks_in_terminal(&self, cx: &App) -> bool {
+        self.reading
+            && self.terminal.is_some()
+            && self.is_running(cx)
+            && self.cards.is_empty()
+            && self.asks_here().is_empty()
+            && !self.has_taken_over()
+            && (self.direct.asks_in_terminal
+                || self.activity(cx).or(self.direct.seems) == Some(Activity::NeedsYou))
+    }
+
+    pub(super) fn look_at_terminal(&mut self, cx: &mut Context<Self>) {
+        let terminal = self.terminal.as_ref().zip(self.agent);
+        self.direct.seems = terminal.and_then(|(terminal, agent)| terminal.read(cx).seems(agent));
+        self.keep_working(cx);
+        self.read_question(cx);
+    }
+
+    fn read_question(&mut self, cx: &mut Context<Self>) {
+        let terminal = self.terminal.as_ref();
+        let terminal = terminal.filter(|_| self.asks_in_terminal(cx));
+        let question = terminal.and_then(|terminal| terminal.read(cx).question());
+        if question.is_none() {
+            self.direct.chose = None;
+        }
+        if self.direct.question != question {
+            self.direct.question = question;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn takes_words(&self) -> bool {
+        let question = self.direct.question.as_ref();
+        question.is_some_and(|question| self.direct.chose == Some(question.marked))
+    }
+
+    pub(super) fn choose_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(terminal) = &self.terminal {
+            terminal.read(cx).write(BACK_UP);
+        }
+        self.direct.chose = None;
+        cx.notify();
+    }
+
+    pub(super) fn choose_in_terminal(&mut self, at: usize, cx: &mut Context<Self>) {
+        let asked = self.direct.question.clone();
+        self.read_question(cx);
+        if let Some(terminal) = &self.terminal
+            && asked.as_ref().is_some_and(|asked| at < asked.choices.len())
+            && asked == self.direct.question
+        {
+            terminal.read(cx).write(format!("{}", at + 1).into_bytes());
+            self.direct.question = None;
+            self.direct.chose = Some(at);
+            cx.notify();
+        }
     }
 
     pub(super) fn can_take_over(&self, cx: &App) -> bool {
@@ -305,6 +369,13 @@ impl SessionTab {
                         link.asks.retain(|asked| asked.key != *key);
                     }
                 }
+                Event::Plan(plan) => {
+                    self.direct.plan = Some(plan.clone()).filter(|plan| !plan.is_empty());
+                }
+                Event::AsksInTerminal(asks) => {
+                    self.direct.asks_in_terminal = *asks;
+                    self.direct.plan = self.direct.plan.take().filter(|_| *asks);
+                }
                 Event::Problem(problem) => self.direct.failed = Some(problem.clone()),
                 Event::Gone(problem) => self.lost(problem.clone(), window, cx),
                 _ => {}
@@ -383,7 +454,7 @@ impl SessionTab {
         }
         let over = self.direct.over;
         let activity = match over {
-            _ if !link.asks.is_empty() => Activity::NeedsYou,
+            _ if !link.asks.is_empty() || self.direct.asks_in_terminal => Activity::NeedsYou,
             _ if self.direct.began.is_some() => Activity::Working,
             Some(over) if over.ending == Ending::Done => Activity::Finished,
             Some(over) if over.ending == Ending::Failed => Activity::Failed,
@@ -406,7 +477,7 @@ impl SessionTab {
             return self.direct.began.is_some();
         }
         matches!(
-            self.turn_state(cx),
+            self.turn_state(cx).or(self.direct.seems),
             Some(Activity::Working | Activity::Stalled)
         )
     }
@@ -495,6 +566,7 @@ impl SessionTab {
             link.asks.clear();
             link.is_ready = false;
             self.direct.told = None;
+            self.direct.asks_in_terminal = false;
             if let Some(id) = self.id.clone() {
                 self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
             }
@@ -828,17 +900,30 @@ impl SessionTab {
         &mut self,
         model: Option<String>,
         effort: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.notify();
         if self.agent == Some(Agent::Claude) {
             for (command, value) in [("model", model), ("effort", effort)] {
-                if let (Some(value), Some(id)) = (value, &self.id) {
-                    self.hub.update(cx, |hub, cx| {
-                        if let Err(problem) = hub.say_to(id, format!("/{command} {value}"), cx) {
-                            hub.fail(problem, cx);
-                        }
-                    });
+                let Some(value) = value else {
+                    continue;
+                };
+                let message = Message::new(format!("/{command} {value}"), Vec::new());
+                if !self.look_before(&message, window, cx) {
+                    return;
+                }
+                let told = match (&self.id, &self.terminal) {
+                    (Some(id), _) => {
+                        let hub = self.hub.clone();
+                        hub.update(cx, |hub, cx| hub.send_to(id, message, cx))
+                            .map(drop)
+                    }
+                    (None, Some(terminal)) => type_into(terminal, &message, cx),
+                    _ => return,
+                };
+                if let Err(problem) = told {
+                    self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
                 }
             }
         } else if self.has_taken_over() {
@@ -1100,6 +1185,111 @@ mod tests {
         wire.tab.read_with(told.cx, |tab, cx| {
             assert!(!tab.is_linked() && tab.is_running(cx));
         });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    fn wait_for(told: &mut Told, terminal: &Entity<Terminal>, words: &str) {
+        let shows = |terminal: &Terminal, _: &App| {
+            terminal.takes_a_paste() && terminal.last_lines(12).contains(words)
+        };
+        for _ in 0..200 {
+            told.cx.run_until_parked();
+            if terminal.read_with(told.cx, shows) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let shown = terminal.read_with(told.cx, |terminal, _| terminal.last_lines(12));
+        panic!("{words} is not in\n{shown}");
+    }
+
+    #[gpui_kit::test]
+    fn a_question_in_the_terminal_is_answered_from_its_conversation(cx: &mut TestAppContext) {
+        let mut told = Told::new("asked", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            let mut launch = echoing();
+            let script = launch.args.last_mut().unwrap();
+            *script = if cfg!(windows) {
+                format!("'Which paint?'; '> 1. Say it yourself'; '  2. Red'; {script}")
+            } else {
+                format!("printf 'Which paint?\\n> 1. Say it yourself\\n  2. Red\\n'; {script}")
+            };
+            Terminal::open(launch, &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.live.sessions = vec![live("gate", Activity::Working, 1)];
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wait_for(&mut told, &terminal, "2. Red");
+        told.cx
+            .update(|window, cx| wire.tab.update(cx, |tab, cx| tab.focus(window, cx)));
+        let look = |told: &mut Told| {
+            wire.tab.update(told.cx, |tab, cx| tab.look_at_terminal(cx));
+        };
+        wire.say(
+            &mut told,
+            [
+                Event::Session("gate".to_owned()),
+                Event::Ready,
+                Event::Began,
+                Event::Plan("# Paint the gate".to_owned()),
+            ],
+        );
+        look(&mut told);
+        wire.tab
+            .read_with(told.cx, |tab, _| assert_eq!(tab.direct.question, None));
+
+        wire.say(&mut told, [Event::AsksInTerminal(true)]);
+        look(&mut told);
+        assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
+        wire.tab.read_with(told.cx, |tab, _| {
+            let question = tab.direct.question.as_ref().unwrap();
+            assert_eq!(question.text, "Which paint?");
+            assert_eq!(question.choices.len(), 2);
+            assert_eq!(tab.direct.plan.as_deref(), Some("# Paint the gate"));
+        });
+        told.cx.simulate_keystrokes("alt-3");
+        wire.tab
+            .read_with(told.cx, |tab, _| assert_eq!(tab.direct.chose, None));
+        told.cx.simulate_keystrokes("alt-1");
+        look(&mut told);
+        wire.tab
+            .read_with(told.cx, |tab, _| assert!(tab.takes_words()));
+        wire.send(&mut told, "Blue");
+        wait_for(&mut told, &terminal, "Blue");
+        assert_eq!(wire.written(&mut told), "");
+        assert!(wire.sent().is_empty());
+
+        wire.say(&mut told, [Event::AsksInTerminal(false)]);
+        look(&mut told);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Working));
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.direct.question.is_none() && tab.direct.plan.is_none());
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_model_can_be_picked_before_the_first_message(cx: &mut TestAppContext) {
+        let mut told = Told::new("picked", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wait_for(&mut told, &terminal, "");
+        wire.tab.update(told.cx, |tab, _| tab.id = None);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.pick_model(Some("sonnet".to_owned()), None, window, cx);
+            });
+        });
+        wait_for(&mut told, &terminal, "/model sonnet");
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
         told.end();

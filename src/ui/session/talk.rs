@@ -3,20 +3,21 @@ use super::{SessionEvent, SessionTab};
 use crate::agents::Agent;
 use crate::agents::steps::Ending;
 use crate::live::Activity;
-use crate::theme::{Ink, ink};
+use crate::theme::{Ink, MONO_FONT, ink};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Composer, ComposerEvent, Situation};
 use crate::ui::context::{self, Fill};
 use crate::ui::saying::{Message, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
-use crate::ui::{icon, motion, now_ms, tool};
+use crate::ui::{icon, motion, now_ms, state_mark, tool};
 use crate::worktime::dollars;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::time::Duration;
@@ -69,8 +70,12 @@ impl SessionTab {
                     this.composer
                         .update(cx, |composer, cx| composer.recall(&said, *by, window, cx));
                 }
-                ComposerEvent::Model(model) => this.pick_model(Some(model.clone()), None, cx),
-                ComposerEvent::Effort(effort) => this.pick_model(None, Some(effort.clone()), cx),
+                ComposerEvent::Model(model) => {
+                    this.pick_model(Some(model.clone()), None, window, cx)
+                }
+                ComposerEvent::Effort(effort) => {
+                    this.pick_model(None, Some(effort.clone()), window, cx)
+                }
                 ComposerEvent::Mode(mode) => this.pick_mode(mode.clone(), cx),
                 ComposerEvent::NextMode => this.next_mode(cx),
             },
@@ -207,6 +212,15 @@ impl SessionTab {
             return;
         }
         let mut message = Message::new(text, pictures);
+        if self.takes_words()
+            && let Some(terminal) = &self.terminal
+        {
+            match type_into(terminal, &message, cx) {
+                Ok(()) => self.clear_box(window, cx),
+                Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            }
+            return;
+        }
         if self.can_go_on(cx) {
             return self.go_on(message, window, cx);
         }
@@ -310,6 +324,104 @@ impl SessionTab {
             .text_size(SMALL)
             .child(icon(glyph, 14.).text_color(color))
             .child(div().id(id).flex_1().min_w_0().child(text))
+    }
+
+    pub(super) fn question_in_terminal(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let agent = self.agent.map_or("The agent", Agent::name);
+        let question = self.direct.question.as_ref();
+        let show = Button::new("show-terminal")
+            .label("Show the terminal")
+            .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)));
+        let takes_words = self.takes_words();
+        let choices = question.filter(|_| !takes_words).into_iter();
+        let choices = choices.flat_map(|question| &question.choices);
+        let choices = choices.enumerate().map(|(at, choice)| {
+            Button::new(("choice", at))
+                .max_w_full()
+                .when(at == 0, ButtonVariants::primary)
+                .label(choice.words.clone())
+                .when(!choice.more.is_empty(), |this| {
+                    let more = choice.more.clone();
+                    this.child(div().min_w_0().truncate().opacity(0.8).child(more.clone()))
+                        .tooltip(format!("{} {more}", choice.words))
+                })
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .opacity(0.8)
+                        .child(format!("Alt+{}", at + 1)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_in_terminal(at, cx)))
+        });
+        v_flex()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(ink.outline_strong)
+            .bg(ink.surface)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(self.look.0 * 54.))
+                    .mx_auto()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(state_mark(Activity::NeedsYou, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(14.))
+                                    .font_semibold()
+                                    .child(if self.direct.plan.is_some() {
+                                        format!("{agent} has a plan ready")
+                                    } else {
+                                        format!("{agent} asks you something in its terminal")
+                                    }),
+                            ),
+                    )
+                    .children(self.direct.plan.clone().map(|plan| {
+                        div()
+                            .id("plan")
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .child(TextView::markdown("plan-text", plan))
+                    }))
+                    .children(question.map(|question| {
+                        div()
+                            .id("question")
+                            .max_h(px(280.))
+                            .overflow_y_scroll()
+                            .text_size(SMALL)
+                            .child(question.text.clone())
+                    }))
+                    .when(takes_words, |this| {
+                        this.child(
+                            div()
+                                .text_size(SMALL)
+                                .child("Write your answer in the box below and press Enter"),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(choices)
+                            .children(takes_words.then(|| {
+                                Button::new("again")
+                                    .label("Choose something else")
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_again(cx)))
+                            }))
+                            .child(match question {
+                                Some(_) => show.ghost(),
+                                None => show.primary(),
+                            }),
+                    ),
+            )
     }
 
     fn notice(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -445,7 +557,10 @@ impl SessionTab {
             return (Some(ink.muted), words);
         }
         let activity = self.activity(cx);
-        if activity == Some(Activity::NeedsYou) || !self.asks_here().is_empty() {
+        if activity == Some(Activity::NeedsYou)
+            || !self.asks_here().is_empty()
+            || self.asks_in_terminal(cx)
+        {
             return (None, "Waits for your answer".to_owned());
         }
         if self.is_working {

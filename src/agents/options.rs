@@ -329,7 +329,10 @@ fn models(agent: Agent, said: &str) -> Vec<Choice> {
             let quoted = Regex::new("'([a-z0-9.-]+)'").expect("the pattern is right");
             quoted
                 .captures_iter(section(said, "--model").unwrap_or_default())
-                .map(|found| model(&found[1], &found[1], "The latest one"))
+                .map(|found| {
+                    let name = found[1][..1].to_uppercase() + &found[1][1..];
+                    model(&found[1], &name, "The latest one")
+                })
                 .collect()
         }
         Agent::Codex => serde_json::from_str::<Value>(said)

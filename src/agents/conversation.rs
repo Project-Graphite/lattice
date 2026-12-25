@@ -574,7 +574,9 @@ mod tests {
         talk.finish();
         assert_eq!(talk.entries[1], reply("Half an"));
         assert_eq!(talk.entries[2], Entry::Mark(CUT.to_owned()));
-        assert!(matches!(&talk.entries[3], Entry::Step(step) if step.failed()));
+        assert!(
+            matches!(&talk.entries[3], Entry::Step(step) if step.ending() == Some(Ending::Stopped))
+        );
         assert!(!talk.is_live());
         let mut talk = Conversation::default();
         talk.take(read(vec![user("Go")], true));
@@ -617,7 +619,9 @@ mod tests {
             true,
         ));
         talk.hear(Event::Over(Ending::Stopped));
-        assert!(matches!(&talk.entries[1], Entry::Step(step) if step.failed()));
+        assert!(
+            matches!(&talk.entries[1], Entry::Step(step) if step.ending() == Some(Ending::Stopped))
+        );
     }
 
     #[test]

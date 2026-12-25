@@ -146,6 +146,11 @@ export function register(on) {
     return next(e)
   })
 
+  on('session.state', ($, e, next) => {
+    tell({ k: 'state', status: e.status })
+    return next(e)
+  })
+
   on('config.set', async ($, e, next) => {
     const set = await next(e)
     if (e.key === 'model') tell({ k: 'step', model: await $.session.model() })
@@ -154,6 +159,7 @@ export function register(on) {
 
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
+    if (e.tool === 'ExitPlanMode') tell({ k: 'plan', text: e.input.plan }, e.agentId)
     const isAsked = ['default', 'acceptEdits'].includes(mode) && e.tool !== 'ExitPlanMode'
     if (!isAsked || verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
     if (allowed.has(e.tool) || allowed.has(exactly(e))) return { decision: 'allow' }

@@ -37,6 +37,8 @@ pub enum Event {
     },
     Asks(Asked),
     Settled(String),
+    Plan(String),
+    AsksInTerminal(bool),
     Status(Status),
     Offers(Offers),
     Over(Ending),
