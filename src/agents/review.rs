@@ -10,7 +10,6 @@ use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -244,9 +243,7 @@ fn before(now: &Option<String>, edits: &[&Edit]) -> (Option<String>, usize) {
 }
 
 fn key(path: &Path, old: &[&str], new: &[&str], nth: usize) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (id(path), old, new, nth).hash(&mut hasher);
-    hasher.finish()
+    files::hashed((id(path), old, new, nth))
 }
 
 fn reviewed(

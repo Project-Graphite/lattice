@@ -1,6 +1,6 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
-use super::parts::{HubExt, cross, dispatches, menu_item, one_line, opens};
+use super::parts::{HubExt, cross, dispatches, menu_item, one_line, opens, plural};
 use super::session::SessionTab;
 use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
@@ -70,8 +70,7 @@ pub fn member_icon(member: &Member, size: f32) -> gpui_kit::component::Icon {
 fn items(count: usize) -> String {
     match count {
         0 => "Empty".to_owned(),
-        1 => "1 item".to_owned(),
-        count => format!("{count} items"),
+        _ => plural(count, "item"),
     }
 }
 

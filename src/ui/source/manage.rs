@@ -4,7 +4,7 @@ use crate::git::combine;
 use crate::git::manage::{self, Removal};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
-use crate::ui::parts::{HubExt, confirm};
+use crate::ui::parts::{HubExt, confirm, plural};
 use crate::ui::{Open, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -38,14 +38,6 @@ pub fn act_on(
         let target = target.clone();
         this.work(doing, done, move |root| job(&root, &target), cx);
     })
-}
-
-pub fn plural(count: usize, one: &str) -> String {
-    if count == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{count} {one}s")
-    }
 }
 
 impl SourcePanel {

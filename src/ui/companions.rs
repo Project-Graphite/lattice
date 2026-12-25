@@ -2,6 +2,7 @@ use super::cast::{self, At, Pen, Persona, Tones};
 use super::desk::Desk;
 use super::parts::{HubExt, tip};
 use super::{Hub, Open};
+use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::seats::Mood;
 use crate::settings::Companions;
@@ -10,7 +11,6 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 const MOST: usize = 24;
@@ -61,7 +61,7 @@ struct Walker {
 
 impl Walker {
     fn new(id: &str) -> Self {
-        let look = BuildHasherDefault::<DefaultHasher>::new().hash_one(id);
+        let look = files::hashed(id);
         let mut this = Self {
             look,
             luck: look,

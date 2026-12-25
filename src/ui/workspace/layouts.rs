@@ -9,7 +9,7 @@ use crate::panes::{Rect, Tree};
 use crate::scopes::lead;
 use crate::theme::{Ink, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
-use crate::ui::parts::one_line;
+use crate::ui::parts::{one_line, plural};
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -505,8 +505,7 @@ impl Workspace {
         let group = space.group.and_then(|id| hub.state.groups.get(id));
         let detail = match self.space_activity(at, cx) {
             Some((_, said)) => said,
-            None if tabs == 1 => "1 tab".to_owned(),
-            None => format!("{tabs} tabs"),
+            None => plural(tabs, "tab"),
         };
         Choice {
             shown: at == self.shown,

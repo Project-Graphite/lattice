@@ -1,12 +1,12 @@
 use super::{Command, Connection, Event};
 use crate::lsp::process::{Running, start_command};
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use crate::terminal::Launch;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{self, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -120,7 +120,7 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
         thread::spawn(move || {
             for line in BufReader::new(errors).lines().map_while(Result::ok) {
                 if !line.trim().is_empty() {
-                    *complaints.lock().unwrap_or_else(PoisonError::into_inner) = line;
+                    *locked(&complaints) = line;
                 }
             }
         })
@@ -159,7 +159,7 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
         }
         end(&holds);
         tells.send(Event::Gone(ending.unwrap_or_else(|problem| {
-            let said = complaints.lock().unwrap_or_else(PoisonError::into_inner);
+            let said = locked(&complaints);
             let said = said.chars().take(LONGEST_COMPLAINT).collect::<String>();
             Some(if said.is_empty() {
                 problem.to_owned()
@@ -181,10 +181,5 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
 }
 
 fn end(running: &Mutex<Option<Running>>) {
-    drop(
-        running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(),
-    );
+    drop(locked(running).take());
 }

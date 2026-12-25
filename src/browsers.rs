@@ -1,6 +1,7 @@
 #[cfg_attr(target_os = "linux", path = "linux/programs.rs")]
 mod programs;
 
+use crate::files;
 use programs::{programs, user_data};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -72,8 +73,7 @@ fn profiles(state: &Value) -> Vec<Profile> {
 
 fn profiles_of(program: &Path) -> Vec<Profile> {
     user_data(program)
-        .and_then(|folder| fs::read(folder.join("Local State")).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|folder| files::json(&folder.join("Local State")))
         .map(|state| profiles(&state))
         .unwrap_or_default()
 }
@@ -159,7 +159,7 @@ pub fn clear_copies(scratch: &Path) -> Result<(), String> {
     static CLEARED: Once = Once::new();
     let mut cleared = Ok(());
     CLEARED.call_once(|| {
-        for entry in fs::read_dir(scratch).into_iter().flatten().flatten() {
+        for entry in files::entries(scratch) {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.starts_with("history-")

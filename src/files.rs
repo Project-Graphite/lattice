@@ -8,6 +8,7 @@ mod write;
 use crate::wsl;
 use serde::de::DeserializeOwned;
 use std::fs::{self, DirEntry};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 use std::io;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -26,6 +27,10 @@ pub struct Item {
 
 pub fn json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+pub fn hashed(of: impl Hash) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::new().hash_one(of)
 }
 
 pub fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> + use<> {

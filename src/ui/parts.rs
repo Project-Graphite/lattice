@@ -244,3 +244,11 @@ pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
         .hover(|style| style.bg(ink.outline_strong))
         .child(icon(IconName::Close, 12.))
 }
+
+pub fn plural(count: usize, one: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {one}s")
+    }
+}

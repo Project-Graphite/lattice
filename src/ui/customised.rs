@@ -14,7 +14,7 @@ use crate::terminal::Launch;
 use crate::watch;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -336,8 +336,7 @@ impl Hub {
                 program,
                 args,
                 cwd: Some(folder),
-                env: HashMap::new(),
-                image_paste: b"\x16",
+                ..Launch::default()
             };
             self.open(
                 Open::Run {

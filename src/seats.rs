@@ -1,4 +1,5 @@
 use crate::agents::{Agent, Origin, SessionRecord};
+use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::mods::{Gathering, Sitter};
 use serde::Deserialize;
@@ -105,10 +106,7 @@ fn helpers_of(lead: &str, transcript: &Path) -> Vec<Helper> {
         description: Option<String>,
         model: Option<String>,
     }
-    let mut found = fs::read_dir(transcript.with_extension("").join("subagents"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut found = files::entries(&transcript.with_extension("").join("subagents"))
         .filter_map(|entry| {
             let path = entry.path();
             let quiet = entry.metadata().ok()?.modified().ok()?.elapsed().ok();

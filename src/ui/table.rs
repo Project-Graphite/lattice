@@ -13,7 +13,6 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -80,7 +79,7 @@ struct Figure {
 }
 
 fn figure(seat: &Seat, at: (f32, f32)) -> Figure {
-    let look = BuildHasherDefault::<DefaultHasher>::new().hash_one((&seat.id, &seat.title));
+    let look = files::hashed((&seat.id, &seat.title));
     Figure {
         at,
         persona: Persona::of(seat.agent, seat.model.as_deref()),

@@ -5,7 +5,7 @@ use crate::gh::{self, Board, Check, Listed, Outcome};
 use crate::git::{Repository, brief};
 use crate::theme::ink;
 use crate::ui::asker::About;
-use crate::ui::parts::{HubExt, button, one_line, quiet, spawn_then, tip};
+use crate::ui::parts::{HubExt, button, one_line, plural, quiet, spawn_then, tip};
 use crate::ui::{Open, icon, row, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
@@ -247,10 +247,7 @@ impl SourcePanel {
                         .child(one_line(format!("#{} {}", pull.number, pull.title)))
                         .child(aside(pull.state.to_owned()))
                 } else {
-                    let comments = match pull.comments {
-                        1 => "1 comment".to_owned(),
-                        count => format!("{count} comments"),
-                    };
+                    let comments = plural(pull.comments, "comment");
                     shown.child(div().w(px(13.))).child(
                         one_line(format!("{} · {comments}", pull.review))
                             .text_size(px(11.5))

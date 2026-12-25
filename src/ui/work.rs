@@ -1,5 +1,4 @@
-use super::parts::tip;
-use super::source::manage::plural;
+use super::parts::{plural, tip};
 use super::usage::date;
 use super::{Hub, heading, tokens};
 use crate::agents::Agent;

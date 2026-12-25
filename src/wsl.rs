@@ -1,13 +1,13 @@
 pub mod drive;
 
 use crate::agents::background::{self, Job};
+use crate::files;
 use crate::live::{self, Activity, LiveSession};
 use crate::mailbox::{Mailbox, locked};
 use crate::system::{self, Quietly};
 use drive::Drive;
 use std::collections::BTreeMap;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command, Stdio};
@@ -283,9 +283,7 @@ pub fn readable(database: &Path) -> PathBuf {
     else {
         return database.to_owned();
     };
-    let mut hasher = DefaultHasher::new();
-    database.hash(&mut hasher);
-    let folder = copies.join(format!("{:016x}", hasher.finish()));
+    let folder = copies.join(format!("{:016x}", files::hashed(database)));
     let copy = folder.join(name);
     let beside = |path: &Path| {
         let mut path = path.as_os_str().to_owned();

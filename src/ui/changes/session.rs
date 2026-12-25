@@ -2,9 +2,9 @@ use super::{ChangesTab, What};
 use crate::agents::edits::Record;
 use crate::agents::review::{self, Reviewed, Step, Undone};
 use crate::git::part::Place;
+use crate::mailbox::locked;
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, small_button, spawn_then};
-use crate::ui::source::manage::plural;
+use crate::ui::parts::{HubExt, plural, small_button, spawn_then};
 use crate::ui::{Hub, Open, ago, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide};
@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Which {
@@ -82,7 +82,7 @@ impl ChangesTab {
         session.title = title;
         let (record, since, root) = (session.record.clone(), session.since, self.root.clone());
         let reading = async move {
-            let mut record = record.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut record = locked(&record);
             record
                 .read_on(agent, &transcript)
                 .map_err(|error| format!("{}: {error}", transcript.display()))?;
