@@ -1,4 +1,4 @@
-use super::{FileTab, commands, text};
+use super::{Drafts, FileTab, commands, text};
 use crate::features::FEATURES;
 use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
@@ -390,6 +390,24 @@ fn closing_saves_when_autosave_is_on_and_keeps_text_it_cannot_write(cx: &mut Tes
     file.update(opened.cx, |file, cx| file.close(cx));
     assert_eq!(fs::read_to_string(&path).unwrap(), "someone else\n");
     assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn unsaved_text_is_only_forgotten_by_an_editor_that_has_it(cx: &mut TestAppContext) {
+    let opened = open(cx, "shared.txt", "one\n");
+    opened.cx.simulate_input("new ");
+    opened.cx.run_until_parked();
+    assert!(
+        opened
+            .file
+            .update(opened.cx, |file, cx| file.keep_draft_now(cx))
+    );
+    let another = Drafts::new(&opened.folder, &opened.folder.join("shared.txt"));
+    another.put_now(None).unwrap();
+    assert_eq!(another.read().unwrap().text, "new one\n");
+    another.put_now(None).unwrap();
+    assert!(another.read().is_none());
     opened.done();
 }
 

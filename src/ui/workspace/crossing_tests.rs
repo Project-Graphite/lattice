@@ -1,5 +1,6 @@
 use super::beside::tests::{enter, screens, started};
 use super::layout::Aim;
+use super::layouts::Shape;
 use super::spaces::tests::{Rig, files, names, run, shut};
 use super::*;
 use crate::agents::{Agent, Origin, SessionRecord};
@@ -86,6 +87,17 @@ fn says(screen: &Entity<Workspace>, window: &mut VisualTestContext) -> Option<St
 
 fn is_unsaved(this: &Workspace, tab: u64, cx: &App) -> bool {
     matches!(this.view(tab), Some(View::File(view)) if view.read(cx).unsaved)
+}
+
+fn file(this: &Workspace, tab: u64) -> Entity<FileTab> {
+    match this.view(tab) {
+        Some(View::File(view)) => view.clone(),
+        _ => panic!("the file is open"),
+    }
+}
+
+fn told(this: &Workspace) -> &str {
+    this.message.as_ref().map_or("", |(text, _)| text)
 }
 
 fn types_into(
@@ -642,9 +654,85 @@ fn a_file_stays_when_no_copy_of_its_unsaved_text_can_be_kept(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn a_file_that_saves_itself_is_saved_before_it_moves(cx: &mut TestAppContext) {
-    let rig = Rig::new("crossing-saves", cx);
+fn a_move_given_up_leaves_its_files_as_they_were(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-given-up", cx);
     let ((workspace, mut window), (other, beside)) = two_windows(&rig, cx);
+    let target = screens(&workspace, cx)[1].clone();
+    workspace.update(&mut window, |this, cx| {
+        this.hub.update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+    });
+    let first = types_into(&workspace, rig.at("one/d.txt"), "mine", &mut window);
+    let second = types_into(&workspace, rig.at("one/e.txt"), "too", &mut window);
+    std::fs::write(rig.at("one/e.txt"), "theirs").unwrap();
+    std::fs::write(rig.at("drafts"), "").unwrap();
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.move_into(this.spaces[0].id, target, window, cx);
+        assert_eq!(files(this, 0, cx), ["a.md", "b.md", "d.txt", "e.txt"]);
+        assert!(is_unsaved(this, first, cx) && is_unsaved(this, second, cx));
+        file(this, first).update(cx, |view, cx| view.save(cx));
+    });
+    window.run_until_parked();
+    workspace.read_with(cx, |this, cx| assert!(!is_unsaved(this, first, cx)));
+    let saved =
+        ["one/d.txt", "one/e.txt"].map(|path| std::fs::read_to_string(rig.at(path)).unwrap());
+    assert_eq!(saved, ["mine", "theirs"]);
+    close(rig, vec![(workspace, window), (other, beside)]);
+}
+
+#[gpui_kit::test]
+fn a_file_open_in_two_layouts_moves_with_its_unsaved_text(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-layouts", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let path = rig.at("one/d.txt");
+    let first = types_into(&workspace, path.clone(), "mine", &mut window);
+    let second = workspace.update_in(&mut window, |this, window, cx| {
+        this.new_layout(Shape::One, window, cx);
+        this.open(Open::Kept(Box::new(Open::File(path.clone()))), window, cx);
+        this.active().unwrap()
+    });
+    window.run_until_parked();
+    window.simulate_input("x");
+    window.executor().advance_clock(Duration::from_millis(500));
+    window.run_until_parked();
+    let target = screens(&workspace, cx)[1].clone();
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(is_unsaved(this, first, cx) && is_unsaved(this, second, cx));
+        this.move_into(this.spaces[0].id, target.clone(), window, cx);
+        assert_eq!(names(this), ["one", "one 2"]);
+        assert!(told(this).starts_with("d.txt is open twice"));
+        this.message = None;
+        this.tear_off(Load::Tab(first), None, window, cx);
+        assert_eq!(files(this, 0, cx), ["a.md", "b.md", "d.txt"]);
+        assert!(told(this).starts_with("d.txt is open twice"));
+    });
+    window.simulate_keystrokes("backspace");
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(!is_unsaved(this, second, cx));
+        this.move_into(this.spaces[0].id, target, window, cx);
+    });
+    drop(workspace);
+    beside.run_until_parked();
+    other.update_in(&mut beside, |this, _, cx| {
+        assert_eq!(names(this), ["two", "one", "one 2"]);
+        assert_eq!(files(this, 2, cx), ["d.txt"]);
+        let moved = this.tabs_of(1)[2];
+        assert!(is_unsaved(this, moved, cx));
+        file(this, moved).update(cx, |view, cx| view.save(cx));
+    });
+    beside.run_until_parked();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "mine");
+    close(rig, vec![(other, beside)]);
+}
+
+#[gpui_kit::test]
+fn a_file_that_saves_itself_moves_unsaved_and_is_saved_when_it_is_left(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-saves", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
     std::fs::write(
         rig.at(".editorconfig"),
         "root = true\n[*]\ntrim_trailing_whitespace = true\n",
@@ -667,12 +755,15 @@ fn a_file_that_saves_itself_is_saved_before_it_moves(cx: &mut TestAppContext) {
             }
         });
         beside.run_until_parked();
-        assert_eq!(std::fs::read_to_string(rig.at(path)).unwrap(), "mine");
-        other.read_with(cx, |this, cx| {
+        assert_eq!(std::fs::read_to_string(rig.at(path)).unwrap(), "");
+        other.update_in(&mut beside, |this, window, cx| {
             let tab = this.active().unwrap();
             assert_eq!(this.entry(tab).view.title(cx), "d.txt");
-            assert!(!is_unsaved(this, tab, cx));
+            assert!(is_unsaved(this, tab, cx) && !file(this, tab).read(cx).loses_text(cx));
+            this.open(Open::File(rig.at("two/c.md")), window, cx);
         });
+        beside.run_until_parked();
+        assert_eq!(std::fs::read_to_string(rig.at(path)).unwrap(), "mine");
     }
     close(rig, vec![(workspace, window), (other, beside)]);
 }
@@ -705,6 +796,30 @@ fn a_window_with_an_unsaved_note_stays_when_its_last_tab_leaves(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_window_with_an_unsaved_note_stays_when_its_close_dialog_moves_it(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-dialog", cx);
+    let ((workspace, window), (other, mut beside)) = two_windows(&rig, cx);
+    other.update_in(&mut beside, |this, window, cx| {
+        this.notes
+            .update(cx, |notes, cx| notes.write("Milk", window, cx));
+        assert!(!this.may_leave(window, cx));
+    });
+    beside.run_until_parked();
+    beside.simulate_keystrokes("tab tab enter");
+    beside.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    beside.run_until_parked();
+    other.read_with(cx, |this, cx| {
+        assert!(told(this).starts_with("Save your note first"));
+        assert_eq!(files(this, 0, cx), ["c.md"]);
+        assert!(this.notes.read(cx).unsaved(cx));
+    });
+    assert_eq!(screens(&workspace, cx).len(), 2);
+    close(rig, vec![(workspace, window), (other, beside)]);
+}
+
+#[gpui_kit::test]
 fn a_file_never_gets_a_second_editor_in_the_window_it_moves_to(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-twin", cx);
     let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
@@ -726,10 +841,7 @@ fn a_file_never_gets_a_second_editor_in_the_window_it_moves_to(cx: &mut TestAppC
     workspace.update_in(&mut window, |this, window, cx| {
         this.hand_tab(tab, target.clone(), Some(aim), window, cx);
         assert!(is_unsaved(this, tab, cx));
-        let Some(View::File(view)) = this.view(tab) else {
-            panic!("the file is still open");
-        };
-        view.update(cx, |view, cx| view.save(cx));
+        file(this, tab).update(cx, |view, cx| view.save(cx));
     });
     window.run_until_parked();
     workspace.update_in(&mut window, |this, window, cx| {
@@ -789,6 +901,73 @@ fn a_window_with_something_open_over_it_takes_nothing(cx: &mut TestAppContext) {
     shut(&mut window);
     assert!(!beside.update(|_, cx| crossing::is_outside(cx)));
     close(rig, vec![(other, beside)]);
+}
+
+#[gpui_kit::test]
+fn a_drag_stops_when_the_window_it_came_from_closes_and_no_other(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-shut", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let inside = seen_from(&mut window, &mut beside, (2_000., 1_000.));
+    other.update_in(&mut beside, |this, window, cx| {
+        this.tear_off(Load::Open(Open::File(rig.at("two/a.md"))), None, window, cx);
+    });
+    beside.run_until_parked();
+    let (third, mut third_window) = enter(&screens(&workspace, cx)[2], cx);
+    takes(&mut window, FIRST_TAB);
+    moves(&mut window, inside);
+    drop(third);
+    shut(&mut third_window);
+    assert_eq!(
+        says(&workspace, &mut window).as_deref(),
+        Some("Move to two")
+    );
+    drop(workspace);
+    shut(&mut window);
+    assert!(!beside.update(|_, cx| cx.has_active_drag() || crossing::is_outside(cx)));
+    other.read_with(cx, |this, _| assert!(this.aim.is_none()));
+
+    other.update_in(&mut beside, |this, window, cx| {
+        this.tear_off(Load::Open(Open::File(rig.at("two/a.md"))), None, window, cx);
+    });
+    beside.run_until_parked();
+    let (third, mut third_window) = enter(&screens(&other, cx)[1], cx);
+    takes(&mut third_window, FIRST_TAB);
+    assert!(beside.update(|_, cx| cx.has_active_drag()));
+    drop(third);
+    shut(&mut third_window);
+    assert!(!beside.update(|_, cx| cx.has_active_drag()));
+    close(rig, vec![(other, beside)]);
+}
+
+#[gpui_kit::test]
+fn a_drag_stops_when_the_window_it_came_from_loses_focus_and_no_other(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-focus", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let inside = seen_from(&mut window, &mut beside, (2_000., 1_000.));
+    for spot in [at(SECOND_TAB), inside] {
+        beside.update(|window, _| window.activate_window());
+        beside.run_until_parked();
+        takes(&mut window, FIRST_TAB);
+        moves(&mut window, at(SECOND_TAB));
+        moves(&mut window, spot);
+        beside.deactivate_window();
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        workspace.read_with(cx, |this, cx| {
+            assert!(cx.has_active_drag());
+            assert_eq!(files(this, 0, cx), ["b.md", "a.md"]);
+        });
+        window.deactivate_window();
+        workspace.read_with(cx, |this, cx| {
+            assert!(!cx.has_active_drag() && !crossing::is_outside(cx));
+            assert_eq!(files(this, 0, cx), ["a.md", "b.md"]);
+        });
+        other.read_with(cx, |this, _| assert!(this.aim.is_none()));
+        window.simulate_mouse_up(spot, MouseButton::Left, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+    }
+    close(rig, vec![(workspace, window), (other, beside)]);
 }
 
 #[gpui_kit::test]

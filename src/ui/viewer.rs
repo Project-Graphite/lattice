@@ -741,11 +741,18 @@ impl FileTab {
         true
     }
 
-    pub fn hand_over(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.unsaved && !self.loses_text(cx) && self.write_now(cx).is_ok() {
-            self.unsaved = false;
+    pub fn clashes_with(&self, twin: &Self, cx: &App) -> bool {
+        self.drafts.file == twin.drafts.file
+            && self
+                .draft(cx)
+                .zip(twin.draft(cx))
+                .is_some_and(|(mine, theirs)| mine.text != theirs.text)
+    }
+
+    pub fn hand_over(&mut self) {
+        if self.code().is_some() {
+            self.body = Body::Waiting;
         }
-        self.keep_draft_now(cx)
     }
 
     fn unkept(&self, error: &io::Error, cx: &mut Context<Self>) {

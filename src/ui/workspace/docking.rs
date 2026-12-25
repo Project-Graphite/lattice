@@ -60,8 +60,7 @@ impl Workspace {
                 return;
             }
             if cx.has_active_drag() {
-                crossing::stop(cx);
-                cx.stop_active_drag(window);
+                crossing::stop(window, cx);
                 cx.stop_propagation();
             }
             this.update(cx, Self::put_tab_back).ok();

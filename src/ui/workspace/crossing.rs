@@ -27,8 +27,20 @@ struct Crossing {
 
 impl Global for Crossing {}
 
+struct Start {
+    window: WindowId,
+    carried: AnyWeakEntity,
+}
+
+impl Global for Start {}
+
 pub fn is_outside(cx: &App) -> bool {
     cx.has_global::<Crossing>()
+}
+
+pub fn began_in(window: WindowId, cx: &App) -> bool {
+    cx.try_global::<Start>()
+        .is_some_and(|start| start.window == window && start.carried.is_upgradable())
 }
 
 pub(super) fn follows<T: Clone + 'static>(
@@ -48,11 +60,12 @@ pub(super) fn lets_go(
     move |event, window, cx| let_go(event.position, &hub, &workspace, window, cx)
 }
 
-pub fn stop(cx: &mut App) {
+pub fn stop(window: &mut Window, cx: &mut App) {
     if is_outside(cx) {
         cx.remove_global::<Crossing>();
-        cx.refresh_windows();
     }
+    cx.stop_active_drag(window);
+    cx.refresh_windows();
 }
 
 fn area(window: &Window) -> Bounds<Pixels> {
@@ -99,10 +112,16 @@ fn pass_on(screen: &Screen, event: PlatformInput, cx: &mut App) {
     cx.propagate();
 }
 
-pub fn follow_from_the_start(window: &Window, cx: &mut App) {
+pub fn follow_from_the_start<T: 'static>(carried: T, window: &Window, cx: &mut App) -> Entity<T> {
+    let carried = cx.new(|_| carried);
+    cx.set_global(Start {
+        window: window.window_handle().window_id(),
+        carried: carried.downgrade().into(),
+    });
     window.defer(cx, |window, cx| {
         window.dispatch_event(moved(window.mouse_position()), cx);
     });
+    carried
 }
 
 fn moved(position: Point<Pixels>) -> PlatformInput {
@@ -210,11 +229,6 @@ impl Workspace {
                 &self.place_of(window, cx),
             )
         })
-    }
-
-    pub(super) fn is_carrying_outside(&self, cx: &App) -> bool {
-        cx.try_global::<Crossing>()
-            .is_some_and(|crossing| crossing.from == self.window)
     }
 
     fn aimed_at(&self) -> Option<String> {

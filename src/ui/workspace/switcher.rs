@@ -27,8 +27,7 @@ pub(super) struct DraggedSpace {
 
 impl DraggedSpace {
     fn preview(&self, _: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        follow_from_the_start(window, cx);
-        cx.new(|_| self.clone())
+        follow_from_the_start(self.clone(), window, cx)
     }
 }
 

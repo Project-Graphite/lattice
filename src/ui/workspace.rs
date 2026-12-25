@@ -2602,9 +2602,8 @@ impl Workspace {
         let awake = window.is_window_active();
         if awake {
             wsl::nudge();
-        } else if self.is_carrying_outside(cx) {
-            crossing::stop(cx);
-            cx.stop_active_drag(window);
+        } else if crossing::began_in(self.window.window_id(), cx) {
+            crossing::stop(window, cx);
             self.put_tab_back(cx);
         }
         let handle = self.window;

@@ -4,6 +4,7 @@ use super::saved::{self, SavedSpace};
 use super::spaces::Layout;
 use super::{Load, Pane, View, Workspace, bring_forward, fresh};
 use crate::docks::Area;
+use crate::files;
 use crate::panes::Tree;
 use crate::scopes::{homes, lead};
 use crate::settings::{SavedPane, SavedTab, WindowPlace};
@@ -169,14 +170,44 @@ impl Workspace {
             .collect()
     }
 
-    fn hands_over(&self, tabs: &[u64], cx: &mut Context<Self>) -> bool {
-        self.tabs
+    fn hands_over(&mut self, tabs: &[u64], cx: &mut Context<Self>) -> bool {
+        let mut files = self
+            .tabs
             .iter()
             .filter(|tab| tabs.contains(&tab.id))
-            .all(|tab| match &tab.view {
-                View::File(view) => view.update(cx, |view, cx| view.hand_over(cx)),
-                _ => true,
+            .filter_map(|tab| match &tab.view {
+                View::File(view) => Some(view.clone()),
+                _ => None,
             })
+            .collect::<Vec<_>>();
+        let clash = files.iter().find(|view| {
+            let clashes = |this: &Self| {
+                this.tabs.iter().any(|tab| {
+                    matches!(&tab.view, View::File(twin) if view.read(cx).clashes_with(twin.read(cx), cx))
+                })
+            };
+            clashes(self) || self.window_where(clashes, cx).is_some()
+        });
+        if let Some(view) = clash {
+            let name = files::name(&view.read(cx).path);
+            self.say(
+                format!("{name} is open twice with different unsaved text, so save one first")
+                    .into(),
+                true,
+                cx,
+            );
+            return false;
+        }
+        files.sort_by_key(|view| view.read(cx).unsaved);
+        let kept = files
+            .iter()
+            .all(|view| view.update(cx, |view, cx| view.keep_draft_now(cx)));
+        if kept {
+            for view in files {
+                view.update(cx, |view, _| view.hand_over());
+            }
+        }
+        kept
     }
 
     fn lift(
@@ -185,6 +216,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Vec<Packed>> {
+        let packed = ids
+            .iter()
+            .filter_map(|&id| Some(self.pack(self.space_at(id)?, cx)))
+            .collect();
         if !self.hands_over(&self.tabs_within(ids), cx) {
             return None;
         }
@@ -198,12 +233,10 @@ impl Workspace {
             self.show_space(at, window, cx);
         }
         self.release_pages(cx);
-        let mut packed = Vec::new();
         for &id in ids {
             let Some(at) = self.space_at(id) else {
                 continue;
             };
-            packed.push(self.pack(at, cx));
             let gone = self.tabs_of(at);
             for tab in self.tabs.iter().filter(|tab| gone.contains(&tab.id)) {
                 tab.view.show(false, window, cx);
@@ -362,17 +395,7 @@ impl Workspace {
     ) {
         self.moving(
             self.with_layouts(id),
-            move |this, ids, window, cx| {
-                if ids.len() == this.spaces.len() && this.notes.read(cx).unsaved(cx) {
-                    this.say(
-                        "Save your note first: this window closes with its last workspace".into(),
-                        true,
-                        cx,
-                    );
-                } else {
-                    this.hand_to(&target, ids, id, window, cx);
-                }
-            },
+            move |this, ids, window, cx| this.hand_to(&target, ids, id, window, cx),
             window,
             cx,
         );
@@ -394,9 +417,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_there(target, cx)
-            && let Some(packed) = self.lift(ids, window, cx)
-        {
+        if !self.is_there(target, cx) {
+            return;
+        }
+        if ids.len() == self.spaces.len() && self.notes.read(cx).unsaved(cx) {
+            self.say(
+                "Save your note first: this window closes with its last workspace".into(),
+                true,
+                cx,
+            );
+        } else if let Some(packed) = self.lift(ids, window, cx) {
             target.update(cx, move |other, window, cx| {
                 other.take_in(packed, current, window, cx);
                 bring_forward(window, cx);
@@ -589,7 +619,7 @@ impl Workspace {
         }
     }
 
-    fn packed_tab(&self, id: u64, cx: &mut Context<Self>) -> Option<PackedPane> {
+    fn packed_tab(&mut self, id: u64, cx: &mut Context<Self>) -> Option<PackedPane> {
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
         let packed = PackedPane {
             tabs: vec![tab.view.parcel(id, cx)?],

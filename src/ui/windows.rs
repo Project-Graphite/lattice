@@ -308,10 +308,12 @@ impl Hub {
         if screens.leaving {
             return;
         }
-        crossing::stop(cx);
         let Some(first) = screens.list.first().cloned() else {
             return;
         };
+        if crossing::began_in(closed, cx) {
+            first.update(cx, |_, window, cx| crossing::stop(window, cx));
+        }
         self.gather_scopes(cx);
         self.write_screens(cx);
         if at == 0 {
