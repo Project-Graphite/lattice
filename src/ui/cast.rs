@@ -1,5 +1,5 @@
 use crate::agents::Agent;
-use crate::council::Mood;
+use crate::seats::Mood;
 use crate::theme::Ink;
 use gpui_kit::*;
 use std::f32::consts::{PI, TAU};

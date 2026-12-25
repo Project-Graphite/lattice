@@ -1,6 +1,5 @@
 use super::layout::Aim;
 use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace};
-use crate::council::convening;
 use crate::custom::{self, SHORTCUTS};
 use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
@@ -708,9 +707,8 @@ impl Workspace {
             "table" => {
                 let hub = self.hub.read(cx);
                 let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
-                let mut here = hub.live.sessions.clone();
-                here.retain(|session| sight.calls(&session.id, session.cwd.as_deref()));
-                convening(&here).then(|| {
+                let mut here = hub.gatherings(sight);
+                here.any(|gathering| !gathering.over).then(|| {
                     div()
                         .absolute()
                         .size(px(7.))

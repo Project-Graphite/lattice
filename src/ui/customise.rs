@@ -1231,7 +1231,7 @@ impl Customise {
             .child(
                 title_block(
                     "Your own",
-                    "A folder with a mod.json file. It adds pages, commands, panels, shortcuts to folders, or changes the look. Nothing in it runs until you turn it on.",
+                    "A folder with a mod.json file. It adds pages, commands, panels, tables at the round table, shortcuts to folders, or changes the look. Nothing in it runs until you turn it on.",
                     cx,
                 )
                 .pt_3(),
