@@ -65,34 +65,24 @@ pub fn needs_you(live: &Live) -> bool {
 }
 
 fn label(live: &Live) -> String {
-    let waiting = live
-        .sessions
-        .iter()
-        .filter_map(|session| Some((session, alerting(session)?.1)))
-        .collect::<Vec<_>>();
-    let unfinished = waiting
-        .iter()
-        .filter(|(_, needs)| *needs != FINISHED)
-        .count();
-    let working = live
-        .sessions
-        .iter()
+    let sessions = live.sessions.iter();
+    let working = sessions
+        .clone()
         .filter(|session| session.activity == Activity::Working)
         .collect::<Vec<_>>();
-    match (unfinished, waiting.first(), working.as_slice()) {
-        (2.., ..) => format!("{unfinished} need you"),
-        (1, ..) => waiting
-            .iter()
-            .find(|(_, needs)| *needs != FINISHED)
-            .map(|(session, needs)| format!("{} {needs}", session.title))
-            .unwrap_or_default(),
-        (_, _, [only]) => only.title.clone(),
-        (_, _, [_, ..]) => format!("{} working", working.len()),
-        (_, Some((session, needs)), []) if waiting.len() == 1 => {
-            format!("{} {needs}", session.title)
-        }
-        (_, Some(_), []) => format!("{} finished", waiting.len()),
-        (_, None, []) => "Nothing running".to_owned(),
+    let (finished, waiting) = sessions
+        .filter_map(|session| {
+            let (_, needs) = alerting(session)?;
+            Some((needs, format!("{} {needs}", session.title)))
+        })
+        .partition::<Vec<_>, _>(|(needs, _)| *needs == FINISHED);
+    match (&waiting[..], &working[..], &finished[..]) {
+        ([(_, only)], ..) | ([], [], [(_, only)]) => only.clone(),
+        ([_, ..], ..) => format!("{} need you", waiting.len()),
+        (_, [only], _) => only.title.clone(),
+        (_, [_, ..], _) => format!("{} working", working.len()),
+        (_, _, [_, ..]) => format!("{} finished", finished.len()),
+        _ => "Nothing running".to_owned(),
     }
 }
 

@@ -4,7 +4,7 @@ use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
 use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
 use super::session::PROMPT;
-use super::{Hub, Open, icon};
+use super::{Hub, Open, after, hint, icon};
 use crate::agents::Agent;
 use crate::agents::background::Start;
 use crate::agents::options::{Choice, Picks, What};
@@ -20,7 +20,6 @@ use gpui_kit::component::input::{
     IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, Textarea,
     TextareaState,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -342,17 +341,13 @@ impl Asker {
             Ok(known) => return self.show(agent, what, known, cx),
             Err(asking) => asking,
         };
-        let finding = cx.spawn(async move |this, cx| {
-            let offered = asking.await;
-            this.update(cx, |this, cx| {
-                match (offered, &mut this.list) {
-                    (Ok(choices), _) => this.show(agent, what, choices, cx),
-                    (Err(problem), Some(list)) => list.fill(Vec::new(), &problem, 0),
-                    _ => {}
-                }
-                cx.notify();
-            })
-            .ok();
+        let finding = after(asking, cx, move |this, offered, cx| {
+            match (offered, &mut this.list) {
+                (Ok(choices), _) => this.show(agent, what, choices, cx),
+                (Err(problem), Some(list)) => list.fill(Vec::new(), &problem, 0),
+                _ => {}
+            }
+            cx.notify();
         });
         if let Some(list) = &mut self.list {
             list.finding = Some(finding);
@@ -481,13 +476,9 @@ impl Asker {
             To::Listening(session, path) => {
                 let sending = self.hub.read(cx).message(&session, path, text, cx);
                 self.hub.update(cx, |_, cx| {
-                    cx.spawn(async move |hub, cx| {
-                        let sent = sending.await;
-                        hub.update(cx, |hub, cx| match sent {
-                            Ok(_) => hub.say(format!("Sent to {}", target.name), cx),
-                            Err(problem) => hub.fail(problem, cx),
-                        })
-                        .ok();
+                    after(sending, cx, move |hub, sent, cx| match sent {
+                        Ok(_) => hub.say(format!("Sent to {}", target.name), cx),
+                        Err(problem) => hub.fail(problem, cx),
                     })
                     .detach();
                 });
@@ -585,7 +576,7 @@ impl Asker {
                         .child(value),
                 )
                 .child(icon(IconName::ChevronDown, 12.))
-                .tooltip(move |window, cx| Tooltip::new(keys).build(window, cx))
+                .tooltip(hint(keys))
         };
         let models = pick("model", "Model", model, false, "Alt+M", What::Model);
         let modes = pick(

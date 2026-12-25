@@ -4,7 +4,7 @@ use crate::agents::said;
 use crate::agents::transcript::{self, Entry};
 use crate::terminal::Find;
 use crate::theme::ink;
-use crate::ui::{icon, tool};
+use crate::ui::{after, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, SelectAll};
 use gpui_kit::component::{Disableable, Sizable, h_flex};
@@ -116,13 +116,10 @@ impl SessionTab {
             places.dedup();
             places
         });
-        let finding = cx.spawn(async move |this, cx| {
-            let places = finding.await;
-            this.update(cx, |this, cx| this.found(places, kept, cx))
-                .ok();
-        });
         if let Some(search) = &mut self.search {
-            search._finding = Some(finding);
+            search._finding = Some(after(finding, cx, move |this, places, cx| {
+                this.found(places, kept, cx);
+            }));
         }
     }
 
@@ -162,15 +159,11 @@ impl SessionTab {
         };
         let reading =
             cx.background_spawn(async move { (transcript::around(agent, &path, place), path) });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let (read, path) = reading.await;
-            this.update(cx, |this, cx| {
-                this._reading = None;
-                this.take_part(read, path);
-                this.reveal(place);
-                cx.notify();
-            })
-            .ok();
+        self._reading = Some(after(reading, cx, move |this, (read, path), cx| {
+            this._reading = None;
+            this.take_part(read, path);
+            this.reveal(place);
+            cx.notify();
         }));
     }
 

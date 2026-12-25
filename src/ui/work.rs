@@ -1,9 +1,9 @@
+use super::source::manage::plural;
 use super::usage::date;
-use super::{Hub, heading, tokens};
+use super::{Hub, heading, hint, tokens};
 use crate::agents::Agent;
 use crate::theme::{DISPLAY_FONT, ink};
 use crate::worktime::{Spent, dollars, length, sum};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -12,12 +12,8 @@ const CHART: f32 = 96.;
 const PROJECTS: usize = 8;
 
 fn facts(spent: &Spent) -> String {
-    let sessions = match spent.sessions {
-        1 => "1 session".to_owned(),
-        several => format!("{several} sessions"),
-    };
     let mut facts = vec![
-        sessions,
+        plural(spent.sessions as usize, "session"),
         format!("{} working", length(spent.working_ms)),
         format!("{} waiting for you", length(spent.waiting_ms)),
     ];
@@ -116,7 +112,6 @@ pub fn work(hub: &Hub, days: i64, only: Option<Agent>, cx: &App) -> Option<Div> 
                     .border_b_1()
                     .border_color(ink.outline_strong)
                     .children(shown.days.iter().map(|(day, spent)| {
-                        let text = format!("{}: {}", date(*day), facts(spent));
                         v_flex()
                             .id(("work-day", *day as usize))
                             .flex_1()
@@ -124,7 +119,7 @@ pub fn work(hub: &Hub, days: i64, only: Option<Agent>, cx: &App) -> Option<Div> 
                             .justify_end()
                             .hover(|style| style.bg(ink.soft))
                             .children(split(spent, busiest, true, cx).into_iter().flatten())
-                            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                            .tooltip(hint(format!("{}: {}", date(*day), facts(spent))))
                     })),
             )
             .child(

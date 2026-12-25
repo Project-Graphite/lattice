@@ -1,5 +1,5 @@
 use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown, spot};
-use super::{Hub, now_ms};
+use super::{Hub, after, now_ms, on_mail};
 use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_current, is_ours};
 use crate::autostart::Start;
 use crate::away::{self, Gate};
@@ -55,17 +55,9 @@ impl EventEmitter<NotifierEvent> for Notifier {}
 impl Notifier {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
         let cards = cx.try_global::<Cards>().cloned().map(|Cards(heard)| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let heard = heard.receive().await;
-                    let told = this.update(cx, |this, cx| {
-                        for heard in heard {
-                            this.answered(heard, cx);
-                        }
-                    });
-                    if told.is_err() {
-                        break;
-                    }
+            on_mail(heard, cx, |this, heard, cx| {
+                for heard in heard {
+                    this.answered(heard, cx);
                 }
             })
         });
@@ -111,16 +103,13 @@ impl Notifier {
             self.show_tray(cx);
             self.show_pill(cx);
         } else {
-            self._settling = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SETTLE).await;
-                this.update(cx, |this, cx| {
-                    let active = cx.active_window();
-                    let hub = this.hub.read(cx);
-                    let mut windows = hub.screens.all().iter().map(|screen| screen.window);
-                    this.in_front = windows.any(|window| Some(window) == active);
-                    this.show_pill(cx);
-                })
-                .ok();
+            let settled = cx.background_executor().timer(SETTLE);
+            self._settling = Some(after(settled, cx, |this, (), cx| {
+                let active = cx.active_window();
+                let hub = this.hub.read(cx);
+                let mut windows = hub.screens.all().iter().map(|screen| screen.window);
+                this.in_front = windows.any(|window| Some(window) == active);
+                this.show_pill(cx);
             }));
         }
     }
@@ -144,10 +133,8 @@ impl Notifier {
                 }
             }
             if self._gathering.is_none() {
-                self._gathering = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(GATHER).await;
-                    this.update(cx, |this, cx| this.notify(cx)).ok();
-                }));
+                let gathered = cx.background_executor().timer(GATHER);
+                self._gathering = Some(after(gathered, cx, |this, (), cx| this.notify(cx)));
             }
             self.gate.add(&ours);
             if self.gate.is_waiting() && self._away.is_none() {
@@ -254,14 +241,7 @@ impl Notifier {
         self.shortcut = wanted.clone();
         let problem = match wanted.as_deref().map(Shortcut::listen) {
             Some(Ok((shortcut, presses))) => {
-                let hearing = cx.spawn(async move |this, cx| {
-                    loop {
-                        presses.receive().await;
-                        if this.update(cx, |this, cx| this.toggle_panel(cx)).is_err() {
-                            break;
-                        }
-                    }
-                });
+                let hearing = on_mail(presses, cx, |this, _, cx| this.toggle_panel(cx));
                 self.listening = Some((shortcut, hearing));
                 None
             }
@@ -446,21 +426,17 @@ impl Notifier {
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| Pill::new(hub, area, place, window, cx))
         });
-        self._opening = Some(cx.spawn(async move |this, cx| {
-            let opened = opening.await;
-            this.update(cx, |this, cx| {
-                this._opening = None;
-                if let Ok((window, pill)) = opened {
-                    let heard = cx.subscribe(&pill, Self::heard);
-                    this.pill = Some((window, pill, heard));
-                    if std::mem::take(&mut this.open_next) {
-                        this.toggle_panel(cx);
-                    } else {
-                        this.show_pill(cx);
-                    }
+        self._opening = Some(after(opening, cx, |this, opened, cx| {
+            this._opening = None;
+            if let Ok((window, pill)) = opened {
+                let heard = cx.subscribe(&pill, Self::heard);
+                this.pill = Some((window, pill, heard));
+                if std::mem::take(&mut this.open_next) {
+                    this.toggle_panel(cx);
+                } else {
+                    this.show_pill(cx);
                 }
-            })
-            .ok();
+            }
         }));
     }
 
@@ -470,21 +446,18 @@ impl Notifier {
             PillEvent::Shut => self.show_pill(cx),
             PillEvent::Moved(place) => {
                 let place = (place.x.into(), place.y.into());
-                self._saving = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SETTLE).await;
-                    this.update(cx, |this, cx| {
-                        this.hub.update(cx, |hub, cx| {
-                            hub.state.pill = Some(place);
-                            hub.save_state(cx);
-                            if hub.settings.pill_place != PillPlace::WhereDragged {
-                                hub.change_settings(
-                                    |settings| settings.pill_place = PillPlace::WhereDragged,
-                                    cx,
-                                );
-                            }
-                        });
-                    })
-                    .ok();
+                let settled = cx.background_executor().timer(SETTLE);
+                self._saving = Some(after(settled, cx, move |this, (), cx| {
+                    this.hub.update(cx, |hub, cx| {
+                        hub.state.pill = Some(place);
+                        hub.save_state(cx);
+                        if hub.settings.pill_place != PillPlace::WhereDragged {
+                            hub.change_settings(
+                                |settings| settings.pill_place = PillPlace::WhereDragged,
+                                cx,
+                            );
+                        }
+                    });
                 }));
             }
         }
@@ -497,17 +470,11 @@ impl Notifier {
             return;
         }
         self.tray = wanted.then(Tray::show).flatten().map(|(tray, chosen)| {
-            let hearing = cx.spawn(async move |this, cx| {
-                loop {
-                    let chosen = chosen.receive().await.pop_back();
-                    let told = this.update(cx, |_, cx| match chosen {
-                        Some(Chosen::Quit) => cx.emit(NotifierEvent::Quit),
-                        _ => cx.emit(NotifierEvent::Open(None)),
-                    });
-                    if told.is_err() {
-                        break;
-                    }
-                }
+            let hearing = on_mail(chosen, cx, |_, chosen, cx| {
+                cx.emit(match chosen.back() {
+                    Some(Chosen::Quit) => NotifierEvent::Quit,
+                    _ => NotifierEvent::Open(None),
+                });
             });
             (tray, hearing)
         });
