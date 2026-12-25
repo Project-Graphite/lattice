@@ -140,7 +140,6 @@ fn put(pen: &mut Pen, figure: &Figure, shades: &Shades) {
 
 struct Shades {
     back: Hsla,
-    edge: Hsla,
     top: Hsla,
     side: Hsla,
     line: Hsla,
@@ -183,8 +182,8 @@ fn table(pen: &mut Pen, x: f32, half: f32, shades: &Shades, papers: &[Paper]) {
         0.,
         shades.side.opacity(0.35),
     );
-    for (lift, color) in [(14., shades.side), (0., shades.edge)] {
-        pen.oval((x, y + DEPTH + lift), (half, DEPTH), 0., color);
+    for lift in [14., 0.] {
+        pen.oval((x, y + DEPTH + lift), (half, DEPTH), 0., shades.side);
     }
     pen.oval((x, y + DEPTH), (half - 1.5, DEPTH - 1.5), 0., shades.top);
     pen.arc(
@@ -193,7 +192,7 @@ fn table(pen: &mut Pen, x: f32, half: f32, shades: &Shades, papers: &[Paper]) {
         0.,
         (0., std::f32::consts::TAU),
         1.,
-        shades.edge.opacity(0.6),
+        shades.side.opacity(0.6),
     );
     for (order, paper) in papers.iter().enumerate() {
         let over = ((paper.from.0 + paper.to.0) / 2., y + DEPTH + 14.);
@@ -385,7 +384,6 @@ impl TableTab {
         let dark = cx.theme().is_dark();
         Shades {
             back: if dark { ink.raised } else { ink.surface },
-            edge: ink.outline_strong,
             top: if dark { ink.overlay } else { ink.surface },
             side: ink.outline_strong,
             line: ink.faint.opacity(0.5),
@@ -671,7 +669,7 @@ impl TableTab {
                 for figure in &figures {
                     let (x, top) = figure.at;
                     if has_armchairs {
-                        pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.edge);
+                        pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.side);
                         pen.block(
                             (x - 52.5, top + 31.5),
                             (105., FIGURE - 23.),
@@ -705,7 +703,7 @@ impl TableTab {
                         );
                         for post in 0..in_row as usize {
                             let x = post as f32 * cell + cell / 2.;
-                            pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.edge);
+                            pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.side);
                         }
                     }
                 }
