@@ -36,19 +36,9 @@ const RISKY_WORDS: &[&str] = &[
     "-execdir",
     "-ok",
     "-okdir",
-    "curl",
-    "wget",
-    "iwr",
-    "irm",
-    "invoke-webrequest",
-    "invoke-restmethod",
-    "start-bitstransfer",
     "iex",
     "invoke-expression",
     "eval",
-    "webclient",
-    "downloadstring",
-    "downloadfile",
 ];
 const RISKY_GIT: &[&str] = &[
     "push", "reset", "clean", "branch", "stash", "checkout", "restore",
@@ -280,7 +270,9 @@ fn risky_script(script: &str) -> bool {
         .map(|word| word.to_lowercase().trim_end_matches(".exe").to_owned())
         .collect::<Vec<_>>();
     let mentions = |set: &[&str]| words.iter().any(|word| set.contains(&word.as_str()));
-    mentions(RISKY_WORDS)
+    [RISKY_WORDS, risk::DOWNLOADERS, risk::DOTNET_DOWNLOADS]
+        .into_iter()
+        .any(mentions)
         || words.iter().any(|word| word.starts_with("mkfs"))
         || (mentions(&["git"]) && mentions(RISKY_GIT))
 }
