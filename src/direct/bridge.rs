@@ -98,8 +98,15 @@ impl Shared {
             Some("hear") => {
                 drop(lines);
                 let (says, said) = channel();
-                *locked(&self.hears) = Some(says);
-                self.say(json!({"k": "front", "on": self.in_front.load(Ordering::SeqCst)}));
+                {
+                    let mut hears = locked(&self.hears);
+                    if hears.is_some() {
+                        return Ok(());
+                    }
+                    let is_in_front = self.in_front.load(Ordering::SeqCst);
+                    let _ = says.send(json!({"k": "front", "on": is_in_front}));
+                    *hears = Some(says);
+                }
                 for said in said {
                     (&pipe).write_all(format!("{said}\n").as_bytes())?;
                 }

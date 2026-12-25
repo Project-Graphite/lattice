@@ -1,5 +1,5 @@
 use super::rpc::{Out, Protocol};
-use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status};
+use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused};
 use crate::agents::edits::Kind;
 use crate::agents::steps::{self, Ending};
 use crate::agents::{Agent, options};
@@ -66,7 +66,6 @@ enum Asking {
     Hello,
     Account,
     Resume,
-    TakeOver,
     Models,
     Skills,
     Background,
@@ -93,8 +92,8 @@ type Request = (String, Value, Option<String>, Reply);
 pub struct Codex {
     id: String,
     folder: String,
-    known: Status,
     now: Status,
+    wants: Option<String>,
     is_ready: bool,
     asked: HashMap<u64, Asking>,
     open: HashMap<String, (Value, Reply)>,
@@ -387,12 +386,12 @@ fn sides(change: &Value) -> (String, String) {
 }
 
 impl Codex {
-    pub fn new(id: String, folder: String, known: Status) -> Self {
+    pub fn new(id: String, folder: String) -> Self {
         Self {
             id,
             folder,
-            known,
             now: Status::default(),
+            wants: None,
             is_ready: false,
             asked: HashMap::new(),
             open: HashMap::new(),
@@ -503,7 +502,7 @@ impl Codex {
                 let thread = json!({"threadId": self.id, "excludeTurns": true, "cwd": self.folder});
                 self.ask(Asking::Resume, "thread/resume", thread, out);
             }
-            Asking::Resume => self.take_over(result, out),
+            Asking::Resume => self.ready(result, out),
             Asking::Models => {
                 self.models = list(&result["data"]).cloned().collect();
                 if self.now.effort.is_none() {
@@ -523,6 +522,7 @@ impl Codex {
                     models: Some(models.collect()),
                     ..Offers::default()
                 }));
+                self.go_on(out);
             }
             Asking::Skills => {
                 let (mut skills, mut paths) = (Vec::new(), Vec::<(String, String)>::new());
@@ -567,13 +567,13 @@ impl Codex {
                     self.no_turn(Ending::Done, out);
                 }
             }
-            Asking::TakeOver | Asking::Change => {}
+            Asking::Change => {}
         }
     }
 
     fn refused(&mut self, what: Asking, problem: &str, out: &mut Out) {
         match what {
-            Asking::Hello | Asking::Account | Asking::Resume | Asking::TakeOver => {
+            Asking::Hello | Asking::Account | Asking::Resume => {
                 let problem = if problem.contains("already has an active writer") {
                     "This session is open somewhere else. Close it there first".to_owned()
                 } else if problem.contains("no rollout found") {
@@ -601,12 +601,25 @@ impl Codex {
             Asking::Change => {
                 out.tell(Event::Problem(format!("Nothing was changed: {problem}")));
                 out.tell(Event::Status(self.now.clone()));
+                if self.wants.take().is_some() {
+                    self.give_back(out);
+                }
+                self.go_on(out);
             }
             Asking::Skills => {
                 self.skills.get_or_insert_default();
                 self.go_on(out);
             }
-            Asking::Models | Asking::Background => {}
+            Asking::Models => self.go_on(out),
+            Asking::Background => {}
+        }
+    }
+
+    fn give_back(&mut self, out: &mut Out) {
+        let refused = refused(&mut self.later);
+        if !refused.is_empty() {
+            out.events.extend(refused);
+            self.no_turn(Ending::Failed, out);
         }
     }
 
@@ -620,38 +633,23 @@ impl Codex {
         let is_named = |text: &str| text.trim_start().starts_with('/');
         match command {
             Command::Send { text, .. } if is_named(text) && self.skills.is_none() => true,
+            Command::Set(wanted)
+                if wanted.model.is_some()
+                    && wanted.effort.is_none()
+                    && self
+                        .asked
+                        .values()
+                        .any(|what| matches!(what, Asking::Models)) =>
+            {
+                true
+            }
             Command::Answer { .. } | Command::Front(_) | Command::End => false,
-            _ => !self.is_ready || !self.later.is_empty(),
+            _ => !self.is_ready || !self.later.is_empty() || self.wants.is_some(),
         }
     }
 
-    fn take_over(&mut self, resumed: &Value, out: &mut Out) {
+    fn ready(&mut self, resumed: &Value, out: &mut Out) {
         self.learn(resumed);
-        let differs =
-            |known: &Option<String>, now: &Option<String>| known.clone().filter(|_| known != now);
-        self.known = Status {
-            model: differs(&self.known.model, &self.now.model),
-            effort: differs(&self.known.effort, &self.now.effort),
-            mode: differs(&self.known.mode, &self.now.mode)
-                .filter(|mode| mode == PLAN || MODES.iter().any(|known| known.key == mode)),
-            ..Status::default()
-        };
-        if self.known == Status::default() {
-            self.ready(out);
-        } else {
-            let wanted = self.change(&self.known);
-            self.ask(Asking::TakeOver, "thread/settings/update", wanted, out);
-        }
-    }
-
-    fn ready(&mut self, out: &mut Out) {
-        let kept = |known: &Option<String>, now: &Option<String>| known.is_none() || known == now;
-        if !kept(&self.known.mode, &self.now.mode) {
-            out.tell(Event::Gone(Some(
-                "The permissions this session had in the terminal could not be set".to_owned(),
-            )));
-            return;
-        }
         self.is_ready = true;
         out.tell(Event::Ready);
         out.tell(Event::Status(self.now.clone()));
@@ -670,12 +668,6 @@ impl Codex {
             commands: Some(commands().collect()),
             ..Offers::default()
         }));
-        if !kept(&self.known.model, &self.now.model) || !kept(&self.known.effort, &self.now.effort)
-        {
-            out.tell(Event::Problem(
-                "The model this session had in the terminal could not be set".to_owned(),
-            ));
-        }
         self.ask(Asking::Models, "model/list", json!({}), out);
         self.ask_skills(out);
         self.go_on(out);
@@ -737,12 +729,17 @@ impl Codex {
                     ..Status::default()
                 }));
             }
-            "thread/settings/updated" if self.now.mode.is_some() => {
+            "thread/settings/updated" if self.is_ready => {
                 self.learn(&params["threadSettings"]);
-                if self.is_ready {
-                    out.tell(Event::Status(self.now.clone()));
-                } else {
-                    self.ready(out);
+                out.tell(Event::Status(self.now.clone()));
+                if let Some(wanted) = self.wants.take() {
+                    if self.now.mode.as_ref() != Some(&wanted) {
+                        out.tell(Event::Problem(
+                            "The permissions could not be changed".to_owned(),
+                        ));
+                        self.give_back(out);
+                    }
+                    self.go_on(out);
                 }
             }
             "serverRequest/resolved" => {
@@ -1213,20 +1210,16 @@ impl Protocol for Codex {
             Command::Send { id, text, pictures } => self.send(id, &text, &pictures, out),
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.reply(&key, answer, out),
-            Command::Model { model, effort } => {
-                let wanted = self.change(&Status {
-                    effort: effort.or_else(|| self.effort_with(&model)),
-                    model: Some(model),
-                    ..Status::default()
-                });
-                self.ask(Asking::Change, "thread/settings/update", wanted, out);
-            }
-            Command::Mode(mode) => {
-                let wanted = self.change(&Status {
-                    mode: Some(mode),
-                    ..Status::default()
-                });
-                self.ask(Asking::Change, "thread/settings/update", wanted, out);
+            Command::Set(mut wanted) => {
+                if let Some(model) = &wanted.model {
+                    wanted.effort = wanted.effort.or_else(|| self.effort_with(model));
+                }
+                wanted.mode = wanted
+                    .mode
+                    .filter(|mode| self.now.mode.as_ref() != Some(mode));
+                let params = self.change(&wanted);
+                self.wants = wanted.mode;
+                self.ask(Asking::Change, "thread/settings/update", params, out);
             }
             Command::Front(_) | Command::End => {}
         }
@@ -1247,10 +1240,10 @@ mod tests {
     }
 
     impl Talk {
-        fn new(known: Status) -> Self {
+        fn new() -> Self {
             let folder = if cfg!(windows) { r"C:\work" } else { "/work" };
             let mut talk = Self {
-                codex: Codex::new("t1".to_owned(), folder.to_owned(), known),
+                codex: Codex::new("t1".to_owned(), folder.to_owned()),
                 out: Out::default(),
                 sent: Vec::new(),
             };
@@ -1261,7 +1254,7 @@ mod tests {
         }
 
         fn open() -> Self {
-            let mut talk = Self::new(Status::default());
+            let mut talk = Self::new();
             talk.answer("account/read", json!({"account": {"type": "chatgpt"}}));
             talk.answer("thread/resume", resumed("workspaceWrite", "on-request"));
             talk.answer(
@@ -1445,7 +1438,7 @@ mod tests {
 
     #[test]
     fn a_session_opens_without_its_history_and_says_what_it_offers() {
-        let mut talk = Talk::new(Status::default());
+        let mut talk = Talk::new();
         assert_eq!(talk.sent[1], json!({"method": "initialized", "params": {}}));
         talk.answer("account/read", json!({"account": null}));
         assert_eq!(talk.last()["params"]["excludeTurns"], true);
@@ -1483,7 +1476,7 @@ mod tests {
 
     #[test]
     fn a_session_that_cannot_open_says_why() {
-        let mut talk = Talk::new(Status::default());
+        let mut talk = Talk::new();
         let events = talk.answer(
             "account/read",
             json!({"account": null, "requiresOpenaiAuth": true}),
@@ -1499,7 +1492,7 @@ mod tests {
             ("no rollout found for thread id t1", "no messages yet"),
             ("disk full", "could not be opened: disk full"),
         ] {
-            let mut talk = Talk::new(Status::default());
+            let mut talk = Talk::new();
             talk.answer("account/read", json!({"requiresOpenaiAuth": false}));
             let events = talk.refuse("thread/resume", problem);
             assert!(
@@ -1510,26 +1503,34 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_of_the_terminal_are_taken_over_before_it_is_ready() {
+    fn a_message_waits_for_the_permissions_you_chose() {
         let open = || {
-            let mut talk = Talk::new(Status {
-                model: Some("gpt-a".to_owned()),
+            let mut talk = Talk::open();
+            talk.obey(Command::Set(Status {
+                model: Some("gpt-b".to_owned()),
                 ..mode("approve-for-me")
-            });
-            talk.answer("account/read", json!({}));
-            let events = talk.answer("thread/resume", resumed("readOnly", "on-request"));
-            assert_eq!(events, []);
+            }));
             let wanted = &talk.last()["params"];
             assert_eq!(wanted["permissions"], ":workspace");
             assert_eq!(wanted["approvalsReviewer"], "auto_review");
-            assert_eq!(wanted["model"], Value::Null);
-            assert_eq!(talk.answer("thread/settings/update", json!({})), []);
+            assert_eq!(
+                (&wanted["model"], &wanted["effort"]),
+                (&json!("gpt-b"), &json!("medium"))
+            );
+            assert_eq!(talk.send("m1", "Go on"), []);
             talk
         };
-        let events = open().hear(&[updated("default", "workspaceWrite", "auto_review")]);
-        assert_eq!(events[0], Event::Ready);
+        let not_sent = [Event::Refused("m1".to_owned()), Event::Over(Ending::Failed)];
+        let mut talk = open();
+        assert_eq!(talk.answer("thread/settings/update", json!({})), []);
+        assert_eq!(talk.last()["method"], "thread/settings/update");
+        talk.hear(&[updated("default", "workspaceWrite", "auto_review")]);
+        assert_eq!(talk.last()["method"], "turn/start");
         let events = open().hear(&[updated("default", "readOnly", "user")]);
-        assert!(matches!(&events[..], [Event::Gone(Some(_))]));
+        assert_eq!(events[2..], not_sent);
+        let events = open().refuse("thread/settings/update", "not allowed here");
+        assert_eq!(events[0], problem("Nothing was changed: not allowed here"));
+        assert_eq!(events[2..], not_sent);
     }
 
     #[test]
@@ -2161,16 +2162,16 @@ mod tests {
     #[test]
     fn a_change_of_model_or_mode_shows_when_it_took_effect() {
         let mut talk = Talk::open();
-        talk.obey(Command::Model {
-            model: "gpt-b".to_owned(),
-            effort: None,
-        });
+        talk.obey(Command::Set(Status {
+            model: Some("gpt-b".to_owned()),
+            ..Status::default()
+        }));
         assert_eq!(
             talk.last()["params"],
             json!({"threadId": "t1", "model": "gpt-b", "effort": "medium"})
         );
         assert_eq!(talk.answer("thread/settings/update", json!({})), []);
-        talk.obey(Command::Mode(PLAN.to_owned()));
+        talk.obey(Command::Set(mode(PLAN)));
         assert_eq!(
             talk.last()["params"],
             json!({"threadId": "t1", "collaborationMode": {"mode": "plan", "settings":
@@ -2178,7 +2179,7 @@ mod tests {
         );
         let events = talk.hear(&[updated("plan", "workspaceWrite", "user")]);
         assert!(matches!(&events[..], [Event::Status(now)] if now.mode.as_deref() == Some("plan")));
-        talk.obey(Command::Mode("skip".to_owned()));
+        talk.obey(Command::Set(mode("skip")));
         assert_eq!(talk.last()["params"]["approvalPolicy"], "never");
         let events = talk.refuse("thread/settings/update", "not allowed here");
         assert_eq!(events[0], problem("Nothing was changed: not allowed here"));

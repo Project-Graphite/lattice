@@ -504,7 +504,8 @@ impl Composer {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut list) = self.list.take() else {
+        let list = self.list.take();
+        let Some(mut list) = list.filter(|list| list.at < list.items.len()) else {
             return;
         };
         let value = list.items.swap_remove(list.at).value;
@@ -744,6 +745,7 @@ impl Composer {
             .px_3()
             .pt_3()
             .children(self.pictures.iter().enumerate().map(|(at, picture)| {
+                let path = picture.path.clone();
                 div()
                     .relative()
                     .child(
@@ -768,7 +770,7 @@ impl Composer {
                             .child(
                                 tool(("detach", at), IconName::Close, "Leave this picture out")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pictures.remove(at);
+                                        this.pictures.retain(|picture| picture.path != path);
                                         cx.emit(ComposerEvent::Changed);
                                         cx.notify();
                                     })),

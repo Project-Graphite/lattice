@@ -1,7 +1,6 @@
 const ANSWER_WITHIN = 600000
 const MOST_WAITING = 5000
 
-
 let program = ''
 let address = ''
 let isConnected = false

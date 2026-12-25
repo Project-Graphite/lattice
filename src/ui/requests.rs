@@ -78,7 +78,7 @@ fn rule(text: &str, scope: usize) -> Option<Value> {
 
 type Answering = Rc<dyn Fn(Answer, &mut App)>;
 
-type Keys = (&'static str, &'static str);
+pub type Keys = (&'static str, &'static str);
 pub const LETTERS: Keys = ("A", "D");
 pub const WITH_ALT: Keys = ("Alt+Y", "Alt+N");
 

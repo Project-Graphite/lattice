@@ -1,4 +1,4 @@
-use super::link::{Direct, Notice};
+use super::link::Notice;
 use super::{SessionEvent, SessionTab};
 use crate::agents::Agent;
 use crate::agents::steps::Ending;
@@ -280,7 +280,7 @@ impl SessionTab {
         if !here && !goes_on && path.is_none() {
             return None;
         }
-        let Direct { status, .. } = &self.direct;
+        let status = self.direct.now();
         let hub = self.hub.read(cx);
         let record = self.id.as_ref().and_then(|id| hub.session(id));
         let live = self.id.as_ref().and_then(|id| hub.live_session(id));
@@ -293,7 +293,6 @@ impl SessionTab {
         let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
         let model = status
             .model
-            .clone()
             .or_else(|| live.and_then(|live| live.model.clone()))
             .or_else(|| {
                 let record = record?;
@@ -327,7 +326,6 @@ impl SessionTab {
             model,
             effort: status
                 .effort
-                .clone()
                 .or_else(|| record.and_then(|record| record.tally.effort.clone())),
             mode: self.mode(cx),
             size: self.look.0,

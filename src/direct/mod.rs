@@ -8,6 +8,7 @@ use crate::agents::steps::{Ending, Step};
 use crate::mailbox::Mailbox;
 use beacon_core::PermissionKind;
 use serde_json::{Map, Value};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,13 +125,21 @@ pub enum Command {
         key: String,
         answer: Answer,
     },
-    Model {
-        model: String,
-        effort: Option<String>,
-    },
-    Mode(String),
+    Set(Status),
     Front(bool),
     End,
+}
+
+fn refused(later: &mut VecDeque<Command>) -> Vec<Event> {
+    let mut refused = Vec::new();
+    later.retain(|command| match command {
+        Command::Send { id, .. } => {
+            refused.push(Event::Refused(id.clone()));
+            false
+        }
+        _ => true,
+    });
+    refused
 }
 
 pub struct Connection {

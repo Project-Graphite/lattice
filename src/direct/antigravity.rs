@@ -1,5 +1,5 @@
 use super::rpc::{Out, Protocol};
-use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status};
+use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused};
 use crate::agents::steps::{self, Ending, Outcome, Step};
 use crate::base64;
 use beacon_core::PermissionKind;
@@ -325,6 +325,14 @@ impl Antigravity {
         self.end_message(Ending::Failed, out);
     }
 
+    fn give_back(&mut self, ending: Ending, out: &mut Out) {
+        let refused = refused(&mut self.later);
+        if !refused.is_empty() {
+            out.events.extend(refused);
+            self.end_message(ending, out);
+        }
+    }
+
     fn settle(&self, message: String, out: &mut Out) {
         if !message.is_empty() {
             taken(message, out);
@@ -379,6 +387,9 @@ impl Antigravity {
                 out.tell(Event::Problem(problem));
             } else {
                 self.refuse(setting.message, problem, out);
+            }
+            if what == "mode" {
+                self.give_back(Ending::Failed, out);
             }
         }
         self.go_on(out);
@@ -844,6 +855,7 @@ impl Antigravity {
 
     fn stop(&mut self, out: &mut Out) {
         self.stops = self.prompts.len();
+        self.give_back(Ending::Stopped, out);
         out.notify("session/cancel", json!({"sessionId": self.id}));
         for request in mem::take(&mut self.requests) {
             out.answer(
@@ -907,27 +919,31 @@ impl Protocol for Antigravity {
 
     fn obey(&mut self, command: Command, out: &mut Out) {
         match command {
-            Command::Send { .. } | Command::Model { .. } | Command::Mode(_)
-                if self.waits.is_some() =>
-            {
+            Command::Send { .. } | Command::Set(_) if self.waits.is_some() => {
                 self.later.push_back(command);
             }
             Command::Send { id, text, pictures } => self.send(id, &text, &pictures, out),
-            Command::Model { model, effort } => {
-                self.choose(Some(&model), effort, String::new());
-                self.go_on(out);
-            }
-            Command::Mode(mode) if self.is_unchecked() || mode == UNCHECKED => {
-                out.tell(Event::Problem(
-                    "Skipping all checks can only be turned on or off in the terminal".to_owned(),
-                ));
-            }
-            Command::Mode(value) => {
-                self.settings.push_back(Setting {
-                    what: "mode",
-                    value,
-                    message: String::new(),
-                });
+            Command::Set(Status {
+                model,
+                effort,
+                mode,
+                ..
+            }) => {
+                self.choose(model.as_deref(), effort, String::new());
+                match mode {
+                    Some(mode) if (mode == UNCHECKED) != self.is_unchecked() => {
+                        out.tell(Event::Problem(
+                            "Skipping all checks can only be turned on or off in the terminal"
+                                .to_owned(),
+                        ));
+                    }
+                    Some(value) if value != UNCHECKED => self.settings.push_back(Setting {
+                        what: "mode",
+                        value,
+                        message: String::new(),
+                    }),
+                    _ => {}
+                }
                 self.go_on(out);
             }
             Command::Stop => self.stop(out),
@@ -980,6 +996,13 @@ mod tests {
             model: Some(model.to_owned()),
             effort: Some(effort.to_owned()),
             mode: Some(mode.to_owned()),
+            ..Status::default()
+        }
+    }
+
+    fn mode(key: &str) -> Status {
+        Status {
+            mode: Some(key.to_owned()),
             ..Status::default()
         }
     }
@@ -1216,15 +1239,33 @@ mod tests {
                 Event::Status(status("gemini-4-neon", "high", "default")),
             ]
         );
-        let mode = Status {
-            mode: Some("plan".to_owned()),
-            ..Status::default()
-        };
         let problem = "The mode could not be changed to plan: Unknown mode";
         assert_eq!(
-            refused(mode, "Unknown mode"),
+            refused(mode("plan"), "Unknown mode"),
             [Event::Gone(Some(problem.to_owned()))]
         );
+    }
+
+    #[test]
+    fn a_message_waits_for_the_mode_you_chose_and_never_runs_without_it() {
+        let waits = || {
+            let mut talk = Talk::idle();
+            talk.obey(Command::Set(mode("plan")));
+            assert_eq!(talk.obey(message("m1", "Go")), []);
+            assert_eq!(talk.lines().len(), 1);
+            talk
+        };
+        let not_sent = |ending| [Event::Refused("m1".to_owned()), Event::Over(ending)];
+        let mut talk = waits();
+        let refused = json!({"id": 3, "error": {"code": -32602, "message": "Unknown mode"}});
+        assert_eq!(talk.hear(refused)[1..], not_sent(Ending::Failed));
+        assert!(talk.lines().is_empty());
+        let mut talk = waits();
+        assert_eq!(talk.obey(Command::Stop), not_sent(Ending::Stopped));
+        talk.lines();
+        let options = configured("gemini-4-neon", "high", "plan");
+        talk.hear(json!({"id": 3, "result": {"configOptions": options}}));
+        assert!(talk.lines().is_empty());
     }
 
     #[test]
@@ -1634,11 +1675,11 @@ mod tests {
     #[test]
     fn model_and_mode_are_told_when_they_took_effect() {
         let mut talk = Talk::idle();
-        talk.obey(Command::Model {
-            model: "gemini-pro-orchestrator".to_owned(),
-            effort: None,
-        });
-        talk.obey(Command::Mode("plan".to_owned()));
+        talk.obey(Command::Set(Status {
+            model: Some("gemini-pro-orchestrator".to_owned()),
+            ..Status::default()
+        }));
+        talk.obey(Command::Set(mode("plan")));
         assert_eq!(talk.lines().len(), 1);
         let options = configured("gemini-pro-orchestrator", "", "default");
         assert_eq!(
@@ -1673,7 +1714,7 @@ mod tests {
             Event::Status(status("gemini-4-neon", "high", "skip"))
         );
         talk.lines();
-        let events = talk.obey(Command::Mode("plan".to_owned()));
+        let events = talk.obey(Command::Set(mode("plan")));
         assert!(matches!(&events[..], [Event::Problem(_)]));
         assert!(talk.lines().is_empty());
     }

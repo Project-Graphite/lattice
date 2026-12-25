@@ -3,7 +3,7 @@ use super::changes::review;
 use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
-use super::requests::{RequestCard, WITH_ALT, press, sync};
+use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{
@@ -213,6 +213,7 @@ impl SessionTab {
         self.unfolded.clear();
         self.details = None;
         self.listen(window, cx);
+        self.go_on_moving(cx);
     }
 
     fn told(
@@ -230,7 +231,7 @@ impl SessionTab {
             HubEvent::Deliver(id, message) if self.id.as_ref() == Some(id) => {
                 self.receive(message.clone(), window, cx);
             }
-            HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_from_afar(),
+            HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_turn(window, cx),
             _ => {}
         }
     }
@@ -529,6 +530,7 @@ impl SessionTab {
 
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        self.show_keys(cx);
         self.be_in_front(cx);
         if !shown {
             return;
@@ -646,6 +648,9 @@ impl SessionTab {
     }
 
     fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waits_for_its_end(cx) {
+            return;
+        }
         let named = self.name.clone().filter(|_| self.id.is_none());
         let words = self
             .id
@@ -812,11 +817,12 @@ impl SessionTab {
         }
 
         if self.shown {
+            let keys = self.keys();
             sync(
                 &mut self.cards,
                 &self.hub.clone(),
                 |_, asking| asking == id,
-                self.reading.then_some(WITH_ALT),
+                keys,
                 window,
                 cx,
             );
