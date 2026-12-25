@@ -365,7 +365,7 @@ impl SessionTab {
                 .gap_2()
                 .text_size(SMALL)
                 .child(icon(IconName::Clock, 13.).text_color(ink.muted))
-                .child(note(text, &ink))
+                .child(note(text, ink))
         };
         let mut rows = held
             .into_iter()

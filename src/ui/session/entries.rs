@@ -415,7 +415,7 @@ impl SessionTab {
                                 .child(format!("{failed} failed")),
                         )
                     })
-                    .child(plus_minus(added, removed, &ink).flex_shrink_0())
+                    .child(plus_minus(added, removed, ink).flex_shrink_0())
                     .children(
                         worth_telling(took(entries))
                             .filter(|_| !working)
@@ -626,9 +626,7 @@ impl SessionTab {
             (Ending::Failed, None) => this.child(bad("failed".to_owned())),
             (Ending::Refused, _) => this.child(bad("not allowed".to_owned())),
             (Ending::Stopped, _) => this.child("stopped"),
-            (Ending::Done, _) if added + removed > 0 => {
-                this.child(plus_minus(added, removed, &ink))
-            }
+            (Ending::Done, _) if added + removed > 0 => this.child(plus_minus(added, removed, ink)),
             (Ending::Done, _) => this.children(outcome.summary.clone().or_else(|| {
                 let lines = outcome.output.lines().count() + outcome.left_out;
                 (lines > 0).then(|| counted_lines(lines))
