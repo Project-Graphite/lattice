@@ -1,3 +1,4 @@
+use super::viewer::after;
 use super::viewer::language::pool::{same, within};
 use super::{Hub, HubEvent, Open};
 use crate::debug::adapters::{self, Reached};
@@ -24,15 +25,16 @@ const FRAMES: usize = 50;
 const CHILDREN: usize = 500;
 const OUTPUTS: [&str; 3] = ["stdout", "stderr", "console"];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wanted {
     pub name: String,
     pub folder: PathBuf,
     pub configuration: Value,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Phase {
+    #[default]
     Starting,
     Running,
     Paused,
@@ -47,7 +49,7 @@ pub struct Frame {
     own: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Variable {
     pub name: String,
     pub value: String,
@@ -68,6 +70,7 @@ struct Mark {
     message: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Session {
     pub wanted: Wanted,
     pub phase: Phase,
@@ -89,28 +92,6 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(wanted: Wanted) -> Self {
-        Self {
-            wanted,
-            phase: Phase::Starting,
-            why: String::new(),
-            thread: 0,
-            threads: Vec::new(),
-            frames: Vec::new(),
-            frame: 0,
-            scopes: Vec::new(),
-            children: HashMap::new(),
-            marks: HashMap::new(),
-            configured: false,
-            capabilities: Value::Null,
-            connection: None,
-            port: None,
-            running: None,
-            looking: None,
-            tasks: Vec::new(),
-        }
-    }
-
     fn can(&self, what: &str) -> bool {
         self.capabilities[what] == true
     }
@@ -170,8 +151,7 @@ fn variables(answer: &Answer) -> Vec<Variable> {
     let note = |name: &str, value: String| Variable {
         name: name.to_owned(),
         value,
-        kind: String::new(),
-        reference: 0,
+        ..Variable::default()
     };
     let answer = match answer {
         Ok(answer) => &answer["variables"],
@@ -265,12 +245,7 @@ impl Debugger {
         {
             let placed = self.place(&connection, path, cx);
             let path = path.to_owned();
-            cx.spawn(async move |this, cx| {
-                let placed = placed.await;
-                this.update(cx, |this, cx| this.placed(path, placed, cx))
-                    .ok();
-            })
-            .detach();
+            after(placed, cx, |this, placed, cx| this.placed(path, placed, cx)).detach();
         }
         cx.emit(DebuggerEvent::Marks);
         cx.notify();
@@ -323,12 +298,9 @@ impl Debugger {
             *known != before
         });
         if changed.unwrap_or(false) {
-            self.saving = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SAVE_AFTER).await;
-                this.update(cx, |this, cx| {
-                    this.hub.update(cx, |hub, cx| hub.save_state(cx)).ok();
-                })
-                .ok();
+            let settled = cx.background_executor().timer(SAVE_AFTER);
+            self.saving = Some(after(settled, cx, |this, (), cx| {
+                this.hub.update(cx, |hub, cx| hub.save_state(cx)).ok();
             }));
             cx.emit(DebuggerEvent::Marks);
             cx.notify();
@@ -456,10 +428,14 @@ impl Debugger {
                 .map(|command| adapters::start(command, &folder))
                 .transpose()
         });
-        let mut session = Session::new(wanted);
-        session.tasks.push(cx.spawn(async move |this, cx| {
-            let started = starting.await;
-            this.update(cx, |this, cx| match started {
+        let mut session = Session {
+            wanted,
+            ..Session::default()
+        };
+        session.tasks.push(after(
+            starting,
+            cx,
+            move |this, started, cx| match started {
                 Ok(Some(reached)) => this.reached(reached, cx),
                 Ok(None) => {
                     let (problem, install) = adapters::missing(&kind);
@@ -468,9 +444,8 @@ impl Debugger {
                 Err(error) => {
                     this.fail(format!("The debugger did not start: {error}"), None, cx);
                 }
-            })
-            .ok();
-        }));
+            },
+        ));
         self.session = Some(session);
     }
 
@@ -505,7 +480,10 @@ impl Debugger {
         events: Mailbox<Event>,
         cx: &mut Context<Self>,
     ) {
-        self.session = Some(Session::new(wanted));
+        self.session = Some(Session {
+            wanted,
+            ..Session::default()
+        });
         self.reached(
             Reached {
                 connection,
@@ -599,9 +577,9 @@ impl Debugger {
             return;
         };
         let launched = connection.request(request, configuration);
-        session.tasks.push(cx.spawn(async move |this, cx| {
-            let launched = launched.await;
-            this.update(cx, |this, cx| match launched {
+        session
+            .tasks
+            .push(after(launched, cx, |this, launched, cx| match launched {
                 Ok(_) => {
                     if let Some(session) = &mut this.session
                         && session.phase == Phase::Starting
@@ -611,9 +589,7 @@ impl Debugger {
                     }
                 }
                 Err(problem) => this.fail(problem, None, cx),
-            })
-            .ok();
-        }));
+            }));
     }
 
     fn heard(&mut self, connection: &Connection, event: Event, cx: &mut Context<Self>) {
@@ -687,9 +663,10 @@ impl Debugger {
                         let events = events.clone();
                         async move { Connection::dial(port, events) }
                     });
-                    session.tasks.push(cx.spawn(async move |this, cx| {
-                        let dialled = dialling.await;
-                        this.update(cx, |this, cx| match dialled {
+                    session.tasks.push(after(
+                        dialling,
+                        cx,
+                        move |this, dialled, cx| match dialled {
                             Ok(connection) => this.greet(
                                 connection,
                                 events,
@@ -698,9 +675,8 @@ impl Debugger {
                                 cx,
                             ),
                             Err(error) => this.fail(error.to_string(), None, cx),
-                        })
-                        .ok();
-                    }));
+                        },
+                    ));
                 }
                 None => {
                     connection.respond(seq, &command, Some("Lattice does not support this"));
@@ -846,23 +822,19 @@ impl Debugger {
                 .await?;
             Ok::<_, String>((threads, thread, frames(&stack)))
         });
-        session.looking = Some(cx.spawn(async move |this, cx| {
-            let looked = looking.await;
-            this.update(cx, |this, cx| {
-                let (threads, thread, frames) = match looked {
-                    Ok(looked) => looked,
-                    Err(problem) => return this.note(&problem, Level::Error, cx),
-                };
-                let Some(session) = &mut this.session else {
-                    return;
-                };
-                let own = frames.iter().position(|frame| frame.own).unwrap_or(0);
-                session.threads = threads;
-                session.thread = thread;
-                session.frames = frames;
-                this.show_frame(own, cx);
-            })
-            .ok();
+        session.looking = Some(after(looking, cx, |this, looked, cx| {
+            let (threads, thread, frames) = match looked {
+                Ok(looked) => looked,
+                Err(problem) => return this.note(&problem, Level::Error, cx),
+            };
+            let Some(session) = &mut this.session else {
+                return;
+            };
+            let own = frames.iter().position(|frame| frame.own).unwrap_or(0);
+            session.threads = threads;
+            session.thread = thread;
+            session.frames = frames;
+            this.show_frame(own, cx);
         }));
     }
 
@@ -928,9 +900,8 @@ impl Debugger {
                             }
                             Variable {
                                 name,
-                                value: String::new(),
-                                kind: String::new(),
                                 reference: scope["variablesReference"].as_i64().unwrap_or(0),
+                                ..Variable::default()
                             }
                         })
                         .collect(),
@@ -945,35 +916,33 @@ impl Debugger {
         cx.notify();
     }
 
-    pub fn tree(&self) -> Vec<Node> {
-        fn add(
-            this: &Debugger,
-            session: &Session,
-            within: Option<&str>,
-            variables: &[Variable],
-            depth: usize,
-            nodes: &mut Vec<Node>,
-        ) {
-            for variable in variables {
-                let key = match within {
-                    Some(within) => format!("{within}\n{}", variable.name),
-                    None => variable.name.clone(),
-                };
-                let open = variable.reference > 0 && this.open.contains(&key);
-                nodes.push(Node {
-                    key: key.clone(),
-                    depth,
-                    variable: variable.clone(),
-                    open,
-                });
-                if open && let Some(children) = session.children.get(&variable.reference) {
-                    add(this, session, Some(&key), children, depth + 1, nodes);
-                }
+    fn add_nodes(
+        &self,
+        session: &Session,
+        within: &str,
+        variables: &[Variable],
+        depth: usize,
+        nodes: &mut Vec<Node>,
+    ) {
+        for variable in variables {
+            let key = format!("{within}{}", variable.name);
+            let open = variable.reference > 0 && self.open.contains(&key);
+            nodes.push(Node {
+                key: key.clone(),
+                depth,
+                variable: variable.clone(),
+                open,
+            });
+            if open && let Some(children) = session.children.get(&variable.reference) {
+                self.add_nodes(session, &format!("{key}\n"), children, depth + 1, nodes);
             }
         }
+    }
+
+    pub fn tree(&self) -> Vec<Node> {
         let mut nodes = Vec::new();
         if let Some(session) = &self.session {
-            add(self, session, None, &session.scopes, 0, &mut nodes);
+            self.add_nodes(session, "", &session.scopes, 0, &mut nodes);
         }
         nodes
     }
@@ -1062,19 +1031,15 @@ impl Debugger {
         }) else {
             return;
         };
-        cx.spawn(async move |this, cx| {
-            let answer = asked.await;
-            this.update(cx, |this, cx| {
-                match answer {
-                    Ok(answer) => this.note(&text(&answer["result"]), Level::Plain, cx),
-                    Err(problem) => this.note(&problem, Level::Error, cx),
-                }
-                if let Some(session) = &mut this.session {
-                    session.children.clear();
-                }
-                this.read_again(cx);
-            })
-            .ok();
+        after(asked, cx, |this, answer, cx| {
+            match answer {
+                Ok(answer) => this.note(&text(&answer["result"]), Level::Plain, cx),
+                Err(problem) => this.note(&problem, Level::Error, cx),
+            }
+            if let Some(session) = &mut this.session {
+                session.children.clear();
+            }
+            this.read_again(cx);
         })
         .detach();
     }
@@ -1139,10 +1104,9 @@ impl Debugger {
                 )
                 .await
         });
-        cx.spawn(async move |this, cx| {
-            if let Err(problem) = pausing.await {
-                this.update(cx, |this, cx| this.note(&problem, Level::Error, cx))
-                    .ok();
+        after(pausing, cx, |this, paused, cx| {
+            if let Err(problem) = paused {
+                this.note(&problem, Level::Error, cx);
             }
         })
         .detach();

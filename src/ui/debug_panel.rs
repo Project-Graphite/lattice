@@ -1,6 +1,7 @@
 use super::debugger::{Debugger, DebuggerEvent, Phase, Wanted};
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
+use super::viewer::after;
 use super::workspace::{
     DebugPause, DebugRestart, DebugStart, DebugStop, StepInto, StepOut, StepOver,
 };
@@ -16,8 +17,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, ElementExt, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 const ROW: Pixels = px(24.);
 const WIDE: Pixels = px(600.);
@@ -40,6 +43,16 @@ enum Row {
     Breakpoint(PathBuf, usize),
 }
 
+pub fn follow_width<V: 'static>(panel: Div, wide: &Rc<Cell<bool>>, cx: &Context<V>) -> Div {
+    let (wide, owner) = (wide.clone(), cx.entity_id());
+    panel.on_prepaint(move |bounds, _, cx| {
+        let now = bounds.size.width >= WIDE;
+        if wide.replace(now) != now {
+            cx.defer(move |cx| cx.notify(owner));
+        }
+    })
+}
+
 pub struct DebugPanel {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
@@ -50,7 +63,7 @@ pub struct DebugPanel {
     rows: Vec<Row>,
     console: Entity<InputState>,
     said: UniformListScrollHandle,
-    wide: bool,
+    wide: Rc<Cell<bool>>,
     _reading: Option<Task<()>>,
     _subscriptions: [Subscription; 4],
 }
@@ -96,7 +109,7 @@ impl DebugPanel {
             rows: Vec::new(),
             console,
             said: UniformListScrollHandle::new(),
-            wide: false,
+            wide: Rc::default(),
             _reading: None,
         }
     }
@@ -124,17 +137,13 @@ impl DebugPanel {
                 .map(|folder| configs::read(folder))
                 .collect::<Result<Vec<_>, _>>()
         });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let read = reading.await;
-            this.update(cx, |this, cx| {
-                (this.choices, this.unread) = match read {
-                    Ok(choices) => (choices.concat(), None),
-                    Err(problem) => (Vec::new(), Some(problem)),
-                };
-                then(this, cx);
-                cx.notify();
-            })
-            .ok();
+        self._reading = Some(after(reading, cx, |this, read, cx| {
+            (this.choices, this.unread) = match read {
+                Ok(choices) => (choices.concat(), None),
+                Err(problem) => (Vec::new(), Some(problem)),
+            };
+            then(this, cx);
+            cx.notify();
         }));
     }
 
@@ -486,54 +495,48 @@ impl DebugPanel {
     }
 
     fn tools(&self, cx: &App) -> Div {
-        let send = |button: Button, action: Box<dyn Action>| {
+        fn send(button: Button, action: impl Action) -> Button {
             button.on_click(move |_, window, cx| {
                 window.dispatch_action(action.boxed_clone(), cx);
             })
-        };
+        }
         let Some(session) = &self.debugger.read(cx).session else {
             return h_flex().child(send(
                 tool("start", IconName::Play, "Start debugging"),
-                Box::new(DebugStart),
+                DebugStart,
             ));
         };
         let paused = session.phase == Phase::Paused;
         h_flex()
             .child(if paused {
-                send(
-                    tool("continue", IconName::Play, "Continue"),
-                    Box::new(DebugStart),
-                )
+                send(tool("continue", IconName::Play, "Continue"), DebugStart)
             } else {
                 send(
                     tool("pause", IconName::CirclePause, "Pause")
                         .disabled(session.phase == Phase::Starting),
-                    Box::new(DebugPause),
+                    DebugPause,
                 )
             })
             .child(send(
                 tool("over", IconName::RedoDot, "Step over").disabled(!paused),
-                Box::new(StepOver),
+                StepOver,
             ))
             .child(send(
                 tool("into", IconName::ArrowDownToDot, "Step into").disabled(!paused),
-                Box::new(StepInto),
+                StepInto,
             ))
             .child(send(
                 tool("out", IconName::ArrowUpFromDot, "Step out").disabled(!paused),
-                Box::new(StepOut),
+                StepOut,
             ))
             .child(send(
                 tool("restart", IconName::RotateCcw, "Restart"),
-                Box::new(DebugRestart),
+                DebugRestart,
             ))
-            .child(send(
-                tool("stop", IconName::Square, "Stop"),
-                Box::new(DebugStop),
-            ))
+            .child(send(tool("stop", IconName::Square, "Stop"), DebugStop))
     }
 
-    fn strip(&self, cx: &App) -> Div {
+    fn strip(&self, mark: IconName, color: Hsla, cx: &App) -> Div {
         h_flex()
             .px_3()
             .py_2()
@@ -541,6 +544,7 @@ impl DebugPanel {
             .flex_shrink_0()
             .bg(ink(cx).raised)
             .text_size(px(12.))
+            .child(icon(mark, 13.).text_color(color))
     }
 
     fn state(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -559,9 +563,8 @@ impl DebugPanel {
                     }))
             };
             strips.push(
-                self.strip(cx)
+                self.strip(IconName::TriangleAlert, ink.warning, cx)
                     .flex_wrap()
-                    .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
                     .child(div().flex_1().min_w(px(180.)).child(format!(
                         "Debugging {} runs programs from the folder {}. Do you trust it?",
                         wanted.name,
@@ -577,9 +580,8 @@ impl DebugPanel {
             .or_else(|| Some((self.unread.clone()?, None)));
         if let Some((problem, install)) = problem {
             strips.push(
-                self.strip(cx)
+                self.strip(IconName::TriangleAlert, ink.warning, cx)
                     .flex_wrap()
-                    .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
                     .child(div().flex_1().min_w(px(180.)).child(problem))
                     .when_some(install, |this, install| {
                         this.child(
@@ -615,8 +617,7 @@ impl DebugPanel {
                 ),
             };
             strips.push(
-                self.strip(cx)
-                    .child(icon(mark, 13.).text_color(color))
+                self.strip(mark, color, cx)
                     .child(div().flex_1().min_w_0().truncate().child(said)),
             );
         }
@@ -630,7 +631,7 @@ impl Render for DebugPanel {
         let ink = ink(cx);
         let debugger = self.debugger.read(cx);
         let going = debugger.session.is_some();
-        let lines = debugger.output.lines.iter().cloned().collect::<Vec<_>>();
+        let said = !debugger.output.lines.is_empty();
         let rows = uniform_list(
             "debug-rows",
             self.rows.len(),
@@ -641,20 +642,20 @@ impl Render for DebugPanel {
         .flex_1()
         .min_h_0()
         .min_w_0();
-        let output = (going || !lines.is_empty()).then(|| {
+        let output = (going || said).then(|| {
             v_flex()
                 .min_h_0()
                 .min_w_0()
                 .border_color(ink.outline)
                 .map(|this| {
-                    if self.wide {
+                    if self.wide.get() {
                         this.flex_1().h_full().border_l_1()
                     } else {
                         this.h(relative(0.42)).border_t_1()
                     }
                 })
-                .child(div().flex_1().min_h_0().when(!lines.is_empty(), |this| {
-                    this.child(log_lines::list("debug-said", lines, &self.said, cx))
+                .child(div().flex_1().min_h_0().when(said, |this| {
+                    this.child(log_lines::list(self.debugger.clone(), &self.said, cx))
                 }))
                 .when(going, |this| {
                     this.child(
@@ -666,27 +667,15 @@ impl Render for DebugPanel {
                     )
                 })
         });
-        let this = cx.entity();
         let tools = self.tools(cx);
         v_flex()
             .size_full()
             .key_context("Debug")
-            .on_prepaint(move |bounds, _, cx| {
-                let wide = bounds.size.width >= WIDE;
-                if this.read(cx).wide != wide {
-                    let this = this.clone();
-                    cx.defer(move |cx| {
-                        this.update(cx, |this, cx| {
-                            this.wide = wide;
-                            cx.notify();
-                        });
-                    });
-                }
-            })
+            .map(|this| follow_width(this, &self.wide, cx))
             .child(panel_header("Debug", tools, cx))
             .children(self.state(cx))
             .child(
-                if self.wide {
+                if self.wide.get() {
                     h_flex().items_stretch()
                 } else {
                     v_flex()
