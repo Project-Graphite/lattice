@@ -217,8 +217,9 @@ impl SessionTab {
     }
 
     fn send_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.direct.notice = None;
-        if let Some(message) = self.written(cx).filter(|_| self.takes_messages(cx)) {
+        let accepts = self.direct.notice.take();
+        if let Some(mut message) = self.written(cx).filter(|_| self.takes_messages(cx)) {
+            message.accepts = accepts;
             self.tell(message, false, window, cx);
         }
         cx.notify();
@@ -280,10 +281,7 @@ impl SessionTab {
         if !here && !goes_on && path.is_none() {
             return None;
         }
-        let status = self.direct.now();
-        let hub = self.hub.read(cx);
-        let record = self.id.as_ref().and_then(|id| hub.session(id));
-        let live = self.id.as_ref().and_then(|id| hub.live_session(id));
+        let known = self.known(cx);
         let is_working = self.is_working;
         let is_asking = self.activity(cx) == Some(Activity::NeedsYou);
         let is_claude = self.agent == Some(Agent::Claude);
@@ -291,13 +289,6 @@ impl SessionTab {
         let moves = self.can_take_over(cx);
         let is_steered = here && (is_claude || moves || is_owned) || goes_on && moves;
         let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
-        let model = status
-            .model
-            .or_else(|| live.and_then(|live| live.model.clone()))
-            .or_else(|| {
-                let record = record?;
-                record.tally.model.clone().or_else(|| record.model.clone())
-            });
         Some(Situation {
             agent: self.agent,
             folder: self.cwd.clone(),
@@ -322,12 +313,10 @@ impl SessionTab {
             takes_pictures: is_steered,
             has_settings: is_steered,
             has_modes: !is_claude || self.is_linked(),
-            model_name: model.as_deref().map(model_name),
-            model,
-            effort: status
-                .effort
-                .or_else(|| record.and_then(|record| record.tally.effort.clone())),
-            mode: self.mode(cx),
+            model_name: known.model.as_deref().map(model_name),
+            model: known.model,
+            effort: known.effort,
+            mode: known.mode,
             size: self.look.0,
         })
     }
@@ -605,11 +594,9 @@ impl SessionTab {
         let tally = id
             .and_then(|id| hub.session(id))
             .map(|record| &record.tally);
+        let window = tally.and_then(|tally| tally.window).or(status.window);
         let fill = match status.used {
-            Some(tokens) if tokens > 0 => Some(Fill {
-                tokens,
-                window: status.window,
-            }),
+            Some(tokens) if tokens > 0 => Some(Fill { tokens, window }),
             _ => id.and_then(|id| hub.fill(id)),
         };
         let cost = tally.and_then(|tally| tally.cost).or(status.cost);

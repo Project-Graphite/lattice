@@ -39,6 +39,8 @@ mod finding;
 mod link;
 mod talk;
 
+pub use link::Notice;
+
 use entries::{Row, Unfolded};
 use finding::Search;
 use link::Direct;

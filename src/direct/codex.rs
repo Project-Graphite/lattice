@@ -93,7 +93,7 @@ pub struct Codex {
     id: String,
     folder: String,
     now: Status,
-    wants: Option<String>,
+    wants: Option<Status>,
     is_ready: bool,
     asked: HashMap<u64, Asking>,
     open: HashMap<String, (Value, Reply)>,
@@ -601,8 +601,12 @@ impl Codex {
             Asking::Change => {
                 out.tell(Event::Problem(format!("Nothing was changed: {problem}")));
                 out.tell(Event::Status(self.now.clone()));
-                if self.wants.take().is_some() {
-                    self.give_back(out);
+                if self
+                    .wants
+                    .take()
+                    .is_some_and(|wanted| wanted.mode.is_some())
+                {
+                    self.give_back(Ending::Failed, out);
                 }
                 self.go_on(out);
             }
@@ -615,11 +619,11 @@ impl Codex {
         }
     }
 
-    fn give_back(&mut self, out: &mut Out) {
+    fn give_back(&mut self, ending: Ending, out: &mut Out) {
         let refused = refused(&mut self.later);
         if !refused.is_empty() {
             out.events.extend(refused);
-            self.no_turn(Ending::Failed, out);
+            self.no_turn(ending, out);
         }
     }
 
@@ -643,8 +647,16 @@ impl Codex {
             {
                 true
             }
-            Command::Answer { .. } | Command::Front(_) | Command::End => false,
-            _ => !self.is_ready || !self.later.is_empty() || self.wants.is_some(),
+            Command::Answer { .. } | Command::Stop | Command::Front(_) | Command::End => false,
+            Command::Set(_) if self.wants.is_some() => true,
+            _ => {
+                !self.is_ready
+                    || !self.later.is_empty()
+                    || self
+                        .wants
+                        .as_ref()
+                        .is_some_and(|wanted| wanted.mode.is_some())
+            }
         }
     }
 
@@ -733,11 +745,11 @@ impl Codex {
                 self.learn(&params["threadSettings"]);
                 out.tell(Event::Status(self.now.clone()));
                 if let Some(wanted) = self.wants.take() {
-                    if self.now.mode.as_ref() != Some(&wanted) {
+                    if wanted.mode.is_some() && wanted.mode != self.now.mode {
                         out.tell(Event::Problem(
                             "The permissions could not be changed".to_owned(),
                         ));
-                        self.give_back(out);
+                        self.give_back(Ending::Failed, out);
                     }
                     self.go_on(out);
                 }
@@ -1077,6 +1089,7 @@ impl Codex {
     }
 
     fn stop(&mut self, out: &mut Out) {
+        self.give_back(Ending::Stopped, out);
         match &self.turn {
             Some(turn) => {
                 out.ask(
@@ -1211,15 +1224,22 @@ impl Protocol for Codex {
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.reply(&key, answer, out),
             Command::Set(mut wanted) => {
-                if let Some(model) = &wanted.model {
-                    wanted.effort = wanted.effort.or_else(|| self.effort_with(model));
-                }
+                wanted.model = wanted
+                    .model
+                    .filter(|model| self.now.model.as_ref() != Some(model));
                 wanted.mode = wanted
                     .mode
                     .filter(|mode| self.now.mode.as_ref() != Some(mode));
-                let params = self.change(&wanted);
-                self.wants = wanted.mode;
-                self.ask(Asking::Change, "thread/settings/update", params, out);
+                if let Some(model) = &wanted.model {
+                    wanted.effort = wanted.effort.or_else(|| self.effort_with(model));
+                } else if wanted.effort == self.now.effort {
+                    wanted.effort = None;
+                }
+                if wanted != Status::default() {
+                    let params = self.change(&wanted);
+                    self.wants = Some(wanted);
+                    self.ask(Asking::Change, "thread/settings/update", params, out);
+                }
             }
             Command::Front(_) | Command::End => {}
         }
@@ -1531,6 +1551,14 @@ mod tests {
         let events = open().refuse("thread/settings/update", "not allowed here");
         assert_eq!(events[0], problem("Nothing was changed: not allowed here"));
         assert_eq!(events[2..], not_sent);
+        let mut talk = open();
+        let stopped = [
+            Event::Refused("m1".to_owned()),
+            Event::Over(Ending::Stopped),
+        ];
+        assert_eq!(talk.obey(Command::Stop), stopped);
+        talk.hear(&[updated("default", "workspaceWrite", "auto_review")]);
+        assert_eq!(talk.last()["method"], "thread/settings/update");
     }
 
     #[test]
@@ -2171,14 +2199,26 @@ mod tests {
             json!({"threadId": "t1", "model": "gpt-b", "effort": "medium"})
         );
         assert_eq!(talk.answer("thread/settings/update", json!({})), []);
-        talk.obey(Command::Set(mode(PLAN)));
+        assert_eq!(talk.obey(Command::Set(mode(PLAN))), []);
+        assert_eq!(talk.last()["params"]["model"], "gpt-b");
+        let mut changed = updated("default", "workspaceWrite", "user");
+        changed["params"]["threadSettings"]["model"] = "gpt-b".into();
+        changed["params"]["threadSettings"]["effort"] = "medium".into();
+        talk.hear(&[changed]);
         assert_eq!(
             talk.last()["params"],
             json!({"threadId": "t1", "collaborationMode": {"mode": "plan", "settings":
-                {"model": "gpt-a", "reasoning_effort": "low", "developer_instructions": null}}})
+                {"model": "gpt-b", "reasoning_effort": "medium", "developer_instructions": null}}})
         );
         let events = talk.hear(&[updated("plan", "workspaceWrite", "user")]);
         assert!(matches!(&events[..], [Event::Status(now)] if now.mode.as_deref() == Some("plan")));
+        talk.sent.clear();
+        talk.obey(Command::Set(Status {
+            model: Some("gpt-a".to_owned()),
+            effort: Some("low".to_owned()),
+            ..mode(PLAN)
+        }));
+        assert!(talk.sent.is_empty());
         talk.obey(Command::Set(mode("skip")));
         assert_eq!(talk.last()["params"]["approvalPolicy"], "never");
         let events = talk.refuse("thread/settings/update", "not allowed here");

@@ -1,3 +1,4 @@
+use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
 use crate::agents::{Agent, launch};
 use crate::live::Activity;
@@ -21,6 +22,7 @@ pub struct Message {
     pub text: String,
     pub pictures: Vec<PathBuf>,
     pub takes_over: bool,
+    pub accepts: Option<Notice>,
     pub at_ms: u64,
 }
 
@@ -30,6 +32,7 @@ impl Message {
             text,
             pictures,
             takes_over: false,
+            accepts: None,
             at_ms: now_ms(),
         }
     }

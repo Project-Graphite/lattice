@@ -67,6 +67,9 @@ fn take_settings(launch: &mut Launch) -> Option<(Value, bool)> {
         None => (launch.args.get(at + 1)?.as_str(), at + 2),
     };
     let is_file = !given.trim_start().starts_with('{');
+    if is_file && launch.program == "wsl.exe" {
+        return None;
+    }
     let text = if is_file {
         fs::read_to_string(launch.cwd.clone().unwrap_or_default().join(given)).ok()?
     } else {
@@ -202,6 +205,9 @@ mod tests {
         fs::write(&private, r#"{"mcp":{"key":"made-up"}}"#).unwrap();
         let args = ["--settings".to_owned(), private.display().to_string()];
         let mut started = launch(&args.each_ref().map(String::as_str));
+        started.program = "wsl.exe".to_owned();
+        assert_eq!(equip(&mut started, &folder, &folder, true), None);
+        started.program = "agy".to_owned();
         assert_eq!(equip(&mut started, &folder, &folder, false), Some(None));
         assert_eq!(started.args, args);
         assert_eq!(equip(&mut started, &folder, &folder, true), Some(None));

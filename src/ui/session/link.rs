@@ -24,6 +24,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const TOGETHER: Duration = Duration::from_millis(30);
+
 const LOOKS_AGAIN: Duration = Duration::from_millis(50);
 const ENDS_WITHIN: Duration = Duration::from_secs(8);
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
@@ -51,7 +52,7 @@ pub struct Over {
     pub took_ms: u64,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Notice {
     Unsent,
     Lost,
@@ -80,6 +81,7 @@ pub struct Direct {
     outgoing: Vec<(String, Message)>,
     had_terminal: bool,
     is_alone: bool,
+    is_unchecked: bool,
     ending: Option<u32>,
     known_ms: u64,
     said_at: Option<Instant>,
@@ -104,6 +106,9 @@ impl Direct {
 
     fn with_picks(&self, mut status: Status) -> Status {
         for (_, picked) in &self.picked {
+            if picked.model.is_some() {
+                status.effort = None;
+            }
             status.take(picked.clone());
         }
         status
@@ -279,7 +284,8 @@ impl SessionTab {
         }
         let is_live = hub.settings.live_view;
         let equipped = terminal_state::equip(launch, &paths.data, &paths.home, is_live);
-        self.direct.is_alone = is_live && equipped.is_some();
+        self.direct.is_alone =
+            is_live && equipped.is_some() && launch.args.iter().all(|arg| arg != "--server");
         equipped.flatten()
     }
 
@@ -738,8 +744,8 @@ impl SessionTab {
         }
         let is_leaving = link.is_leaving;
         let returns = is_leaving || link.is_ready || self.direct.had_terminal;
-        if link.is_ready {
-            self.direct.returns_with = Some(self.direct.status.clone());
+        if returns {
+            self.keep_settings(cx);
         }
         self.disconnect(cx);
         if let Some(problem) = problem.filter(|_| !is_leaving) {
@@ -846,11 +852,20 @@ impl SessionTab {
         } else if self.has_taken_over() {
             self.deliver(message, cx);
         } else if let Some(terminal) = self.terminal.clone().filter(|_| !self.reading) {
-            match type_into(&terminal, &message, cx) {
+            let has_draft = terminal.read(cx).unsent().is_some();
+            let typed = if has_draft || !self.direct.picked.is_empty() {
+                Err("Your message is back in the conversation: you are writing in the terminal, or picked settings for it that the terminal does not have".to_owned())
+            } else {
+                type_into(&terminal, &message, cx)
+            };
+            match typed {
                 Ok(()) => self.show_said(&message.text),
-                Err(_) => self.put_in_box(vec![message], window, cx),
+                Err(problem) => {
+                    self.put_in_box(vec![message], window, cx);
+                    self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                }
             }
-        } else if self.is_clear(true, window, cx) {
+        } else if self.is_clear(true, window, cx) || self.direct.notice == message.accepts {
             self.take_over(message, window, cx);
         } else {
             self.put_in_box(vec![message], window, cx);
@@ -867,13 +882,7 @@ impl SessionTab {
         let hub = self.hub.read(cx);
         let session = self.id.as_ref().and_then(|id| hub.session(id));
         let session = session.ok_or("Lattice has not read this session's history yet")?;
-        let now = self.direct.now();
-        let known = Status {
-            model: now.model.or_else(|| session.model.clone()),
-            effort: now.effort.or_else(|| session.tally.effort.clone()),
-            mode: now.mode.or_else(|| self.usual_mode(cx)),
-            ..Status::default()
-        };
+        let known = self.known(cx);
         let is_unchecked = known.mode.as_deref() == Some("skip");
         Ok((
             launch::serve(session, is_unchecked, &hub.paths.home)?,
@@ -890,6 +899,7 @@ impl SessionTab {
     ) -> Result<(), String> {
         let id = self.id.clone().unwrap_or_default();
         let folder = self.cwd.as_deref().map(wsl::shown).unwrap_or_default();
+        let is_unchecked = known.mode.as_deref() == Some("skip");
         let (agent, connected) = match self.agent {
             Some(Agent::Codex) => (Agent::Codex, rpc::connect(launch, Codex::new(id, folder))),
             _ => (
@@ -899,6 +909,7 @@ impl SessionTab {
         };
         let connection =
             connected.map_err(|error| format!("{} could not start: {error}", agent.name()))?;
+        self.direct.is_unchecked = is_unchecked;
         self.connect(connection, true, window, cx);
         Ok(())
     }
@@ -910,6 +921,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         self.learn_from_terminal(cx);
+        self.direct.notice = None;
         if let Err(problem) = self.serve(cx) {
             self.direct.failed = Some(problem);
             self.direct.taking = Some(message);
@@ -931,7 +943,6 @@ impl SessionTab {
             };
             self.hub.update(cx, |hub, cx| hub.link(id, linked, cx));
         }
-        self.direct.notice = None;
         self.direct.failed = None;
         self.direct.taking = Some(message);
         self.wait_to_move(cx);
@@ -985,6 +996,9 @@ impl SessionTab {
         let Err(problem) = joined else {
             return;
         };
+        if self.direct.had_terminal {
+            self.keep_settings(cx);
+        }
         self.disconnect(cx);
         self.direct.failed = Some(problem);
         self.give_back(window, cx);
@@ -1065,7 +1079,11 @@ impl SessionTab {
 
     pub(super) fn pick_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         cx.notify();
-        if self.agent != Some(Agent::Claude) {
+        let is_fixed = self.agent == Some(Agent::Antigravity) && self.direct.link.is_some();
+        if is_fixed && (mode == "skip") != self.direct.is_unchecked {
+            self.direct.failed =
+                Some("Skipping all checks can only be turned on or off in the terminal".to_owned());
+        } else if self.agent != Some(Agent::Claude) {
             self.pick(Status {
                 mode: Some(mode),
                 ..Status::default()
@@ -1081,6 +1099,36 @@ impl SessionTab {
             self.tell_agent(Command::Set(picked));
         } else {
             self.direct.picked.push((now_ms(), picked));
+        }
+    }
+
+    fn keep_settings(&mut self, cx: &App) {
+        self.direct.returns_with = Some(Status {
+            mode: self.mode(cx),
+            ..self.direct.now()
+        });
+    }
+
+    pub(super) fn known(&self, cx: &App) -> Status {
+        let hub = self.hub.read(cx);
+        let id = self.id.as_ref();
+        let live = id.and_then(|id| hub.live_session(id));
+        let record = id.and_then(|id| hub.session(id));
+        let now = self.direct.now();
+        let mut picked = self.direct.picked.iter();
+        let has_new_model = picked.any(|(_, picked)| picked.model.is_some());
+        Status {
+            model: now
+                .model
+                .or_else(|| live?.model.clone())
+                .or_else(|| record?.tally.model.clone())
+                .or_else(|| record?.model.clone()),
+            effort: now.effort.or_else(|| {
+                let effort = record?.tally.effort.clone();
+                effort.filter(|_| !has_new_model)
+            }),
+            mode: self.mode(cx),
+            ..Status::default()
         }
     }
 
@@ -1745,6 +1793,15 @@ mod tests {
         told.cx.update(|window, cx| {
             wire.tab.update(cx, |tab, cx| {
                 tab.reading = false;
+                tab.agent = Some(Agent::Codex);
+                tab.pick_mode("read-only".to_owned(), cx);
+                tab.receive(message.clone(), window, cx);
+            });
+        });
+        assert_eq!(wire.written(&mut told), "Oil the hinge");
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.direct.picked.clear();
                 tab.receive(message, window, cx);
                 assert!(tab.terminal.is_some() && !tab.has_taken_over());
             });
@@ -1752,6 +1809,84 @@ mod tests {
         wait_for(&mut told, &terminal, "Oil the hinge");
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn sending_anyway_does_not_ask_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("anyway", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.index.sessions[0].agent = Agent::Codex;
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wait_for(&mut told, &terminal, "");
+        told.cx.update(|_, cx| {
+            let runs = Message::new("1 background terminal".to_owned(), Vec::new());
+            type_into(&terminal, &runs, cx).unwrap();
+        });
+        wait_for(&mut told, &terminal, "1 background terminal");
+        let mut message = Message::new("Oil the hinge".to_owned(), Vec::new());
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.agent = Some(Agent::Codex);
+                tab.reading = true;
+                tab.receive(message.clone(), window, cx);
+                assert_eq!(tab.direct.notice, Some(Notice::Background));
+                assert!(!tab.has_taken_over() && tab.direct.failed.is_none());
+                message.accepts = tab.direct.notice.take();
+                tab.receive(message, window, cx);
+                assert!(tab.direct.notice.is_none());
+                assert!(tab.has_taken_over() || tab.direct.failed.is_some());
+                tab.direct._taking = None;
+            });
+        });
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn skipping_all_checks_is_decided_when_antigravity_starts(cx: &mut TestAppContext) {
+        let mut told = Told::new("unchecked", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.tab.update(told.cx, |tab, cx| {
+            tab.agent = Some(Agent::Antigravity);
+            tab.direct.status = Status {
+                model: Some("gemini-4-neon".to_owned()),
+                effort: Some("high".to_owned()),
+                mode: Some("skip".to_owned()),
+                ..Status::default()
+            };
+            tab.direct.is_unchecked = true;
+            tab.pick_mode("plan".to_owned(), cx);
+            assert!(tab.direct.picked.is_empty() && tab.direct.failed.is_some());
+            tab.pick(Status {
+                model: Some("gemini-pro".to_owned()),
+                ..Status::default()
+            });
+            assert_eq!(tab.known(cx).effort, None);
+            tab.direct.is_unchecked = false;
+            tab.direct.status.mode = Some("default".to_owned());
+            tab.keep_settings(cx);
+            let unchecked = "--dangerously-skip-permissions".to_owned();
+            let mut settings = Settings::default();
+            settings
+                .agent_args
+                .insert("antigravity".to_owned(), vec![unchecked.clone()]);
+            let settings = tab.direct.settings(Agent::Antigravity, &settings);
+            assert!(!settings.agent_args["antigravity"].contains(&unchecked));
+
+            let mut launch = echoing();
+            tab.listen_to_terminal(&mut launch, cx);
+            assert!(tab.direct.is_alone);
+            launch.args = vec!["--server".to_owned()];
+            tab.listen_to_terminal(&mut launch, cx);
+            assert!(!tab.direct.is_alone);
+        });
+        drop(wire);
         told.end();
     }
 

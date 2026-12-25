@@ -930,19 +930,12 @@ impl Protocol for Antigravity {
                 ..
             }) => {
                 self.choose(model.as_deref(), effort, String::new());
-                match mode {
-                    Some(mode) if (mode == UNCHECKED) != self.is_unchecked() => {
-                        out.tell(Event::Problem(
-                            "Skipping all checks can only be turned on or off in the terminal"
-                                .to_owned(),
-                        ));
-                    }
-                    Some(value) if value != UNCHECKED => self.settings.push_back(Setting {
+                if let Some(value) = mode.filter(|mode| mode != UNCHECKED) {
+                    self.settings.push_back(Setting {
                         what: "mode",
                         value,
                         message: String::new(),
-                    }),
-                    _ => {}
+                    });
                 }
                 self.go_on(out);
             }
@@ -1714,8 +1707,7 @@ mod tests {
             Event::Status(status("gemini-4-neon", "high", "skip"))
         );
         talk.lines();
-        let events = talk.obey(Command::Set(mode("plan")));
-        assert!(matches!(&events[..], [Event::Problem(_)]));
+        assert_eq!(talk.obey(Command::Set(mode("skip"))), []);
         assert!(talk.lines().is_empty());
     }
 
