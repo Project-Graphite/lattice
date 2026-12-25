@@ -5,6 +5,7 @@ use super::workspace::Workspace;
 use super::workspace::packing::Packed;
 use super::workspace::saved::{SavedSpace, SavedWindow, Spaces};
 use crate::alerts::{self, alerting};
+use crate::frame::Frame;
 use crate::live::{Live, LiveSession};
 use crate::scopes::{Scope, Sight};
 use crate::settings::{self, AlertsFrom, WindowPlace};
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 const BESIDE: f32 = 48.;
+const HELD_AT: Point<Pixels> = point(px(120.), px(18.));
 
 #[derive(Default)]
 pub struct Screens {
@@ -71,6 +73,10 @@ impl Screens {
             .iter()
             .find(|screen| Some(screen.window.window_id()) == self.front)
             .or_else(|| self.list.first())
+    }
+
+    pub fn of(&self, window: AnyWindowHandle) -> Option<&Screen> {
+        self.list.iter().find(|screen| screen.window == window)
     }
 
     pub fn is_front(&self, window: AnyWindowHandle) -> bool {
@@ -320,16 +326,36 @@ pub fn follow_closing(cx: &mut Context<Hub>) -> Subscription {
     })
 }
 
+pub fn screen_name(display: &dyn PlatformDisplay) -> Option<String> {
+    Some(display.uuid().ok()?.to_string())
+}
+
+fn settle(place: &WindowPlace, window: &Window) {
+    if let Some(frame) = Frame::of(window) {
+        frame.place(
+            bounds_of(place),
+            window.scale_factor() / Frame::zoom_of(window),
+        );
+    }
+}
+
+fn bounds_of(place: &WindowPlace) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(place.x), px(place.y)),
+        size(px(place.width), px(place.height)),
+    )
+}
+
 pub fn options(place: Option<&WindowPlace>, shown: bool, cx: &App) -> WindowOptions {
-    let place = place.map(|place| {
-        (
-            Bounds::new(
-                point(px(place.x), px(place.y)),
-                size(px(place.width), px(place.height)),
-            ),
-            place.maximized,
-        )
-    });
+    let display_id = place
+        .and_then(|place| place.screen.as_deref())
+        .and_then(|name| {
+            cx.displays()
+                .into_iter()
+                .find(|display| screen_name(&**display).as_deref() == Some(name))
+        })
+        .map(|display| display.id());
+    let place = place.map(|place| (bounds_of(place), place.maximized));
     let bounds = match place {
         Some((bounds, maximized))
             if cx
@@ -351,6 +377,7 @@ pub fn options(place: Option<&WindowPlace>, shown: bool, cx: &App) -> WindowOpti
     }
     WindowOptions {
         window_bounds: Some(bounds),
+        display_id,
         window_min_size: Some(size(px(760.), px(480.))),
         app_id: Some(IDENTITY.to_owned()),
         show: shown,
@@ -368,8 +395,24 @@ pub fn next_to(place: &WindowPlace) -> WindowPlace {
     }
 }
 
+pub fn under(pointer: Point<Pixels>, room: Bounds<Pixels>, place: &WindowPlace) -> WindowPlace {
+    let size = size(px(place.width), px(place.height)).min(&room.size);
+    let corner = (pointer - HELD_AT)
+        .min(&(room.bottom_right() - point(size.width, size.height)))
+        .max(&room.origin);
+    WindowPlace {
+        x: corner.x.into(),
+        y: corner.y.into(),
+        width: size.width.into(),
+        height: size.height.into(),
+        maximized: false,
+        screen: None,
+    }
+}
+
 pub struct Contents {
     pub place: Option<WindowPlace>,
+    pub dropped: bool,
     pub spaces: Vec<Packed>,
     pub current: u64,
 }
@@ -378,6 +421,7 @@ impl From<SavedWindow> for Contents {
     fn from(saved: SavedWindow) -> Self {
         Self {
             place: saved.place,
+            dropped: false,
             current: saved.current,
             spaces: saved.open.into_iter().map(Packed::from).collect(),
         }
@@ -395,6 +439,7 @@ pub fn open(
         focus: focused,
         ..options(contents.place.as_ref(), true, cx)
     };
+    let dropped = contents.place.clone().filter(|_| contents.dropped);
     let kept = Rc::new(RefCell::new(Some(contents)));
     let opening = open_window(options, cx, {
         let (hub, kept) = (hub.clone(), kept.clone());
@@ -406,8 +451,16 @@ pub fn open(
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
-            let Err(problem) = opened else {
-                return;
+            let problem = match opened {
+                Ok((window, _)) => {
+                    if let Some(place) = dropped {
+                        window
+                            .update(cx, |_, window, _| settle(&place, window))
+                            .ok();
+                    }
+                    return;
+                }
+                Err(problem) => problem,
             };
             let screen = hub.update(cx, |hub, cx| {
                 hub.fail(format!("The window could not open: {problem}"), cx);
@@ -421,4 +474,34 @@ pub fn open(
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_new_window_opens_under_the_pointer_and_fully_on_its_screen() {
+        let place = WindowPlace {
+            x: 40.,
+            y: 40.,
+            width: 1_360.,
+            height: 860.,
+            maximized: true,
+            screen: Some("elsewhere".to_owned()),
+        };
+        let left = Bounds::new(point(px(-2_560.), px(0.)), size(px(2_560.), px(1_400.)));
+        let small = Bounds::new(point(px(1_920.), px(200.)), size(px(1_280.), px(680.)));
+        for (pointer, room, expected) in [
+            ((-1_900., 300.), left, (-2_020., 282., 1_360., 860.)),
+            ((-5., 1_390.), left, (-1_360., 540., 1_360., 860.)),
+            ((-2_560., 0.), left, (-2_560., 0., 1_360., 860.)),
+            ((2_500., 600.), small, (1_920., 200., 1_280., 680.)),
+        ] {
+            let found = under(point(px(pointer.0), px(pointer.1)), room, &place);
+            assert_eq!((found.x, found.y, found.width, found.height), expected);
+            assert!(!found.maximized);
+        }
+    }
 }

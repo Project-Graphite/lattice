@@ -1,4 +1,4 @@
-use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace, fresh};
+use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace, bring_forward, fresh};
 use crate::panes::{self, GAP, Rect, Side, Tree};
 use crate::theme::ink;
 use crate::ui::motion::{fade, glide, slide_in};
@@ -13,12 +13,14 @@ const ONE_GLIDE: f32 = 1_000.;
 pub(super) enum Aim {
     Body { pane: u64, side: Option<Side> },
     Strip { pane: u64, at: usize },
+    Space(u64),
 }
 
 impl Aim {
-    fn pane(self) -> u64 {
+    pub(super) fn pane(self) -> Option<u64> {
         match self {
-            Self::Body { pane, .. } | Self::Strip { pane, .. } => pane,
+            Self::Body { pane, .. } | Self::Strip { pane, .. } => Some(pane),
+            Self::Space(_) => None,
         }
     }
 }
@@ -252,16 +254,64 @@ impl Workspace {
         cx.notify();
     }
 
-    fn land(&mut self, load: Load, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
-        let (pane, at) = match aim {
+    pub(super) fn spot_for(&mut self, aim: Aim) -> (u64, Option<usize>) {
+        match aim {
             Aim::Strip { pane, at } => (pane, Some(at)),
             Aim::Body { pane, side } => (side.map_or(pane, |side| self.add_pane(pane, side)), None),
+            Aim::Space(_) => (self.vacancy().unwrap_or_else(|| self.editor_pane()), None),
+        }
+    }
+
+    pub(super) fn land(
+        &mut self,
+        load: Load,
+        aim: Aim,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = match &load {
+            Load::Tab(id) => Some(*id),
+            Load::Open(open) => self.tab_of(open, cx),
         };
+        if let Some(id) = known
+            && self.space_of(id).is_none()
+        {
+            let there = self.window_where(|other| other.space_of(id).is_some(), cx);
+            let here = self.hub.read(cx).screens.of(self.window).cloned();
+            if let Some((there, here)) = there.zip(here) {
+                there.update(cx, move |other, window, cx| {
+                    other.hand_tab(id, here, Some(aim), window, cx);
+                });
+            }
+            return;
+        }
+        if !window.is_window_active() {
+            bring_forward(window, cx);
+        }
+        if let Aim::Space(space) = aim {
+            if let Some(id) = known.filter(|&id| self.holder(id).is_some()) {
+                self.move_to_space(id, space, window, cx);
+                return;
+            }
+            if let Some(at) = self.space_at(space) {
+                self.show_space(at, window, cx);
+            }
+            if let (None, Load::Open(open)) = (known, &load) {
+                self.open(open.clone(), window, cx);
+                return;
+            }
+        }
+        let parked = known.filter(|&id| self.holder(id).is_none());
+        let (pane, at) = self.spot_for(aim);
         let id = match load {
-            Load::Tab(id) => Some(id),
-            Load::Open(open) => self.place(open, Some(pane), window, cx),
+            Load::Open(open) if parked.is_none() => self.place(open, Some(pane), window, cx),
+            _ => known,
         };
         if let Some(id) = id {
+            if parked.is_some() {
+                self.bring(id, pane);
+                self.claim(id, cx);
+            }
             self.move_tab_to(id, pane, at);
         }
         self.tidy(pane);
@@ -291,7 +341,7 @@ impl Workspace {
     pub(super) fn aim_at(&mut self, pane: u64, aim: Option<Aim>, cx: &mut Context<Self>) {
         let next = match aim {
             Some(aim) => Some(aim),
-            None => self.aim.filter(|aim| aim.pane() != pane),
+            None => self.aim.filter(|aim| aim.pane() != Some(pane)),
         };
         if next != self.aim {
             self.aim = next;

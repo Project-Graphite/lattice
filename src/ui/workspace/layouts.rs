@@ -98,7 +98,7 @@ fn piles(members: Vec<Member>, split: bool) -> Vec<Vec<Member>> {
     piles
 }
 
-fn free_name(base: &str, taken: &[String]) -> String {
+pub(super) fn free_name(base: &str, taken: &[String]) -> String {
     (2..)
         .map(|number| format!("{base} {number}"))
         .find(|name| !taken.contains(name))

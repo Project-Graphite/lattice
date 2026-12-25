@@ -145,7 +145,7 @@ impl Workspace {
 
     fn lands_at(&self, pane: u64, id: Option<u64>, at: usize) -> usize {
         let pinned = self.pinned_in(pane, id);
-        if id.is_some_and(|id| self.entry(id).pinned) {
+        if self.tabs.iter().any(|tab| Some(tab.id) == id && tab.pinned) {
             at.min(pinned)
         } else {
             at.max(pinned)
@@ -210,6 +210,8 @@ impl Workspace {
             .filter(|&(at, _)| at != self.shown && (self.is_here(at) || self.lead_of(at) == at))
             .map(|(_, space)| (space.id, SharedString::from(space.name())))
             .collect::<Vec<_>>();
+        let apart = !self.has_only(id);
+        let windows = self.other_windows(cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
             type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
             let item = |label: &'static str, glyph, act: Act| {
@@ -324,6 +326,30 @@ impl Workspace {
                         menu
                     },
                 )
+            })
+            .separator()
+            .when(apart, |menu| {
+                menu.item(item(
+                    "Move to its own window",
+                    IconName::ExternalLink,
+                    |this, id, window, cx| this.tear_off(Load::Tab(id), None, window, cx),
+                ))
+            })
+            .map(|menu| {
+                windows.iter().fold(menu, |menu, (name, screen)| {
+                    let (this, screen) = (this.clone(), screen.clone());
+                    menu.item(
+                        PopupMenuItem::new(format!("Move to {name}'s window"))
+                            .icon(icon(IconName::AppWindow, 14.))
+                            .on_click(move |_, window, cx| {
+                                let screen = screen.clone();
+                                this.update(cx, |this, cx| {
+                                    this.hand_tab(id, screen, None, window, cx);
+                                })
+                                .ok();
+                            }),
+                    )
+                })
             })
             .separator()
             .item(item("Close", IconName::Close, |this, id, window, cx| {

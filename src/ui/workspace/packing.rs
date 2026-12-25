@@ -1,8 +1,12 @@
-use super::saved::SavedSpace;
+use super::layout::Aim;
+use super::layouts::free_name;
+use super::saved::{self, SavedSpace};
 use super::spaces::Layout;
-use super::{Pane, View, Workspace, bring_forward, fresh};
+use super::{Load, Pane, View, Workspace, bring_forward, fresh};
+use crate::docks::Area;
 use crate::panes::Tree;
-use crate::settings::{SavedPane, SavedTab};
+use crate::scopes::{homes, lead};
+use crate::settings::{SavedPane, SavedTab, WindowPlace};
 use crate::ui::changes::What;
 use crate::ui::session::SessionTab;
 use crate::ui::windows::{self, Contents, Screen, next_to};
@@ -224,25 +228,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let stops = ids
+        let tabs = ids
             .iter()
             .filter_map(|&id| self.space_at(id))
             .flat_map(|at| self.tabs_of(at))
-            .find_map(|tab| match &self.entry(tab).view {
-                View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
-                    Some("A download is still running in it. Moving stops the download.")
-                }
-                _ => None,
-            });
-        match stops {
-            None => then(self, &ids, window, cx),
-            Some(reason) => self.confirm(
-                ("Move this workspace?", "Move it"),
-                reason.to_owned(),
-                move |this, window, cx| then(this, &ids, window, cx),
+            .collect();
+        let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            then(this, &ids, window, cx);
+        };
+        self.stopping_downloads("Move this workspace?", tabs, then, window, cx);
+    }
+
+    fn stopping_downloads(
+        &mut self,
+        title: &'static str,
+        tabs: Vec<u64>,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let downloading = tabs.into_iter().any(|tab| {
+            matches!(
+                self.view(tab),
+                Some(View::Web(view) | View::Strata(view)) if view.read(cx).is_downloading()
+            )
+        });
+        if downloading {
+            self.confirm(
+                (title, "Move it"),
+                "A download is still running in it. Moving stops the download.".to_owned(),
+                then,
                 window,
                 cx,
-            ),
+            );
+        } else {
+            then(self, window, cx);
         }
     }
 
@@ -255,6 +275,16 @@ impl Workspace {
     }
 
     pub(super) fn move_out(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_out_to(id, None, window, cx);
+    }
+
+    pub(super) fn move_out_to(
+        &mut self,
+        id: u64,
+        place: Option<WindowPlace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_move_out(id) {
             self.say(
                 "This workspace has the window to itself already".into(),
@@ -266,23 +296,28 @@ impl Workspace {
         self.moving(
             self.with_layouts(id),
             move |this, ids, window, cx| {
-                let place = next_to(&this.place_of(window));
                 let spaces = this.lift(ids, window, cx);
-                this.send_away(
-                    Contents {
-                        place: Some(place),
-                        spaces,
-                        current: id,
-                    },
-                    cx,
-                );
+                this.send_away(spaces, id, place.clone(), window, cx);
             },
             window,
             cx,
         );
     }
 
-    fn send_away(&self, contents: Contents, cx: &mut Context<Self>) {
+    fn send_away(
+        &self,
+        spaces: Vec<Packed>,
+        current: u64,
+        place: Option<WindowPlace>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let contents = Contents {
+            dropped: place.is_some(),
+            place: place.or_else(|| Some(next_to(&self.place_of(window, cx)))),
+            spaces,
+            current,
+        };
         let (hub, notifier) = (self.hub.clone(), self.notifier.clone());
         hub.update(cx, |hub, _| {
             hub.screens.waiting.push(super::saved::SavedWindow {
@@ -329,6 +364,221 @@ impl Workspace {
         if self.gone {
             window.remove_window();
         }
+    }
+
+    pub(super) fn has_only(&self, tab: u64) -> bool {
+        self.tabs.len() == 1
+            && self.tabs[0].id == tab
+            && self.spaces.len() == 1
+            && self.spaces[0].arranged
+    }
+
+    pub(super) fn tear_off(
+        &mut self,
+        load: Load,
+        place: Option<WindowPlace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = match &load {
+            Load::Tab(id) => Some(*id),
+            Load::Open(open) => self.tab_of(open, cx),
+        };
+        let id = match load {
+            Load::Open(open) if known.is_none() => {
+                self.place(open, Some(self.editor_pane()), window, cx)
+            }
+            _ => known,
+        };
+        let Some(id) = id else {
+            return;
+        };
+        if self.space_of(id).is_none() {
+            if let Some(other) = self.window_where(|other| other.space_of(id).is_some(), cx) {
+                other.update(cx, move |other, window, cx| {
+                    other.tear_off(Load::Tab(id), place, window, cx);
+                });
+            }
+        } else if known.is_some() && self.has_only(id) {
+            self.say(
+                "This tab has the window to itself already".into(),
+                false,
+                cx,
+            );
+        } else {
+            let space = self.layout_for(id, cx);
+            self.moving_tab(
+                id,
+                move |this, tab, window, cx| {
+                    let packed = Packed {
+                        space: space.clone(),
+                        panes: Some(Tree::Pane(tab)),
+                        bottom: PackedPane::default(),
+                    };
+                    this.send_away(vec![packed], space.id, place.clone(), window, cx);
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn layout_for(&self, tab: u64, cx: &mut Context<Self>) -> SavedSpace {
+        let hub = self.hub.read(cx);
+        let here = self.space_of(tab).unwrap_or(self.shown);
+        let mut parent = lead(&hub.scopes, self.spaces[here].id);
+        if let Some(session) = self.session_in(tab, cx) {
+            let homes = homes(&hub.scopes, &session, hub.cwd_of(&session));
+            if !homes.is_empty() && !homes.contains(&parent) {
+                parent = homes[0];
+            }
+        }
+        let folders = hub
+            .scopes
+            .iter()
+            .find(|scope| scope.space == parent)
+            .map(|scope| scope.folders.clone())
+            .unwrap_or_default();
+        let taken = hub
+            .scopes
+            .iter()
+            .map(|scope| scope.name.clone())
+            .collect::<Vec<_>>();
+        let mut docks = self.docks.clone();
+        for area in Area::SHOWN {
+            docks.at_mut(area).open = false;
+        }
+        SavedSpace {
+            name: Some(free_name(&saved::name(None, &folders), &taken)),
+            folder: if self.is_home(&[parent], cx) {
+                self.desk.read(cx).folder.clone()
+            } else {
+                folders.first().cloned()
+            },
+            folders,
+            docks: Some(docks),
+            arranged: true,
+            parent: Some(parent),
+            id: self.free_id(cx),
+            ..SavedSpace::default()
+        }
+    }
+
+    pub(super) fn hand_tab(
+        &mut self,
+        id: u64,
+        target: Screen,
+        aim: Option<Aim>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.moving_tab(
+            id,
+            move |_, tab, _, cx| {
+                target.update(cx, move |other, window, cx| {
+                    other.take_tab(tab, aim, window, cx);
+                    bring_forward(window, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn moving_tab(
+        &mut self,
+        id: u64,
+        then: impl Fn(&mut Self, PackedPane, &mut Window, &mut Context<Self>) + Clone + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(tab) = this.lift_tab(id, window, cx) {
+                then(this, tab, window, cx);
+                if this.gone {
+                    window.remove_window();
+                }
+            }
+        };
+        self.stopping_downloads("Move this tab?", vec![id], then, window, cx);
+    }
+
+    fn lift_tab(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PackedPane> {
+        let at = self.space_of(id)?;
+        let tab = self.entry(id);
+        let packed = PackedPane {
+            tabs: vec![tab.view.parcel(id, cx)?],
+            active: 1,
+            preview: Vec::new(),
+            pinned: tab.pinned.then_some(0).into_iter().collect(),
+        };
+        if let View::File(view) = &tab.view {
+            view.update(cx, |view, cx| view.keep_draft_now(cx));
+        }
+        self.release_pages(cx);
+        self.gone = self.has_only(id);
+        self.within(at, |this| {
+            let pane = this.holder(id);
+            this.retire(id, window, cx);
+            if let Some(pane) = pane {
+                this.tidy(pane);
+            }
+        });
+        if !self.gone {
+            self.activate(self.active(), window, cx);
+        }
+        Some(packed)
+    }
+
+    fn take_tab(
+        &mut self,
+        tab: PackedPane,
+        aim: Option<Aim>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Aim::Space(id)) = aim
+            && let Some(at) = self.space_at(id)
+        {
+            self.show_space(at, window, cx);
+        }
+        let aim = aim
+            .filter(|aim| self.all_panes().any(|pane| Some(pane.id) == aim.pane()))
+            .unwrap_or(Aim::Space(self.spaces[self.shown].id));
+        let (pane, at) = self.spot_for(aim);
+        let at = at.unwrap_or(self.pane(pane).tabs.len());
+        self.restore(pane, tab, at, window, cx);
+        self.tidy(pane);
+        let id = self.pane(pane).active;
+        if let Some(id) = id {
+            self.claim(id, cx);
+        }
+        self.activate(id, window, cx);
+    }
+
+    pub(super) fn claim(&mut self, tab: u64, cx: &mut Context<Self>) {
+        let Some(session) = self.session_in(tab, cx) else {
+            return;
+        };
+        let hub = self.hub.read(cx);
+        let homes = homes(&hub.scopes, &session, hub.cwd_of(&session));
+        if self.is_home(&homes, cx) {
+            return;
+        }
+        let others = hub.screens.beside(self.window).cloned().collect::<Vec<_>>();
+        for other in others {
+            let session = session.clone();
+            other.update(cx, move |other, _, cx| {
+                other.disown(&session);
+                other.remember(cx);
+            });
+        }
+        self.own(self.shown, session);
     }
 
     pub(super) fn risks(&self, cx: &mut Context<Self>) -> Risks {

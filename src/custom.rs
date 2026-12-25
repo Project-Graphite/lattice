@@ -234,6 +234,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Move the workspace to its own window",
         &["ctrl-alt-m"],
     ),
+    shortcut(
+        "lattice::MoveTabOut",
+        "Move the tab to its own window",
+        &["ctrl-alt-shift-m"],
+    ),
     shortcut("lattice::NewScratch", "New scratch workspace", &[]),
     shortcut(
         "lattice::QuitLattice",

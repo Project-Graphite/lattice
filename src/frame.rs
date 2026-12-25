@@ -1,20 +1,25 @@
 use crate::system::wide;
-use gpui_kit::{Application, Bounds, Pixels, Window};
+use gpui_kit::{
+    App, Application, Bounds, DisplayId, Pixels, PlatformDisplay, Point, Window, point,
+};
 use std::io;
 use std::path::Path;
+use std::rc::Rc;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT,
 };
-use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::Graphics::Gdi::{
+    ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
+};
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetPropW, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW, SetWindowPos,
-    ShowWindow, WM_DPICHANGED,
+    EnumWindows, GA_ROOT, GetAncestor, GetClientRect, GetPropW, GetWindowRect, IsIconic, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
+    SetWindowPos, ShowWindow, WM_DPICHANGED, WindowFromPoint,
 };
 use windows_sys::core::BOOL;
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -82,6 +87,24 @@ impl Frame {
 
     pub fn zoom_of(window: &Window) -> f32 {
         Self::of(window).map_or(1., |frame| window.scale_factor() / frame.scale(100))
+    }
+
+    pub fn corner_of(window: &Window) -> Point<f32> {
+        let scale = window.scale_factor();
+        Self::of(window).map_or_else(
+            || window.bounds().origin.map(|at| f32::from(at) * scale),
+            Self::corner,
+        )
+    }
+
+    fn corner(self) -> Point<f32> {
+        let mut corner = POINT::default();
+        unsafe { ClientToScreen(self.0 as HWND, &mut corner) };
+        point(corner.x as f32, corner.y as f32)
+    }
+
+    pub fn is_on_top_at(self, spot: Point<f32>) -> bool {
+        unsafe { GetAncestor(WindowFromPoint(dot(spot)), GA_ROOT) as isize == self.0 }
     }
 
     pub fn mark(self) {
@@ -160,6 +183,29 @@ impl Frame {
             )
         };
     }
+}
+
+fn dot(spot: Point<f32>) -> POINT {
+    POINT {
+        x: spot.x.round() as i32,
+        y: spot.y.round() as i32,
+    }
+}
+
+pub fn monitor_at(
+    spot: Point<f32>,
+    _: &Window,
+    cx: &App,
+) -> Option<(Rc<dyn PlatformDisplay>, Bounds<Pixels>, f32)> {
+    let (mut dpi, mut same) = (0, 0);
+    let monitor = unsafe {
+        let monitor = MonitorFromPoint(dot(spot), MONITOR_DEFAULTTONEAREST);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+        monitor
+    };
+    let display = cx.find_display(DisplayId::new(monitor as u64))?;
+    let room = display.visible_bounds();
+    Some((display, room, dpi as f32 / 96.))
 }
 
 pub fn screen_is_taken() -> bool {
