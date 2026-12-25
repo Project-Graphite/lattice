@@ -67,6 +67,7 @@ use super::windows::{self, Contents, Screen};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::TITLE;
 use crate::agents::Agent;
+use crate::away::is_away;
 use crate::beacon::{self, Source};
 use crate::docks::{Area, Docks};
 use crate::features;
@@ -1926,6 +1927,15 @@ impl Workspace {
         }
     }
 
+    fn see(&self, cx: &mut Context<Self>) {
+        if let Some(View::Session(view)) = self.active().and_then(|id| self.view(id))
+            && let Some(id) = view.read(cx).id.clone()
+            && cx.active_window() == Some(self.window)
+        {
+            self.hub.update(cx, |hub, cx| hub.saw(&id, cx));
+        }
+    }
+
     fn follow_focus(&mut self, cx: &mut Context<Self>) {
         match self.active().and_then(|id| self.view(id)) {
             Some(View::Session(view)) => {
@@ -2512,6 +2522,9 @@ impl Workspace {
             self.source.update(cx, |source, cx| source.refresh(cx));
         }
         self.follow_groups(cx);
+        if !is_away(Duration::from_secs(120)) {
+            self.see(cx);
+        }
         if self.desk.read(cx).folder.is_none()
             && self.spaces[self.shown].folders.is_empty()
             && let Some(folder) = self
@@ -2558,6 +2571,7 @@ impl Workspace {
         self.notifier
             .update(cx, |notifier, cx| notifier.set_in_front(awake, cx));
         if awake {
+            self.see(cx);
             self.open_waiting(cx);
             self.source.update(cx, |source, cx| source.refresh(cx));
             let panels = self.shown_panels(window, cx);

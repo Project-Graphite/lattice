@@ -162,7 +162,7 @@ fn self_check() -> Result<(), String> {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            theme::init(settings.appearance, cx);
+            theme::init((settings.theme, settings.appearance), cx);
             ui::bind_keys(cx);
             let options = WindowOptions {
                 show: false,
@@ -286,7 +286,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            theme::init(settings.appearance, cx);
+            theme::init((settings.theme, settings.appearance), cx);
             ui::bind_keys(cx);
             cx.set_app_identity(IDENTITY, TITLE);
             cards::start(cx);

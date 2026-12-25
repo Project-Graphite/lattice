@@ -51,7 +51,8 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 - **Strata, as a mod.** [Strata](https://strata.project-graphite.com) opens in its own tab. The notes panel beside your work searches and browses it, shows today's to-dos, edits notes and pages, keeps some of them with a folder, file or session, and takes a selection from a file or terminal.
 - **The web.** Pages open in tabs on Microsoft Edge's engine, which Windows already has, with find, zoom, downloads, private tabs and a start page. Send one page, or every link, to Edge, Chrome or any other installed browser and profile instead. Suggestions from their bookmarks and history are off until you turn them on.
 - **Usage.** Tokens per day, agent and model, how much of each plan limit is left, also where a plan limits one model or family by itself, and how long agents worked or waited for you, by day and by project. A session's details show its plan, steps, tokens and time.
-- **Settings that show what they do.** The usual values are meant to be left alone, so the seven pages hold only what people often change. The editor's page has a piece of real code that changes as you switch things on, you pick the look from small pictures of the window, and you put the pill where you want it on a small screen. Rarer options are folded under **More**. Type what you want to change, in your own words, and every setting that matches shows up from all pages, ready to change there. What few people change is in a [settings file](docs/settings.md), which Lattice follows as soon as you save it.
+- **Themes that are easy on the eyes.** Eight sets of colours, each with a dark and a light side, for the window, the terminal and code: near-black Graphite, the softer usual one, a middle grey, warm brown and cream, green-grey, plum, a plain grey with VS Code's code colours, and navy with yellow. Words, code and buttons keep enough contrast to read in every one of them, which a test checks.
+- **Settings that show what they do.** The usual values are meant to be left alone, so the eight pages hold only what people often change. The editor's page has a piece of real code that changes as you switch things on, you pick a theme from small pictures of the window, and you put the pill where you want it on a small screen. Rarer options are folded under **More**. Type what you want to change, in your own words, and every setting that matches shows up from all pages, ready to change there. What few people change is in a [settings file](docs/settings.md), which Lattice follows as soon as you save it.
 - **Customise.** Turn features on or off, reorder the side rail, change shortcuts, and switch on mods. Strata, Slate, Duet and Discord are built in and off at first: Lattice works without them, and each says what it needs. Add [your own mods](docs/mods.md) for pages, commands, panels, folders and looks. Write one by hand or ask an agent for it. You can also ask an agent to change Lattice itself and switch to the version it builds, with a way back. A mod runs nothing until you allow it, and has to ask again when its files change.
 - **On a tablet, as a mod.** [Slate](https://github.com/Project-Graphite/slate) shows the sessions, usage and limits on a tablet, and can open, continue or start a session here.
 - **On a phone, as a mod.** [Duet](https://github.com/Project-Graphite/duet), a phone and PC companion app, can also start or continue a session with a first message, send more messages to a session that Lattice runs, and interrupt it.
@@ -358,7 +359,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/browsers.rs` | Finds installed browsers and their profiles, bookmarks and history |
 | `src/build_output.rs` | Reads the problems that compilers, linters and tests print |
 | `src/log_text.rs`, `src/pictures.rs` | Tidies what a debugged program prints, and takes page screenshots and program icons |
-| `assets/` | The icon, the Graphite theme and licence texts that packages leave out |
+| `assets/` | The icon, the themes and licence texts that packages leave out |
 | `scripts/`, `scripts/linux/` | Builds, installs, makes the setup file, the Linux archive and the third-party notices |
 
 ## Credits
@@ -368,6 +369,7 @@ Beacon's engine and its rules for alerts and risky commands come from
 
 Built on [gpui-kit](https://crates.io/crates/gpui-kit), [alacritty_terminal](https://github.com/alacritty/alacritty)
 and [wry](https://github.com/tauri-apps/wry), with [Lucide](https://lucide.dev) icons.
+The code colours of the Workbench theme follow the default themes of [Visual Studio Code](https://github.com/microsoft/vscode).
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists everything inside with its licence.
 
 ## Legal

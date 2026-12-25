@@ -99,7 +99,11 @@ impl Workspace {
     pub(super) fn arrived(&self, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         cx.defer(move |cx| {
-            this.update(cx, |this, cx| this.note_visit(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.note_visit(cx);
+                this.see(cx);
+            })
+            .ok();
         });
     }
 

@@ -25,6 +25,33 @@ pub enum Appearance {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ThemeName {
+    Graphite,
+    #[default]
+    SoftGraphite,
+    Fog,
+    Lamplight,
+    Moss,
+    Dusk,
+    Workbench,
+    Patrol,
+}
+
+impl ThemeName {
+    pub const ALL: [Self; 8] = [
+        Self::Graphite,
+        Self::SoftGraphite,
+        Self::Fog,
+        Self::Lamplight,
+        Self::Moss,
+        Self::Dusk,
+        Self::Workbench,
+        Self::Patrol,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ShowPill {
     #[default]
     WhileWorking,
@@ -275,6 +302,7 @@ impl Default for EditorSettings {
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub theme: ThemeName,
     pub terminal_font_size: f32,
     pub terminal_line_spacing: f32,
     pub terminal_history: usize,
@@ -345,6 +373,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
+            theme: ThemeName::SoftGraphite,
             terminal_font_size: 13.,
             terminal_line_spacing: 1.,
             terminal_history: 5_000,
@@ -475,6 +504,7 @@ pub struct State {
     pub pinned: BTreeSet<String>,
     pub archived: BTreeSet<String>,
     pub deleted: BTreeSet<String>,
+    pub seen_jobs: BTreeMap<String, u64>,
     pub pill: Option<(f32, f32)>,
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,
@@ -671,6 +701,7 @@ mod tests {
         assert_eq!(load::<Settings>(&path).unwrap(), Settings::default());
         let changed = Settings {
             appearance: Appearance::Light,
+            theme: ThemeName::Lamplight,
             folders: vec![PathBuf::from(r"C:\work")],
             ..Settings::default()
         };

@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn the_colour_cube_and_the_grey_ramp_match_xterm() {
-        let dark = crate::theme::dark();
+        let dark = &crate::theme::dark();
         assert_eq!(indexed_color(16, dark), rgb(0x000000).into());
         assert_eq!(indexed_color(196, dark), rgb(0xFF0000).into());
         assert_eq!(indexed_color(231, dark), rgb(0xFFFFFF).into());
