@@ -1,4 +1,4 @@
-use super::{Load, View, Workspace, bring_forward};
+use super::{Load, Tab, View, Workspace, bring_forward};
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::scopes::{holding, homes, lead};
@@ -63,10 +63,9 @@ impl Hub {
 }
 
 impl Workspace {
-    fn holds(&self, id: &str, cx: &App) -> bool {
-        self.tabs.iter().any(
-            |tab| matches!(&tab.view, View::Session(view) if view.read(cx).id.as_deref() == Some(id)),
-        )
+    pub(super) fn holds(&self, id: &str, cx: &App) -> bool {
+        let mut tabs = self.tabs.iter();
+        tabs.any(|tab| tab.view.session_id(cx) == Some(id))
     }
 
     pub(super) fn window_where(&self, wanted: impl Fn(&Self) -> bool, cx: &App) -> Option<Screen> {
@@ -105,19 +104,18 @@ impl Workspace {
     pub(super) fn tab_of(&self, open: &Open, cx: &App) -> Option<u64> {
         let hub = self.hub.read(cx);
         let within = |this: &Self| {
-            let found = this.tabs.iter().find(|tab| match (open, &tab.view) {
-                (
-                    Open::Session(id) | Open::Member(Member::Session { id, .. }),
-                    View::Session(view),
-                ) => view.read(cx).id.as_ref() == Some(id),
+            let shows = |tab: &Tab| match (open, &tab.view) {
+                (Open::Session(id) | Open::Member(Member::Session { id, .. }), view) => {
+                    view.session_id(cx) == Some(id.as_str())
+                }
                 (Open::Member(member), View::Session(_)) => hub
                     .grouping
                     .opened
                     .iter()
                     .any(|opened| opened.tab == tab.id && opened.member.same(member)),
                 _ => false,
-            });
-            found.map(|tab| tab.id)
+            };
+            this.tabs_where(shows).next()
         };
         within(self).or_else(|| {
             let other = self.window_where(|other| within(other).is_some(), cx)?;
@@ -126,10 +124,8 @@ impl Workspace {
     }
 
     pub(super) fn file_tab(&self, path: &Path, cx: &App) -> Option<u64> {
-        self.tabs
-            .iter()
-            .find(|tab| matches!(&tab.view, View::File(view) if view.read(cx).path == path))
-            .map(|tab| tab.id)
+        let shows = |tab: &Tab| tab.view.file(cx).is_some_and(|file| file.path == path);
+        self.tabs_where(shows).next()
     }
 
     pub(super) fn carried_tab(&self, load: &Load, cx: &App) -> Option<u64> {
@@ -201,7 +197,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let base = hub.paths.home.join("Scratch");
         let open = hub
@@ -225,43 +221,6 @@ impl Workspace {
                 self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
             }
         }
-    }
-
-    pub(super) fn beside_actions(element: Div, cx: &mut Context<Self>) -> Div {
-        element
-            .on_action(cx.listener(|this, _: &MoveWorkspaceOut, window, cx| {
-                this.move_out(this.spaces[this.shown].id, window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, _: &MoveTabOut, window, cx| match this.active() {
-                    Some(id) => this.tear_off(Load::Tab(id), None, window, cx),
-                    None => this.say("No tab is open here".into(), false, cx),
-                }),
-            )
-            .on_action(cx.listener(|this, into: &MoveTabInto, window, cx| {
-                let target = this.hub.read(cx).screens.of(into.0).cloned();
-                if let Some((id, target)) = this.active().zip(target) {
-                    this.hand_tab(id, target, None, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NewWindow, window, cx| {
-                this.show_palette(super::Mode::Open, window, cx);
-                this.apart = this.palette.is_some();
-            }))
-            .on_action(cx.listener(|this, _: &NewScratch, window, cx| {
-                this.new_scratch(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowEverything, _, cx| {
-                let hub = this.hub.read(cx);
-                let everything = this.desk.read(cx).sight(hub).everything();
-                this.show_everything(this.shown, !everything, cx);
-            }))
-            .on_action(cx.listener(|this, _: &QuitLattice, window, cx| {
-                this.quit(window, cx);
-            }))
-            .on_action(cx.listener(|this, show: &ShowWorkspace, window, cx| {
-                this.show_workspace(show.0, window, cx);
-            }))
     }
 }
 

@@ -32,24 +32,18 @@ impl Family {
             .nth(2)
             .and_then(Path::file_name)
             .and_then(|name| name.to_str());
+        let (maker, name, usual) = match self {
+            Self::Edge => ("Microsoft", "Edge", "Edge"),
+            Self::Chrome => ("Google", "Chrome", "Chrome"),
+            Self::Brave => ("BraveSoftware", "Brave", "Brave-Browser"),
+        };
         local
-            .join(match self {
-                Self::Edge => PathBuf::from("Microsoft").join(
-                    channel
-                        .filter(|name| name.starts_with("Edge"))
-                        .unwrap_or("Edge"),
-                ),
-                Self::Chrome => PathBuf::from("Google").join(
-                    channel
-                        .filter(|name| name.starts_with("Chrome"))
-                        .unwrap_or("Chrome"),
-                ),
-                Self::Brave => PathBuf::from("BraveSoftware").join(
-                    channel
-                        .filter(|name| name.starts_with("Brave"))
-                        .unwrap_or("Brave-Browser"),
-                ),
-            })
+            .join(maker)
+            .join(
+                channel
+                    .filter(|channel| channel.starts_with(name))
+                    .unwrap_or(usual),
+            )
             .join("User Data")
     }
 }

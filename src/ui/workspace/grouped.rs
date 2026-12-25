@@ -1,4 +1,4 @@
-use super::{Dragged, Panel, View, Workspace};
+use super::{Panel, View, Workspace};
 use crate::groups::Member;
 use crate::ui::groups::{Opened, new_group};
 use crate::ui::session::{SessionEvent, SessionTab};
@@ -151,7 +151,7 @@ impl Workspace {
             Member::Folder { path } => {
                 let path = path.clone();
                 self.desk.update(cx, |desk, cx| desk.set_folder(path, cx));
-                self.show_panel(Some(Panel::Files), window, cx);
+                self.show_panel(Panel::Files, window, cx);
                 return None;
             }
         };
@@ -246,7 +246,7 @@ impl Workspace {
         let space = self.spaces[self.shown].id;
         let made = move |id, window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
-                this.show_panel(Some(Panel::Groups), window, cx);
+                this.show_panel(Panel::Groups, window, cx);
                 let at = this.space_at(space).filter(|_| !held.is_empty());
                 if let Some(at) = at
                     && this.spaces[at].group.is_none()
@@ -272,22 +272,6 @@ impl Workspace {
             return;
         }
         self.new_group(members, window, cx);
-    }
-
-    pub(super) fn groups_button(
-        &self,
-        button: Stateful<Div>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        button.on_drag_move(
-            cx.listener(|this, event: &DragMoveEvent<Dragged>, window, cx| {
-                if event.bounds.contains(&event.event.position)
-                    && !this.shows(Panel::Groups.key(), window, cx)
-                {
-                    this.show_panel(Some(Panel::Groups), window, cx);
-                }
-            }),
-        )
     }
 
     pub(super) fn undo_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {

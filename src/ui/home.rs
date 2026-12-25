@@ -4,6 +4,7 @@ use super::groups::cards;
 use super::motion::{glide, rise, settle};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
+use super::workspace::{dispatches, opens};
 use super::{
     Hub, Open, agent_icon, ago, background, context, empty, heading, icon, now_ms, row, state_mark,
     tool, workspace,
@@ -76,10 +77,11 @@ impl Home {
         live.filter(move |session| sight.has(&session.id, session.cwd.as_deref()))
     }
 
-    fn start(&self, cx: &mut Context<Self>) -> Div {
+    fn start(&self, cx: &App) -> Div {
         let ink = ink(cx);
-        let folder = self.desk.read(cx).folder.clone();
-        let name = folder.as_deref().map(files::name);
+        let hub = self.hub.read(cx);
+        let folder = self.desk.read(cx).folder.as_deref();
+        let name = folder.map(files::name);
         let tile = |id: &'static str, glyph: Icon, label: &'static str| {
             h_flex()
                 .id(id)
@@ -120,68 +122,38 @@ impl Home {
                             .hover(|style| style.border_color(ink.text))
                             .child(name.unwrap_or_else(|| "your home folder".to_owned()))
                             .child(icon(IconName::ChevronDown, 16.).text_color(ink.muted))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(workspace::SwitchFolder), cx);
-                            }),
+                            .on_click(dispatches(workspace::SwitchFolder)),
                     ),
             )
             .child(
                 lattice(ink.outline_strong)
                     .flex()
-                    .children(
-                        self.hub
-                            .read(cx)
-                            .agents()
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .map(|agent| {
-                                let folder = folder.clone();
-                                tile(agent.key(), icon(agent.icon(), 18.), agent.name()).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        let cwd = folder.clone().unwrap_or_else(|| {
-                                            this.hub.read(cx).paths.home.clone()
-                                        });
-                                        this.hub.update(cx, |hub, cx| {
-                                            hub.open(
-                                                Open::NewSession {
-                                                    agent,
-                                                    cwd,
-                                                    account: None,
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                                )
-                            }),
-                    )
-                    .child(
-                        tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal").on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(Box::new(workspace::NewTerminal), cx);
-                            },
-                        ),
-                    )
-                    .children(self.hub.read(cx).on("web").then(|| {
-                        tile("web", icon(IconName::Globe, 18.), "Web page").on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(Box::new(workspace::NewWebTab), cx);
-                            },
-                        )
+                    .children(hub.agents().map(|agent| {
+                        let session = Open::NewSession {
+                            agent,
+                            cwd: folder.unwrap_or(&hub.paths.home).to_owned(),
+                            account: None,
+                        };
+                        tile(agent.key(), icon(agent.icon(), 18.), agent.name())
+                            .on_click(opens(&self.hub, session))
                     }))
-                    .children(self.hub.read(cx).lacks_an_agent().then(|| {
-                        tile("add", icon(IconName::Plus, 18.), "Add an agent").on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(Box::new(workspace::ShowCustomise), cx);
-                            },
-                        )
+                    .child(
+                        tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal")
+                            .on_click(dispatches(workspace::NewTerminal)),
+                    )
+                    .children(hub.on("web").then(|| {
+                        tile("web", icon(IconName::Globe, 18.), "Web page")
+                            .on_click(dispatches(workspace::NewWebTab))
+                    }))
+                    .children(hub.lacks_an_agent().then(|| {
+                        tile("add", icon(IconName::Plus, 18.), "Add an agent")
+                            .on_click(dispatches(workspace::ShowCustomise))
                     })),
             )
     }
 
-    fn live(&self, session: &LiveSession, cx: &mut Context<Self>) -> AnyElement {
+    fn live(&self, session: &LiveSession, cx: &App) -> AnyElement {
         let ink = ink(cx);
-        let id = session.id.clone();
         let place = [
             session.cwd.as_deref().map(files::name),
             session.branch.clone(),
@@ -242,11 +214,7 @@ impl Home {
                             .map(|fill| context::mark(fill, "card-context", cx)),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id = id.clone();
-                this.hub
-                    .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
-            }))
+            .on_click(opens(&self.hub, Open::Session(session.id.clone())))
             .into_any_element()
     }
 
@@ -262,8 +230,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = ink(cx);
-        let opened = id.clone();
-        row(SharedString::from(id), false, cx)
+        row(SharedString::from(id.clone()), false, cx)
             .mx(px(-12.))
             .w_auto()
             .h(px(34.))
@@ -295,11 +262,7 @@ impl Home {
                     .text_color(ink.muted)
                     .child(ago(when)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id = opened.clone();
-                this.hub
-                    .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
-            }))
+            .on_click(opens(&self.hub, Open::Session(id)))
             .into_any_element()
     }
 
@@ -357,11 +320,8 @@ impl Home {
                     }))
                     .child(div().flex_1())
                     .child(
-                        tool("home-sessions", IconName::ArrowRight, "Show every session").on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(Box::new(workspace::ShowSessions), cx);
-                            },
-                        ),
+                        tool("home-sessions", IconName::ArrowRight, "Show every session")
+                            .on_click(dispatches(workspace::ShowSessions)),
                     ),
             )
             .when(nothing, |this| {
@@ -467,9 +427,7 @@ impl Home {
                         .child("Round table"),
                 )
                 .child(icon(IconName::ArrowRight, 14.).text_color(ink.muted))
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(workspace::ShowTable), cx);
-                }),
+                .on_click(dispatches(workspace::ShowTable)),
         )
     }
 }

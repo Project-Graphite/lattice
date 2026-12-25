@@ -34,6 +34,7 @@ use beside::{
 };
 use crossing::Carried;
 use custom::{RunMod, bind_shortcuts, saved_feature};
+use layouts::NewLayout;
 pub use layouts::SwitchWorkspace;
 use packing::{PackedPane, Parcel};
 use saved::SavedSpace;
@@ -50,6 +51,7 @@ use super::customised::ModPart;
 use super::debug_panel::{DebugPanel, Start};
 use super::debugger::Debugger;
 use super::desk::{Desk, DeskEvent};
+use super::dialogs;
 use super::drag::{Dragged, Load};
 use super::drives;
 use super::explorer::{Explorer, ExplorerEvent};
@@ -79,6 +81,7 @@ use crate::TITLE;
 use crate::agents::Agent;
 use crate::away::is_away;
 use crate::beacon::{self, Source};
+use crate::custom::{DEBUG_SHORTCUTS, SHORTCUTS};
 use crate::docks::{Area, Docks};
 use crate::features;
 use crate::files;
@@ -89,10 +92,10 @@ use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
 use crate::settings::{SavedPane, SavedTab, Shared, WindowPlace};
-use crate::theme::{self, ink};
+use crate::theme::{self, Ink, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -211,237 +214,271 @@ fn bring_forward(window: &Window, cx: &App) {
     }
 }
 
-fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
-    vec![
-        (IconName::Plus, "New tab", Box::new(NewSession)),
-        (
-            IconName::SquareTerminal,
-            "New terminal",
-            Box::new(NewTerminal),
-        ),
-        (
-            IconName::BotMessageSquare,
-            "Ask an agent",
-            Box::new(AskAgent),
-        ),
-        (IconName::Globe, "New web tab", Box::new(NewWebTab)),
-        (IconName::SquarePen, "New note", Box::new(NewNote)),
-        (IconName::House, "Overview", Box::new(ShowOverview)),
-        (IconName::Layers, "Open Strata", Box::new(ShowStrata)),
-        (
-            IconName::NotebookPen,
-            "Send the selection to Strata",
-            Box::new(SendToStrata),
-        ),
-        (IconName::ChartColumn, "Usage", Box::new(ShowUsage)),
-        (IconName::Users, "Round table", Box::new(ShowTable)),
-        (IconName::Settings, "Settings", Box::new(ShowPreferences)),
-        (IconName::Blocks, "Customise", Box::new(ShowCustomise)),
-        (
-            IconName::FileSearch,
-            "Open a file by name",
-            Box::new(QuickOpen),
-        ),
-        (IconName::Search, "Search in files", Box::new(SearchFiles)),
-        (
-            IconName::ArrowDown,
-            "Next search result",
-            Box::new(NextResult),
-        ),
-        (
-            IconName::ArrowUp,
-            "Previous search result",
-            Box::new(PreviousResult),
-        ),
-        (
-            IconName::FolderOpen,
-            "Change folder",
-            Box::new(SwitchFolder),
-        ),
-        (
-            IconName::MessageSquareText,
-            "Show sessions",
-            Box::new(ShowSessions),
-        ),
-        (IconName::FolderTree, "Show files", Box::new(ShowFiles)),
-        (IconName::GitBranch, "Show Git", Box::new(ShowGit)),
-        (IconName::Play, "Show scripts", Box::new(ShowScripts)),
-        (IconName::Bug, "Show debugging", Box::new(ShowDebug)),
-        (
-            IconName::Bug,
-            "Start debugging, or continue",
-            Box::new(DebugStart),
-        ),
-        (IconName::Bug, "Debug this file", Box::new(DebugFile)),
-        (
-            IconName::CirclePause,
-            "Pause the program",
-            Box::new(DebugPause),
-        ),
-        (
-            IconName::RotateCcw,
-            "Restart debugging",
-            Box::new(DebugRestart),
-        ),
-        (IconName::Square, "Stop debugging", Box::new(DebugStop)),
-        (IconName::RedoDot, "Step over", Box::new(StepOver)),
-        (IconName::ArrowDownToDot, "Step into", Box::new(StepInto)),
-        (IconName::ArrowUpFromDot, "Step out", Box::new(StepOut)),
-        (
-            IconName::NotebookPen,
-            "Show or hide notes",
-            Box::new(ToggleNotes),
-        ),
-        (
-            IconName::PanelLeft,
-            "Show or hide the left side",
-            Box::new(TogglePanel),
-        ),
-        (
-            IconName::Undo2,
-            "Reopen the last closed tab",
-            Box::new(ReopenTab),
-        ),
-        (IconName::Columns2, "Split right", Box::new(SplitRight)),
-        (IconName::Rows2, "Split down", Box::new(SplitDown)),
-        (
-            IconName::ArrowRight,
-            "Move the tab to the other side",
-            Box::new(MoveAcross),
-        ),
-        (IconName::Pin, "Pin or unpin the tab", Box::new(PinTab)),
-        (IconName::Close, "Close the tab", Box::new(CloseTab)),
-        (IconName::Close, "Close other tabs", Box::new(CloseOthers)),
-        (
-            IconName::Close,
-            "Close tabs to the right",
-            Box::new(CloseRight),
-        ),
-        (
-            IconName::Close,
-            "Close every tab in the pane",
-            Box::new(CloseAll),
-        ),
-        (IconName::ArrowRight, "Next tab", Box::new(NextTab)),
-        (IconName::ArrowLeft, "Previous tab", Box::new(PreviousTab)),
-        (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
-        (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
-        (IconName::Save, "Save the open file", Box::new(Save)),
-        (
-            IconName::Columns2,
-            "Even out the panes",
-            Box::new(EvenPanes),
-        ),
-        (
-            IconName::ArrowLeft,
-            "Go to the pane on the left",
-            Box::new(FocusLeft),
-        ),
-        (
-            IconName::ArrowRight,
-            "Go to the pane on the right",
-            Box::new(FocusRight),
-        ),
-        (IconName::ArrowUp, "Go to the pane above", Box::new(FocusUp)),
-        (
-            IconName::ArrowDown,
-            "Go to the pane below",
-            Box::new(FocusDown),
-        ),
-        (IconName::Boxes, "Show groups", Box::new(ShowGroups)),
-        (IconName::Plus, "New group", Box::new(NewGroup)),
-        (
-            IconName::LayoutGrid,
-            "Switch or arrange workspaces",
-            Box::new(SwitchWorkspace),
-        ),
-        (
-            IconName::AppWindow,
-            "Open a workspace",
-            Box::new(NewWorkspace),
-        ),
-        (
-            IconName::ArrowRight,
-            "Next workspace",
-            Box::new(NextWorkspace),
-        ),
-        (
-            IconName::ArrowLeft,
-            "Previous workspace",
-            Box::new(PreviousWorkspace),
-        ),
-        (
-            IconName::AppWindow,
-            "Open a workspace in a new window",
-            Box::new(NewWindow),
-        ),
-        (
-            IconName::ExternalLink,
-            "Move the workspace to its own window",
-            Box::new(MoveWorkspaceOut),
-        ),
-        (
-            IconName::ExternalLink,
-            "Move the tab to its own window",
-            Box::new(MoveTabOut),
-        ),
-        (
-            IconName::FlaskConical,
-            "New scratch workspace",
-            Box::new(NewScratch),
-        ),
-        (
-            IconName::ListFilter,
-            "Show only this workspace's sessions, or every session",
-            Box::new(ShowEverything),
-        ),
-        (IconName::Close, "Close workspace", Box::new(CloseWorkspace)),
-        (
-            IconName::SquarePen,
-            "Rename workspace",
-            Box::new(RenameWorkspace),
-        ),
-        (
-            IconName::FolderPlus,
-            "Add a folder to the workspace",
-            Box::new(AddWorkspaceFolder),
-        ),
-        (
-            IconName::ListPlus,
-            "Group the open tabs",
-            Box::new(GroupOpenTabs),
-        ),
-        (
-            IconName::FolderInput,
-            "Bring in VS Code's session groups",
-            Box::new(ImportGroups),
-        ),
-        (IconName::ZoomIn, "Zoom in", Box::new(ZoomIn)),
-        (IconName::ZoomOut, "Zoom out", Box::new(ZoomOut)),
-        (IconName::Search, "Normal size", Box::new(ZoomReset)),
-        (
-            IconName::PanelRight,
-            "Show or hide the right side",
-            Box::new(ToggleRight),
-        ),
-        (
-            IconName::PanelBottom,
-            "Show or hide the bottom area",
-            Box::new(ToggleBottom),
-        ),
-        (
-            IconName::SquareTerminal,
-            "New terminal at the bottom",
-            Box::new(NewBottomTerminal),
-        ),
-        (IconName::Undo2, "Reset the layout", Box::new(ResetLayout)),
-        (
-            IconName::Close,
-            "Quit Lattice and bring every window back next time",
-            Box::new(QuitLattice),
-        ),
-    ]
+pub fn menu_item<T: 'static>(
+    this: &WeakEntity<T>,
+    label: impl Into<SharedString>,
+    glyph: IconName,
+    act: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    let this = this.clone();
+    PopupMenuItem::new(label)
+        .icon(icon(glyph, 14.))
+        .on_click(move |_, window, cx| {
+            this.update(cx, |this, cx| act(this, window, cx)).ok();
+        })
 }
+
+pub fn dispatches(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
+}
+
+pub fn opens(hub: &Entity<Hub>, open: Open) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+    let hub = hub.clone();
+    move |_, _, cx| hub.update(cx, |hub, cx| hub.open(open.clone(), cx))
+}
+
+pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|style| style.bg(ink.outline_strong))
+        .child(icon(IconName::Close, 12.))
+}
+
+const COMMANDS: [(IconName, &dyn Action); 75] = [
+    (IconName::Plus, &NewSession),
+    (IconName::SquareTerminal, &NewTerminal),
+    (IconName::BotMessageSquare, &AskAgent),
+    (IconName::Globe, &NewWebTab),
+    (IconName::SquarePen, &NewNote),
+    (IconName::House, &ShowOverview),
+    (IconName::Layers, &ShowStrata),
+    (IconName::NotebookPen, &SendToStrata),
+    (IconName::ChartColumn, &ShowUsage),
+    (IconName::Users, &ShowTable),
+    (IconName::Settings, &ShowPreferences),
+    (IconName::Blocks, &ShowCustomise),
+    (IconName::FileSearch, &QuickOpen),
+    (IconName::Search, &SearchFiles),
+    (IconName::ArrowDown, &NextResult),
+    (IconName::ArrowUp, &PreviousResult),
+    (IconName::FolderOpen, &SwitchFolder),
+    (IconName::MessageSquareText, &ShowSessions),
+    (IconName::FolderTree, &ShowFiles),
+    (IconName::GitBranch, &ShowGit),
+    (IconName::Play, &ShowScripts),
+    (IconName::Bug, &ShowDebug),
+    (IconName::Bug, &DebugStart),
+    (IconName::Bug, &DebugFile),
+    (IconName::CirclePause, &DebugPause),
+    (IconName::RotateCcw, &DebugRestart),
+    (IconName::Square, &DebugStop),
+    (IconName::RedoDot, &StepOver),
+    (IconName::ArrowDownToDot, &StepInto),
+    (IconName::ArrowUpFromDot, &StepOut),
+    (IconName::NotebookPen, &ToggleNotes),
+    (IconName::PanelLeft, &TogglePanel),
+    (IconName::Undo2, &ReopenTab),
+    (IconName::Columns2, &SplitRight),
+    (IconName::Rows2, &SplitDown),
+    (IconName::ArrowRight, &MoveAcross),
+    (IconName::Pin, &PinTab),
+    (IconName::Close, &CloseTab),
+    (IconName::Close, &CloseOthers),
+    (IconName::Close, &CloseRight),
+    (IconName::Close, &CloseAll),
+    (IconName::ArrowRight, &NextTab),
+    (IconName::ArrowLeft, &PreviousTab),
+    (IconName::ArrowLeft, &GoBack),
+    (IconName::ArrowRight, &GoForward),
+    (IconName::Save, &Save),
+    (IconName::Columns2, &EvenPanes),
+    (IconName::ArrowLeft, &FocusLeft),
+    (IconName::ArrowRight, &FocusRight),
+    (IconName::ArrowUp, &FocusUp),
+    (IconName::ArrowDown, &FocusDown),
+    (IconName::Boxes, &ShowGroups),
+    (IconName::Plus, &NewGroup),
+    (IconName::LayoutGrid, &SwitchWorkspace),
+    (IconName::AppWindow, &NewWorkspace),
+    (IconName::ArrowRight, &NextWorkspace),
+    (IconName::ArrowLeft, &PreviousWorkspace),
+    (IconName::AppWindow, &NewWindow),
+    (IconName::ExternalLink, &MoveWorkspaceOut),
+    (IconName::ExternalLink, &MoveTabOut),
+    (IconName::FlaskConical, &NewScratch),
+    (IconName::ListFilter, &ShowEverything),
+    (IconName::Close, &CloseWorkspace),
+    (IconName::SquarePen, &RenameWorkspace),
+    (IconName::FolderPlus, &AddWorkspaceFolder),
+    (IconName::ListPlus, &GroupOpenTabs),
+    (IconName::FolderInput, &ImportGroups),
+    (IconName::ZoomIn, &ZoomIn),
+    (IconName::ZoomOut, &ZoomOut),
+    (IconName::Search, &ZoomReset),
+    (IconName::PanelRight, &ToggleRight),
+    (IconName::PanelBottom, &ToggleBottom),
+    (IconName::SquareTerminal, &NewBottomTerminal),
+    (IconName::Undo2, &ResetLayout),
+    (IconName::Close, &QuitLattice),
+];
+
+fn label(command: &dyn Action) -> &'static str {
+    match command.name() {
+        "lattice::SwitchFolder" => "Change folder",
+        "lattice::ImportGroups" => "Bring in VS Code's session groups",
+        name => SHORTCUTS
+            .iter()
+            .chain(DEBUG_SHORTCUTS)
+            .find(|shortcut| shortcut.action == name)
+            .map(|shortcut| shortcut.label)
+            .expect("a command is listed with its shortcut"),
+    }
+}
+
+impl Choice {
+    fn action(glyph: IconName, text: String, act: Act) -> Self {
+        Self {
+            kind: Kind::Action,
+            glyph: Glyph::Named(glyph),
+            text,
+            detail: String::new(),
+            when: String::new(),
+            act,
+        }
+    }
+}
+
+type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
+
+const DEEDS: [(&dyn Action, Deed); 52] = [
+    (&NewSession, Workspace::show_launcher),
+    (&NewWebTab, Workspace::open_home_page),
+    (&SendToStrata, Workspace::send_to_strata),
+    (&CloseTab, Workspace::close_active),
+    (&QuickOpen, Workspace::quick_open),
+    (&SearchFiles, Workspace::search_files),
+    (&DebugStart, Workspace::start_or_continue),
+    (&NewBottomTerminal, Workspace::new_bottom_terminal),
+    (&ResetLayout, Workspace::reset_layout),
+    (&ToggleNotes, Workspace::toggle_notes),
+    (&GroupOpenTabs, Workspace::group_open_tabs),
+    (&SwitchWorkspace, Workspace::show_layouts),
+    (&ChooseWorkspaceFolder, Workspace::choose_workspace),
+    (&NewScratch, Workspace::new_scratch),
+    (&QuitLattice, Workspace::quit),
+    (&EvenPanes, |this, _, cx| this.even_panes(cx)),
+    (&ZoomIn, |this, _, cx| this.zoom(1, cx)),
+    (&ZoomOut, |this, _, cx| this.zoom(-1, cx)),
+    (&ZoomReset, |this, _, cx| this.zoom(0, cx)),
+    (&NextTab, |this, window, cx| this.step(1, window, cx)),
+    (&PreviousTab, |this, window, cx| this.step(-1, window, cx)),
+    (&RecentTab, |this, window, cx| {
+        this.step_recent(1, window, cx)
+    }),
+    (&EarlierTab, |this, window, cx| {
+        this.step_recent(-1, window, cx)
+    }),
+    (&NextWorkspace, |this, window, cx| {
+        this.step_space(1, window, cx)
+    }),
+    (&PreviousWorkspace, |this, window, cx| {
+        this.step_space(-1, window, cx)
+    }),
+    (&GoBack, |this, window, cx| this.travel(false, window, cx)),
+    (&GoForward, |this, window, cx| this.travel(true, window, cx)),
+    (&SplitRight, |this, window, cx| {
+        this.split(Side::Right, window, cx)
+    }),
+    (&SplitDown, |this, window, cx| {
+        this.split(Side::Bottom, window, cx)
+    }),
+    (&ShowOverview, |this, window, cx| {
+        this.activate(None, window, cx)
+    }),
+    (&ChooseFolder, |this, window, cx| {
+        this.choose_folder(false, window, cx)
+    }),
+    (&AskAgent, |this, window, cx| {
+        this.ask_about(this.about(cx), window, cx)
+    }),
+    (&NewGroup, |this, window, cx| {
+        this.new_group(Vec::new(), window, cx)
+    }),
+    (&DebugFile, |this, window, cx| {
+        this.start_debugging(Start::File, window, cx)
+    }),
+    (&DebugPause, |this, _, cx| this.debug(Debugger::pause, cx)),
+    (&DebugRestart, |this, _, cx| {
+        this.debug(Debugger::restart, cx)
+    }),
+    (&DebugStop, |this, _, cx| this.debug(Debugger::stop, cx)),
+    (&StepOver, |this, _, cx| this.debug_step("next", cx)),
+    (&StepInto, |this, _, cx| this.debug_step("stepIn", cx)),
+    (&StepOut, |this, _, cx| this.debug_step("stepOut", cx)),
+    (&ImportGroups, |this, _, cx| {
+        this.hub.update(cx, |hub, cx| hub.import_groups(cx));
+    }),
+    (&NextResult, |this, _, cx| {
+        this.search.update(cx, |search, cx| search.step(1, cx));
+    }),
+    (&PreviousResult, |this, _, cx| {
+        this.search.update(cx, |search, cx| search.step(-1, cx));
+    }),
+    (&NewWindow, |this, window, cx| {
+        this.show_palette(Mode::Open, window, cx);
+        this.apart = this.palette.is_some();
+    }),
+    (&ShowEverything, |this, _, cx| {
+        let hub = this.hub.read(cx);
+        let everything = this.desk.read(cx).sight(hub).everything();
+        this.show_everything(this.shown, !everything, cx);
+    }),
+    (&MoveTabOut, |this, window, cx| match this.active() {
+        Some(id) => this.tear_off(Load::Tab(id), None, window, cx),
+        None => this.say("No tab is open here".into(), false, cx),
+    }),
+    (&PinTab, |this, _, cx| {
+        if let Some(id) = this.active() {
+            this.pin(id, cx);
+        }
+    }),
+    (&Save, |this, _, cx| {
+        if let Some(View::File(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.save(cx));
+        }
+    }),
+    (&TurnSession, |this, window, cx| {
+        if let Some(View::Session(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.turn(window, cx));
+        }
+    }),
+    (&NewNote, |this, window, cx| {
+        if !this.notes_shown(window, cx) {
+            this.toggle_notes(window, cx);
+        }
+        this.notes
+            .update(cx, |notes, cx| notes.write("", window, cx));
+    }),
+    (&ReopenTab, |this, window, cx| {
+        if let Some(closed) = this.closed.pop() {
+            let open = Open::Kept(Box::new(closed));
+            if let Some(id) = this.place(open, None, window, cx) {
+                this.activate(Some(id), window, cx);
+            }
+        }
+    }),
+    (&ShowFiles, |this, window, cx| {
+        this.show_panel(Panel::Files, window, cx);
+        if this.shows(Panel::Files.key(), window, cx) {
+            window.focus(&this.explorer.focus_handle(cx), cx);
+        }
+    }),
+];
 
 fn pdf(path: &Path) -> Option<String> {
     const PLAYED: [&str; 9] = [
@@ -454,6 +491,83 @@ fn pdf(path: &Path) -> Option<String> {
         "file:///{}",
         path.replace('%', "%25").replace('#', "%23")
     ))
+}
+
+fn subject_of(open: &Open) -> (Subject, Sort) {
+    let diff = |root: &Path, what| (Subject::Diff(root.to_owned(), what), Sort::Diff);
+    match open {
+        Open::Session(id) | Open::Message { session: id, .. } => {
+            (Subject::Session(id.clone()), Sort::Conversation)
+        }
+        Open::Resume(id) => (Subject::Session(id.clone()), Sort::Terminal),
+        Open::NewSession { .. } | Open::Run { .. } | Open::Ask { .. } => {
+            (Subject::Own, Sort::Terminal)
+        }
+        Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
+        Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
+            Some(url) => (Subject::Page(url), Sort::Web),
+            None => (Subject::File(path.clone()), Sort::File),
+        },
+        Open::Compare { left, right } => diff(
+            right.parent().unwrap_or(Path::new("")),
+            What::Compare {
+                left: left.clone(),
+                right: right.clone(),
+            },
+        ),
+        Open::Tab { private: true, .. } => (Subject::Own, Sort::Web),
+        Open::Web(url) | Open::Tab { url, .. } => (Subject::Page(url.clone()), Sort::Web),
+        Open::Strata(_) | Open::StrataPage(_) => (Subject::Strata, Sort::Strata),
+        Open::Usage => (Subject::Usage, Sort::Usage),
+        Open::Table => (Subject::Table, Sort::Table),
+        Open::Preferences => (Subject::Settings, Sort::Settings),
+        Open::Customise => (Subject::Customise, Sort::Settings),
+        Open::Diff { root, file, staged } => diff(
+            root,
+            What::File {
+                file: file.clone(),
+                staged: *staged,
+            },
+        ),
+        Open::Commit {
+            root,
+            hash,
+            subject,
+        } => diff(
+            root,
+            What::Commit {
+                hash: hash.clone(),
+                subject: subject.clone(),
+            },
+        ),
+        Open::Stash {
+            root,
+            hash,
+            message,
+        } => diff(
+            root,
+            What::Stash {
+                hash: hash.clone(),
+                message: message.clone(),
+            },
+        ),
+        Open::Review { root, id } => diff(root, What::Session(id.clone())),
+        Open::History { path, lines } => (Subject::History(path.clone(), *lines), Sort::Diff),
+        Open::Restore { .. }
+        | Open::Kept(_)
+        | Open::Folder
+        | Open::Page(_)
+        | Open::Member(_)
+        | Open::Group(_)
+        | Open::GroupHere { .. }
+        | Open::Workspace(_)
+        | Open::Script(_)
+        | Open::Place(_)
+        | Open::Handed(_)
+        | Open::About(_) => {
+            unreachable!()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -559,6 +673,20 @@ impl View {
             return img(picture).size(px(13.)).into_any_element();
         }
         self.glyph(cx).icon(13.).into_any_element()
+    }
+
+    fn session_id<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        match self {
+            Self::Session(view) => view.read(cx).id.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn file<'a>(&self, cx: &'a App) -> Option<&'a FileTab> {
+        match self {
+            Self::File(view) => Some(view.read(cx)),
+            _ => None,
+        }
     }
 
     fn here(&self, cx: &App) -> Option<Here> {
@@ -973,7 +1101,7 @@ impl Workspace {
                 |this, _, event, window, cx| match event {
                     ExplorerEvent::Menu(at, menu) => this.show_menu(*at, menu.clone(), window, cx),
                     ExplorerEvent::Find(include) => {
-                        this.show_panel(Some(Panel::Search), window, cx);
+                        this.show_panel(Panel::Search, window, cx);
                         this.search.update(cx, |search, cx| {
                             search.find_in(include.clone(), window, cx);
                         });
@@ -985,12 +1113,9 @@ impl Workspace {
                     let unsaved = this
                         .tabs
                         .iter()
-                        .filter_map(|tab| match &tab.view {
-                            View::File(view) if view.read(cx).unsaved => {
-                                Some(view.read(cx).path.clone())
-                            }
-                            _ => None,
-                        })
+                        .filter_map(|tab| tab.view.file(cx))
+                        .filter(|file| file.unsaved)
+                        .map(|file| file.path.clone())
                         .collect();
                     this.search
                         .update(cx, |search, cx| search.replace(*target, unsaved, cx));
@@ -1221,33 +1346,6 @@ impl Workspace {
                 let view = cx.new(|cx| Preferences::new(hub, notes, window, cx));
                 (View::Preferences(view), None)
             }
-            Open::Diff { root, file, staged } => {
-                let what = What::File { file, staged };
-                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
-                (View::Changes(view), None)
-            }
-            Open::Commit {
-                root,
-                hash,
-                subject,
-            } => {
-                let what = What::Commit { hash, subject };
-                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
-                (View::Changes(view), None)
-            }
-            Open::Stash {
-                root,
-                hash,
-                message,
-            } => {
-                let what = What::Stash { hash, message };
-                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
-                (View::Changes(view), None)
-            }
-            Open::Review { root, id } => {
-                let view = cx.new(|cx| ChangesTab::new(hub, root, What::Session(id), cx));
-                (View::Changes(view), None)
-            }
             Open::Customise => {
                 let view = cx.new(|cx| Customise::new(hub, window, cx));
                 (View::Customise(view), None)
@@ -1272,23 +1370,13 @@ impl Workspace {
                 let view = cx.new(|cx| HistoryTab::new(hub, path, lines, window, cx));
                 (View::History(view), None)
             }
-            Open::Restore { .. }
-            | Open::Folder
-            | Open::Page(_)
-            | Open::Member(_)
-            | Open::Group(_)
-            | Open::GroupHere { .. }
-            | Open::Workspace(_)
-            | Open::Script(_)
-            | Open::Place(_)
-            | Open::Handed(_)
-            | Open::About(_) => unreachable!(),
-            Open::Compare { left, right } => {
-                let root = right.parent().map(Path::to_owned).unwrap_or_default();
-                let what = What::Compare { left, right };
-                let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
-                (View::Changes(view), None)
-            }
+            open => match subject_of(&open).0 {
+                Subject::Diff(root, what) => {
+                    let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
+                    (View::Changes(view), None)
+                }
+                _ => unreachable!(),
+            },
         }
     }
 
@@ -1305,10 +1393,9 @@ impl Workspace {
                     this.remember(cx);
                 }
                 SessionEvent::Finished => {
-                    let id = this.tabs.iter().find_map(|tab| match &tab.view {
-                        View::Session(known) if known == view => Some(tab.id),
-                        _ => None,
-                    });
+                    let shows =
+                        |tab: &Tab| matches!(&tab.view, View::Session(known) if known == view);
+                    let id = this.tabs_where(shows).next();
                     if let Some(id) = id {
                         this.drop_tab(id, window, cx);
                     }
@@ -1338,11 +1425,8 @@ impl Workspace {
                 }
                 FileEvent::Moved => this.note_visit(cx),
                 FileEvent::Key(key) => {
-                    let id = this.tabs.iter().find_map(|tab| match &tab.view {
-                        View::File(known) if known == view => Some(tab.id),
-                        _ => None,
-                    });
-                    this.press_in(id, key, window, cx);
+                    let shows = |tab: &Tab| matches!(&tab.view, View::File(known) if known == view);
+                    this.press_in(shows, key, window, cx);
                 }
             });
         (View::File(view), Some(subscription))
@@ -1366,11 +1450,10 @@ impl Workspace {
                     cx.notify();
                 }
                 WebEvent::Key(key) => {
-                    let id = this.tabs.iter().find_map(|tab| match &tab.view {
-                        View::Web(known) | View::Strata(known) if known == view => Some(tab.id),
-                        _ => None,
-                    });
-                    this.press_in(id, key, window, cx);
+                    let shows = |tab: &Tab| {
+                        matches!(&tab.view, View::Web(known) | View::Strata(known) if known == view)
+                    };
+                    this.press_in(shows, key, window, cx);
                 }
             });
         (
@@ -1389,12 +1472,13 @@ impl Workspace {
 
     fn press_in(
         &mut self,
-        id: Option<u64>,
+        shows: impl Fn(&Tab) -> bool,
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pane) = id.and_then(|id| self.holder(id)) {
+        let tab = self.tabs_where(shows).next();
+        if let Some(pane) = tab.and_then(|id| self.holder(id)) {
             self.focus_pane(pane, cx);
         }
         self.press(key, window, cx);
@@ -1480,11 +1564,11 @@ impl Workspace {
         }
         match open {
             Open::Folder => {
-                self.show_panel(Some(Panel::Files), window, cx);
+                self.show_panel(Panel::Files, window, cx);
                 None
             }
             Open::Place(path) => {
-                self.show_panel(Some(Panel::Files), window, cx);
+                self.show_panel(Panel::Files, window, cx);
                 self.explorer
                     .update(cx, |explorer, cx| explorer.show(&path, cx));
                 None
@@ -1553,94 +1637,7 @@ impl Workspace {
         }
         target = target.or_else(|| self.vacancy());
         self.latch(cx);
-        let (subject, sort) = match &open {
-            Open::Session(id) | Open::Message { session: id, .. } => {
-                (Subject::Session(id.clone()), Sort::Conversation)
-            }
-            Open::Resume(id) => (Subject::Session(id.clone()), Sort::Terminal),
-            Open::NewSession { .. } | Open::Run { .. } | Open::Ask { .. } => {
-                (Subject::Own, Sort::Terminal)
-            }
-            Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
-            Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
-                Some(url) => (Subject::Page(url), Sort::Web),
-                None => (Subject::File(path.clone()), Sort::File),
-            },
-            Open::Compare { left, right } => (
-                Subject::Diff(
-                    right.parent().map(Path::to_owned).unwrap_or_default(),
-                    What::Compare {
-                        left: left.clone(),
-                        right: right.clone(),
-                    },
-                ),
-                Sort::Diff,
-            ),
-            Open::Tab { private: true, .. } => (Subject::Own, Sort::Web),
-            Open::Web(url) | Open::Tab { url, .. } => (Subject::Page(url.clone()), Sort::Web),
-            Open::Strata(_) | Open::StrataPage(_) => (Subject::Strata, Sort::Strata),
-            Open::Usage => (Subject::Usage, Sort::Usage),
-            Open::Table => (Subject::Table, Sort::Table),
-            Open::Preferences => (Subject::Settings, Sort::Settings),
-            Open::Customise => (Subject::Customise, Sort::Settings),
-            Open::Diff { root, file, staged } => (
-                Subject::Diff(
-                    root.clone(),
-                    What::File {
-                        file: file.clone(),
-                        staged: *staged,
-                    },
-                ),
-                Sort::Diff,
-            ),
-            Open::Commit {
-                root,
-                hash,
-                subject,
-            } => (
-                Subject::Diff(
-                    root.clone(),
-                    What::Commit {
-                        hash: hash.clone(),
-                        subject: subject.clone(),
-                    },
-                ),
-                Sort::Diff,
-            ),
-            Open::Stash {
-                root,
-                hash,
-                message,
-            } => (
-                Subject::Diff(
-                    root.clone(),
-                    What::Stash {
-                        hash: hash.clone(),
-                        message: message.clone(),
-                    },
-                ),
-                Sort::Diff,
-            ),
-            Open::Review { root, id } => (
-                Subject::Diff(root.clone(), What::Session(id.clone())),
-                Sort::Diff,
-            ),
-            Open::History { path, lines } => (Subject::History(path.clone(), *lines), Sort::Diff),
-            Open::Restore { .. }
-            | Open::Kept(_)
-            | Open::Folder
-            | Open::Page(_)
-            | Open::Member(_)
-            | Open::Group(_)
-            | Open::GroupHere { .. }
-            | Open::Workspace(_)
-            | Open::Script(_)
-            | Open::Place(_)
-            | Open::Handed(_)
-            | Open::About(_) => {
-                unreachable!()
-            }
-        };
+        let (subject, sort) = subject_of(&open);
         let this = &*self;
         let seen = this
             .all_panes()
@@ -1766,11 +1763,9 @@ impl Workspace {
 
     fn latch(&mut self, cx: &mut Context<Self>) {
         let pinned = &self.hub.read(cx).state.pinned;
-        let used = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.preview)
-            .filter(|tab| match &tab.view {
+        let mut changed = false;
+        for tab in self.tabs.iter_mut().filter(|tab| tab.preview) {
+            let used = match &tab.view {
                 View::Session(view) => {
                     let view = view.read(cx);
                     view.used(cx) || view.id.as_ref().is_some_and(|id| pinned.contains(id))
@@ -1778,11 +1773,13 @@ impl Workspace {
                 View::File(view) => view.read(cx).unsaved,
                 View::Web(view) => view.read(cx).browsed,
                 _ => false,
-            })
-            .map(|tab| tab.id)
-            .collect::<Vec<_>>();
-        for id in used {
-            self.entry_mut(id).preview = false;
+            };
+            if used {
+                tab.preview = false;
+                changed = true;
+            }
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -1817,6 +1814,13 @@ impl Workspace {
             .iter_mut()
             .find(|tab| tab.id == id)
             .expect("a pane lists only open tabs")
+    }
+
+    fn tabs_where(&self, wanted: impl Fn(&Tab) -> bool) -> impl Iterator<Item = u64> {
+        self.tabs
+            .iter()
+            .filter(move |tab| wanted(tab))
+            .map(|tab| tab.id)
     }
 
     fn view(&self, id: u64) -> Option<View> {
@@ -1857,6 +1861,14 @@ impl Workspace {
 
     fn active(&self) -> Option<u64> {
         self.pane(self.focused).active
+    }
+
+    fn active_view(&self) -> Option<View> {
+        self.view(self.active()?)
+    }
+
+    fn active_file(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.active_view()?.file(cx)?.path.clone())
     }
 
     fn insert(
@@ -1968,8 +1980,7 @@ impl Workspace {
     }
 
     fn see(&self, cx: &mut Context<Self>) {
-        if let Some(View::Session(view)) = self.active().and_then(|id| self.view(id))
-            && let Some(id) = view.read(cx).id.clone()
+        if let Some(id) = self.active().and_then(|id| self.session_in(id, cx))
             && cx.active_window() == Some(self.window)
         {
             self.hub.update(cx, |hub, cx| hub.saw(&id, cx));
@@ -1977,7 +1988,7 @@ impl Workspace {
     }
 
     fn follow_focus(&mut self, cx: &mut Context<Self>) {
-        match self.active().and_then(|id| self.view(id)) {
+        match self.active_view() {
             Some(View::Session(view)) => {
                 let (id, cwd) = (view.read(cx).id.clone(), view.read(cx).cwd.clone());
                 self.sessions.update(cx, |sessions, cx| {
@@ -2068,10 +2079,7 @@ impl Workspace {
         self.scripts.update(cx, |scripts, cx| {
             scripts.set_watching(awake && shows(Panel::Scripts), cx);
         });
-        let file = self.active().and_then(|id| match self.view(id)? {
-            View::File(view) => Some(view.read(cx).path.clone()),
-            _ => None,
-        });
+        let file = self.active_file(cx);
         self.debugging
             .update(cx, |debugging, cx| debugging.look_at(file, cx));
         self.watch_mod_panels(&panels, awake, cx);
@@ -2081,37 +2089,24 @@ impl Workspace {
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active().map(|id| self.view(id)) {
-            Some(Some(View::Session(view))) => {
-                self.release_pages(cx);
-                view.update(cx, |view, cx| view.focus(window, cx));
-            }
-            Some(Some(view)) if view.is_page(cx) => window.focus(&self.focus, cx),
-            Some(Some(View::File(view))) => {
-                self.release_pages(cx);
-                view.update(cx, |view, cx| view.focus(window, cx));
-            }
-            Some(Some(View::History(view))) => {
-                self.release_pages(cx);
-                window.focus(&view.focus_handle(cx), cx);
-            }
-            Some(Some(View::Preferences(view))) => {
-                self.release_pages(cx);
-                window.focus(&view.focus_handle(cx), cx);
-            }
-            Some(_) => {
-                self.release_pages(cx);
-                window.focus(&self.focus, cx);
-            }
-            None if self.is_vacant(self.focused) => {
-                self.release_pages(cx);
-                window.focus(&self.focus, cx);
-            }
-            None => {
-                self.release_pages(cx);
-                window.focus(&self.home.focus_handle(cx), cx);
-            }
+        let view = self.active_view();
+        if view.as_ref().is_some_and(|view| view.is_page(cx)) {
+            return window.focus(&self.focus, cx);
         }
+        self.release_pages(cx);
+        let focus = match view {
+            Some(View::Session(view)) => {
+                return view.update(cx, |view, cx| view.focus(window, cx));
+            }
+            Some(View::File(view)) => {
+                return view.update(cx, |view, cx| view.focus(window, cx));
+            }
+            Some(View::History(view)) => view.focus_handle(cx),
+            Some(View::Preferences(view)) => view.focus_handle(cx),
+            None if !self.is_vacant(self.focused) => self.home.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn release_pages(&mut self, cx: &mut Context<Self>) {
@@ -2243,24 +2238,15 @@ impl Workspace {
         &mut self,
         (title, does): (&'static str, &'static str),
         reason: String,
-        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            let then = then.clone();
-            dialog
-                .title(title)
-                .description(reason.clone())
-                .ok_text(does)
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| then(this, window, cx));
-                    true
-                })
-        });
+        let then = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| then(this, window, cx));
+        };
+        dialogs::confirm(title, reason, does, then, window, cx);
         cx.notify();
     }
 
@@ -2380,10 +2366,7 @@ impl Workspace {
             bottom,
             ..
         } = self.remember_spaces(cx);
-        let here = self
-            .active()
-            .and_then(|id| self.view(id))
-            .and_then(|view| view.here(cx));
+        let here = self.active_view().and_then(|view| view.here(cx));
         self.notes.update(cx, |notes, cx| notes.set_tab(here, cx));
         let folder = self.desk.read(cx).folder.clone();
         let window = self.window;
@@ -2534,27 +2517,20 @@ impl Workspace {
         if self.leaving || reason.is_empty() {
             return true;
         }
-        let this = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .title(if restart {
-                    "Restart Lattice?"
-                } else {
-                    "Close Lattice?"
-                })
-                .description(reason.clone())
-                .ok_text(if restart { "Restart" } else { "Close it" })
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.leaving = true;
-                        this.leave_all(cx);
-                    });
-                    true
-                })
-        });
-        cx.notify();
+        self.confirm(
+            if restart {
+                ("Restart Lattice?", "Restart")
+            } else {
+                ("Close Lattice?", "Close it")
+            },
+            reason,
+            |this, _, cx| {
+                this.leaving = true;
+                this.leave_all(cx);
+            },
+            window,
+            cx,
+        );
         false
     }
 
@@ -2686,16 +2662,11 @@ impl Workspace {
 
     fn files_removed(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
-            .tabs
-            .iter()
-            .filter(|tab| match &tab.view {
-                View::File(view) => {
-                    let view = view.read(cx);
-                    !view.unsaved && paths.iter().any(|path| view.path.starts_with(path))
-                }
-                _ => false,
+            .tabs_where(|tab| {
+                tab.view.file(cx).is_some_and(|file| {
+                    !file.unsaved && paths.iter().any(|path| file.path.starts_with(path))
+                })
             })
-            .map(|tab| tab.id)
             .collect::<Vec<_>>();
         let explorer = self.explorer.focus_handle(cx);
         let focused = explorer.contains_focused(window, cx);
@@ -2710,16 +2681,12 @@ impl Workspace {
 
     fn session_deleted(&mut self, deleted: &str, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
-            .tabs
-            .iter()
-            .filter(|tab| match &tab.view {
-                View::Session(view) => view.read(cx).id.as_deref() == Some(deleted),
+            .tabs_where(|tab| match &tab.view {
                 View::Changes(view) => {
                     matches!(&view.read(cx).what, What::Session(id) if id == deleted)
                 }
-                _ => false,
+                view => view.session_id(cx) == Some(deleted),
             })
-            .map(|tab| tab.id)
             .collect::<Vec<_>>();
         for id in gone {
             self.drop_tab(id, window, cx);
@@ -2741,11 +2708,10 @@ impl Workspace {
 
     fn search_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self
-            .active()
-            .and_then(|id| self.view(id))
+            .active_view()
             .and_then(|view| view.selection(cx))
             .filter(|text| !text.contains('\n'));
-        self.show_panel(Some(Panel::Search), window, cx);
+        self.show_panel(Panel::Search, window, cx);
         if self.shows(Panel::Search.key(), window, cx) {
             self.search
                 .update(cx, |search, cx| search.start(selected, window, cx));
@@ -2820,18 +2786,9 @@ impl Workspace {
             Mode::Folders => Vec::new(),
             Mode::Open => self.closed_choices(cx),
         };
-        let open_files = self
-            .tabs
-            .iter()
-            .filter_map(|tab| match &tab.view {
-                View::File(view) => Some(view.read(cx).path.clone()),
-                _ => None,
-            })
-            .collect();
-        let current = match self.active().and_then(|id| self.view(id)) {
-            Some(View::File(view)) => Some(view.read(cx).path.clone()),
-            _ => None,
-        };
+        let files = self.tabs.iter().filter_map(|tab| tab.view.file(cx));
+        let open_files = files.map(|file| file.path.clone()).collect();
+        let current = self.active_file(cx);
         let desk = self.desk.clone();
         let palette =
             cx.new(|cx| Palette::new(desk, mode, choices, open_files, current, window, cx));
@@ -2865,13 +2822,9 @@ impl Workspace {
         ]
         .into_iter()
         .flat_map(|part| self.offered(hub.mod_items(part), cx))
-        .map(|item| Choice {
-            kind: Kind::Action,
-            glyph: Glyph::Named(item.icon),
-            text: item.title.to_string(),
-            detail: String::new(),
-            when: String::new(),
-            act: Act::Dispatch(Box::new(RunMod(item.key))),
+        .map(|item| {
+            let run = Act::Dispatch(Box::new(RunMod(item.key)));
+            Choice::action(item.icon, item.title.to_string(), run)
         });
         let tabs = self
             .tabs
@@ -2923,29 +2876,15 @@ impl Workspace {
             .other_windows(cx)
             .into_iter()
             .filter(|_| self.active().is_some())
-            .map(|(name, screen)| Choice {
-                kind: Kind::Action,
-                glyph: Glyph::Named(IconName::AppWindow),
-                text: format!("Move the tab to {name}'s window"),
-                detail: String::new(),
-                when: String::new(),
-                act: Act::Dispatch(Box::new(MoveTabInto(screen.window))),
+            .map(|(name, screen)| {
+                Choice::action(
+                    IconName::AppWindow,
+                    format!("Move the tab to {name}'s window"),
+                    Act::Dispatch(Box::new(MoveTabInto(screen.window))),
+                )
             });
-        let offered = |(_, _, action): &(IconName, &'static str, Box<dyn Action>)| {
-            features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
-        };
-        let actions = commands()
-            .into_iter()
-            .filter(offered)
-            .map(|(glyph, text, action)| Choice {
-                kind: Kind::Action,
-                glyph: Glyph::Named(glyph),
-                text: text.to_owned(),
-                detail: String::new(),
-                when: String::new(),
-                act: Act::Dispatch(action),
-            });
-        let in_front = match self.active().and_then(|id| self.view(id)) {
+
+        let in_front = match self.active_view() {
             Some(View::File(_)) => viewer::palette_commands(),
             Some(View::Session(view)) => {
                 let view = view.read(cx);
@@ -2962,16 +2901,15 @@ impl Workspace {
             }
             _ => Vec::new(),
         };
-        let in_front = in_front
+        let actions = COMMANDS.map(|(glyph, action)| (glyph, label(action), action.boxed_clone()));
+        let actions = in_front
             .into_iter()
-            .filter(offered)
-            .map(|(glyph, text, action)| Choice {
-                kind: Kind::Action,
-                glyph: Glyph::Named(glyph),
-                text: text.to_owned(),
-                detail: String::new(),
-                when: String::new(),
-                act: Act::Dispatch(action),
+            .chain(actions)
+            .filter(|(_, _, action)| {
+                features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
+            })
+            .map(|(glyph, text, action)| {
+                Choice::action(glyph, text.to_owned(), Act::Dispatch(action))
             });
         let scripts = self
             .scripts
@@ -2980,28 +2918,23 @@ impl Workspace {
             .iter()
             .flat_map(|source| source.scripts.iter().map(move |script| (source, script)))
             .map(|(source, script)| Choice {
-                kind: Kind::Action,
-                glyph: Glyph::Named(IconName::Play),
-                text: format!("Run {}", script.name),
                 detail: source.place.clone(),
-                when: String::new(),
-                act: Act::Open(Open::Script(Box::new(script.clone()))),
+                ..Choice::action(
+                    IconName::Play,
+                    format!("Run {}", script.name),
+                    Act::Open(Open::Script(Box::new(script.clone()))),
+                )
             });
-        let reviewing = match self.active().and_then(|id| self.view(id)) {
-            Some(View::Session(view)) => view.read(cx).id.as_ref(),
-            _ => None,
-        }
-        .map(|id| Choice {
-            kind: Kind::Action,
-            glyph: Glyph::Named(IconName::GitCompare),
-            text: "Review what this session changed".to_owned(),
-            detail: String::new(),
-            when: String::new(),
-            act: Act::Open(review(hub, id)),
+        let front = self.active_view().and_then(|view| view.session_id(cx));
+        let reviewing = front.map(|id| {
+            Choice::action(
+                IconName::GitCompare,
+                "Review what this session changed".to_owned(),
+                Act::Open(review(hub, id)),
+            )
         });
         tabs.chain(spaces)
             .chain(reviewing)
-            .chain(in_front)
             .chain(actions)
             .chain(windows)
             .chain(scripts)
@@ -3072,46 +3005,21 @@ impl Workspace {
     }
 
     fn choose_folder(&mut self, launching: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Work here".into()),
-        });
-        let hub = self.hub.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(folders))) = chosen.await
-                && let Some(folder) = folders.into_iter().next()
-            {
-                let chosen = folder.clone();
-                hub.update(cx, |hub, cx| {
-                    hub.change_settings(
-                        |settings| {
-                            if !settings.folders.contains(&folder) {
-                                settings.folders.push(folder.clone());
-                            }
-                        },
-                        cx,
-                    );
+        self.pick_folder("Work here", window, cx, move |this, folder, window, cx| {
+            this.keep_folder(folder.clone(), cx);
+            if launching {
+                this.look_in(folder, window, cx, |this, folder, window, cx| {
+                    this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                    this.show_launcher(window, cx);
                 });
-                this.update_in(cx, |this, window, cx| {
-                    if launching {
-                        this.look_in(chosen, window, cx, |this, folder, window, cx| {
-                            this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
-                            this.show_launcher(window, cx);
-                        });
-                    } else {
-                        this.work_in(chosen, window, cx);
-                    }
-                })
-                .ok();
+            } else {
+                this.work_in(folder, window, cx);
             }
-        })
-        .detach();
+        });
     }
 
     fn send_to_strata(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.active().and_then(|id| self.view(id)) else {
+        let Some(view) = self.active_view() else {
             return;
         };
         let Some(text) = view.selection(cx) else {
@@ -3147,11 +3055,11 @@ impl Workspace {
 
     fn window_title(&self, cx: &App) -> String {
         let space = self.spaces[self.shown].name();
-        let calling = match self.calling(cx) {
+        let calling = match self.count(Activity::NeedsYou, cx) {
             0 => String::new(),
             calling => format!("({calling}) "),
         };
-        match self.active().and_then(|id| self.view(id)) {
+        match self.active_view() {
             Some(view @ View::Session(_)) => {
                 format!("{calling}{} - {space} - {TITLE}", view.title(cx))
             }
@@ -3193,21 +3101,13 @@ impl Workspace {
         let folder = desk.folder.as_deref().map(files::name);
         let status = self.source.read(cx).own();
         let compact = hub.look().compact == Some(true);
-        let sight = desk.sight(hub);
-        let count = |wanted: Activity| {
-            hub.live
-                .sessions
-                .iter()
-                .filter(|session| session.activity == wanted)
-                .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
-                .count()
-        };
-        let calling = !sight.everything()
+        let calling = !desk.sight(hub).everything()
             && hub
                 .neighbours(desk.space)
                 .iter()
                 .any(|neighbour| neighbour.activity == Activity::NeedsYou);
-        let (waiting, working_now) = (count(Activity::NeedsYou), count(Activity::Working));
+        let [waiting, working_now] =
+            [Activity::NeedsYou, Activity::Working].map(|activity| self.count(activity, cx));
         let now = super::now_ms();
         let limits = hub.limits();
         let tightest = Agent::ALL.map(|agent| {
@@ -3220,6 +3120,12 @@ impl Workspace {
                 .map(|(label, used)| (agent, used, label))
         });
         let beacon = hub.live.source != Source::Files;
+        let zooming = |id, tip: &'static str, action: &'static dyn Action, by| {
+            item(id)
+                .px_1()
+                .tooltip(move |window, cx| Tooltip::new(tip).action(action, None).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.zoom(by, cx)))
+        };
         h_flex()
             .h(px(if compact { 22. } else { 26. }))
             .flex_shrink_0()
@@ -3283,7 +3189,7 @@ impl Workspace {
                         this.child(format!("↓{}", status.behind))
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_panel(Some(Panel::Git), window, cx);
+                        this.show_panel(Panel::Git, window, cx);
                     }))
             }))
             .child(
@@ -3372,41 +3278,138 @@ impl Workspace {
                     .h_full()
                     .flex_shrink_0()
                     .child(
-                        item("zoom-out")
-                            .px_1()
-                            .child(icon(IconName::Minus, 11.))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Zoom out")
-                                    .action(&ZoomOut, None)
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom(-1, cx))),
+                        zooming("zoom-out", "Zoom out", &ZoomOut, -1)
+                            .child(icon(IconName::Minus, 11.)),
                     )
                     .child(
-                        item("zoom-reset")
-                            .px_1()
+                        zooming("zoom-reset", "Normal size", &ZoomReset, 0)
                             .min_w(px(36.))
                             .justify_center()
-                            .child(format!("{}%", hub.settings.zoom))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Normal size")
-                                    .action(&ZoomReset, None)
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom(0, cx))),
+                            .child(format!("{}%", hub.settings.zoom)),
                     )
                     .child(
-                        item("zoom-in")
-                            .px_1()
-                            .child(icon(IconName::Plus, 11.))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Zoom in")
-                                    .action(&ZoomIn, None)
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom(1, cx))),
+                        zooming("zoom-in", "Zoom in", &ZoomIn, 1)
+                            .child(icon(IconName::Plus, 11.)),
                     ),
             )
+    }
+}
+
+impl Workspace {
+    fn acts<T: Clone + 'static>(
+        element: Div,
+        action: &dyn Action,
+        on: T,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let act = cx.listener(move |this, _: &dyn Action, window, cx| {
+            act(this, on.clone(), window, cx);
+        });
+        element.on_boxed_action(action, act)
+    }
+
+    fn actions(cx: &mut Context<Self>) -> Div {
+        let mut element = v_flex();
+        for (action, deed) in DEEDS {
+            element = Self::acts(element, action, deed, cx, |this, deed, window, cx| {
+                deed(this, window, cx);
+            });
+        }
+        for (action, mode) in [
+            (&Search as &dyn Action, Mode::Everything),
+            (&SwitchFolder, Mode::Folders),
+            (&RunCommand, Mode::Commands),
+            (&NewWorkspace, Mode::Open),
+        ] {
+            element = Self::acts(element, action, mode, cx, Self::show_palette);
+        }
+        for (action, open) in [
+            (&NewTerminal as &dyn Action, Open::Shell(None)),
+            (&ShowUsage, Open::Usage),
+            (&ShowTable, Open::Table),
+            (&ShowPreferences, Open::Preferences),
+            (&ShowStrata, Open::Strata("/")),
+            (&ShowCustomise, Open::Customise),
+        ] {
+            element = Self::acts(element, action, open, cx, Self::open);
+        }
+        for (action, panel) in [
+            (&ShowSessions as &dyn Action, Panel::Sessions),
+            (&ShowGit, Panel::Git),
+            (&ShowScripts, Panel::Scripts),
+            (&ShowDebug, Panel::Debug),
+            (&ShowGroups, Panel::Groups),
+        ] {
+            element = Self::acts(element, action, panel, cx, Self::show_panel);
+        }
+        for (action, area) in [
+            (&TogglePanel as &dyn Action, Area::Left),
+            (&ToggleRight, Area::Right),
+            (&ToggleBottom, Area::Bottom),
+        ] {
+            element = Self::acts(element, action, area, cx, Self::toggle_area);
+        }
+        for (action, side) in [
+            (&FocusLeft as &dyn Action, Side::Left),
+            (&FocusRight, Side::Right),
+            (&FocusUp, Side::Top),
+            (&FocusDown, Side::Bottom),
+        ] {
+            element = Self::acts(element, action, side, cx, Self::focus_side);
+        }
+        for (action, act) in [
+            (&MoveAcross as &dyn Action, Self::move_across as DeedOn),
+            (&CloseRight, Self::close_right),
+            (&CloseAll, Self::close_all),
+            (&CloseOthers, Self::close_others),
+        ] {
+            element = Self::acts(element, action, act, cx, |this, act, window, cx| {
+                if let Some(id) = this.active() {
+                    act(this, id, window, cx);
+                }
+            });
+        }
+        for (action, act) in [
+            (&CloseWorkspace as &dyn Action, Self::close_space as DeedOn),
+            (&RenameWorkspace, Self::rename_space),
+            (&AddWorkspaceFolder, Self::add_folder),
+            (&MoveWorkspaceOut, Self::move_out),
+        ] {
+            element = Self::acts(element, action, act, cx, |this, act, window, cx| {
+                act(this, this.spaces[this.shown].id, window, cx);
+            });
+        }
+        element
+            .on_action(cx.listener(|this, new: &NewLayout, window, cx| {
+                this.new_layout(new.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, go: &GoToWorkspace, window, cx| {
+                if let Some(&at) = this.leads().get(go.0 - 1) {
+                    this.show_workspace(this.spaces[at].id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, reopen: &ReopenWorkspace, window, cx| {
+                this.reopen_space(reopen.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, show: &ShowWorkspace, window, cx| {
+                this.show_workspace(show.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, into: &MoveTabInto, window, cx| {
+                let target = this.hub.read(cx).screens.of(into.0).cloned();
+                if let Some((id, target)) = this.active().zip(target) {
+                    this.hand_tab(id, target, None, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, go: &GoToTab, window, cx| {
+                this.go_to(go.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, run: &RunMod, window, cx| {
+                this.run_mod(&run.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, open: &OpenGroup, window, cx| {
+                this.open_group_at(open.0, window, cx);
+            }))
     }
 }
 
@@ -3437,8 +3440,7 @@ impl Render for Workspace {
         }
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
-        let element = Self::beside_actions(v_flex(), cx);
-        Self::side_buttons(Self::space_actions(element, cx), cx)
+        Self::side_buttons(Self::actions(cx), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
             .size_full()
@@ -3456,238 +3458,9 @@ impl Render for Workspace {
             )
             .on_drag_move(cx.listener(Self::carries_tab))
             .on_drag_move(cx.listener(Self::carries_panel))
-            .on_action(cx.listener(|this, _: &Search, window, cx| {
-                this.show_palette(Mode::Everything, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &AskAgent, window, cx| {
-                this.ask_about(this.about(cx), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &TurnSession, window, cx| {
-                if let Some(View::Session(view)) = this.active().and_then(|id| this.view(id)) {
-                    view.update(cx, |view, cx| view.turn(window, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SwitchFolder, window, cx| {
-                this.show_palette(Mode::Folders, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                this.show_launcher(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ChooseFolder, window, cx| {
-                this.choose_folder(false, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
-                this.open(Open::Shell(None), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewWebTab, window, cx| {
-                this.open_home_page(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SendToStrata, window, cx| {
-                this.send_to_strata(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewNote, window, cx| {
-                if !this.notes_shown(window, cx) {
-                    this.toggle_notes(window, cx);
-                }
-                this.notes
-                    .update(cx, |notes, cx| notes.write("", window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_active(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
-                if let Some(closed) = this.closed.pop() {
-                    let open = Open::Kept(Box::new(closed));
-                    if let Some(id) = this.place(open, None, window, cx) {
-                        this.activate(Some(id), window, cx);
-                    }
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.step(-1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RecentTab, window, cx| {
-                this.step_recent(1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &EarlierTab, window, cx| {
-                this.step_recent(-1, window, cx);
-            }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 if !event.modifiers.control {
                     this.end_switching(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
-                this.travel(false, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
-                this.travel(true, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RunCommand, window, cx| {
-                this.show_palette(Mode::Commands, window, cx);
-            }))
-            .on_action(cx.listener(|this, go: &GoToTab, window, cx| {
-                this.go_to(go.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                this.split(Side::Right, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                this.split(Side::Bottom, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &MoveAcross, window, cx| {
-                if let Some(id) = this.active() {
-                    this.move_across(id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PinTab, _, cx| {
-                if let Some(id) = this.active() {
-                    this.pin(id, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseRight, window, cx| {
-                if let Some(id) = this.active() {
-                    this.close_right(id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseAll, window, cx| {
-                if let Some(id) = this.active() {
-                    this.close_all(id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseOthers, window, cx| {
-                if let Some(id) = this.active() {
-                    this.close_others(id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &EvenPanes, _, cx| this.even_panes(cx)))
-            .on_action(cx.listener(|this, _: &FocusLeft, window, cx| {
-                this.focus_side(Side::Left, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusRight, window, cx| {
-                this.focus_side(Side::Right, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusUp, window, cx| {
-                this.focus_side(Side::Top, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusDown, window, cx| {
-                this.focus_side(Side::Bottom, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowOverview, window, cx| {
-                this.activate(None, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowSessions, window, cx| {
-                this.show_panel(Some(Panel::Sessions), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                this.show_panel(Some(Panel::Files), window, cx);
-                if this.shows(Panel::Files.key(), window, cx) {
-                    window.focus(&this.explorer.focus_handle(cx), cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
-                this.quick_open(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
-                this.search_files(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextResult, _, cx| {
-                this.search.update(cx, |search, cx| search.step(1, cx));
-            }))
-            .on_action(cx.listener(|this, _: &PreviousResult, _, cx| {
-                this.search.update(cx, |search, cx| search.step(-1, cx));
-            }))
-            .on_action(cx.listener(|this, _: &ShowGit, window, cx| {
-                this.show_panel(Some(Panel::Git), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowScripts, window, cx| {
-                this.show_panel(Some(Panel::Scripts), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowDebug, window, cx| {
-                this.show_panel(Some(Panel::Debug), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &DebugStart, window, cx| {
-                this.start_or_continue(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &DebugFile, window, cx| {
-                this.start_debugging(Start::File, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &DebugPause, _, cx| {
-                this.debug(Debugger::pause, cx);
-            }))
-            .on_action(cx.listener(|this, _: &DebugRestart, _, cx| {
-                this.debug(Debugger::restart, cx);
-            }))
-            .on_action(cx.listener(|this, _: &DebugStop, _, cx| {
-                this.debug(Debugger::stop, cx);
-            }))
-            .on_action(cx.listener(|this, _: &StepOver, _, cx| {
-                this.debug(|debugger, cx| debugger.go("next", cx), cx);
-            }))
-            .on_action(cx.listener(|this, _: &StepInto, _, cx| {
-                this.debug(|debugger, cx| debugger.go("stepIn", cx), cx);
-            }))
-            .on_action(cx.listener(|this, _: &StepOut, _, cx| {
-                this.debug(|debugger, cx| debugger.go("stepOut", cx), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowUsage, window, cx| {
-                this.open(Open::Usage, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowTable, window, cx| {
-                this.open(Open::Table, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowPreferences, window, cx| {
-                this.open(Open::Preferences, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowStrata, window, cx| {
-                this.open(Open::Strata("/"), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowCustomise, window, cx| {
-                this.open(Open::Customise, window, cx);
-            }))
-            .on_action(cx.listener(|this, run: &RunMod, window, cx| {
-                this.run_mod(&run.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
-                this.toggle_area(Area::Left, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleRight, window, cx| {
-                this.toggle_area(Area::Right, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleBottom, window, cx| {
-                this.toggle_area(Area::Bottom, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewBottomTerminal, window, cx| {
-                this.new_bottom_terminal(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ResetLayout, window, cx| {
-                this.reset_layout(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0, cx)))
-            .on_action(cx.listener(|this, _: &ToggleNotes, window, cx| {
-                this.toggle_notes(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowGroups, window, cx| {
-                this.show_panel(Some(Panel::Groups), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewGroup, window, cx| {
-                this.new_group(Vec::new(), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &GroupOpenTabs, window, cx| {
-                this.group_open_tabs(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ImportGroups, _, cx| {
-                this.hub.update(cx, |hub, cx| hub.import_groups(cx));
-            }))
-            .on_action(cx.listener(|this, open: &OpenGroup, window, cx| {
-                this.open_group_at(open.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Save, _, cx| {
-                if let Some(View::File(view)) = this.active().and_then(|id| this.view(id)) {
-                    view.update(cx, |view, cx| view.save(cx));
                 }
             }))
             .children(switcher)

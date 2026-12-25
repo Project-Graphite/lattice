@@ -12,10 +12,9 @@ use crate::ui::changes::What;
 use crate::ui::session::SessionTab;
 use crate::ui::windows::{self, Contents, Screen, next_to};
 use crate::ui::{Open, web};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, WindowExt, h_flex};
 use gpui_kit::*;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub enum Parcel {
     Saved(SavedTab),
@@ -172,7 +171,7 @@ impl Workspace {
             .collect()
     }
 
-    fn tabs_within(&self, ids: &[u64]) -> Vec<u64> {
+    pub(super) fn tabs_within(&self, ids: &[u64]) -> Vec<u64> {
         ids.iter()
             .filter_map(|&id| self.space_at(id))
             .flat_map(|at| self.tabs_of(at))
@@ -291,7 +290,7 @@ impl Workspace {
     fn moving(
         &mut self,
         ids: Vec<u64>,
-        then: impl Fn(&mut Self, &[u64], &mut Window, &mut Context<Self>) + Clone + 'static,
+        then: impl Fn(&mut Self, &[u64], &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -306,7 +305,7 @@ impl Workspace {
         &mut self,
         title: &'static str,
         tabs: Vec<u64>,
-        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -764,7 +763,6 @@ impl Workspace {
     }
 
     fn ask_to_leave(&mut self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity();
         let hub = self.hub.read(cx);
         let Some(other) = hub.screens.beside(window.window_handle()).next().cloned() else {
             return;
@@ -774,58 +772,32 @@ impl Workspace {
             .upgrade()
             .map(|other| other.read(cx).shown_name())
             .unwrap_or_default();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (keep, close, other) = (this.clone(), this.clone(), other.clone());
-            dialog
-                .title("Close this window?")
-                .child(reason.clone())
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("stay")
-                                .small()
-                                .label("Cancel")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("close-window")
-                                .danger()
-                                .small()
-                                .label("Close it")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    close.update(cx, |this, cx| {
-                                        this.leaving = true;
-                                        if this.leave_window(window, cx) {
-                                            window.remove_window();
-                                        }
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("keep-running")
-                                .primary()
-                                .small()
-                                .label(format!("Move it to {name}'s window"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    keep.update(cx, |this, cx| {
-                                        let ids = this
-                                            .spaces
-                                            .iter()
-                                            .map(|space| space.id)
-                                            .collect::<Vec<_>>();
-                                        let shown = this.spaces[this.shown].id;
-                                        this.hand_to(&other, &ids, shown, window, cx);
-                                    });
-                                }),
-                        ),
-                )
-        });
-        cx.notify();
+        self.ask(
+            "Close this window?",
+            reason.into(),
+            [
+                (
+                    "Close it".into(),
+                    Rc::new(|this, window, cx| {
+                        this.leaving = true;
+                        if this.leave_window(window, cx) {
+                            window.remove_window();
+                        }
+                    }),
+                ),
+                (
+                    format!("Move it to {name}'s window").into(),
+                    Rc::new(move |this, window, cx| {
+                        let ids = this.spaces.iter().map(|space| space.id);
+                        let ids = ids.collect::<Vec<_>>();
+                        let shown = this.spaces[this.shown].id;
+                        this.hand_to(&other, &ids, shown, window, cx);
+                    }),
+                ),
+            ],
+            window,
+            cx,
+        );
     }
 }
 

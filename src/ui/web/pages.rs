@@ -52,13 +52,13 @@ impl WebTab {
         }
     }
 
-    fn row(
+    pub(super) fn row(
         &self,
         group: &'static str,
         at: usize,
         saved: &Saved,
         picked: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let ink = ink(cx);
         let url = saved.url.clone();
@@ -112,44 +112,19 @@ impl WebTab {
             )
     }
 
-    pub(super) fn suggestion_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((found, picked)) = &self.suggestions else {
-            return Empty.into_any_element();
-        };
-        v_flex()
-            .flex_1()
-            .p_2()
-            .gap_0p5()
-            .children(
-                found
-                    .iter()
-                    .enumerate()
-                    .map(|(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx)),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn start_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let visits = &self.browsing.read(cx).visits;
-        let mut frequent = visits
-            .iter()
-            .filter(|saved| !is_local(&saved.url))
-            .cloned()
-            .collect::<Vec<_>>();
-        frequent.sort_by_key(|saved| std::cmp::Reverse(saved.weight));
+    pub(super) fn start_page(&self, cx: &Context<Self>) -> AnyElement {
+        let mut visits = self.browsing.read(cx).visits.iter().collect::<Vec<_>>();
+        visits.sort_by_key(|saved| std::cmp::Reverse(saved.weight));
+        let (visited, mut frequent): (Vec<&Saved>, Vec<&Saved>) =
+            visits.into_iter().partition(|saved| is_local(&saved.url));
         frequent.truncate(FREQUENT);
-        let mut local: Vec<Saved> = Vec::new();
-        let mut visited = visits
-            .iter()
-            .filter(|saved| is_local(&saved.url))
-            .collect::<Vec<_>>();
-        visited.sort_by_key(|saved| std::cmp::Reverse(saved.weight));
+        let mut local: Vec<&Saved> = Vec::new();
         for saved in visited {
             let known = local
                 .iter()
                 .any(|known| known.url.trim_end_matches('/') == saved.url.trim_end_matches('/'));
             if !known && local.len() < FREQUENT {
-                local.push(saved.clone());
+                local.push(saved);
             }
         }
         let empty = frequent.is_empty() && local.is_empty();

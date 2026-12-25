@@ -59,11 +59,7 @@ impl WebTab {
             "window.find({}, false, {back}, true)",
             serde_json::Value::String(self.find.read(cx).value().to_string())
         );
-        self.with_view(cx, |view| {
-            view.raw()
-                .evaluate_script(&script)
-                .map_err(|error| error.to_string())
-        });
+        self.with_view(cx, |view| view.raw().evaluate_script(&script));
     }
 
     fn screenshot(&mut self, cx: &mut Context<Self>) {
@@ -122,9 +118,7 @@ impl WebTab {
                 small("web-print", "Print", IconName::Printer)
                     .disabled(blank)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.with_view(cx, |view| {
-                            view.raw().print().map_err(|error| error.to_string())
-                        });
+                        this.with_view(cx, |view| view.raw().print());
                     })),
             )
             .child(

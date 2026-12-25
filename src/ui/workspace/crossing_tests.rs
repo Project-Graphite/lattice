@@ -487,7 +487,7 @@ fn a_row_of_the_sessions_panel_opens_in_other_windows_but_never_twice(cx: &mut T
     let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
     knows_a_session(&workspace, rig.at("one"), &mut window);
     workspace.update_in(&mut window, |this, window, cx| {
-        this.show_panel(Some(Panel::Sessions), window, cx);
+        this.show_panel(Panel::Sessions, window, cx);
     });
     window.run_until_parked();
     takes(&mut window, FIRST_ROW);
