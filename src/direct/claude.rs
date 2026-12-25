@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, io};
 
+pub const ACCEPT_EDITS: &str = "acceptEdits";
 const FILES: [(&str, &str); 3] = [
     (
         ".claude-plugin/plugin.json",
@@ -194,6 +195,10 @@ fn status(said: &Value) -> Status {
     }
 }
 
+fn lasting(key: &str, name: &str) -> Vec<(String, String)> {
+    vec![(key.to_owned(), format!("{name} in this session"))]
+}
+
 pub fn asked(said: &Value) -> Asked {
     static ASKED: AtomicU64 = AtomicU64::new(0);
     let tool = said["tool"].as_str().unwrap_or_default();
@@ -208,13 +213,19 @@ pub fn asked(said: &Value) -> Asked {
         input: said["input"].clone(),
         why: said["why"].as_str().map(str::to_owned),
         plan: None,
-        lasting: Vec::new(),
+        lasting: match tool {
+            "AskUserQuestion" => Vec::new(),
+            "Edit" | "Write" | "NotebookEdit" => lasting(ACCEPT_EDITS, "Accept all edits"),
+            tool if tool.starts_with("mcp__") => lasting("tool", "Always allow this tool"),
+            _ => lasting("same", "Always allow exactly this"),
+        },
     }
 }
 
 pub fn reply(answer: Answer) -> Value {
     match answer {
-        Answer::Allow | Answer::Lasting(_) => json!({"decision": "allow"}),
+        Answer::Allow => json!({"decision": "allow"}),
+        Answer::Lasting(lasting) => json!({"decision": "allow", "lasting": lasting}),
         Answer::Answers(answers) => json!({"answers": answers}),
         Answer::Deny { message, stop } => {
             let reason = message.map_or_else(
@@ -275,6 +286,22 @@ mod tests {
         let over = |reason: &str| Told::default().hear(&json!({"k":"done","reason":reason}));
         assert_eq!(over("aborted"), [Event::Over(Ending::Stopped)]);
         assert_eq!(over("answer"), [Event::Over(Ending::Done)]);
+    }
+
+    #[test]
+    fn each_kind_of_tool_can_be_allowed_for_the_session() {
+        let offered = |tool: &str| {
+            let asked = asked(&json!({"tool": tool, "input": {}}));
+            asked.lasting.into_iter().map(|(key, _)| key).next()
+        };
+        assert_eq!(offered("Write").as_deref(), Some(ACCEPT_EDITS));
+        assert_eq!(offered("Bash").as_deref(), Some("same"));
+        assert_eq!(offered("mcp__files__read").as_deref(), Some("tool"));
+        assert_eq!(offered("AskUserQuestion"), None);
+        assert_eq!(
+            reply(Answer::Lasting("same".to_owned())),
+            json!({"decision": "allow", "lasting": "same"})
+        );
     }
 
     #[test]

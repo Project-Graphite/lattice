@@ -109,9 +109,13 @@ impl Draft {
             cursor: 0,
             opens_blocks: first(top) == '>',
         };
-        let start = &grid[Line(top)][Column(INDENT)];
+        let hints = grid[Line(top)][Column(INDENT)..Column(INDENT + 2)].iter();
         let waits = cursor.line.0 == top && cursor.column.0 == INDENT;
-        if waits && start.flags.contains(Flags::DIM) {
+        if waits
+            && hints
+                .into_iter()
+                .any(|cell| cell.flags.contains(Flags::DIM))
+        {
             return Some(draft);
         }
         let mut above: Vec<Letter> = Vec::new();
@@ -451,11 +455,16 @@ mod tests {
             assert_eq!(press(&terminal, "ctrl-a", cx), None, "{screen}");
             assert_eq!(press(&terminal, "ctrl-shift-left", cx), None, "{screen}");
         }
-        let empty = format!("{RULE}\n❯ \x1b[2mTry \"fix the gate\"\x1b[0m\n{RULE}");
-        let empty = shown(&empty, (1, 2), cx);
-        assert_eq!(press(&empty, "ctrl-a", cx), None);
-        assert!(empty.read_with(cx, |empty, _| empty.has_prompt()
-            && empty.unsent().is_none()));
+        for hint in [
+            "\x1b[2mTry \"fix the gate\"",
+            "\x1b[7mT\x1b[0m\x1b[2mry \"fix the gate\"",
+        ] {
+            let empty = format!("{RULE}\n❯ {hint}\x1b[0m\n{RULE}");
+            let empty = shown(&empty, (1, 2), cx);
+            assert_eq!(press(&empty, "ctrl-a", cx), None);
+            assert!(empty.read_with(cx, |empty, _| empty.has_prompt()
+                && empty.unsent().is_none()));
+        }
     }
 
     #[gpui_kit::test]

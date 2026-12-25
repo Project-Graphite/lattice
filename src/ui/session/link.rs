@@ -5,7 +5,9 @@ use crate::agents::terminal_state::{self, Told};
 use crate::agents::{Agent, launch, options};
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
-use crate::direct::{Asked, Command, Connection, Event, Offers, Status, bridge, claude, rpc};
+use crate::direct::{
+    Answer, Asked, Command, Connection, Event, Offers, Status, bridge, claude, rpc,
+};
 use crate::live::Activity;
 use crate::settings::Settings;
 use crate::system::is_running;
@@ -440,8 +442,7 @@ impl SessionTab {
             let answer = Rc::new(move |answer, cx: &mut App| {
                 let (tab, key) = (tab.clone(), answered.clone());
                 cx.defer(move |cx| {
-                    tab.update(cx, |tab, _| tab.tell_agent(Command::Answer { key, answer }))
-                        .ok();
+                    tab.update(cx, |tab, cx| tab.answer(key, answer, cx)).ok();
                 });
             });
             let agent = self.agent.unwrap_or(Agent::Claude);
@@ -453,6 +454,15 @@ impl SessionTab {
             if let Some(link) = &mut self.direct.link {
                 link.cards.push((key, card));
             }
+        }
+    }
+
+    fn answer(&mut self, key: String, answer: Answer, cx: &mut Context<Self>) {
+        let accepts_edits = answer == Answer::Lasting(claude::ACCEPT_EDITS.to_owned())
+            && self.agent == Some(Agent::Claude);
+        self.tell_agent(Command::Answer { key, answer });
+        if accepts_edits {
+            self.pick_mode(claude::ACCEPT_EDITS.to_owned(), cx);
         }
     }
 

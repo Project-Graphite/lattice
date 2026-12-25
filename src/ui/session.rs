@@ -1484,8 +1484,14 @@ impl Render for SessionTab {
                         .border_t_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.surface)
-                        .children(self.cards.iter().cloned())
-                        .children(self.asks_here().iter().map(|(_, card)| card.clone())),
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .when(self.reading, |this| {
+                                    this.max_w(px(self.look.0 * 54.)).mx_auto()
+                                })
+                                .children(self.asking()),
+                        ),
                 )
             })
             .children(asks.map(|asks| {

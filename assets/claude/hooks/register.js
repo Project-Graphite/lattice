@@ -10,6 +10,9 @@ let wake = () => {}
 let isInFront = false
 let running = ''
 let mode = ''
+const allowed = new Set()
+
+const exactly = ({ tool, input }) => JSON.stringify([tool, { ...input, description: undefined }])
 
 function tell(said, agent) {
   if (!isConnected) return
@@ -95,6 +98,7 @@ async function ask($, asked) {
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    allowed.clear()
     void (isConnected ? introduce($) : connect($)).catch(() => {})
     return started
   })
@@ -150,9 +154,13 @@ export function register(on) {
 
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
-    const isDecidedHere = isInFront && ['default', 'acceptEdits'].includes(mode) && e.tool !== 'ExitPlanMode'
-    if (!isDecidedHere || verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
+    const isAsked = ['default', 'acceptEdits'].includes(mode) && e.tool !== 'ExitPlanMode'
+    if (!isAsked || verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
+    if (allowed.has(e.tool) || allowed.has(exactly(e))) return { decision: 'allow' }
+    if (!isInFront) return verdict
     const answer = await ask($, { tool: e.tool, input: e.input, why: verdict.reason }).catch(() => undefined)
+    if (answer?.lasting === 'tool') allowed.add(e.tool)
+    if (answer?.lasting === 'same') allowed.add(exactly(e))
     if (answer?.stop && running) void $.turn.abort({ turnId: running }).catch(() => {})
     return answer?.decision ? { decision: answer.decision, reason: answer.reason } : verdict
   })

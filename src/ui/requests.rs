@@ -12,7 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
@@ -195,6 +195,20 @@ impl RequestCard {
 
     pub fn id(&self) -> u64 {
         self.request.id
+    }
+
+    fn size(&self) -> Size {
+        match self.here {
+            Some(_) => Size::Medium,
+            None => Size::Small,
+        }
+    }
+
+    fn words(&self) -> Pixels {
+        match self.here {
+            Some(_) => px(14.),
+            None => px(13.),
+        }
     }
 
     fn settled(&self) -> bool {
@@ -467,7 +481,7 @@ impl RequestCard {
                         .gap_1p5()
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(self.words())
                                 .child(self.readable(&question.text)),
                         )
                         .children(question.options.iter().enumerate().map(
@@ -492,7 +506,9 @@ impl RequestCard {
                                         v_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(div().text_size(px(13.)).child(label.clone()))
+                                            .child(
+                                                div().text_size(self.words()).child(label.clone()),
+                                            )
                                             .when(!about.is_empty(), |this| {
                                                 this.child(
                                                     div()
@@ -517,7 +533,7 @@ impl RequestCard {
                                     }))
                             },
                         ))
-                        .child(Input::new(&self.other[at]).small())
+                        .child(Input::new(&self.other[at]).with_size(self.size()))
                 }))
                 .into_any_element(),
             PermissionKind::Tool => self
@@ -567,14 +583,16 @@ impl Render for RequestCard {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_semibold().text_size(px(13.)).child(title))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(ink.muted)
-                                    .child(about),
-                            ),
+                            .child(div().font_semibold().text_size(self.words()).child(title))
+                            .when(self.here.is_none(), |this| {
+                                this.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(ink.muted)
+                                        .child(about),
+                                )
+                            }),
                     )
                     .when(self.secrets, |this| {
                         this.child(
@@ -615,7 +633,7 @@ impl Render for RequestCard {
                     return this.child(self.always(cx));
                 }
                 this.when(kind != PermissionKind::Question, |this| {
-                    this.child(Input::new(&self.feedback).small())
+                    this.child(Input::new(&self.feedback).with_size(self.size()))
                 })
                 .child(self.buttons(kind, reply, cx))
             })
@@ -651,7 +669,7 @@ impl RequestCard {
                 PermissionKind::Question => this.child(
                     Button::new("answer")
                         .primary()
-                        .small()
+                        .with_size(self.size())
                         .label("Send answer")
                         .loading(self.sending)
                         .disabled(reply.is_none())
@@ -671,7 +689,7 @@ impl RequestCard {
                                     button.primary()
                                 }
                             })
-                            .small()
+                            .with_size(self.size())
                             .label(match kind {
                                 PermissionKind::Plan => "Approve plan",
                                 _ if self.armed.is_some() => "Press again to allow",
@@ -690,7 +708,7 @@ impl RequestCard {
                             .map(|(key, label)| {
                                 let lasting = key.clone();
                                 Button::new(SharedString::from(format!("lasting-{key}")))
-                                    .small()
+                                    .with_size(self.size())
                                     .label(label.clone())
                                     .disabled(self.sending)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -719,7 +737,7 @@ impl RequestCard {
             .child(
                 Button::new("deny")
                     .ghost()
-                    .small()
+                    .with_size(self.size())
                     .label(if kind == PermissionKind::Plan {
                         "Keep planning"
                     } else {
@@ -733,7 +751,7 @@ impl RequestCard {
                 this.child(
                     Button::new("stop")
                         .ghost()
-                        .small()
+                        .with_size(self.size())
                         .label("Deny and stop")
                         .disabled(self.sending)
                         .on_click(cx.listener(|this, _, _, cx| this.deny(true, cx))),

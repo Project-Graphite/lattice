@@ -731,7 +731,7 @@ impl Composer {
         let is_empty = self.is_empty(cx);
         let stop = || {
             Button::new("interrupt")
-                .icon(icon(IconName::Square, 13.))
+                .icon(icon(IconName::CircleStop, 16.))
                 .tooltip("Stop this turn. Esc")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
         };
