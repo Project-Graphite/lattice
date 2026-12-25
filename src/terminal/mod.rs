@@ -37,6 +37,7 @@ use alacritty_terminal::tty::{self, Options, Shell};
 #[cfg(test)]
 use alacritty_terminal::vte::ansi::Processor;
 use alacritty_terminal::vte::ansi::Rgb;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -44,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
@@ -55,16 +56,14 @@ pub struct Launch {
 
 #[derive(Clone)]
 struct Listener {
-    events: Option<Mailbox<Event>>,
+    events: Mailbox<Event>,
     woken: Arc<AtomicBool>,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
-        if let Some(events) = &self.events
-            && (!matches!(event, Event::Wakeup) || !self.woken.swap(true, Ordering::AcqRel))
-        {
-            events.send(event);
+        if !matches!(event, Event::Wakeup) || !self.woken.swap(true, Ordering::AcqRel) {
+            self.events.send(event);
         }
     }
 }
@@ -170,23 +169,8 @@ impl Terminal {
         cx: &mut App,
     ) -> Entity<Self> {
         cx.new(|cx| {
-            let listener = Listener {
-                events: None,
-                woken: Arc::default(),
-            };
-            let nothing = Launch {
-                program: String::new(),
-                args: Vec::new(),
-                cwd: None,
-                env: HashMap::new(),
-                image_paste: b"",
-            };
-            let mut this = Self::new(
-                screen(listener, FIRST_SIZE, settings),
-                nothing,
-                settings,
-                cx,
-            );
+            let term = screen(listener(), settings);
+            let mut this = Self::new(term, Launch::default(), settings, cx);
             this.replay = Some(Replay {
                 parser: Processor::new(),
                 columns,
@@ -218,12 +202,11 @@ impl Focusable for Terminal {
     }
 }
 
-struct Session {
-    term: Arc<FairMutex<Term<Listener>>>,
-    sender: EventLoopSender,
-    pid: Option<u32>,
-    events: Mailbox<Event>,
-    woken: Arc<AtomicBool>,
+fn listener() -> Listener {
+    Listener {
+        events: Mailbox::new(),
+        woken: Arc::default(),
+    }
 }
 
 fn config(settings: &Settings) -> Config {
@@ -234,57 +217,27 @@ fn config(settings: &Settings) -> Config {
     }
 }
 
-fn screen(
-    listener: Listener,
-    size: GridSize,
-    settings: &Settings,
-) -> Arc<FairMutex<Term<Listener>>> {
-    Arc::new(FairMutex::new(Term::new(config(settings), &size, listener)))
+fn screen(listener: Listener, settings: &Settings) -> Arc<FairMutex<Term<Listener>>> {
+    Arc::new(FairMutex::new(Term::new(
+        config(settings),
+        &FIRST_SIZE,
+        listener,
+    )))
 }
 
-fn start(launch: &Launch, size: GridSize, settings: &Settings) -> std::io::Result<Session> {
-    let events = Mailbox::new();
-    let woken = Arc::<AtomicBool>::default();
-    let listener = Listener {
-        events: Some(events.clone()),
-        woken: woken.clone(),
-    };
-    let term = screen(listener.clone(), size, settings);
-    let mut env = launch.env.clone();
-    env.extend(
-        [
-            ("TERM", "xterm-256color"),
-            ("COLORTERM", "truecolor"),
-            ("TERM_PROGRAM", "Lattice"),
-        ]
-        .map(|(name, value)| (name.to_owned(), value.to_owned())),
-    );
-    let pty = tty::new(
-        &Options {
-            shell: Some(Shell::new(launch.program.clone(), launch.args.clone())),
-            working_directory: launch.cwd.clone(),
-            drain_on_exit: true,
-            env,
-            #[cfg(windows)]
-            escape_args: true,
-        },
-        size.window_size(),
-        0,
-    )?;
-    #[cfg(windows)]
-    let pid = pty.child_watcher().pid().map(|pid| pid.get());
-    #[cfg(unix)]
-    let pid = Some(pty.child().id());
-    let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
-    let sender = event_loop.channel();
-    event_loop.spawn();
-    Ok(Session {
-        term,
-        sender,
-        pid,
-        events,
-        woken,
-    })
+fn text_of<T>(term: &Term<T>, first: Line, last: Line) -> String {
+    term.bounds_to_string(
+        GridPoint::new(first, Column(0)),
+        GridPoint::new(last, term.last_column()),
+    )
+}
+
+fn code(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+        _ => 0,
+    }
 }
 
 const FIRST_SIZE: GridSize = GridSize {
@@ -327,12 +280,41 @@ impl Terminal {
                 cwd.display()
             )));
         }
-        let session = start(&launch, FIRST_SIZE, settings)?;
+        let listener = listener();
+        let term = screen(listener.clone(), settings);
+        let mut env = launch.env.clone();
+        env.extend(
+            [
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("TERM_PROGRAM", "Lattice"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned())),
+        );
+        let pty = tty::new(
+            &Options {
+                shell: Some(Shell::new(launch.program.clone(), launch.args.clone())),
+                working_directory: launch.cwd.clone(),
+                drain_on_exit: true,
+                env,
+                #[cfg(windows)]
+                escape_args: true,
+            },
+            FIRST_SIZE.window_size(),
+            0,
+        )?;
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map(|pid| pid.get());
+        #[cfg(unix)]
+        let pid = Some(pty.child().id());
+        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
+        let sender = event_loop.channel();
+        event_loop.spawn();
         Ok(cx.new(|cx| {
-            let mut this = Self::new(session.term, launch, settings, cx);
-            this._events = Some(Self::listen(session.events, session.woken, cx));
-            this.sender = Some(session.sender);
-            this.pid = session.pid;
+            let mut this = Self::new(term, launch, settings, cx);
+            this._events = Some(Self::listen(listener, cx));
+            this.sender = Some(sender);
+            this.pid = pid;
             this
         }))
     }
@@ -380,11 +362,11 @@ impl Terminal {
         }
     }
 
-    fn listen(inbox: Mailbox<Event>, woken: Arc<AtomicBool>, cx: &mut Context<Self>) -> Task<()> {
+    fn listen(listener: Listener, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
-                let events = inbox.receive().await;
-                woken.store(false, Ordering::Release);
+                let events = listener.events.receive().await;
+                listener.woken.store(false, Ordering::Release);
                 let handled = this.update(cx, |this, cx| {
                     for event in events {
                         this.handle(event, cx);
@@ -468,11 +450,7 @@ impl Terminal {
         let term = self.term.lock();
         let last = term.bottommost_line();
         let first = term.topmost_line().max(last - LINES_READ);
-        let text = term.bounds_to_string(
-            GridPoint::new(first, Column(0)),
-            GridPoint::new(last, term.last_column()),
-        );
-        tail(&text, most)
+        tail(&text_of(&term, first, last), most)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -506,7 +484,7 @@ impl Terminal {
 
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        let bytes = if self.mode().contains(TermMode::BRACKETED_PASTE) {
+        let bytes = if self.takes_a_paste() {
             format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
         } else {
             text.into_bytes()
@@ -538,13 +516,8 @@ impl Terminal {
         term.selection = None;
         drop(term);
         cx.notify();
-        match text {
-            Some(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                true
-            }
-            None => false,
-        }
+        text.map(|text| cx.write_to_clipboard(ClipboardItem::new_string(text)))
+            .is_some()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -620,20 +593,13 @@ impl Terminal {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let shortcut = modifiers.control && !modifiers.alt && !modifiers.platform;
-        let handled = match keystroke.key.as_str() {
-            _ if self.exit_code.is_none() && self.edit_chosen(keystroke, cx) => true,
+        match keystroke.key.as_str() {
+            _ if self.exit_code.is_none() && self.edit_chosen(keystroke, cx) => {}
             "c" if shortcut && (modifiers.shift || self.has_selection()) => {
                 self.copy(cx);
-                true
             }
-            "v" if shortcut => {
-                self.paste(cx);
-                true
-            }
-            "insert" if modifiers.shift => {
-                self.paste(cx);
-                true
-            }
+            "v" if shortcut => self.paste(cx),
+            "insert" if modifiers.shift => self.paste(cx),
             "pageup" | "pagedown" if modifiers.shift => {
                 self.term
                     .lock()
@@ -643,24 +609,20 @@ impl Terminal {
                         Scroll::PageDown
                     });
                 cx.notify();
-                true
             }
-            _ if self.exit_code.is_some() => false,
-            _ => match keys::escape_sequence(keystroke, self.mode()) {
-                Some(bytes) => {
-                    if keystroke.key == "enter" && !self.in_full_screen() {
-                        self.note_command();
-                    }
-                    self.type_text(bytes, cx);
-                    true
+            _ if self.exit_code.is_some() => return,
+            _ => {
+                let Some(bytes) = keys::escape_sequence(keystroke, self.mode()) else {
+                    return;
+                };
+                if keystroke.key == "enter" && !self.in_full_screen() {
+                    self.note_command();
                 }
-                None => false,
-            },
-        };
-        if handled {
-            cx.stop_propagation();
-            window.prevent_default();
+                self.type_text(bytes, cx);
+            }
         }
+        cx.stop_propagation();
+        window.prevent_default();
     }
 
     fn has_selection(&self) -> bool {
@@ -697,22 +659,16 @@ impl Terminal {
             self.watching = Some((
                 handle,
                 [
-                    cx.on_focus(&self.focus, window, |this, window, _| {
-                        this.tell_focus(window)
-                    }),
-                    cx.on_blur(&self.focus, window, |this, window, _| {
-                        this.tell_focus(window)
-                    }),
-                    cx.observe_window_activation(window, |this, window, _| {
-                        this.tell_focus(window);
-                    }),
+                    cx.on_focus(&self.focus, window, Self::tell_focus),
+                    cx.on_blur(&self.focus, window, Self::tell_focus),
+                    cx.observe_window_activation(window, Self::tell_focus),
                 ],
             ));
-            self.tell_focus(window);
+            self.tell_focus(window, cx);
         }
     }
 
-    fn tell_focus(&mut self, window: &Window) {
+    fn tell_focus(&mut self, window: &mut Window, _: &mut Context<Self>) {
         let in_front = window.is_window_active() && self.focus.is_focused(window);
         if in_front != self.in_front {
             self.in_front = in_front;
@@ -756,12 +712,6 @@ impl Terminal {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.chosen = None;
-        let code = match event.button {
-            MouseButton::Left => 0,
-            MouseButton::Middle => 1,
-            MouseButton::Right => 2,
-            MouseButton::Navigate(_) => return,
-        };
         if event.modifiers.control
             && let Some((_, _, target)) = self.hovered_link.clone()
         {
@@ -773,7 +723,7 @@ impl Terminal {
         }
         if self.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
             self.pressed = Some(event.button);
-            self.report_mouse(code, true, event.position, event.modifiers);
+            self.report_mouse(code(event.button), true, event.position, event.modifiers);
             return;
         }
         match event.button {
@@ -819,11 +769,7 @@ impl Terminal {
         let mode = self.mode();
         let reported = match self.pressed {
             Some(button) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => {
-                Some(match button {
-                    MouseButton::Middle => 33,
-                    MouseButton::Right => 34,
-                    _ => 32,
-                })
+                Some(32 + code(button))
             }
             None if mode.contains(TermMode::MOUSE_MOTION) => Some(35),
             _ => None,
@@ -891,12 +837,7 @@ impl Terminal {
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         self.selecting = false;
         if let Some(button) = self.pressed.take() {
-            let code = match button {
-                MouseButton::Middle => 1,
-                MouseButton::Right => 2,
-                _ => 0,
-            };
-            self.report_mouse(code, false, event.position, event.modifiers);
+            self.report_mouse(code(button), false, event.position, event.modifiers);
         }
         cx.notify();
     }
@@ -944,10 +885,7 @@ impl Terminal {
     #[cfg(test)]
     pub fn screen_text(&self) -> String {
         let term = self.term.lock();
-        term.bounds_to_string(
-            GridPoint::new(term.topmost_line(), Column(0)),
-            GridPoint::new(term.bottommost_line(), term.last_column()),
-        )
+        text_of(&term, term.topmost_line(), term.bottommost_line())
     }
 }
 
@@ -1097,27 +1035,18 @@ impl Render for Terminal {
         div()
             .relative()
             .size_full()
-            .on_action(cx.listener(|this, _: &find::Find, window, cx| {
-                if this.in_full_screen() {
-                    cx.propagate();
-                } else {
+            .when(!self.in_full_screen(), |this| {
+                this.on_action(cx.listener(|this, _: &find::Find, window, cx| {
                     this.open_find(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &find::PreviousCommand, _, cx| {
-                if this.in_full_screen() {
-                    cx.propagate();
-                } else {
+                }))
+                .on_action(cx.listener(|this, _: &find::PreviousCommand, _, cx| {
                     this.go_to_command(true, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &find::NextCommand, _, cx| {
-                if this.in_full_screen() {
-                    cx.propagate();
-                } else {
+                }))
+                .on_action(cx.listener(|this, _: &find::NextCommand, _, cx| {
                     this.go_to_command(false, cx);
-                }
-            }))
+                }))
+                .on_action(cx.listener(|this, _: &find::Clear, _, cx| this.clear(cx)))
+            })
             .on_action(cx.listener(|this, _: &find::CopyOutput, _, cx| {
                 if let Some(last) = this.tags.last() {
                     this.copy_output(last, cx);
@@ -1132,13 +1061,6 @@ impl Render for Terminal {
                 this.show_problems(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
-            .on_action(cx.listener(|this, _: &find::Clear, _, cx| {
-                if this.in_full_screen() {
-                    cx.propagate();
-                } else {
-                    this.clear(cx);
-                }
-            }))
             .child(screen)
             .children(self.command_marks(cx))
             .children(self.find_bar(cx))

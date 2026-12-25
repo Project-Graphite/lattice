@@ -1,6 +1,6 @@
-use super::Terminal;
+use super::{Terminal, text_of};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::index::Line;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -91,11 +91,7 @@ impl Terminal {
         let last = term.bottommost_line();
         let first = term.topmost_line().max(last - LINES_READ);
         let lines = (first.0..=last.0).map(|line| {
-            let (from, to) = (
-                Point::new(line.into(), Column(0)),
-                Point::new(line.into(), term.last_column()),
-            );
-            term.bounds_to_string(from, to)
+            text_of(&term, Line(line), Line(line))
                 .trim_end_matches('\n')
                 .to_owned()
         });

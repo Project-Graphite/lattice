@@ -379,27 +379,20 @@ impl Terminal {
         let ink = ink(cx);
         let finder = self.finder.as_ref()?;
         let count = finder.matches.len();
-        let With { case, word, regex } = finder.with;
-        let switches: [(_, _, _, _, Flag); 3] = [
+        let switches: [(_, _, _, Flag); 3] = [
             (
                 "terminal-case",
                 IconName::CaseSensitive,
                 "Match case",
-                case,
                 |with| &mut with.case,
             ),
-            (
-                "terminal-word",
-                IconName::WholeWord,
-                "Whole word",
-                word,
-                |with| &mut with.word,
-            ),
+            ("terminal-word", IconName::WholeWord, "Whole word", |with| {
+                &mut with.word
+            }),
             (
                 "terminal-regex",
                 IconName::Regex,
                 "Regular expression",
-                regex,
                 |with| &mut with.regex,
             ),
         ];
@@ -418,7 +411,8 @@ impl Terminal {
                 .text_size(px(12.))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
                 .child(div().w(px(200.)).child(Input::new(&finder.query).xsmall()))
-                .children(switches.map(|(id, glyph, tip, on, flag)| {
+                .children(switches.map(|(id, glyph, tip, flag)| {
+                    let on = *flag(&mut finder.with.clone());
                     tool(id, glyph, tip).selected(on).on_click(cx.listener(
                         move |this, _, _, cx| {
                             if let Some(finder) = &mut this.finder {
