@@ -855,6 +855,10 @@ graphite-notifications 0.2.0
     MIT
     https://github.com/Project-Graphite/modules/tree/main/notifications
 
+graphite-usage-limits 0.1.0
+    MIT
+    https://github.com/Project-Graphite/modules/tree/main/usage-limits
+
 gtk 0.18.2
     MIT
     https://github.com/gtk-rs/gtk3-rs
@@ -3973,7 +3977,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-beacon-cli 0.2.4, beacon-core 0.2.4, beacon-protocol 0.2.4, graphite-notifications 0.2.0
+beacon-cli 0.2.4, beacon-core 0.2.4, beacon-protocol 0.2.4, graphite-notifications 0.2.0, graphite-usage-limits 0.1.0
 --------------------------------------------------------------------------------
 
 MIT License

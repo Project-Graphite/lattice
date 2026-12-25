@@ -43,6 +43,7 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "tree-sitter-yaml",
 ] }
 gpui-webview = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
+graphite-usage-limits = { git = "https://github.com/Project-Graphite/modules", rev = "cbfd34db6abfc1d719c1a24b58dc518ca6e5d5e1" }
 lsp-types = "0.97"
 regex = "1"
 roxmltree = "0.21"
