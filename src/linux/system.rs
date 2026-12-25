@@ -205,6 +205,10 @@ pub fn has_children(pid: u32) -> bool {
     processes().any(|other| stat(other).is_some_and(|stat| stat.parent == pid && !stat.ended))
 }
 
+pub fn distributions() -> Vec<String> {
+    Vec::new()
+}
+
 pub fn named(start: &str) -> Vec<u32> {
     let is_named = |pid: &u32| stat(*pid).is_some_and(|stat| stat.name.starts_with(start));
     processes().filter(is_named).collect()

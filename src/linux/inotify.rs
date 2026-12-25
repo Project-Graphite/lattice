@@ -8,7 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const EVENTS: u32 = libc::IN_CREATE
+const EVENTS: u32 = libc::IN_ATTRIB
+    | libc::IN_CREATE
     | libc::IN_DELETE
     | libc::IN_MODIFY
     | libc::IN_MOVED_FROM

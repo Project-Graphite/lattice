@@ -213,7 +213,7 @@ impl Element for TerminalElement {
         let content = term.renderable_content();
         let offset = content.display_offset;
         let mut blocks: Vec<Block> = Vec::new();
-        let mut batches = Vec::new();
+        let mut batches = Vec::with_capacity(grid.lines);
         let mut pending: Option<Pending> = None;
         let first = -(offset as i32);
         let chosen = terminal.chosen_cells(&term);

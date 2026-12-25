@@ -1,5 +1,6 @@
 use super::claude::{Told, asked, reply};
 use super::{Answer, Command, Connection, Event};
+use crate::files;
 use crate::mailbox::{Mailbox, locked};
 use crate::socket::{self, Listener, Stream};
 use crate::system;
@@ -42,15 +43,16 @@ struct Shared {
 
 pub fn open(data: &Path) -> io::Result<(String, Connection)> {
     static SWEPT: Once = Once::new();
-    let folder = data.join("bridge");
     SWEPT.call_once(|| {
-        let _ = fs::remove_dir_all(&folder);
+        for left in files::with_ending(data, "sock") {
+            let _ = fs::remove_file(left);
+        }
     });
-    fs::create_dir_all(&folder)?;
-    let mut random = [0; 8];
+    fs::create_dir_all(data)?;
+    let mut random = [0; 4];
     system::random(&mut random)?;
-    let name = random.map(|byte| format!("{byte:02x}")).concat();
-    let address = folder.join(name).to_string_lossy().into_owned();
+    let name = format!("{:08x}.sock", u32::from_ne_bytes(random));
+    let address = data.join(name).to_string_lossy().into_owned();
     let mut listener = Listener::new(&address)?;
     let shared = Arc::new(Shared {
         address: address.clone(),

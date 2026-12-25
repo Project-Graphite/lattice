@@ -336,6 +336,7 @@ impl Hub {
                 program,
                 args,
                 cwd: Some(folder),
+                image_paste: b"\x16",
                 ..Launch::default()
             };
             self.open(

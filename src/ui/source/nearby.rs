@@ -319,6 +319,7 @@ mod tests {
     use super::*;
     use crate::settings::{Settings, State};
     use crate::ui::desk::Desk;
+    use crate::ui::source::has_moved;
     use crate::ui::{Hub, Paths};
     use crate::watch;
     use gpui_kit::TestAppContext;
@@ -346,6 +347,22 @@ mod tests {
             assert!(started.elapsed() < EVERY * 2);
         }
         assert!(watch.has_changed());
+    }
+
+    #[test]
+    fn a_repository_whose_git_folder_is_elsewhere_is_always_looked_at() {
+        let folder = std::env::temp_dir().join(format!("lattice-outside-{}", std::process::id()));
+        let [inside, outside] = ["inside", "outside"].map(|name| folder.join(name));
+        fs::create_dir_all(inside.join(".git")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(".git"), "gitdir: ../.git/modules/outside").unwrap();
+        for (root, always) in [(inside, false), (outside, true)] {
+            let mut watches = Vec::new();
+            let folders = [root.clone()];
+            assert!(has_moved(Some(&root), &folders, &mut watches));
+            assert_eq!(has_moved(Some(&root), &folders, &mut watches), always);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui_kit::test]

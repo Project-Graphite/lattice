@@ -362,9 +362,9 @@ fn names(said: &str) -> Vec<String> {
         .collect()
 }
 
-fn list(which: &[&str]) -> std::io::Result<Vec<String>> {
+fn running() -> std::io::Result<Vec<String>> {
     let mut command = Command::new("wsl.exe");
-    command.arg("--list").arg("--quiet").args(which);
+    command.args(["--list", "--quiet", "--running"]);
     Ok(said(command)?.map(|said| names(&said)).unwrap_or_default())
 }
 
@@ -378,21 +378,14 @@ fn home(distro: &str) -> Option<String> {
 fn look(
     read: &mut Vec<(String, Instant)>,
     wait: Duration,
-    lists: bool,
+    asks: bool,
 ) -> std::io::Result<Vec<Distro>> {
-    let known = distros().into_iter().map(|distro| distro.name);
-    let mut all = known.filter(|_| !lists).collect::<Vec<_>>();
-    if all.is_empty() {
-        all = list(&[])?;
-    }
-    let running = if all.is_empty() {
-        Vec::new()
+    let all = names(&system::distributions().join("\n"));
+    let running = if asks && !all.is_empty() {
+        running()?
     } else {
-        list(&["--running"])?
+        Vec::new()
     };
-    if running.iter().any(|name| !all.contains(name)) {
-        all = list(&[])?;
-    }
     Ok(all
         .into_iter()
         .map(|name| {
@@ -491,7 +484,7 @@ pub fn watch(copies: PathBuf) -> Watched {
             let mut followed = BTreeMap::<String, Followed>::new();
             let mut told = None;
             let mut looked_at = None::<Instant>;
-            let mut listed_at = None::<Instant>;
+            let mut asked_at = None::<Instant>;
             let mut programs = Vec::new();
             loop {
                 let nudged = NUDGED.swap(false, Ordering::Relaxed);
@@ -505,22 +498,22 @@ pub fn watch(copies: PathBuf) -> Watched {
                     || expecting
                     || looked_at.is_none_or(|at| at.elapsed() >= every)
                     || followed.values_mut().any(Followed::was_left_alone);
-                let mut lists = nudged || expecting;
                 if is_due {
                     looked_at = Some(Instant::now());
-                    let running = system::named(PROGRAMS);
-                    lists |= running != programs
-                        || listed_at.is_none_or(|at| at.elapsed() >= LOOK_WHILE_AWAY);
-                    programs = running;
-                }
-                if is_due && (lists || distros().iter().any(|distro| distro.running)) {
+                    let started = system::named(PROGRAMS);
+                    let asks = nudged
+                        || expecting
+                        || started != programs
+                        || asked_at.is_none_or(|at| at.elapsed() >= LOOK_WHILE_AWAY)
+                        || distros().iter().any(|distro| distro.running);
+                    programs = started;
+                    if asks {
+                        asked_at = looked_at;
+                    }
                     let wait = if nudged { READ_ON_FOCUS } else { READ };
-                    let Ok(found) = look(&mut read, wait, lists) else {
+                    let Ok(found) = look(&mut read, wait, asks) else {
                         return outbox.replace(Agents::default());
                     };
-                    if lists {
-                        listed_at = Some(Instant::now());
-                    }
                     if found != distros() {
                         if let Ok(mut known) = DISTROS.write() {
                             *known = found;

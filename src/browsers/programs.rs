@@ -1,10 +1,6 @@
-use crate::system::{registry_text, wide};
+use crate::system::{registry_keys, registry_text};
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW,
-    RegOpenKeyExW,
-};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 const CLIENTS: &str = r"SOFTWARE\Clients\StartMenuInternet";
 
@@ -53,36 +49,6 @@ pub fn user_data(program: &Path) -> Option<PathBuf> {
     Some(Family::of(program)?.user_data(program, Path::new(&local)))
 }
 
-fn subkeys(root: HKEY, path: &str) -> Vec<String> {
-    let mut key: HKEY = std::ptr::null_mut();
-    let mut found = Vec::new();
-    unsafe {
-        if RegOpenKeyExW(root, wide(path).as_ptr(), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
-            return found;
-        }
-        for index in 0.. {
-            let mut name = [0u16; 256];
-            let mut length = name.len() as u32;
-            if RegEnumKeyExW(
-                key,
-                index,
-                name.as_mut_ptr(),
-                &mut length,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) != ERROR_SUCCESS
-            {
-                break;
-            }
-            found.push(String::from_utf16_lossy(&name[..length as usize]));
-        }
-        RegCloseKey(key);
-    }
-    found
-}
-
 fn program_of(command: &str) -> PathBuf {
     let command = command.trim();
     PathBuf::from(match command.strip_prefix('"') {
@@ -97,7 +63,7 @@ fn program_of(command: &str) -> PathBuf {
 pub fn programs() -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        for key in subkeys(root, CLIENTS) {
+        for key in registry_keys(root, CLIENTS) {
             let at = format!(r"{CLIENTS}\{key}");
             let Some(command) = registry_text(root, &format!(r"{at}\shell\open\command"), None)
             else {

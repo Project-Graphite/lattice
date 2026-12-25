@@ -17,8 +17,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
-    RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
+    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
@@ -58,6 +58,7 @@ const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 const DAY: u64 = 864_000_000_000;
 const TIME_TO_END: u32 = 5_000;
 const BEACON: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Beacon";
+const WSL: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "Lattice";
 
@@ -125,6 +126,36 @@ pub fn registry_text(root: HKEY, path: &str, name: Option<&str>) -> Option<Strin
     (read == ERROR_SUCCESS).then(|| {
         String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]).to_owned()
     })
+}
+
+pub fn registry_keys(root: HKEY, path: &str) -> Vec<String> {
+    let mut key: HKEY = std::ptr::null_mut();
+    let mut found = Vec::new();
+    unsafe {
+        if RegOpenKeyExW(root, wide(path).as_ptr(), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
+            return found;
+        }
+        for index in 0.. {
+            let mut name = [0u16; 256];
+            let mut length = name.len() as u32;
+            if RegEnumKeyExW(
+                key,
+                index,
+                name.as_mut_ptr(),
+                &mut length,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != ERROR_SUCCESS
+            {
+                break;
+            }
+            found.push(String::from_utf16_lossy(&name[..length as usize]));
+        }
+        RegCloseKey(key);
+    }
+    found
 }
 
 pub fn keep_in_registry(path: &str, name: &str, text: &str) -> io::Result<()> {
@@ -259,6 +290,16 @@ pub fn has_children(pid: u32) -> bool {
     processes()
         .iter()
         .any(|entry| entry.th32ParentProcessID == pid)
+}
+
+pub fn distributions() -> Vec<String> {
+    let text = |path: &str, name| registry_text(HKEY_CURRENT_USER, path, Some(name));
+    let usual = text(WSL, "DefaultDistribution");
+    let mut keys = registry_keys(HKEY_CURRENT_USER, WSL);
+    keys.sort_by_key(|key| usual.as_ref() != Some(key));
+    keys.iter()
+        .filter_map(|key| text(&format!(r"{WSL}\{key}"), "DistributionName"))
+        .collect()
 }
 
 pub fn named(start: &str) -> Vec<u32> {

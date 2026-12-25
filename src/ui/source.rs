@@ -26,7 +26,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use writing::Writer;
@@ -110,6 +110,38 @@ pub struct SourcePanel {
 
 pub enum SourceEvent {
     Menu(Point<Pixels>, Entity<PopupMenu>),
+}
+
+fn has_moved(
+    root: Option<&Path>,
+    folders: &[PathBuf],
+    watches: &mut Vec<(PathBuf, Watch)>,
+) -> bool {
+    let mut outer = Vec::<&PathBuf>::new();
+    for folder in folders {
+        let is_inside = |other: &PathBuf| folder != other && folder.starts_with(other);
+        if !folders.iter().any(is_inside) && !outer.contains(&folder) {
+            outer.push(folder);
+        }
+    }
+    watches.retain(|(folder, _)| outer.contains(&folder));
+    let mut moved = root.is_some_and(|root| {
+        wsl::split(root).is_none()
+            && git::combine::folder(root).is_none_or(|git| {
+                git.components().any(|part| part == Component::ParentDir)
+                    || !outer.iter().any(|folder| git.starts_with(folder))
+            })
+    });
+    for (_, watch) in &*watches {
+        moved |= watch.has_changed();
+    }
+    for folder in outer {
+        if watches.iter().all(|(known, _)| known != folder) {
+            moved = true;
+            watches.push((folder.clone(), watch::folder(folder)));
+        }
+    }
+    moved
 }
 
 impl EventEmitter<SourceEvent> for SourcePanel {}
@@ -229,55 +261,34 @@ impl SourcePanel {
                 let mut watches = Vec::new();
                 let mut moved = None::<Instant>;
                 let (mut is_unread, mut is_unseen) = (true, true);
-                while this
-                    .update(cx, |this, cx| {
-                        if this.has_moved(&mut watches, cx)
-                            || moved.is_none_or(|at| at.elapsed() >= AT_LATEST)
-                        {
+                while let Ok((root, folders)) = this.update(cx, |this, cx| {
+                    let mut folders = this.desk.read(cx).here();
+                    folders.extend(this.folder.iter().chain(&this.root).cloned());
+                    (this.root.clone(), folders)
+                }) {
+                    let looking = cx.background_spawn(async move {
+                        let has_moved = has_moved(root.as_deref(), &folders, &mut watches);
+                        (watches, has_moved)
+                    });
+                    let has_moved;
+                    (watches, has_moved) = looking.await;
+                    this.update(cx, |this, cx| {
+                        if has_moved || moved.is_none_or(|at| at.elapsed() >= AT_LATEST) {
                             moved = Some(Instant::now());
                             (is_unread, is_unseen) = (true, true);
                         }
+                        is_unseen = is_unseen && !this.look_around(cx);
                         if is_unread && this._reading.is_none() {
                             is_unread = false;
                             this.refresh(cx);
                         }
-                        is_unseen = is_unseen && !this.look_around(cx);
                         this.fetch_by_itself(cx);
                     })
-                    .is_ok()
-                {
+                    .ok();
                     cx.background_executor().timer(EVERY).await;
                 }
             })
         });
-    }
-
-    fn has_moved(&self, watches: &mut Vec<(PathBuf, Watch)>, cx: &App) -> bool {
-        let mut folders = self.desk.read(cx).here();
-        folders.extend(self.folder.iter().chain(&self.root).cloned());
-        let mut outer = Vec::<PathBuf>::new();
-        for folder in &folders {
-            let is_inside = |other: &PathBuf| folder != other && folder.starts_with(other);
-            if !folders.iter().any(is_inside) && !outer.contains(folder) {
-                outer.push(folder.clone());
-            }
-        }
-        watches.retain(|(folder, _)| outer.contains(folder));
-        let mut moved = self.root.as_deref().is_some_and(|root| {
-            wsl::split(root).is_none()
-                && git::combine::folder(root)
-                    .is_none_or(|git| !outer.iter().any(|folder| git.starts_with(folder)))
-        });
-        for (_, watch) in &*watches {
-            moved |= watch.has_changed();
-        }
-        for folder in outer {
-            if watches.iter().all(|(known, _)| *known != folder) {
-                moved = true;
-                watches.push((folder.clone(), watch::folder(&folder)));
-            }
-        }
-        moved
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
