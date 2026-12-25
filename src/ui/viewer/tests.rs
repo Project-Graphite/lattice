@@ -477,6 +477,19 @@ fn a_chosen_line_ending_comes_back_with_the_unsaved_text(cx: &mut TestAppContext
         );
         file = again;
     }
+    file.update(opened.cx, |file, cx| {
+        let shape = file.code().unwrap().shape;
+        let mut other = shape;
+        other.windows_lines = false;
+        file.convert(other, cx);
+        file.convert(shape, cx);
+        assert!(file.keep_draft_now(cx));
+    });
+    file = opened.again(true);
+    types(&file, "last\n", opened.cx);
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "last\r\n");
     let twin = opened.again(false);
     types(&twin, "two\n", opened.cx);
     types(&file, "two\n", opened.cx);

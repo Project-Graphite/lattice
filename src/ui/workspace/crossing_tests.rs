@@ -764,23 +764,38 @@ fn an_unsaved_file_stays_when_it_can_no_longer_be_opened_as_text(cx: &mut TestAp
 #[gpui_kit::test]
 fn the_last_copy_of_a_deleted_file_stays(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-deleted", cx);
-    let ((workspace, mut window), beside) = two_windows(&rig, cx);
-    let path = rig.at("one/d.txt");
-    std::fs::write(&path, "mine").unwrap();
-    let tab = workspace.update_in(&mut window, |this, window, cx| {
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let paths = [rig.at("one/d.txt"), rig.at("one/e.txt")];
+    let opens = |screen: &Entity<Workspace>, path: &PathBuf, window: &mut VisualTestContext| {
+        std::fs::write(path, "mine").unwrap();
         let open = Open::Kept(Box::new(Open::File(path.clone())));
-        this.open(open, window, cx);
-        this.active().unwrap()
-    });
-    window.run_until_parked();
-    std::fs::remove_file(&path).unwrap();
+        let tab = screen.update_in(window, |this, window, cx| {
+            this.open(open, window, cx);
+            this.active().unwrap()
+        });
+        window.run_until_parked();
+        tab
+    };
+    let tabs = paths
+        .each_ref()
+        .map(|path| opens(&workspace, path, &mut window));
+    opens(&other, &paths[1], &mut beside);
+    for path in &paths {
+        std::fs::remove_file(path).unwrap();
+    }
     let target = screens(&workspace, cx)[1].clone();
-    workspace.update_in(&mut window, |this, window, cx| {
-        this.hand_tab(tab, target, None, window, cx);
-        assert!(told(this).starts_with("d.txt can no longer be opened"));
-        assert_eq!(files(this, 0, cx), ["a.md", "b.md", "d.txt"]);
-    });
-    close(rig, vec![(workspace, window), beside]);
+    let refusals = [
+        "d.txt can no longer be opened",
+        "That window has this file open too",
+    ];
+    for (tab, refusal) in tabs.into_iter().zip(refusals) {
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.hand_tab(tab, target.clone(), None, window, cx);
+            assert!(told(this).starts_with(refusal));
+            assert_eq!(files(this, 0, cx), ["a.md", "b.md", "d.txt", "e.txt"]);
+        });
+    }
+    close(rig, vec![(workspace, window), (other, beside)]);
 }
 
 #[gpui_kit::test]

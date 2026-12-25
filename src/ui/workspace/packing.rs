@@ -606,7 +606,7 @@ impl Workspace {
             && let Some(other) = target.workspace.upgrade()
             && let Some(twin) = other.read(cx).file_tab(&view.read(cx).path, cx)
         {
-            if view.read(cx).unsaved {
+            if view.read(cx).unsaved || !view.read(cx).comes_back(cx) {
                 self.say(
                     "That window has this file open too, so save it here first".into(),
                     true,

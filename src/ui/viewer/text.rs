@@ -315,7 +315,8 @@ impl FileTab {
                 self.unsaved = true;
                 draft.text
             }
-            Some(_) => {
+            Some(draft) => {
+                chosen = draft.chosen;
                 if let Err(error) = self.drafts.put_now(None) {
                     self.unkept(&error, cx);
                 }
