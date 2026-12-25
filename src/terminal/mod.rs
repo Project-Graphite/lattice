@@ -1,3 +1,4 @@
+mod draft;
 mod element;
 mod find;
 mod keys;
@@ -131,6 +132,7 @@ pub struct Terminal {
     stopped: bool,
     pid: Option<u32>,
     marked: Option<String>,
+    chosen: Option<draft::Chosen>,
     selecting: bool,
     scroll_pixels: Pixels,
     pressed: Option<MouseButton>,
@@ -350,6 +352,7 @@ impl Terminal {
             stopped: false,
             pid: None,
             marked: None,
+            chosen: None,
             selecting: false,
             scroll_pixels: px(0.),
             pressed: None,
@@ -486,6 +489,7 @@ impl Terminal {
         term.scroll_display(Scroll::Bottom);
         term.selection = None;
         drop(term);
+        self.chosen = None;
         self.typed = true;
         self.write(bytes);
         cx.notify();
@@ -505,6 +509,10 @@ impl Terminal {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
+        let erased = self.erase_chosen();
+        if !erased.is_empty() {
+            self.type_text(erased.into_bytes(), cx);
+        }
         match item.text() {
             Some(text) if !text.is_empty() => self.paste_text(&text, cx),
             _ => self.type_text(self.launch.image_paste, cx),
@@ -557,6 +565,7 @@ impl Terminal {
         let modifiers = keystroke.modifiers;
         let shortcut = modifiers.control && !modifiers.alt && !modifiers.platform;
         let handled = match keystroke.key.as_str() {
+            _ if self.exit_code.is_none() && self.edit_chosen(keystroke, cx) => true,
             "c" if shortcut && (modifiers.shift || self.has_selection()) => {
                 self.copy(cx);
                 true
@@ -690,6 +699,7 @@ impl Terminal {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.chosen = None;
         let code = match event.button {
             MouseButton::Left => 0,
             MouseButton::Middle => 1,
@@ -953,7 +963,8 @@ impl EntityInputHandler for Terminal {
     ) {
         self.marked = None;
         if !text.is_empty() {
-            self.type_text(text.to_owned().into_bytes(), cx);
+            let typed = self.erase_chosen() + text;
+            self.type_text(typed.into_bytes(), cx);
         }
     }
 
