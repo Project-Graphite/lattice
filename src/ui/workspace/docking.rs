@@ -1,5 +1,5 @@
 use super::layout::Aim;
-use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace};
+use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace, crossing};
 use crate::custom::{self, SHORTCUTS};
 use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
@@ -54,21 +54,30 @@ impl Render for Edge {
 
 impl Workspace {
     pub(super) fn escape_cancels_drags(cx: &mut Context<Self>) -> Subscription {
-        cx.intercept_keystrokes(|event, window, cx| {
-            if event.keystroke.key == "escape" && cx.has_active_drag() {
-                cx.stop_active_drag(window);
+        let this = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if cx.has_active_drag() {
+                crossing::stop(window, cx);
                 cx.stop_propagation();
             }
+            this.update(cx, Self::put_tab_back).ok();
         })
     }
 
     pub(super) fn carries_tab(
         &mut self,
-        _: &DragMoveEvent<Dragged>,
+        event: &DragMoveEvent<Dragged>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.carry(Carrying::Tab, cx);
+        if event.bounds.contains(&event.event.position) {
+            self.carry(Carrying::Tab, cx);
+        } else if self.carrying.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(super) fn carries_panel(

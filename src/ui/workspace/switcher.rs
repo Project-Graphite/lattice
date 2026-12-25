@@ -1,5 +1,7 @@
+use super::crossing::follow_from_the_start;
+use super::layout::Aim;
 use super::layouts::outline;
-use super::{Dragged, GoToWorkspace, Load, NewWorkspace, Workspace};
+use super::{Dragged, GoToWorkspace, NewWorkspace, Workspace};
 use crate::custom::WORKSPACES;
 use crate::scopes::{Scope, lead};
 use crate::settings::TopStrip;
@@ -18,9 +20,15 @@ const WIDEST: f32 = 180.;
 const NARROW: f32 = 92.;
 
 #[derive(Clone)]
-struct DraggedSpace {
-    id: u64,
-    name: SharedString,
+pub(super) struct DraggedSpace {
+    pub id: u64,
+    pub name: SharedString,
+}
+
+impl DraggedSpace {
+    fn preview(&self, _: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        follow_from_the_start(self.clone(), window, cx)
+    }
 }
 
 impl Render for DraggedSpace {
@@ -184,12 +192,12 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    let items = this.space_items(id, window, cx);
+                    let items = this.space_items(id, cx);
                     let menu = PopupMenu::build(window, cx, |menu, _, _| items(menu));
                     this.show_menu(event.position, menu, window, cx);
                 }),
             )
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(dragged, DraggedSpace::preview)
             .drag_over::<DraggedSpace>(move |style, _, _, cx| {
                 style.border_color(crate::theme::ink(cx).muted)
             })
@@ -203,14 +211,17 @@ impl Workspace {
             }))
             .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
                 this.aim = None;
-                match dragged.load.clone() {
-                    Load::Tab(tab) => this.move_to_space(tab, id, window, cx),
-                    Load::Open(open) => {
-                        this.show_space(at, window, cx);
-                        this.open(open, window, cx);
-                    }
-                }
+                this.land(dragged.load.clone(), Aim::Space(id), window, cx);
             }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+                    let aimed = this.aim == Some(Aim::Space(id));
+                    if event.bounds.contains(&event.event.position) != aimed {
+                        this.aim = (!aimed).then_some(Aim::Space(id));
+                        cx.notify();
+                    }
+                }),
+            )
     }
 
     pub(super) fn workspaces_menu(
@@ -234,12 +245,28 @@ impl Workspace {
                 .iter()
                 .position(|&at| self.spaces[at].id == space)
                 .filter(|&number| number < WORKSPACES.len());
+            let dragged = self.space_at(space).map(|_| DraggedSpace {
+                id: space,
+                name: name.clone(),
+            });
             PopupMenuItem::element({
-                let name = name.clone();
+                let (this, name) = (this.clone(), name.clone());
                 move |_, cx| {
                     let muted = ink(cx).muted;
                     h_flex()
+                        .id(("workspace", space as usize))
                         .flex_1()
+                        .when_some(dragged.clone(), |row, dragged| {
+                            let this = this.clone();
+                            row.on_drag(dragged, move |dragged, at, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.menu = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                                dragged.preview(at, window, cx)
+                            })
+                        })
                         .gap_2()
                         .child(div().max_w(px(260.)).truncate().child(name.clone()))
                         .children(state.clone().map(|(activity, said)| {
@@ -269,7 +296,7 @@ impl Workspace {
             .partition::<Vec<_>, _>(|scope| scope.closed);
         let [open, closed] =
             [open, closed].map(|scopes| scopes.into_iter().map(row).collect::<Vec<_>>());
-        let items = self.space_items(self.spaces[self.lead_of(self.shown)].id, window, cx);
+        let items = self.space_items(self.spaces[self.lead_of(self.shown)].id, cx);
         PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = open.into_iter().fold(menu, PopupMenu::item);
             let menu = if closed.is_empty() {
@@ -294,7 +321,6 @@ impl Workspace {
     fn space_items(
         &self,
         id: u64,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl FnOnce(PopupMenu) -> PopupMenu + use<> {
         let this = cx.weak_entity();
@@ -306,14 +332,7 @@ impl Workspace {
             "Close workspace"
         };
         let hub = self.hub.read(cx);
-        let windows = hub
-            .screens
-            .beside(window.window_handle())
-            .filter_map(|screen| {
-                let other = screen.workspace.upgrade()?;
-                Some((other.read(cx).shown_name(), screen.clone()))
-            })
-            .collect::<Vec<_>>();
+        let windows = self.other_windows(cx);
         let sight = hub.sight(id);
         let (alone, everything) = (sight.is_alone(), sight.everything());
         let apart = self.can_move_out(id);

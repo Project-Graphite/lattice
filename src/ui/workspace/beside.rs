@@ -1,15 +1,16 @@
-use super::{View, Workspace, bring_forward};
+use super::{Load, View, Workspace, bring_forward};
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::scopes::{holding, homes, lead};
 use crate::ui::windows::Screen;
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(
     lattice,
     [
+        MoveTabOut,
         MoveWorkspaceOut,
         NewWindow,
         NewScratch,
@@ -21,6 +22,10 @@ actions!(
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
 pub struct ShowWorkspace(pub u64);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = lattice, no_json)]
+pub struct MoveTabInto(pub AnyWindowHandle);
 
 pub struct Neighbour {
     pub space: u64,
@@ -64,7 +69,7 @@ impl Workspace {
         )
     }
 
-    fn window_where(&self, wanted: impl Fn(&Self) -> bool, cx: &App) -> Option<Screen> {
+    pub(super) fn window_where(&self, wanted: impl Fn(&Self) -> bool, cx: &App) -> Option<Screen> {
         self.hub
             .read(cx)
             .screens
@@ -78,11 +83,63 @@ impl Workspace {
             .cloned()
     }
 
+    pub(super) fn other_windows(&self, cx: &App) -> Vec<(String, Screen)> {
+        self.hub
+            .read(cx)
+            .screens
+            .beside(self.window)
+            .filter_map(|screen| {
+                let other = screen.workspace.upgrade()?;
+                Some((other.read(cx).shown_name(), screen.clone()))
+            })
+            .collect()
+    }
+
     pub(super) fn window_of(&self, homes: &[u64], cx: &App) -> Option<Screen> {
         let has = |this: &Self| homes.iter().any(|&home| this.space_at(home).is_some());
         (!self.is_home(homes, cx) && !has(self))
             .then(|| self.window_where(has, cx))
             .flatten()
+    }
+
+    pub(super) fn tab_of(&self, open: &Open, cx: &App) -> Option<u64> {
+        let hub = self.hub.read(cx);
+        let within = |this: &Self| {
+            let found = this.tabs.iter().find(|tab| match (open, &tab.view) {
+                (
+                    Open::Session(id) | Open::Member(Member::Session { id, .. }),
+                    View::Session(view),
+                ) => view.read(cx).id.as_ref() == Some(id),
+                (Open::Member(member), View::Session(_)) => hub
+                    .grouping
+                    .opened
+                    .iter()
+                    .any(|opened| opened.tab == tab.id && opened.member.same(member)),
+                _ => false,
+            });
+            found.map(|tab| tab.id)
+        };
+        within(self).or_else(|| {
+            let other = self.window_where(|other| within(other).is_some(), cx)?;
+            within(other.workspace.upgrade()?.read(cx))
+        })
+    }
+
+    pub(super) fn file_tab(&self, path: &Path, cx: &App) -> Option<u64> {
+        self.tabs
+            .iter()
+            .find(|tab| matches!(&tab.view, View::File(view) if view.read(cx).path == path))
+            .map(|tab| tab.id)
+    }
+
+    pub(super) fn carried_tab(&self, load: &Load, cx: &App) -> Option<u64> {
+        match load {
+            Load::Tab(id) => Some(*id),
+            Load::Open(Open::File(path) | Open::Member(Member::File { path })) => {
+                self.file_tab(path, cx)
+            }
+            Load::Open(open) => self.tab_of(open, cx),
+        }
     }
 
     pub(super) fn elsewhere(&self, open: &Open, cx: &App) -> Option<Screen> {
@@ -175,6 +232,18 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &MoveWorkspaceOut, window, cx| {
                 this.move_out(this.spaces[this.shown].id, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &MoveTabOut, window, cx| match this.active() {
+                    Some(id) => this.tear_off(Load::Tab(id), None, window, cx),
+                    None => this.say("No tab is open here".into(), false, cx),
+                }),
+            )
+            .on_action(cx.listener(|this, into: &MoveTabInto, window, cx| {
+                let target = this.hub.read(cx).screens.of(into.0).cloned();
+                if let Some((id, target)) = this.active().zip(target) {
+                    this.hand_tab(id, target, None, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| {
                 this.show_palette(super::Mode::Open, window, cx);
                 this.apart = this.palette.is_some();
@@ -197,7 +266,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::spaces::tests::{Rig, files, names, pane, run, shut};
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
@@ -211,18 +280,18 @@ mod tests {
     use std::prelude::v1::test;
     use std::time::{Duration, Instant};
 
-    fn screens(workspace: &Entity<Workspace>, cx: &TestAppContext) -> Vec<Screen> {
+    pub fn screens(workspace: &Entity<Workspace>, cx: &TestAppContext) -> Vec<Screen> {
         workspace.read_with(cx, |this, cx| this.hub.read(cx).screens.all().to_vec())
     }
 
-    fn enter(screen: &Screen, cx: &TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+    pub fn enter(screen: &Screen, cx: &TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
         (
             screen.workspace.upgrade().unwrap(),
             VisualTestContext::from_window(screen.window, cx),
         )
     }
 
-    fn started(rig: &Rig) -> State {
+    pub fn started(rig: &Rig) -> State {
         State {
             panes: pane(vec![rig.file("one/a.md")], 1),
             folder: Some(rig.at("one")),

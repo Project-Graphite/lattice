@@ -1,6 +1,8 @@
 use super::Open;
+use super::workspace::crossing::{follow_from_the_start, is_outside};
 use crate::groups::Member;
 use crate::theme::ink;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 #[derive(Clone)]
@@ -40,26 +42,30 @@ impl Dragged {
         Self { member, ..self }
     }
 
-    pub fn preview(&self, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.new(|_| self.clone())
+    pub fn preview(&self, _: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        follow_from_the_start(self.clone(), window, cx)
     }
 }
 
 pub fn chip(title: SharedString, cx: &App) -> Div {
     let ink = ink(cx);
-    div()
-        .px_3()
-        .py_1()
-        .max_w(px(208.))
-        .truncate()
-        .rounded(px(7.))
-        .bg(ink.overlay)
-        .border_1()
-        .border_color(ink.outline_strong)
-        .shadow_lg()
-        .text_size(px(12.5))
-        .text_color(ink.text)
-        .child(title)
+    div().when(!is_outside(cx), |place| {
+        place.child(
+            div()
+                .px_3()
+                .py_1()
+                .max_w(px(208.))
+                .truncate()
+                .rounded(px(7.))
+                .bg(ink.overlay)
+                .border_1()
+                .border_color(ink.outline_strong)
+                .shadow_lg()
+                .text_size(px(12.5))
+                .text_color(ink.text)
+                .child(title),
+        )
+    })
 }
 
 impl Render for Dragged {

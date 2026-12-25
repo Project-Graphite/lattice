@@ -152,8 +152,7 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn read(path: &Path, drafts: &Drafts) -> io::Result<Read> {
-    let draft = drafts.read();
+fn read(path: &Path, draft: Option<Draft>) -> io::Result<Read> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) => {
@@ -202,6 +201,7 @@ impl FileTab {
     pub fn new(
         desk: Entity<Desk>,
         path: PathBuf,
+        drafted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -249,7 +249,7 @@ impl FileTab {
             _watching: None,
             _subscriptions: subscriptions,
         };
-        this.load(window, cx);
+        this.load(drafted, window, cx);
         this
     }
 
@@ -329,7 +329,7 @@ impl FileTab {
             self.watch(window, cx);
             cx.notify();
         } else {
-            self.load(window, cx);
+            self.load(true, window, cx);
         }
     }
 
@@ -366,11 +366,11 @@ impl FileTab {
             .update(cx, |hub, cx| hub.open(Open::About(about), cx));
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load(&mut self, drafted: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (path, drafts) = (self.path.clone(), self.drafts.clone());
         let data = self.hub.read(cx).paths.data.clone();
         let reading = cx.background_spawn(async move {
-            let found = read(&path, &drafts);
+            let found = read(&path, drafted.then(|| drafts.read()).flatten());
             let kept = match &found {
                 Ok(Read::Text(_)) => local_history::keep(&data, &path, Why::Opened),
                 _ => Ok(()),
@@ -715,7 +715,23 @@ impl FileTab {
     fn draft(&self, cx: &App) -> Option<Draft> {
         let code = self.code().filter(|_| self.unsaved)?;
         let text = code.editor.read(cx).value().to_string();
-        Some(Draft::new(&self.path, text, code.shape, code.stamp))
+        Some(Draft::new(
+            &self.path,
+            text,
+            code.shape,
+            code.chosen,
+            code.stamp,
+        ))
+    }
+
+    pub fn is_saved(&self) -> bool {
+        !self.unsaved && !matches!(self.body, Body::Waiting)
+    }
+
+    pub fn comes_back(&self, cx: &App) -> bool {
+        let is_on_disk = self.code().is_none() || self.path.exists();
+        (!self.unsaved && is_on_disk)
+            || matches!(read(&self.path, self.draft(cx)), Ok(Read::Text(_)))
     }
 
     fn keep_draft(&self, cx: &mut Context<Self>) {
@@ -731,11 +747,27 @@ impl FileTab {
         .detach();
     }
 
-    pub fn keep_draft_now(&self, cx: &mut Context<Self>) {
+    pub fn keep_draft_now(&self, cx: &mut Context<Self>) -> bool {
         if self.code().is_some()
             && let Err(error) = self.drafts.put_now(self.draft(cx).as_ref())
         {
             self.unkept(&error, cx);
+            return false;
+        }
+        true
+    }
+
+    pub fn clashes_with(&self, twin: &Self, cx: &App) -> bool {
+        self.drafts.file == twin.drafts.file
+            && self
+                .draft(cx)
+                .zip(twin.draft(cx))
+                .is_some_and(|(mine, theirs)| mine.differs_from(&theirs))
+    }
+
+    pub fn hand_over(&mut self) {
+        if self.code().is_some() {
+            self.body = Body::Waiting;
         }
     }
 
@@ -781,8 +813,10 @@ impl FileTab {
             code.rules.tidy(&before)
         };
         let mut shape = code.shape;
-        shape.encoding = code.rules.encoding.unwrap_or(shape.encoding);
-        shape.windows_lines = code.rules.windows_lines.unwrap_or(shape.windows_lines);
+        if !code.chosen {
+            shape.encoding = code.rules.encoding.unwrap_or(shape.encoding);
+            shape.windows_lines = code.rules.windows_lines.unwrap_or(shape.windows_lines);
+        }
         let bytes = shape.write(&tidied)?;
         Ok(Outgoing {
             before,
@@ -952,8 +986,7 @@ impl FileTab {
             && code.shape != shape
         {
             code.shape = shape;
-            code.rules.encoding = None;
-            code.rules.windows_lines = None;
+            code.chosen = true;
             code.converted = true;
             self.unsaved = true;
             cx.emit(FileEvent::Changed);

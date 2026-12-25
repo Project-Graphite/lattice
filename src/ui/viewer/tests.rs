@@ -1,4 +1,4 @@
-use super::{FileTab, commands, text};
+use super::{Drafts, FileTab, commands, text};
 use crate::features::FEATURES;
 use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
@@ -53,7 +53,7 @@ fn open_with<'a>(
     let (_, cx) = cx.add_window_view(|window, cx| {
         let hub = cx.new(|cx| Hub::new(paths, settings, Default::default(), false, false, cx));
         let desk = cx.new(|_| Desk::new(hub));
-        let view = cx.new(|cx| FileTab::new(desk, path, window, cx));
+        let view = cx.new(|cx| FileTab::new(desk, path, true, window, cx));
         file = Some(view.clone());
         gpui_kit::component::Root::new(view, window, cx)
     });
@@ -69,6 +69,17 @@ impl Opened<'_> {
         self.file.read_with(self.cx, |file, cx| {
             file.code().unwrap().editor.read(cx).value().to_string()
         })
+    }
+
+    fn again(&mut self, drafted: bool) -> Entity<FileTab> {
+        let (desk, path) = self
+            .file
+            .read_with(self.cx, |file, _| (file.desk.clone(), file.path.clone()));
+        let again = self
+            .cx
+            .update(|window, cx| cx.new(|cx| FileTab::new(desk, path, drafted, window, cx)));
+        self.cx.run_until_parked();
+        again
     }
 
     fn done(self) {
@@ -394,23 +405,96 @@ fn closing_saves_when_autosave_is_on_and_keeps_text_it_cannot_write(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn unsaved_text_is_only_forgotten_by_an_editor_that_has_it(cx: &mut TestAppContext) {
+    let opened = open(cx, "shared.txt", "one\n");
+    opened.cx.simulate_input("new ");
+    opened.cx.run_until_parked();
+    assert!(
+        opened
+            .file
+            .update(opened.cx, |file, cx| file.keep_draft_now(cx))
+    );
+    let another = Drafts::new(&opened.folder, &opened.folder.join("shared.txt"));
+    another.put_now(None).unwrap();
+    assert_eq!(another.read().unwrap().text, "new one\n");
+    another.put_now(None).unwrap();
+    assert!(another.read().is_none());
+    opened.done();
+}
+
+#[gpui_kit::test]
 fn unsaved_text_comes_back_when_the_file_is_opened_again(cx: &mut TestAppContext) {
-    let opened = open(cx, "restore.txt", "one\n");
+    let mut opened = open(cx, "restore.txt", "one\n");
     opened.cx.simulate_input("new ");
     opened.cx.run_until_parked();
     opened.cx.executor().advance_clock(Duration::from_secs(2));
     opened.cx.run_until_parked();
-    let (desk, path) = opened
-        .file
-        .read_with(opened.cx, |file, _| (file.desk.clone(), file.path.clone()));
-    let again = opened
-        .cx
-        .update(|window, cx| cx.new(|cx| FileTab::new(desk, path, window, cx)));
-    opened.cx.run_until_parked();
+    let again = opened.again(true);
     again.read_with(opened.cx, |file, cx| {
         assert!(file.unsaved && file.conflict.is_none());
         let editor = file.code().unwrap().editor.read(cx);
         assert_eq!(editor.value(), "new one\n");
+    });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_chosen_line_ending_comes_back_with_the_unsaved_text(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "chosen.txt", "one\n");
+    let path = opened.folder.join("chosen.txt");
+    fs::write(
+        opened.folder.join(".editorconfig"),
+        "root = true\n[*]\nend_of_line = lf\n",
+    )
+    .unwrap();
+    let types = |file: &Entity<FileTab>, typed: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let editor = file.read(cx).code().unwrap().editor.clone();
+            text::replace_text(&editor, typed, window, cx);
+            file.update(cx, |file, cx| {
+                file.settle(cx);
+                assert!(file.unsaved && file.keep_draft_now(cx));
+            });
+        });
+    };
+    let mut file = opened.again(false);
+    file.update(opened.cx, |file, cx| {
+        let mut shape = file.code().unwrap().shape;
+        shape.windows_lines = true;
+        file.convert(shape, cx);
+    });
+    for typed in ["one\n", "more one\n"] {
+        types(&file, typed, opened.cx);
+        let again = opened.again(true);
+        again.update(opened.cx, |again, cx| {
+            assert!(!again.clashes_with(file.read(cx), cx));
+            again.save(cx);
+        });
+        opened.cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            typed.replace('\n', "\r\n")
+        );
+        file = again;
+    }
+    file.update(opened.cx, |file, cx| {
+        let shape = file.code().unwrap().shape;
+        let mut other = shape;
+        other.windows_lines = false;
+        file.convert(other, cx);
+        file.convert(shape, cx);
+        assert!(file.keep_draft_now(cx));
+    });
+    file = opened.again(true);
+    types(&file, "last\n", opened.cx);
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "last\r\n");
+    let twin = opened.again(false);
+    types(&twin, "two\n", opened.cx);
+    types(&file, "two\n", opened.cx);
+    file.read_with(opened.cx, |file, cx| {
+        assert!(file.clashes_with(twin.read(cx), cx));
     });
     opened.done();
 }

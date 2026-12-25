@@ -15,7 +15,7 @@
       const key = event.key.toLowerCase();
       if (location.origin === PAGE_KEEPS && !event.shiftKey && "kbjl".includes(key)) return;
       let name;
-      if (event.altKey) name = key === "b" ? "rightside" : event.shiftKey && key === "n" ? "newwindow" : arrows[key] || spaces[key] || (/^[1-9]$/.test(key) ? "space" + key : undefined);
+      if (event.altKey) name = key === "b" ? "rightside" : event.shiftKey && key === "n" ? "newwindow" : event.shiftKey && key === "m" ? "tabout" : arrows[key] || spaces[key] || (/^[1-9]$/.test(key) ? "space" + key : undefined);
       else if (key === "tab") name = event.shiftKey ? "earlier" : "recent";
       else if (event.shiftKey) name = { p: "commands", "|": "splitdown", "~": "newbottom" }[key];
       else if (/^[1-9]$/.test(key)) name = "tab" + key;

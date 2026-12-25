@@ -7,7 +7,7 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -39,18 +39,25 @@ pub struct Draft {
     pub text: String,
     encoding: String,
     windows_lines: bool,
+    #[serde(default)]
+    pub chosen: bool,
     stamp: Stamp,
 }
 
 impl Draft {
-    pub fn new(path: &Path, text: String, shape: Shape, stamp: Stamp) -> Self {
+    pub fn new(path: &Path, text: String, shape: Shape, chosen: bool, stamp: Stamp) -> Self {
         Self {
             path: path.to_owned(),
             text,
             encoding: shape.encoding.name().to_owned(),
             windows_lines: shape.windows_lines,
+            chosen,
             stamp,
         }
+    }
+
+    pub fn differs_from(&self, other: &Self) -> bool {
+        self.text != other.text || self.shape() != other.shape() || self.chosen != other.chosen
     }
 
     pub fn shape(&self) -> Shape {
@@ -68,10 +75,16 @@ impl Draft {
     }
 }
 
+#[derive(Default)]
+struct Kept {
+    turn: u64,
+    own: bool,
+}
+
 #[derive(Clone)]
 pub struct Drafts {
-    file: PathBuf,
-    latest: Arc<Mutex<u64>>,
+    pub file: PathBuf,
+    kept: Arc<Mutex<Kept>>,
 }
 
 impl Drafts {
@@ -82,23 +95,29 @@ impl Drafts {
             file: data
                 .join("drafts")
                 .join(format!("{:016x}.json", hasher.finish())),
-            latest: Arc::default(),
+            kept: Arc::default(),
         }
     }
 
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn read(&self) -> Option<Draft> {
-        serde_json::from_slice(&fs::read(&self.file).ok()?).ok()
+        let draft = serde_json::from_slice(&fs::read(&self.file).ok()?).ok()?;
+        self.kept().own = true;
+        Some(draft)
     }
 
     fn next(&self) -> u64 {
-        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        *latest += 1;
-        *latest
+        let mut kept = self.kept();
+        kept.turn += 1;
+        kept.turn
     }
 
     fn store(&self, turn: u64, draft: Option<&Draft>) -> io::Result<()> {
-        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        if *latest != turn {
+        let mut kept = self.kept();
+        if kept.turn != turn || (draft.is_none() && !kept.own) {
             return Ok(());
         }
         match draft {
@@ -106,13 +125,15 @@ impl Drafts {
                 if let Some(folder) = self.file.parent() {
                     fs::create_dir_all(folder)?;
                 }
-                files::write(&self.file, &serde_json::to_vec(draft)?)
+                files::write(&self.file, &serde_json::to_vec(draft)?)?;
             }
             None => match fs::remove_file(&self.file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
             },
         }
+        kept.own = draft.is_some();
+        Ok(())
     }
 
     pub fn put(&self, draft: Option<Draft>, cx: &App) -> gpui_kit::Task<io::Result<()>> {

@@ -176,7 +176,7 @@ impl Workspace {
         let saved = packed.space;
         self.trade(&mut layout);
         self.docks = saved.docks.unwrap_or_else(Docks::standard);
-        self.restore(BOTTOM, packed.bottom, window, cx);
+        self.restore(BOTTOM, packed.bottom, 0, window, cx);
         if let Some(panes) = packed.panes {
             self.load(panes, saved.focused_pane, window, cx);
         }
@@ -389,10 +389,14 @@ impl Workspace {
             .unwrap_or(lead)
     }
 
-    fn own(&mut self, at: usize, id: String) {
+    pub(super) fn disown(&mut self, id: &str) {
         for space in &mut self.spaces {
-            space.own.retain(|known| *known != id);
+            space.own.retain(|known| known != id);
         }
+    }
+
+    pub(super) fn own(&mut self, at: usize, id: String) {
+        self.disown(&id);
         let lead = self.lead_of(at);
         let own = &mut self.spaces[lead].own;
         own.push(id);

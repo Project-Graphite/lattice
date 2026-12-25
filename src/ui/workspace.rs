@@ -3,6 +3,9 @@ mod apart_tests;
 mod asking;
 pub mod beside;
 mod closed;
+pub mod crossing;
+#[cfg(test)]
+mod crossing_tests;
 mod custom;
 #[cfg(test)]
 mod debug_tests;
@@ -25,7 +28,11 @@ mod tabs;
 mod trail;
 
 use crate::wsl;
-use beside::{MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything, ShowWorkspace};
+use beside::{
+    MoveTabInto, MoveTabOut, MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything,
+    ShowWorkspace,
+};
+use crossing::Carried;
 use custom::{RunMod, bind_shortcuts, saved_feature};
 pub use layouts::SwitchWorkspace;
 use packing::{PackedPane, Parcel};
@@ -66,7 +73,7 @@ use super::updater;
 use super::usage::UsageTab;
 use super::viewer::{self, FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
-use super::windows::{self, Contents, Screen};
+use super::windows::{self, Contents};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::TITLE;
 use crate::agents::Agent;
@@ -372,6 +379,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::ExternalLink,
             "Move the workspace to its own window",
             Box::new(MoveWorkspaceOut),
+        ),
+        (
+            IconName::ExternalLink,
+            "Move the tab to its own window",
+            Box::new(MoveTabOut),
         ),
         (
             IconName::FlaskConical,
@@ -820,6 +832,7 @@ pub struct Workspace {
     asked: usize,
     leaving: bool,
     held: Option<u64>,
+    pulled_from: Option<(u64, usize)>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     spaces: Vec<Space>,
@@ -934,7 +947,7 @@ impl Workspace {
                 }
                 HubEvent::Restart => {
                     if this.nothing_is_lost(true, window, cx) {
-                        this.leave_all(window, cx);
+                        this.leave_all(cx);
                     }
                 }
             }),
@@ -1076,6 +1089,7 @@ impl Workspace {
             asked: 0,
             leaving: false,
             held: None,
+            pulled_from: None,
             _message: None,
             _subscriptions: subscriptions,
             spaces: Vec::new(),
@@ -1104,7 +1118,7 @@ impl Workspace {
         self.focused = ids.get(focused).copied().unwrap_or(ids[0]);
         for (pane, packed) in ids.into_iter().zip(contents) {
             let filled = !packed.tabs.is_empty();
-            self.restore(pane, packed, window, cx);
+            self.restore(pane, packed, 0, window, cx);
             if filled && self.pane(pane).tabs.is_empty() {
                 self.prune(pane);
             }
@@ -1116,6 +1130,7 @@ impl Workspace {
         &mut self,
         pane: u64,
         packed: PackedPane,
+        first: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1131,13 +1146,14 @@ impl Workspace {
                 }
                 Parcel::Saved(tab) => self.make(tab.into(), window, cx),
                 Parcel::Open(open) => self.make(open, window, cx),
+                Parcel::File { path, drafted } => self.file_view(path, drafted, window, cx),
                 Parcel::Session(tab, view) => {
                     known = Some(tab);
                     view.update(cx, |view, cx| view.settle_in(window, cx));
                     self.session_view(view, window, cx)
                 }
             };
-            let id = self.insert(pane, view, subscription, Some(at));
+            let id = self.insert(pane, view, subscription, Some(first + at));
             if let Some(known) = known {
                 self.hub.update(cx, |hub, _| hub.tab_moved(known, id));
             }
@@ -1183,7 +1199,7 @@ impl Workspace {
             }
             Open::File(path) | Open::FileAt { path, .. } => match pdf(&path) {
                 Some(url) => self.web_view(url, false, false, window, cx),
-                None => self.file_view(path, window, cx),
+                None => self.file_view(path, true, window, cx),
             },
             Open::Web(url) => self.web_view(url, false, false, window, cx),
             Open::Tab { url, private } => self.web_view(url, false, private, window, cx),
@@ -1306,11 +1322,12 @@ impl Workspace {
     fn file_view(
         &mut self,
         path: PathBuf,
+        drafted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (View, Option<Subscription>) {
         let desk = self.desk.clone();
-        let view = cx.new(|cx| FileTab::new(desk, path, window, cx));
+        let view = cx.new(|cx| FileTab::new(desk, path, drafted, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
                 FileEvent::Changed => {
@@ -1412,6 +1429,7 @@ impl Workspace {
             "previousspace" => self.step_space(-1, window, cx),
             "closespace" => window.dispatch_action(Box::new(CloseWorkspace), cx),
             "spaceout" => window.dispatch_action(Box::new(MoveWorkspaceOut), cx),
+            "tabout" => window.dispatch_action(Box::new(MoveTabOut), cx),
             "newwindow" => window.dispatch_action(Box::new(NewWindow), cx),
             _ => {
                 if let Some(at) = key.strip_prefix("tab").and_then(|at| at.parse().ok()) {
@@ -2033,10 +2051,11 @@ impl Workspace {
     }
 
     fn covers(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.palette.is_some()
-            || self.menu.is_some()
-            || window.has_active_dialog(cx)
-            || cx.has_active_drag()
+        self.is_covered(window, cx) || cx.has_active_drag()
+    }
+
+    fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.palette.is_some() || self.menu.is_some() || window.has_active_dialog(cx)
     }
 
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -2413,7 +2432,7 @@ impl Workspace {
         saved
     }
 
-    fn place_of(&self, window: &Window) -> WindowPlace {
+    fn place_of(&self, window: &Window, cx: &App) -> WindowPlace {
         let zoom = Frame::zoom_of(window);
         let bounds = window
             .window_bounds()
@@ -2425,12 +2444,18 @@ impl Workspace {
             width: bounds.size.width.into(),
             height: bounds.size.height.into(),
             maximized: window.is_maximized(),
+            screen: window
+                .display(cx)
+                .and_then(|display| windows::screen_name(&*display)),
         }
     }
 
     fn keep_place(&self, window: &Window, cx: &mut Context<Self>) {
-        let (place, window) = (self.place_of(window), self.window);
+        let (place, window) = (self.place_of(window, cx), self.window);
         self.hub.update(cx, |hub, cx| {
+            if hub.screens.leaving {
+                return;
+            }
             if hub.screens.is_first(window) {
                 if hub.state.window.as_ref() != Some(&place) {
                     hub.state.window = Some(place);
@@ -2445,25 +2470,23 @@ impl Workspace {
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nothing_is_lost(false, window, cx) {
-            self.leave_all(window, cx);
+            self.leave_all(cx);
         }
     }
 
-    fn leave_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_place(window, cx);
-        let others = self.hub.update(cx, |hub, _| {
-            hub.screens.leaving = true;
+    fn leave_all(&mut self, cx: &mut Context<Self>) {
+        let screens = self.hub.update(cx, |hub, _| {
             hub.without_tab.clear();
-            let others = hub.screens.beside(self.window);
-            others.cloned().collect::<Vec<Screen>>()
+            hub.screens.all().to_vec()
         });
-        for other in others {
-            other.update(cx, |other, window, cx| {
-                other.keep_place(window, cx);
-                window.remove_window();
-            });
+        for screen in &screens {
+            screen.update(cx, |this, window, cx| this.keep_place(window, cx));
         }
-        window.remove_window();
+        let hub = self.hub.clone();
+        cx.defer(move |cx| hub.update(cx, |hub, _| hub.screens.leaving = true));
+        for screen in &screens {
+            screen.update(cx, |_, window, _| window.remove_window());
+        }
     }
 
     fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2523,10 +2546,10 @@ impl Workspace {
                 .description(reason.clone())
                 .ok_text(if restart { "Restart" } else { "Close it" })
                 .show_cancel(true)
-                .on_ok(move |_, window, cx| {
+                .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.leaving = true;
-                        this.leave_all(window, cx);
+                        this.leave_all(cx);
                     });
                     true
                 })
@@ -2584,6 +2607,9 @@ impl Workspace {
         let awake = window.is_window_active();
         if awake {
             wsl::nudge();
+        } else if crossing::began_in(self.window.window_id(), cx) {
+            crossing::stop(window, cx);
+            self.put_tab_back(cx);
         }
         let handle = self.window;
         let active = cx.active_window();
@@ -2893,6 +2919,18 @@ impl Workspace {
                     .unwrap_or_default(),
                 act: Act::Dispatch(Box::new(ShowWorkspace(space.id))),
             });
+        let windows = self
+            .other_windows(cx)
+            .into_iter()
+            .filter(|_| self.active().is_some())
+            .map(|(name, screen)| Choice {
+                kind: Kind::Action,
+                glyph: Glyph::Named(IconName::AppWindow),
+                text: format!("Move the tab to {name}'s window"),
+                detail: String::new(),
+                when: String::new(),
+                act: Act::Dispatch(Box::new(MoveTabInto(screen.window))),
+            });
         let offered = |(_, _, action): &(IconName, &'static str, Box<dyn Action>)| {
             features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
         };
@@ -2965,6 +3003,7 @@ impl Workspace {
             .chain(reviewing)
             .chain(in_front)
             .chain(actions)
+            .chain(windows)
             .chain(scripts)
             .chain(mods)
             .collect()
@@ -3383,8 +3422,13 @@ impl Render for Workspace {
         if self.covers(window, cx) != self.covered {
             cx.defer_in(window, Self::rearranged);
         }
-        if !cx.has_active_drag() && self.carrying.take() == Some(docking::Carrying::Edge) {
-            cx.defer_in(window, Self::rearranged);
+        if !cx.has_active_drag() {
+            self.held = None;
+            self.pulled_from = None;
+            self.aim = None;
+            if self.carrying.take() == Some(docking::Carrying::Edge) {
+                cx.defer_in(window, Self::rearranged);
+            }
         }
         let title = self.window_title(cx);
         if self.titled != title {
@@ -3402,6 +3446,14 @@ impl Render for Workspace {
             .text_color(ink.text)
             .font_family(theme::FONT)
             .text_size(px(13.))
+            .on_drag_move(crossing::follows(self.hub.clone(), |dragged| {
+                Carried::Tab(Box::new(dragged))
+            }))
+            .on_drag_move(crossing::follows(self.hub.clone(), Carried::Space))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                crossing::lets_go(self.hub.clone(), cx.entity()),
+            )
             .on_drag_move(cx.listener(Self::carries_tab))
             .on_drag_move(cx.listener(Self::carries_panel))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
@@ -3687,6 +3739,7 @@ impl Render for Workspace {
                 ))
                 .with_priority(1)
             }))
+            .children(self.crossing(cx))
     }
 }
 

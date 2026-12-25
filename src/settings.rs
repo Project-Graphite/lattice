@@ -527,6 +527,7 @@ pub struct WindowPlace {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+    pub screen: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

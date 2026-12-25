@@ -1,10 +1,15 @@
-use gpui_kit::{Application, Bounds, Pixels, Window, WindowingModes, platform};
+use gpui_kit::{
+    App, Application, Bounds, Pixels, PlatformDisplay, Point, Window, WindowingModes, platform,
+    point, px, size,
+};
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, PropMode,
     UNMAP_NOTIFY_EVENT, UnmapNotifyEvent,
@@ -74,6 +79,39 @@ impl Screen {
         })
     }
 
+    fn child_at(&self, within: u32, spot: Point<f32>) -> Option<u32> {
+        let found = self
+            .connection
+            .translate_coordinates(self.root, within, spot.x as i16, spot.y as i16)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(found.child).filter(|&child| child != 0)
+    }
+
+    fn lengths(&self, window: u32, name: &str) -> Option<[f32; 4]> {
+        let known = self.property(window, name, AtomEnum::CARDINAL)?;
+        let lengths = known.as_chunks::<4>().0.first_chunk::<4>()?;
+        Some(lengths.map(|length| u32::from_ne_bytes(length) as f32))
+    }
+
+    fn work_area(&self) -> Option<Bounds<f32>> {
+        let [x, y, width, height] = self.lengths(self.root, "_NET_WORKAREA")?;
+        Some(Bounds::new(point(x, y), size(width, height)))
+    }
+
+    fn monitor_at(&self, spot: Point<f32>) -> Option<Bounds<f32>> {
+        let known = self.connection.randr_get_monitors(self.root, true).ok()?;
+        let monitors = known.reply().ok()?.monitors;
+        let mut areas = monitors.iter().map(|monitor| {
+            Bounds::new(
+                point(monitor.x.into(), monitor.y.into()),
+                size(monitor.width.into(), monitor.height.into()),
+            )
+        });
+        areas.find(|area: &Bounds<f32>| area.contains(&spot))
+    }
+
     fn flush(&self) {
         let _ = self.connection.flush();
     }
@@ -137,6 +175,30 @@ impl Frame {
 
     pub fn zoom_of(_: &Window) -> f32 {
         1.
+    }
+
+    pub fn corner_of(window: &Window) -> Point<f32> {
+        let scale = window.scale_factor();
+        Self::of(window)
+            .and_then(Self::corner)
+            .unwrap_or_else(|| window.bounds().origin.map(|at| f32::from(at) * scale))
+    }
+
+    fn corner(self) -> Option<Point<f32>> {
+        let screen = screen()?;
+        let asked = screen
+            .connection
+            .translate_coordinates(self.0, screen.root, 0, 0)
+            .ok()?;
+        let corner = asked.reply().ok()?;
+        Some(point(corner.dst_x.into(), corner.dst_y.into()))
+    }
+
+    pub fn is_on_top_at(self, spot: Point<f32>) -> bool {
+        screen().is_some_and(|screen| {
+            std::iter::successors(Some(screen.root), |&within| screen.child_at(within, spot))
+                .any(|window| window == self.0)
+        })
     }
 
     pub fn is_zoomed(self, _: &Window, _: u32) -> bool {
@@ -217,6 +279,42 @@ impl Frame {
     }
 }
 
+fn room_on(
+    monitor: Bounds<f32>,
+    work: Option<Bounds<f32>>,
+    [left, right, top, bottom]: [f32; 4],
+) -> Bounds<f32> {
+    let mut room = work
+        .map(|work| work.intersect(&monitor))
+        .filter(|room| {
+            room.size.width * 2. > monitor.size.width && room.size.height * 2. > monitor.size.height
+        })
+        .unwrap_or(monitor);
+    room.size.width -= left + right;
+    room.size.height -= top + bottom;
+    room
+}
+
+pub fn monitor_at(
+    spot: Point<f32>,
+    window: &Window,
+    cx: &App,
+) -> Option<(Rc<dyn PlatformDisplay>, Bounds<Pixels>, f32)> {
+    let screen = screen()?;
+    let scale = window.scale_factor();
+    let extents = Frame::of(window).and_then(|frame| screen.lengths(frame.0, "_NET_FRAME_EXTENTS"));
+    let room = room_on(
+        screen.monitor_at(spot)?,
+        screen.work_area(),
+        extents.unwrap_or_default(),
+    );
+    Some((
+        window.display(cx)?,
+        room.map(|length| px(length / scale)),
+        scale,
+    ))
+}
+
 pub fn screen_is_taken() -> bool {
     screen().is_some_and(|screen| {
         screen
@@ -226,4 +324,32 @@ pub fn screen_is_taken() -> bool {
                 window != 0 && screen.has_state(window, "_NET_WM_STATE_FULLSCREEN")
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<f32> {
+        Bounds::new(point(x, y), size(width, height))
+    }
+
+    #[test]
+    fn a_work_area_that_misses_a_monitor_leaves_all_of_it() {
+        let monitor = area(1_920., 0., 1_280., 1_024.);
+        let whole = area(1_920., 0., 1_276., 1_000.);
+        for (work, expected) in [
+            (Some(area(0., 0., 1_920., 1_040.)), whole),
+            (Some(area(0., 0., 1_950., 1_040.)), whole),
+            (Some(area(0., 1_010., 3_200., 70.)), whole),
+            (None, whole),
+            (
+                Some(area(0., 24., 3_200., 1_016.)),
+                area(1_920., 24., 1_276., 976.),
+            ),
+        ] {
+            assert_eq!(room_on(monitor, work, [2., 2., 20., 4.]), expected);
+        }
+    }
 }
