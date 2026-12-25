@@ -19,8 +19,8 @@ use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, ElementExt, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::{Disableable, ElementExt, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -733,7 +733,6 @@ impl SourcePanel {
         let asked = cx.listener(move |this: &mut Self, event: &MouseDownEvent, window, cx| {
             this.context(index, event.position, window, cx);
         });
-        let aside = |text: String| quiet(11.5, text, cx);
         let line = self.lines.get(index)?.clone();
         let clicked = Self::pressed(index, line.clone(), cx);
         let shown = match line {
@@ -751,7 +750,7 @@ impl SourcePanel {
                     .cursor_pointer()
                     .child(chevron(!folded, 12.).text_color(ink.muted))
                     .child(heading(section.name(), cx))
-                    .child(aside(count.to_string()).flex_1())
+                    .child(quiet(11.5, count.to_string(), cx).flex_1())
                     .children(self.header_tool(section, cx))
             }
             Line::File(file, staged) => {
@@ -778,7 +777,7 @@ impl SourcePanel {
                             .font_family(MONO_FONT),
                     )
                     .child(div().flex_shrink_0().max_w(px(200.)).truncate().child(name))
-                    .child(aside(folder).flex_1().min_w_0().truncate())
+                    .child(quiet(11.5, folder, cx).flex_1().min_w_0().truncate())
                     .child(
                         h_flex()
                             .invisible()
@@ -820,7 +819,7 @@ impl SourcePanel {
                     .on_mouse_down(MouseButton::Right, asked)
                     .child(icon(IconName::Archive, 13.).text_color(ink.muted))
                     .child(one_line(stash.message.clone()))
-                    .child(aside(stash.when.clone()).flex_shrink_0())
+                    .child(quiet(11.5, stash.when.clone(), cx).flex_shrink_0())
             }
             Line::Worktree(at) => {
                 let worktree = self.repository.as_ref()?.worktrees.get(at)?;
@@ -843,12 +842,16 @@ impl SourcePanel {
                             .child(crate::files::name(&worktree.path)),
                     )
                     .child(
-                        aside(worktree.branch.clone().unwrap_or("detached".to_owned()))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
+                        quiet(
+                            11.5,
+                            worktree.branch.clone().unwrap_or("detached".to_owned()),
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
                     )
-                    .when(here, |this| this.child(aside("here".to_owned())))
+                    .when(here, |this| this.child(quiet(11.5, "here".to_owned(), cx)))
             }
             Line::Commit(at) => {
                 let commit = self.repository.as_ref()?.commits.get(at)?;
@@ -864,7 +867,7 @@ impl SourcePanel {
                             .map(|row| graph::graph(row.clone(), self.lanes, commit.is_head(), cx)),
                     )
                     .child(
-                        aside(commit.hash.clone())
+                        quiet(11.5, commit.hash.clone(), cx)
                             .flex_shrink_0()
                             .font_family(MONO_FONT),
                     )

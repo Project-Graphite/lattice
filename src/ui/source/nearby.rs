@@ -200,7 +200,7 @@ impl SourcePanel {
             return None;
         }
         let ink = ink(cx);
-        let mut quiet = 0;
+        let mut hidden = 0;
         let shown = known
             .iter()
             .enumerate()
@@ -209,7 +209,7 @@ impl SourcePanel {
                     && Some(root) != self.own.as_ref()
                     && Some(root) != self.root.as_ref()
                     && self.status_of(root).is_some_and(is_quiet);
-                quiet += usize::from(hides);
+                hidden += usize::from(hides);
                 !hides || self.nearby.all
             })
             .map(|(at, (root, _))| self.repository_row(at, root.clone(), cx))
@@ -233,7 +233,7 @@ impl SourcePanel {
                         .max_h(ROW * ROWS)
                         .overflow_y_scroll()
                         .children(shown)
-                        .when(quiet > 0, |this| {
+                        .when(hidden > 0, |this| {
                             this.child(
                                 row("quiet-repositories", false, cx)
                                     .h(ROW)
@@ -244,7 +244,7 @@ impl SourcePanel {
                                     .child(if self.nearby.all {
                                         "Show only those with changes".to_owned()
                                     } else {
-                                        format!("{quiet} more without changes")
+                                        format!("{hidden} more without changes")
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.nearby.all = !this.nearby.all;
