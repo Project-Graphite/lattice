@@ -1,5 +1,8 @@
 use super::rpc::{Out, Protocol};
-use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused, unnamed};
+use super::{
+    Answer, Asked, Command, Event, Model, Offer, Offers, Status, list, offer, questions, refused,
+    text, unnamed,
+};
 use crate::agents::steps::{self, Ending, Outcome, Step};
 use crate::base64;
 use beacon_core::PermissionKind;
@@ -88,15 +91,8 @@ fn wrote(open: Option<String>, out: &mut Out) {
 
 fn offered(choice: &Value) -> Option<Offer> {
     let key = choice["value"].as_str()?;
-    Some(Offer {
-        key: key.to_owned(),
-        name: choice["name"].as_str().unwrap_or(key).to_owned(),
-        about: choice["description"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        opens_terminal: false,
-    })
+    let name = choice["name"].as_str().unwrap_or(key);
+    Some(offer(key, name, &text(&choice["description"])))
 }
 
 fn is_command(name: &str) -> bool {
@@ -107,8 +103,7 @@ fn is_command(name: &str) -> bool {
 }
 
 fn hunks(input: &Value, name: &str) -> String {
-    let edits = input["Edits"].as_array().into_iter().flatten();
-    edits
+    list(&input["Edits"])
         .chain([input])
         .filter_map(|edit| edit[name].as_str())
         .collect::<Vec<_>>()
@@ -132,8 +127,7 @@ impl Request {
     }
 
     fn picks(&self, kind: &str) -> Value {
-        let mut options = self.params["options"].as_array().into_iter().flatten();
-        let option = options.find(|option| option["kind"] == kind);
+        let option = list(&self.params["options"]).find(|option| option["kind"] == kind);
         json!({"outcome": option.map_or(json!({"outcome": "cancelled"}), |option| {
             json!({"outcome": "selected", "optionId": option["optionId"]})
         })})
@@ -159,21 +153,19 @@ impl Request {
     }
 
     fn questions(&self) -> Value {
-        let questions = self.fields().map(|(_, field, title, choices)| {
-            let options = choices.iter().map(|choice| {
-                json!({
-                    "label": choice["title"],
-                    "description": choice["description"].as_str().unwrap_or_default()
-                })
+        questions(self.fields().map(|(_, field, title, choices)| {
+            let options = choices.iter().filter_map(|choice| {
+                let label = choice["title"].as_str()?.to_owned();
+                Some((label, text(&choice["description"])))
             });
-            json!({
-                "question": title,
-                "header": "",
-                "multiSelect": field["type"] == "array",
-                "options": options.collect::<Vec<_>>()
-            })
-        });
-        json!({"questions": questions.collect::<Vec<_>>()})
+            let is_several = field["type"] == "array";
+            (
+                title.to_owned(),
+                String::new(),
+                is_several,
+                options.collect(),
+            )
+        }))
     }
 
     fn reply(&self, given: &Map<String, Value>) -> Value {
@@ -223,7 +215,6 @@ impl Antigravity {
             folder,
             known,
             usual_mode: "default".to_owned(),
-            applied: None,
             ..Self::default()
         }
     }
@@ -240,9 +231,7 @@ impl Antigravity {
             .split('.')
             .filter_map(|number| number.parse().ok())
             .collect::<Vec<u32>>();
-        if message["error"].is_object() {
-            out.tell(Event::Gone(Some(trouble(&message["error"]))));
-        } else if numbers[..] < OLDEST[..] {
+        if numbers[..] < OLDEST[..] {
             out.tell(Event::Gone(Some(format!(
                 "Version {version} of the agent is too old for this view. Update it, then try again"
             ))));
@@ -256,30 +245,25 @@ impl Antigravity {
     }
 
     fn resumed(&mut self, message: &Value, out: &mut Out) {
-        if message["error"].is_object() {
-            out.tell(Event::Gone(Some(trouble(&message["error"]))));
-            return;
-        }
-        let models = message["result"]["models"]["availableModels"].as_array();
-        self.variants = models
-            .into_iter()
-            .flatten()
+        self.variants = list(&message["result"]["models"]["availableModels"])
             .filter_map(|model| model["modelId"].as_str().map(str::to_owned))
             .collect();
         self.read_options(&message["result"]["configOptions"], out);
-        let known = self.known.clone();
-        self.choose(known.model.as_deref(), known.effort, String::new());
-        self.settings.extend(
-            known
-                .mode
-                .filter(|mode| mode != UNCHECKED)
-                .map(|value| Setting {
-                    what: "mode",
-                    value,
-                    message: String::new(),
-                }),
-        );
+        self.choose_all(self.known.clone(), out);
+    }
+
+    fn choose_all(&mut self, wanted: Status, out: &mut Out) {
+        self.choose(wanted.model.as_deref(), wanted.effort, String::new());
+        self.want("mode", wanted.mode.filter(|mode| mode != UNCHECKED));
         self.go_on(out);
+    }
+
+    fn want(&mut self, what: &'static str, value: Option<String>) {
+        self.settings.extend(value.map(|value| Setting {
+            what,
+            value,
+            message: String::new(),
+        }));
     }
 
     fn choose(&mut self, model: Option<&str>, effort: Option<String>, message: String) {
@@ -294,14 +278,9 @@ impl Antigravity {
             Some((model, effort)) => (Some(model), Some(effort)),
             None => (model.map(str::to_owned), None),
         };
-        let effort = effort.filter(|effort| !effort.is_empty()).or(own);
-        for (what, value) in [("model", model), ("thought_level", effort)] {
-            self.settings.extend(value.map(|value| Setting {
-                what,
-                value,
-                message: String::new(),
-            }));
-        }
+        self.want("model", model);
+        let effort = effort.filter(|effort| !effort.is_empty());
+        self.want("thought_level", effort.or(own));
         if let Some(last) = self.settings.back_mut() {
             last.message = message;
         }
@@ -412,8 +391,7 @@ impl Antigravity {
                 continue;
             };
             self.options.insert(id.to_owned(), current.to_owned());
-            let choices = option["options"].as_array().into_iter().flatten();
-            let choices = choices.filter_map(offered);
+            let choices = list(&option["options"]).filter_map(offered);
             match id {
                 "model" => {
                     offers.models = Some(choices.map(|choice| self.model(choice)).collect());
@@ -577,13 +555,8 @@ impl Antigravity {
         out.tell(Event::Over(ending));
         if let Some((key, plan)) = &self.plan {
             out.tell(Event::Asks(Asked {
-                key: key.clone(),
-                kind: PermissionKind::Plan,
-                tool: "write_file".to_owned(),
-                input: json!({}),
-                why: None,
                 plan: Some(plan.clone()),
-                lasting: Vec::new(),
+                ..Asked::new(key, PermissionKind::Plan, "write_file", json!({}))
             }));
         }
         self.go_on(out);
@@ -641,8 +614,7 @@ impl Antigravity {
             }
             stays
         });
-        let parts = update["content"].as_array().into_iter().flatten();
-        let mut texts = parts.filter_map(|part| part["newText"].as_str());
+        let mut texts = list(&update["content"]).filter_map(|part| part["newText"].as_str());
         if status == "DONE"
             && input["ArtifactMetadata"]["RequestFeedback"] == true
             && let Some(plan) = texts.next()
@@ -653,10 +625,7 @@ impl Antigravity {
     }
 
     fn outcome(&mut self, id: &str, status: &str, update: &Value) -> Outcome {
-        let parts = || {
-            let parts = update["content"].as_array().into_iter().flatten();
-            parts.map(|part| &part["content"])
-        };
+        let parts = || list(&update["content"]).map(|part| &part["content"]);
         let said = parts()
             .filter_map(|part| part["text"].as_str())
             .collect::<Vec<_>>();
@@ -697,18 +666,10 @@ impl Antigravity {
                 self.learn(Status::default(), out);
             }
             Some("available_commands_update") => {
-                let commands = update["availableCommands"].as_array().into_iter().flatten();
-                let commands = commands.filter_map(|command| {
+                let commands = list(&update["availableCommands"]).filter_map(|command| {
                     let name = command["name"].as_str()?;
-                    Some(Offer {
-                        key: name.to_owned(),
-                        name: format!("/{name}"),
-                        about: command["description"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
-                        opens_terminal: false,
-                    })
+                    let about = text(&command["description"]);
+                    Some(offer(name, &format!("/{name}"), &about))
                 });
                 let offers = Offers {
                     commands: Some(commands.collect()),
@@ -751,11 +712,8 @@ impl Antigravity {
                 json!({"file_path": input["Path"], "content": input["Content"]}),
             ),
             "call_mcp_tool" => {
-                let name = |part: &str| input[part].as_str().unwrap_or_default().to_owned();
-                return (
-                    format!("mcp__{}__{}", name("ServerName"), name("ToolName")),
-                    input["Arguments"].clone(),
-                );
+                let (server, tool) = (text(&input["ServerName"]), text(&input["ToolName"]));
+                return (format!("mcp__{server}__{tool}"), input["Arguments"].clone());
             }
             name => (name, input.clone()),
         };
@@ -769,25 +727,20 @@ impl Antigravity {
         } else {
             self.shaped(&request.params["toolCall"])
         };
-        let options = request.params["options"].as_array().into_iter().flatten();
-        let lasting = options.filter(|option| option["kind"] == "allow_always");
+        let kind = if is_question {
+            PermissionKind::Question
+        } else {
+            PermissionKind::Tool
+        };
         out.tell(Event::Asks(Asked {
-            key: request.key(),
-            kind: if is_question {
-                PermissionKind::Question
-            } else {
-                PermissionKind::Tool
-            },
-            tool,
-            input,
-            why: None,
-            plan: None,
-            lasting: lasting
+            lasting: list(&request.params["options"])
+                .filter(|option| option["kind"] == "allow_always")
                 .filter_map(|option| {
                     let text = |name: &str| option[name].as_str().map(str::to_owned);
                     Some((text("optionId")?, text("name")?))
                 })
                 .collect(),
+            ..Asked::new(&request.key(), kind, &tool, input)
         }));
         self.requests.push(request);
     }
@@ -845,11 +798,7 @@ impl Antigravity {
             }
             _ => {
                 if self.options.get("mode").is_some_and(|mode| mode == "plan") {
-                    self.settings.push_back(Setting {
-                        what: "mode",
-                        value: self.usual_mode.clone(),
-                        message: String::new(),
-                    });
+                    self.want("mode", Some(self.usual_mode.clone()));
                     self.go_on(out);
                 }
                 self.obey(unnamed(GO_AHEAD.to_owned()), out);
@@ -912,6 +861,9 @@ impl Protocol for Antigravity {
                     return self.replied(at, &message, out);
                 }
                 match self.waits.take_if(|(waits, _)| Some(*waits) == call) {
+                    Some((_, Waits::Hello | Waits::Resume)) if message["error"].is_object() => {
+                        out.tell(Event::Gone(Some(trouble(&message["error"]))));
+                    }
                     Some((_, Waits::Hello)) => self.met(&message, out),
                     Some((_, Waits::Resume)) => self.resumed(&message, out),
                     Some((_, Waits::Setting(setting))) => self.set(setting, &message, out),
@@ -933,22 +885,9 @@ impl Protocol for Antigravity {
                 self.later.push_back(command);
             }
             Command::Send { id, text, pictures } => self.send(id, &text, &pictures, out),
-            Command::Set(Status {
-                model,
-                effort,
-                mode,
-                ..
-            }) => {
+            Command::Set(wanted) => {
                 self.applied = Some(true);
-                self.choose(model.as_deref(), effort, String::new());
-                if let Some(value) = mode.filter(|mode| mode != UNCHECKED) {
-                    self.settings.push_back(Setting {
-                        what: "mode",
-                        value,
-                        message: String::new(),
-                    });
-                }
-                self.go_on(out);
+                self.choose_all(wanted, out);
             }
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.answer(&key, answer, out),

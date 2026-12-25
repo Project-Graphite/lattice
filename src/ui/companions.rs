@@ -1,16 +1,15 @@
 use super::cast::{self, At, Pen, Persona, Tones};
 use super::desk::Desk;
-use super::{Hub, Open};
+use super::{Hub, Open, hint};
 use crate::live::{Activity, LiveSession};
 use crate::seats::Mood;
 use crate::settings::Companions;
 use crate::theme::ink;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 const MOST: usize = 24;
@@ -61,9 +60,7 @@ struct Walker {
 
 impl Walker {
     fn new(id: &str) -> Self {
-        let mut hasher = DefaultHasher::new();
-        id.hash(&mut hasher);
-        let look = hasher.finish();
+        let look = BuildHasherDefault::<DefaultHasher>::new().hash_one(id);
         let mut this = Self {
             look,
             luck: look,
@@ -140,7 +137,7 @@ impl Company {
         }
     }
 
-    fn present(&self, cx: &App) -> BTreeMap<String, LiveSession> {
+    fn present<'a>(&self, cx: &'a App) -> BTreeMap<&'a str, &'a LiveSession> {
         let hub = self.hub.read(cx);
         if hub.settings.companions == Companions::Nobody {
             return BTreeMap::new();
@@ -149,7 +146,7 @@ impl Company {
         let live = hub.live.sessions.iter();
         live.filter(|session| !session.headless && sight.has(&session.id, session.cwd.as_deref()))
             .take(MOST)
-            .map(|session| (session.id.clone(), session.clone()))
+            .map(|session| (session.id.as_str(), session))
             .collect()
     }
 
@@ -179,12 +176,13 @@ impl Company {
         }
         let seconds = waited.as_secs_f32();
         self.time += seconds;
-        self.walkers.retain(|id, _| present.contains_key(id));
+        self.walkers
+            .retain(|id, _| present.contains_key(id.as_str()));
         let mut lively = false;
         for (id, session) in &present {
             let walker = self
                 .walkers
-                .entry(id.clone())
+                .entry((*id).to_owned())
                 .or_insert_with(|| Walker::new(id));
             match session.activity {
                 Activity::Working => {
@@ -201,14 +199,13 @@ impl Company {
 
     fn figure(
         &self,
-        place: (usize, usize),
-        session: LiveSession,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+        (at, of): (usize, usize),
+        session: &LiveSession,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let still = cx.reduce_motion();
         let fresh = Walker::new(&session.id);
         let walker = self.walkers.get(&session.id).unwrap_or(&fresh);
-        let (at, of) = place;
         let x = if still {
             (at as f32 + 0.5) / of as f32
         } else {
@@ -227,7 +224,7 @@ impl Company {
             session.title,
             session.activity.label().to_lowercase()
         );
-        let id = session.id;
+        let id = session.id.clone();
         div()
             .id(SharedString::from(format!("companion-{id}")))
             .absolute()
@@ -235,7 +232,7 @@ impl Company {
             .left(px(x * (self.width - FIGURE)))
             .size(px(FIGURE))
             .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx))
+            .tooltip(hint(says))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let open = Open::Session(id.clone());
                 this.hub.update(cx, |hub, cx| hub.open(open, cx));
@@ -427,11 +424,6 @@ impl Render for Company {
         self.width = f32::from(window.viewport_size().width).max(FIGURE * 2.);
         let present = self.present(cx);
         let count = present.len();
-        let figures = present
-            .into_values()
-            .enumerate()
-            .map(|(at, session)| self.figure((at, count), session, cx).into_any_element())
-            .collect::<Vec<_>>();
         div()
             .relative()
             .w_full()
@@ -440,7 +432,12 @@ impl Render for Company {
             .bg(ink.surface)
             .border_t_1()
             .border_color(ink.outline)
-            .children(figures)
+            .children(
+                present
+                    .into_values()
+                    .enumerate()
+                    .map(|(at, session)| self.figure((at, count), session, cx)),
+            )
     }
 }
 

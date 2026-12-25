@@ -1,6 +1,6 @@
-use super::icon;
 use super::motion::fade;
 use super::preferences::wanted;
+use super::{chevron, icon};
 use crate::theme::{Ink, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
@@ -172,14 +172,7 @@ impl RenderOnce for Fold {
                             Button::new(self.title)
                                 .ghost()
                                 .small()
-                                .icon(icon(
-                                    if shown {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    },
-                                    13.,
-                                ))
+                                .icon(chevron(shown, 13.))
                                 .label(self.title)
                                 .aria_expanded(shown)
                                 .on_click(move |_, _, cx| {
