@@ -12,6 +12,7 @@ const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 const PICTURE_LANDS: Duration = Duration::from_millis(600);
 const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
+const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "This session does not run in Lattice";
 const NOT_READY: &str = "This agent is not ready for a message yet";
 
@@ -147,6 +148,11 @@ impl Hub {
         self.state_of(id).or_else(|| self.seen_in_terminal(id, cx))
     }
 
+    pub(super) fn is_typing(&self, id: &str, cx: &App) -> bool {
+        let typed_at = self.held.get(id).and_then(|queue| queue.typed_at);
+        typed_at.is_some() && typed_at == self.turn_of(id, cx).map(|(_, since)| since)
+    }
+
     fn known_state(&self, id: &str, cx: &App) -> Result<Activity, String> {
         self.turn_of(id, cx)
             .map(|(activity, _)| activity)
@@ -233,6 +239,11 @@ impl Hub {
             let takes_a_paste = |terminal: &Entity<Terminal>| terminal.read(cx).takes_a_paste();
             let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(takes_a_paste);
             if is_ready && let Some(message) = queue.due(state) {
+                let wait = if message.text.starts_with(['/', '!']) {
+                    COMMAND_ENDS
+                } else {
+                    TURN_STARTS
+                };
                 match &terminal {
                     Some(terminal) if !by_tab && !takes_over => {
                         if type_into(terminal, &message, cx).is_err() {
@@ -244,7 +255,7 @@ impl Hub {
                 }
                 let session = id.clone();
                 queue.waiting = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(TURN_STARTS).await;
+                    cx.background_executor().timer(wait).await;
                     this.update(cx, |this, cx| {
                         if let Some(queue) = this.held.get_mut(&session) {
                             queue.typed_at = None;
@@ -440,6 +451,20 @@ pub(super) mod tests {
         });
         now(&mut told, Activity::Working, 4);
         now(&mut told, Activity::Finished, 5);
+        assert_eq!(waiting(&mut told), 0);
+
+        let types = |told: &mut Told| {
+            told.hub
+                .read_with(told.cx, |hub, cx| hub.is_typing("a", cx))
+        };
+        now(&mut told, Activity::Working, 10);
+        now(&mut told, Activity::Finished, 11);
+        assert!(!types(&mut told));
+        assert_eq!(say(&mut told, "/effort high"), Ok(false));
+        assert!(types(&mut told));
+        assert_eq!(say(&mut told, "after it"), Ok(true));
+        told.cx.executor().advance_clock(COMMAND_ENDS);
+        told.cx.run_until_parked();
         assert_eq!(waiting(&mut told), 0);
 
         now(&mut told, Activity::Working, 6);

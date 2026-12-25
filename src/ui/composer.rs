@@ -886,6 +886,7 @@ impl Render for Composer {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .px_2()
                             .pb_2()
                             .gap_1()
@@ -912,7 +913,7 @@ impl Render for Composer {
                                     .text_color(ink.muted)
                                     .children(self.situation.hint.filter(|_| !is_empty)),
                             )
-                            .child(self.buttons(cx)),
+                            .child(self.buttons(cx).ml_auto()),
                     ),
             )
     }

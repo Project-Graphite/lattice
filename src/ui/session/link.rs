@@ -922,8 +922,10 @@ impl SessionTab {
                     (None, Some(terminal)) => type_into(terminal, &message, cx),
                     _ => return,
                 };
-                if let Err(problem) = told {
-                    self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                match told {
+                    Ok(()) if command == "effort" => self.direct.status.effort = Some(value),
+                    Ok(()) => {}
+                    Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
                 }
             }
         } else if self.has_taken_over() {
@@ -945,9 +947,13 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let is_typing = |id: &String| self.hub.read(cx).is_typing(id, cx);
         let Some(terminal) = self.terminal.clone() else {
             return true;
         };
+        if self.id.as_ref().is_some_and(is_typing) {
+            return true;
+        }
         let unsent = terminal.read(cx).unsent();
         let left = terminal.update(cx, |terminal, cx| terminal.take_unsent(cx));
         if let Some(left) = left {
