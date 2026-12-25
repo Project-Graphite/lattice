@@ -1,4 +1,5 @@
-use crate::{autostart, system};
+use crate::mailbox::locked;
+use crate::{autostart, files, system};
 use beacon_cli::integrations::Integration;
 use beacon_cli::settings::HELPER_FILE_NAME;
 use beacon_cli::{accounts, installer};
@@ -9,11 +10,10 @@ use beacon_core::{
     CoreOptions, Provider, Reply, Request, claude_json_path, claude_projects_dir,
 };
 use serde_json::Value;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 const OTHERS: [Provider; 3] = [Provider::Codex, Provider::Antigravity, Provider::Copilot];
 
@@ -58,7 +58,7 @@ impl Host {
     }
 
     pub fn start(&self) -> Result<(), String> {
-        let mut core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut core = locked(&self.core);
         if core.is_some() || !self.wanted.load(Ordering::SeqCst) || !is_connected(&self.home) {
             return Ok(());
         }
@@ -89,7 +89,7 @@ impl Host {
     }
 
     pub fn source(&self) -> Source {
-        match *self.core.lock().unwrap_or_else(PoisonError::into_inner) {
+        match *locked(&self.core) {
             Some(_) => Source::Here,
             None => Source::Elsewhere,
         }
@@ -100,11 +100,7 @@ impl Host {
     }
 
     fn finish(&self, end: impl FnOnce(CoreHandle) -> io::Result<()>) {
-        let core = self
-            .core
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let core = locked(&self.core).take();
         if let Some(Err(error)) = core.map(end) {
             eprintln!("Beacon did not stop cleanly: {error}");
         }
@@ -124,10 +120,7 @@ fn app_is_installed(home: &Path) -> bool {
 }
 
 fn recorded(home: &Path) -> Vec<PathBuf> {
-    let records = fs::read(home.join("install.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    match records {
+    match files::json(&home.join("install.json")) {
         Some(Value::Array(records)) => records,
         Some(record) => vec![record],
         None => Vec::new(),
@@ -199,6 +192,7 @@ pub fn show_window(home: &Path, session: &str, prompt: Option<&str>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn every_recorded_account_is_found_and_another_program_keeps_the_hooks() {

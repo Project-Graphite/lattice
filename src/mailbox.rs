@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
 struct State<T> {
@@ -9,6 +9,10 @@ struct State<T> {
 }
 
 pub struct Mailbox<T>(Arc<Mutex<State<T>>>);
+
+pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl<T> Clone for Mailbox<T> {
     fn clone(&self) -> Self {
@@ -33,7 +37,7 @@ impl<T> Mailbox<T> {
     }
 
     fn push(&self, item: T, before: impl FnOnce(&mut VecDeque<T>)) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.0);
         before(&mut state.queue);
         state.queue.push_back(item);
         let waker = state.waker.take();
@@ -44,12 +48,12 @@ impl<T> Mailbox<T> {
     }
 
     pub fn empty(&self) -> VecDeque<T> {
-        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).queue)
+        std::mem::take(&mut locked(&self.0).queue)
     }
 
     pub async fn receive(&self) -> VecDeque<T> {
         poll_fn(|cx| {
-            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = locked(&self.0);
             if state.queue.is_empty() {
                 state.waker = Some(cx.waker().clone());
                 Poll::Pending

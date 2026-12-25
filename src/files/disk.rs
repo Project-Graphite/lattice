@@ -140,8 +140,7 @@ pub fn restore(path: &Path) -> Result<(), String> {
     let info = fs::read_dir(drive.join("$Recycle.Bin"))
         .map_err(|error| told(path, error))?
         .flatten()
-        .filter_map(|owner| fs::read_dir(owner.path()).ok())
-        .flat_map(|files| files.flatten())
+        .flat_map(|owner| super::entries(&owner.path()))
         .filter(|file| file.file_name().to_string_lossy().starts_with("$I"))
         .filter_map(|file| {
             let (when, original) = binned(&fs::read(file.path()).ok()?)?;

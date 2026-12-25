@@ -1,3 +1,4 @@
+use crate::files;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
@@ -63,6 +64,22 @@ impl Install {
         fs::rename(next, to)
     }
 
+    fn swap(&self, build: &Path) -> io::Result<PathBuf> {
+        let aside = self.set_aside()?;
+        if let Err(error) = self.put(build, &self.exe) {
+            fs::rename(&aside, &self.exe)?;
+            return Err(error);
+        }
+        Ok(aside)
+    }
+
+    fn roll_back(&self, build: &Path) -> io::Result<()> {
+        self.swap(build)?;
+        fs::write(self.beside("returned"), "")?;
+        forget(&self.beside("custom"))?;
+        self.confirm()
+    }
+
     pub fn is_custom(&self) -> bool {
         fs::read_to_string(self.beside("custom"))
             .ok()
@@ -83,11 +100,7 @@ impl Install {
         if !self.is_custom() {
             self.put(&self.exe, &self.original())?;
         }
-        let aside = self.set_aside()?;
-        if let Err(error) = self.put(build, &self.exe) {
-            fs::rename(&aside, &self.exe)?;
-            return Err(error);
-        }
+        let aside = self.swap(build)?;
         fs::write(self.beside("custom"), stamp(&fs::metadata(&self.exe)?))?;
         self.try_out(&aside)
     }
@@ -120,14 +133,7 @@ impl Install {
         if !self.has_original() {
             return Err(io::Error::other("The original was not kept"));
         }
-        let aside = self.set_aside()?;
-        if let Err(error) = self.put(&self.original(), &self.exe) {
-            fs::rename(&aside, &self.exe)?;
-            return Err(error);
-        }
-        fs::write(self.beside("returned"), "")?;
-        forget(&self.beside("custom"))?;
-        forget(&self.beside("trial"))
+        self.roll_back(&self.original())
     }
 
     pub fn returned(&self) -> bool {
@@ -149,19 +155,11 @@ impl Install {
             return Ok(Start::Trying);
         }
         let previous = self.exe.with_file_name(previous);
-        let back = if previous.is_file() {
+        self.roll_back(&if previous.is_file() {
             previous
         } else {
             self.original()
-        };
-        let failed = self.set_aside()?;
-        if let Err(error) = self.put(&back, &self.exe) {
-            fs::rename(&failed, &self.exe)?;
-            return Err(error);
-        }
-        fs::write(self.beside("returned"), "")?;
-        forget(&self.beside("custom"))?;
-        forget(&self.beside("trial"))?;
+        })?;
         Ok(Start::RolledBack)
     }
 
@@ -174,7 +172,7 @@ impl Install {
             return;
         };
         let old = format!("{}.previous-", stem.to_string_lossy());
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        for entry in files::entries(folder) {
             if entry.file_name().to_string_lossy().starts_with(&old) {
                 let _ = fs::remove_file(entry.path());
             }
