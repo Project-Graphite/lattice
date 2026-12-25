@@ -366,7 +366,11 @@ fn antigravity(line: &Value, read: &mut Found) {
     let entries = &mut read.entries;
     let at = line["step_index"].as_u64();
     match line["type"].as_str() {
-        Some("USER_INPUT") => user(line["content"].as_str().unwrap_or_default(), entries),
+        Some("USER_INPUT") => {
+            let said = line["content"].as_str().unwrap_or_default();
+            let said = text::spoken(said).unwrap_or(said);
+            user(said.strip_prefix("/plan ").unwrap_or(said), entries);
+        }
         Some("PLANNER_RESPONSE") => {
             thought(line["thinking"].as_str().unwrap_or_default(), entries);
             reply(line["content"].as_str().unwrap_or_default(), false, entries);
@@ -578,6 +582,18 @@ mod tests {
             [("run_command", "one"), ("read_file", "two")]
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn what_you_say_to_antigravity_in_plan_mode_is_shown_as_you_wrote_it() {
+        let said = "<USER_REQUEST>\n/plan Mend the gate\n</USER_REQUEST>";
+        assert_eq!(
+            entries(
+                Agent::Antigravity,
+                &json!({"type":"USER_INPUT","content":said})
+            ),
+            [Entry::User("Mend the gate".to_owned())]
+        );
     }
 
     #[test]

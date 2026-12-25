@@ -1065,7 +1065,11 @@ impl Render for Terminal {
         self.watch_focus(window, cx);
         let screen = div()
             .id("terminal")
-            .key_context("Terminal")
+            .key_context(if self.exit_code.is_none() {
+                "Terminal Running"
+            } else {
+                "Terminal"
+            })
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()

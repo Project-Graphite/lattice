@@ -65,20 +65,31 @@ fn is_unfinished(entry: &Entry) -> bool {
     matches!(entry, Entry::Step(step) if step.outcome.is_none())
 }
 
+fn called(step: &Step) -> String {
+    if step.name.contains([':', ' ']) || step.name.contains(char::is_uppercase) {
+        return step.name.clone();
+    }
+    let mut letters = step.name.chars();
+    let first = letters.next().map(|first| first.to_ascii_uppercase());
+    let words = first.into_iter().chain(letters).collect::<String>();
+    words.replace('_', " ")
+}
+
 pub fn used(steps: &[Entry]) -> String {
-    let mut tools = Vec::<(&str, usize)>::new();
+    let mut tools = Vec::<(String, usize)>::new();
     for step in steps {
         if let Entry::Step(step) = step {
-            match tools.iter_mut().find(|(known, _)| *known == step.name) {
+            let name = called(step);
+            match tools.iter_mut().find(|(known, _)| *known == name) {
                 Some((_, times)) => *times += 1,
-                None => tools.push((&step.name, 1)),
+                None => tools.push((name, 1)),
             }
         }
     }
     tools
         .into_iter()
         .map(|(name, times)| match times {
-            1 => name.to_owned(),
+            1 => name,
             _ => format!("{name} ×{times}"),
         })
         .collect::<Vec<_>>()
@@ -669,7 +680,7 @@ impl SessionTab {
                     div()
                         .flex_shrink_0()
                         .text_color(ink.text)
-                        .child(step.name.clone()),
+                        .child(called(step)),
                 )
                 .child(
                     div()

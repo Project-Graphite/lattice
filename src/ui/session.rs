@@ -49,7 +49,10 @@ const KEEP_UP: Duration = Duration::from_secs(1);
 
 pub fn bind_keys(cx: &mut App) {
     let inside = Some("Prompt > Input");
+    let running = Some("Terminal && Running");
     cx.bind_keys([
+        KeyBinding::new("tab", NoAction, running),
+        KeyBinding::new("shift-tab", NoAction, running),
         KeyBinding::new("ctrl-shift-up", SelectToStart, inside),
         KeyBinding::new("ctrl-shift-down", SelectToEnd, inside),
     ]);

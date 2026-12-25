@@ -460,7 +460,21 @@ impl SessionTab {
     fn answer(&mut self, key: String, answer: Answer, cx: &mut Context<Self>) {
         let accepts_edits = answer == Answer::Lasting(claude::ACCEPT_EDITS.to_owned())
             && self.agent == Some(Agent::Claude);
+        if let Some(link) = &mut self.direct.link {
+            link.asks.retain(|asked| asked.key != key);
+            link.cards.retain(|(known, _)| *known != key);
+            let (window, composer) = (link.window, self.composer.clone());
+            cx.defer(move |cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        composer.update(cx, |composer, cx| composer.focus(window, cx));
+                    })
+                    .ok();
+            });
+        }
         self.tell_agent(Command::Answer { key, answer });
+        self.tell_hub(cx);
+        cx.notify();
         if accepts_edits {
             self.pick_mode(claude::ACCEPT_EDITS.to_owned(), cx);
         }
