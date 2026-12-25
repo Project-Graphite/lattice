@@ -6,10 +6,10 @@ mod picker;
 mod pulls;
 mod writing;
 
-use super::background::{
+use super::desk::{Desk, DeskEvent};
+use super::parts::{
     HubExt, chevron, confirm, one_line, quiet, spawn_then, spawn_then_in, tinted, tip,
 };
-use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;

@@ -7,6 +7,7 @@ use crate::theme::{Ink, MONO_FONT, ink};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Composer, ComposerEvent, Situation};
 use crate::ui::context::{self, Fill};
+use crate::ui::parts::HubExt;
 use crate::ui::saying::{Message, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
@@ -194,7 +195,7 @@ impl SessionTab {
                     self.awaits = Some(now_ms());
                 }
             }
-            Err(problem) => self.fail(problem, cx),
+            Err(problem) => self.hub.fail(problem, cx),
         }
         cx.notify();
     }
@@ -233,7 +234,7 @@ impl SessionTab {
         if self.takes_words() {
             match self.answer_in_words(&message, cx) {
                 Ok(()) => self.clear_box(window, cx),
-                Err(problem) => self.fail(problem, cx),
+                Err(problem) => self.hub.fail(problem, cx),
             }
             return;
         }

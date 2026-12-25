@@ -1,4 +1,4 @@
-use super::background::{button, one_line, spawn_then};
+use super::parts::{button, one_line, spawn_then};
 use super::{Hub, icon};
 use crate::theme::ink;
 use crate::wsl::drive::{self, Drive};

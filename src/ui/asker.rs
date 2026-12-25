@@ -1,10 +1,11 @@
 use super::desk::Desk;
+use super::parts::{HubExt, after, tip};
 
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
 use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
 use super::session::PROMPT;
-use super::{Hub, Open, after, hint, icon};
+use super::{Hub, Open, icon};
 use crate::agents::Agent;
 use crate::agents::background::Start;
 use crate::agents::options::{Choice, Picks, What};
@@ -529,7 +530,7 @@ impl Asker {
                     picks,
                 })));
             }
-            Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            Err(problem) => self.hub.fail(problem, cx),
         }
     }
 
@@ -576,7 +577,7 @@ impl Asker {
                         .child(value),
                 )
                 .child(icon(IconName::ChevronDown, 12.))
-                .tooltip(hint(keys))
+                .tooltip(tip(keys))
                 .on_click(cx.listener(move |this, _, _, cx| this.offer(what, cx)))
         };
         h_flex()

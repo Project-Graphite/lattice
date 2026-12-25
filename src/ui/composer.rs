@@ -1,6 +1,7 @@
+use super::parts::{HubExt, after, tip};
 use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
 use super::session::PROMPT;
-use super::{Hub, after, hint, icon, tool};
+use super::{Hub, icon, tool};
 use crate::agents::Agent;
 use crate::agents::options::{Choice, What};
 use crate::direct::Offers;
@@ -545,9 +546,8 @@ impl Composer {
         } else {
             self.pictures.remove(at);
             cx.emit(ComposerEvent::Changed);
-            self.hub.update(cx, |hub, cx| {
-                hub.fail(format!("{} could not be read", path.display()), cx);
-            });
+            self.hub
+                .fail(format!("{} could not be read", path.display()), cx);
         }
         cx.notify();
     }
@@ -587,9 +587,9 @@ impl Composer {
                     let folder = kept_in(&self.hub.read(cx).paths.data);
                     match keep(&folder, image) {
                         Ok(path) => self.attach(&[path], cx),
-                        Err(error) => self.hub.update(cx, |hub, cx| {
-                            hub.fail(format!("The picture could not be kept: {error}"), cx);
-                        }),
+                        Err(error) => self
+                            .hub
+                            .fail(format!("The picture could not be kept: {error}"), cx),
                     }
                     return true;
                 }
@@ -637,7 +637,7 @@ impl Composer {
                     glyph: Option<IconName>,
                     value: String,
                     danger: bool,
-                    tip: &'static str| {
+                    keys: &'static str| {
             h_flex()
                 .id(id)
                 .h(px(32.))
@@ -653,7 +653,7 @@ impl Composer {
                 .children(glyph.map(|glyph| icon(glyph, 14.)))
                 .child(div().min_w_0().truncate().child(value))
                 .child(icon(IconName::ChevronDown, 12.))
-                .tooltip(hint(tip))
+                .tooltip(tip(keys))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.offer(of, cx);
                     this.focus(window, cx);

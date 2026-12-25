@@ -2,7 +2,7 @@ mod session;
 
 pub use session::review;
 
-use super::background::{HubExt, small_button, spawn_then};
+use super::parts::{HubExt, small_button, spawn_then};
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
 use crate::git::part::{self, Patch, Place};

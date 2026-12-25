@@ -3,7 +3,7 @@ use super::{EVERY, ROW, SourceEvent, SourcePanel};
 use crate::git::{self, Status};
 use crate::system::REVEAL;
 use crate::theme::ink;
-use crate::ui::background::{HubExt, quiet, tip};
+use crate::ui::parts::{HubExt, quiet, tip};
 use crate::ui::{Open, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;

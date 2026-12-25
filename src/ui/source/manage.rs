@@ -4,7 +4,7 @@ use crate::git::combine;
 use crate::git::manage::{self, Removal};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
-use crate::ui::background::{HubExt, confirm};
+use crate::ui::parts::{HubExt, confirm};
 use crate::ui::{Open, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};

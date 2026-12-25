@@ -1,4 +1,5 @@
 use super::{SessionEvent, SessionTab};
+use crate::ui::parts::HubExt;
 
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
@@ -857,7 +858,7 @@ impl SessionTab {
                 Ok(()) => self.show_said(&message.text),
                 Err(problem) => {
                     self.take_back(message, window, cx);
-                    self.fail(problem, cx);
+                    self.hub.fail(problem, cx);
                 }
             }
         } else if self.is_clear(true, cx) || self.direct.notice == message.accepts {
@@ -1172,7 +1173,7 @@ impl SessionTab {
             return terminal.read(cx).write(NEXT_MODE);
         }
         self.direct.wants_mode = None;
-        self.fail(
+        self.hub.fail(
             "Claude Code shows something else in its terminal. Finish that first",
             cx,
         );
@@ -1187,7 +1188,9 @@ impl SessionTab {
             return;
         }
         if tried == MODES_TRIED {
-            return self.fail("Claude Code does not offer that in this session", cx);
+            return self
+                .hub
+                .fail("Claude Code does not offer that in this session", cx);
         }
         self.direct.wants_mode = Some((wanted, tried + 1, Instant::now()));
         self.step_mode(cx);
@@ -1222,7 +1225,7 @@ impl SessionTab {
                 match told {
                     Ok(()) if command == "effort" => self.direct.status.effort = Some(value),
                     Ok(()) => {}
-                    Err(problem) => self.fail(problem, cx),
+                    Err(problem) => self.hub.fail(problem, cx),
                 }
             }
         } else {

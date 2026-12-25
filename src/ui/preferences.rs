@@ -2,12 +2,12 @@ mod themes;
 pub mod wanted;
 
 use super::alert_settings::AlertSettings;
-use super::background::{HubExt, ask_for_folders, button, headline, one_line, quiet, tip};
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::controls::{fold, pictured, small_window, tick, ticks};
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
+use super::parts::{HubExt, ask_for_folders, button, headline, one_line, quiet, tip};
 use super::viewer::sample::Sample;
 use super::{
     Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_section, tool,

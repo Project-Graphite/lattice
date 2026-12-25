@@ -1,4 +1,4 @@
-use super::background::{button, quiet, spawn_then};
+use super::parts::{button, quiet, spawn_then};
 use super::preferences::{SettingsExt, wanted};
 use super::{Hub, HubEvent, Open, icon, setting, settings_section};
 use crate::theme::ink;

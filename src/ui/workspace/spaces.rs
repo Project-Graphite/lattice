@@ -9,6 +9,7 @@ use crate::scopes::{Scope, holding, homes};
 use crate::settings::{self, State};
 use crate::theme::ink;
 use crate::ui::Open;
+use crate::ui::parts::HubExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
@@ -92,18 +93,16 @@ impl Workspace {
         let path = self.hub.read(cx).spaces_file();
         let mut file = settings::load::<Spaces>(&path).unwrap_or_else(|error| {
             let kept = settings::set_aside(&path);
-            self.hub.update(cx, |hub, cx| {
-                hub.fail(
-                    match kept {
-                        Ok(kept) => format!(
-                            "Could not read the workspaces, so they were set aside in {}",
-                            kept.display()
-                        ),
-                        Err(_) => format!("Could not read the workspaces: {error}"),
-                    },
-                    cx,
-                );
-            });
+            self.hub.fail(
+                match kept {
+                    Ok(kept) => format!(
+                        "Could not read the workspaces, so they were set aside in {}",
+                        kept.display()
+                    ),
+                    Err(_) => format!("Could not read the workspaces: {error}"),
+                },
+                cx,
+            );
             Spaces::default()
         });
         self.hub.update(cx, |hub, _| hub.screens.start(&file));
@@ -1004,16 +1003,14 @@ impl Workspace {
     }
 
     pub(super) fn keep_folder(&self, folder: PathBuf, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(
-                |settings| {
-                    if !settings.folders.contains(&folder) {
-                        settings.folders.push(folder);
-                    }
-                },
-                cx,
-            );
-        });
+        self.hub.change_settings(
+            |settings| {
+                if !settings.folders.contains(&folder) {
+                    settings.folders.push(folder);
+                }
+            },
+            cx,
+        );
     }
 }
 

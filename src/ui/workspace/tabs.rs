@@ -1,11 +1,12 @@
 use super::layout::Aim;
-use super::{BOTTOM, DeedOn, Dragged, Load, NewSession, View, Workspace, cross, menu_item};
+use super::{BOTTOM, DeedOn, Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::system::WINDOW_BUTTONS;
 use crate::theme::ink;
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
+use crate::ui::parts::{cross, menu_item};
 use crate::ui::{Open, icon, state_mark, tool, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};

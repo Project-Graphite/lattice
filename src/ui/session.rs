@@ -3,12 +3,13 @@ use super::changes::review;
 use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
+use super::parts::HubExt;
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{
-    Hub, HubEvent, Open, agent_icon, ago, background, context, empty, icon, now_ms, state_mark,
-    tool,
+    Hub, HubEvent, Open, agent_icon, ago, background, context, empty, icon, now_ms, parts,
+    state_mark, tool,
 };
 use crate::agents::background::{self as jobs, Job};
 use crate::agents::conversation::Conversation;
@@ -344,7 +345,7 @@ impl SessionTab {
             &terminal.last_lines(LINES_SENT),
             launch.cwd.clone(),
         );
-        self.open(Open::About(about), cx);
+        self.hub.open(Open::About(about), cx);
     }
 
     fn note_run(&self, window: &Window, cx: &mut Context<Self>) {
@@ -500,14 +501,6 @@ impl SessionTab {
 
     fn live<'a>(&self, cx: &'a App) -> Option<&'a LiveSession> {
         self.hub.read(cx).live_session(self.id.as_ref()?)
-    }
-
-    fn open(&self, open: Open, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
-    }
-
-    fn fail(&self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
     }
 
     pub fn stays(&self, cx: &App) -> Option<String> {
@@ -745,7 +738,7 @@ impl SessionTab {
             }
             TerminalEvent::OpenFile(..) | TerminalEvent::Asked(_) => {
                 if let Some(open) = Open::from_terminal(event) {
-                    self.open(open, cx);
+                    self.hub.open(open, cx);
                 }
             }
             TerminalEvent::Bell => {
@@ -773,7 +766,7 @@ impl SessionTab {
                 }
             }
             TerminalEvent::OpenUrl(url) => {
-                self.open(open_link(url, self.cwd.as_deref()), cx);
+                self.hub.open(open_link(url, self.cwd.as_deref()), cx);
             }
         }
         cx.notify();
@@ -1192,9 +1185,9 @@ impl SessionTab {
                     }),
             )
             .when(job.is_some(), |this| {
-                this.child(background::chip("Background", cx))
+                this.child(parts::chip("Background", cx))
             })
-            .children(open_in.map(|place| background::chip(place, cx)))
+            .children(open_in.map(|place| parts::chip(place, cx)))
             .child(
                 div()
                     .flex_1()
@@ -1211,7 +1204,7 @@ impl SessionTab {
                     .label(format!("#{number}"))
                     .tooltip("Open its pull request")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open(Open::Web(url.clone()), cx);
+                        this.hub.open(Open::Web(url.clone()), cx);
                     }))
             }))
             .children(fill.map(|fill| context::mark(fill, "context", cx)))

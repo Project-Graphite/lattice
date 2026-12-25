@@ -2,11 +2,11 @@ use super::cast::{self, Persona, Tones};
 use super::desk::Desk;
 use super::groups::cards;
 use super::motion::{glide, rise, settle};
+use super::parts::{dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
-use super::workspace::{dispatches, opens};
 use super::{
-    Hub, Open, agent_icon, ago, background, context, empty, heading, icon, now_ms, row, state_mark,
+    Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, parts, row, state_mark,
     tool, workspace,
 };
 use crate::agents::{Agent, Origin};
@@ -179,7 +179,7 @@ impl Home {
                     .child(state_mark(session.activity, cx))
                     .child(session.activity.label())
                     .when(self.hub.read(cx).job(&session.id).is_some(), |this| {
-                        this.child(background::chip("Background", cx))
+                        this.child(parts::chip("Background", cx))
                     })
                     .child(div().flex_1())
                     .child(ago(session.since_ms))
@@ -205,7 +205,7 @@ impl Home {
                     .gap_2()
                     .text_size(px(11.5))
                     .text_color(ink.muted)
-                    .child(div().flex_1().min_w_0().truncate().child(place))
+                    .child(one_line(place))
                     .when(all > 0, |this| this.child(format!("{done} of {all} tasks")))
                     .children(
                         self.hub
@@ -244,7 +244,7 @@ impl Home {
                     .min_w_0()
                     .gap_2()
                     .child(div().min_w_0().truncate().child(title))
-                    .children(chip.map(|chip| background::chip(chip, cx))),
+                    .children(chip.map(|chip| parts::chip(chip, cx))),
             )
             .child(
                 div()
@@ -419,7 +419,7 @@ impl Home {
                     .h(px(40.))
                     .flex_shrink_0(),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(news))
+                .child(one_line(news))
                 .child(
                     div()
                         .text_size(px(12.))

@@ -2,8 +2,8 @@ mod editor;
 mod lists;
 mod todos;
 
-use super::background::{HubExt, button, choice_button, quiet, spawn_then, spawn_then_in, tinted};
 use super::desk::{Desk, DeskEvent};
+use super::parts::{HubExt, button, choice_button, quiet, spawn_then, spawn_then_in, tinted};
 use super::{Hub, HubEvent, Open, tool};
 use crate::credentials;
 use crate::strata::{

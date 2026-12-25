@@ -1,6 +1,7 @@
 use super::cast::{self, At, Pen, Persona, Tones};
 use super::desk::Desk;
-use super::{Hub, Open, hint};
+use super::parts::{HubExt, tip};
+use super::{Hub, Open};
 use crate::live::{Activity, LiveSession};
 use crate::seats::Mood;
 use crate::settings::Companions;
@@ -232,10 +233,10 @@ impl Company {
             .left(px(x * (self.width - FIGURE)))
             .size(px(FIGURE))
             .cursor_pointer()
-            .tooltip(hint(says))
+            .tooltip(tip(says))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let open = Open::Session(id.clone());
-                this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                this.hub.open(open, cx);
             }))
             .child(
                 canvas(

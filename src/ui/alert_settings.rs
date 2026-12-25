@@ -1,5 +1,5 @@
-use super::background::{HubExt, button, picks, quiet, tip};
 use super::controls::{tick, ticks};
+use super::parts::{HubExt, button, picks, quiet, tip};
 use super::preferences::{SettingsExt, wanted};
 use super::{Hub, Setting, segments, setting, settings_section};
 use crate::autostart::Start;

@@ -1,4 +1,4 @@
-use super::background::{HubExt, spawn_then};
+use super::parts::{HubExt, spawn_then};
 use super::{Hub, HubEvent, background, dialogs};
 use crate::agents::deleting::{self, Fate, fate};
 use crate::agents::{Agent, SessionRecord};

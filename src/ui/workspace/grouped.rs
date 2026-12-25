@@ -1,6 +1,7 @@
 use super::{Panel, View, Workspace};
 use crate::groups::Member;
 use crate::ui::groups::{Opened, new_group};
+use crate::ui::parts::HubExt;
 use crate::ui::session::{SessionEvent, SessionTab};
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
@@ -89,7 +90,7 @@ impl Workspace {
         let known = hub.read(cx);
         if known.member_gone(&member) {
             let title = known.member_title(&member);
-            hub.update(cx, |hub, cx| hub.fail(format!("{title} is gone"), cx));
+            hub.fail(format!("{title} is gone"), cx);
             return None;
         }
         if let Some(tab) = known
@@ -215,9 +216,7 @@ impl Workspace {
             }
             self.desk.update(cx, |desk, cx| desk.set_folder(path, cx));
         } else if tabs.is_empty() && parked == 0 {
-            self.hub.update(cx, |hub, cx| {
-                hub.say(format!("{name} has nothing to open"), cx)
-            });
+            self.hub.say(format!("{name} has nothing to open"), cx);
             return;
         }
         let tabs = tabs.into_iter().map(Open::Member).collect();
@@ -267,8 +266,7 @@ impl Workspace {
             .filter_map(|tab| self.tab_member(tab.id, cx))
             .collect::<Vec<_>>();
         if members.is_empty() {
-            self.hub
-                .update(cx, |hub, cx| hub.say("Nothing open can go in a group", cx));
+            self.hub.say("Nothing open can go in a group", cx);
             return;
         }
         self.new_group(members, window, cx);

@@ -1,5 +1,5 @@
-use super::background::{HubExt, spawn_then};
 use super::context::{self, Fill};
+use super::parts::{HubExt, spawn_then};
 use super::{Hub, Open, ago, empty, heading, icon, tokens};
 use crate::agents::{Agent, Tally};
 use crate::beacon;

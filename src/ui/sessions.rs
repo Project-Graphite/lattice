@@ -1,9 +1,10 @@
-use super::background::{self, HubExt, chevron, choice_button, entry, one_line, quiet, tip};
+use super::background;
 use super::changes::review;
 use super::deleting;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
+use super::parts::{HubExt, chevron, choice_button, entry, one_line, quiet, tip};
 use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
     until,

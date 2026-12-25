@@ -1,9 +1,9 @@
-use super::background::{
+use super::controls::{ticks, toggle};
+use super::customised::{ModPart, mod_icon};
+use super::parts::{
     HubExt, ask_for_folders, button, confirm, headline, one_line, picks, quiet, small_button,
     spawn_then, tinted,
 };
-use super::controls::{ticks, toggle};
-use super::customised::{ModPart, mod_icon};
 use super::workspace::ResetLayout;
 use super::{Hub, Open, heading, icon, lasted, now_ms, segments, setting, tool};
 use crate::agents::Agent;

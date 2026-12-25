@@ -1,4 +1,4 @@
-use super::background::{choice_button, headline, quiet};
+use super::parts::{choice_button, headline, quiet};
 use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;

@@ -34,6 +34,7 @@ mod motion;
 mod notes;
 mod notifier;
 mod palette;
+mod parts;
 mod picker;
 mod pill;
 mod preferences;
@@ -77,7 +78,6 @@ use crate::git::FileChange;
 use crate::groups::Member;
 use crate::handed::Handed;
 use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
-use crate::mailbox::Mailbox;
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
 use crate::scopes::{Scope, Sight};
@@ -91,12 +91,12 @@ use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use parts::{after, on_mail};
 use preferences::wanted;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1093,32 +1093,6 @@ impl Hub {
     }
 }
 
-pub fn on_mail<T: 'static, V: 'static>(
-    mailbox: Mailbox<T>,
-    cx: &mut Context<V>,
-    hear: impl Fn(&mut V, VecDeque<T>, &mut Context<V>) + 'static,
-) -> Task<()> {
-    cx.spawn(async move |this, cx| {
-        loop {
-            let mail = mailbox.receive().await;
-            if this.update(cx, |this, cx| hear(this, mail, cx)).is_err() {
-                break;
-            }
-        }
-    })
-}
-
-pub fn after<T: 'static, V: 'static>(
-    work: impl Future<Output = T> + 'static,
-    cx: &mut Context<V>,
-    then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
-) -> Task<()> {
-    cx.spawn(async move |this, cx| {
-        let done = work.await;
-        this.update(cx, |this, cx| then(this, done, cx)).ok();
-    })
-}
-
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1160,15 +1134,6 @@ pub fn icon(name: IconName, size: f32) -> Icon {
     Icon::new(name).size(px(size)).flex_shrink_0()
 }
 
-pub fn chevron(is_open: bool, size: f32) -> Icon {
-    let name = if is_open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
-    icon(name, size)
-}
-
 pub fn agent_icon(agent: Option<Agent>, size: f32) -> Icon {
     icon(agent.map_or(IconName::Bot, Agent::icon), size)
 }
@@ -1180,11 +1145,6 @@ pub fn tool(id: impl Into<ElementId>, name: IconName, tip: &'static str) -> Butt
         .icon(icon(name, 14.))
         .tooltip(tip)
         .accessibility_label(tip)
-}
-
-pub fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = text.into();
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
 pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {

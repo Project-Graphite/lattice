@@ -3,6 +3,7 @@ use crate::browsers::is_web;
 use crate::engine::{self, TAKES_PICTURES};
 use crate::theme::ink;
 use crate::ui::browser_links::{labelled, targets};
+use crate::ui::parts::{HubExt, one_line};
 use crate::ui::{Open, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -132,15 +133,13 @@ impl WebTab {
                 small("web-private", "New private tab", IconName::EyeOff).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.strip = None;
-                        this.hub.update(cx, |hub, cx| {
-                            hub.open(
-                                Open::Tab {
-                                    url: START.to_owned(),
-                                    private: true,
-                                },
-                                cx,
-                            )
-                        });
+                        this.hub.open(
+                            Open::Tab {
+                                url: START.to_owned(),
+                                private: true,
+                            },
+                            cx,
+                        );
                         cx.notify();
                     },
                 )),
@@ -157,7 +156,7 @@ impl WebTab {
         Some(
             bar(cx)
                 .border_t_1()
-                .child(div().flex_1().min_w_0().truncate().child(if done {
+                .child(one_line(if done {
                     format!("Downloaded {name}")
                 } else {
                     format!("Downloading {name}…")

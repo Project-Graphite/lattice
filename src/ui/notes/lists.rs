@@ -2,7 +2,7 @@ use super::{Here, NotesPanel, SEARCH_AFTER};
 use crate::settings;
 use crate::strata::{Branch, Leaf, Note, Page, Pins, Written, toggle_pin, tree};
 use crate::theme::ink;
-use crate::ui::background::{HubExt, chevron, one_line, quiet, spawn_then};
+use crate::ui::parts::{HubExt, chevron, one_line, quiet, spawn_then};
 use crate::ui::{Open, empty, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::v_flex;

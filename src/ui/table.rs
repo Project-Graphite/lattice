@@ -1,6 +1,7 @@
 use super::cast::{self, Pen, Persona, Tones, along, model_name};
 use super::desk::Desk;
-use super::{Hub, Open, after, agent_icon, ago, heading, hint, icon, now_ms, row, tokens};
+use super::parts::{HubExt, after, one_line, tip};
+use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::files;
 use crate::mods::Gathering;
@@ -397,8 +398,7 @@ impl TableTab {
     }
 
     fn open(&self, id: String, cx: &mut Context<Self>) {
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
+        self.hub.open(Open::Session(id), cx);
     }
 
     fn bubble(&self, seat: &Seat, width: f32, cx: &App) -> Div {
@@ -771,7 +771,7 @@ impl TableTab {
                     .rounded(px(6.))
                     .text_size(px(13.))
                     .child(agent_icon(first.and_then(|seat| seat.agent), 13.).text_color(ink.muted))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(one_line(title))
                     .child(icon(IconName::ArrowRight, 12.).text_color(ink.faint))
                     .child(
                         h_flex()
@@ -788,7 +788,7 @@ impl TableTab {
                                         .bg(ink.raised)
                                         .hover(|style| style.bg(ink.outline_strong))
                                         .child(agent_icon(seat.agent, 13.))
-                                        .tooltip(hint(seat.title.clone()))
+                                        .tooltip(tip(seat.title.clone()))
                                         .when_some(seat.id.clone(), |this, id| {
                                             this.cursor_pointer().on_click(cx.listener(
                                                 move |this, _, _, cx| {

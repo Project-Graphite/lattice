@@ -2,6 +2,7 @@ use super::{Load, Tab, View, Workspace, bring_forward};
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::scopes::{holding, homes, lead};
+use crate::ui::parts::HubExt;
 use crate::ui::windows::Screen;
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
@@ -218,7 +219,7 @@ impl Workspace {
             Ok(()) => self.open(Open::Workspace(folder), window, cx),
             Err(error) => {
                 let problem = format!("{}: {error}", folder.display());
-                self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                self.hub.fail(problem, cx);
             }
         }
     }

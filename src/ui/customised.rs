@@ -1,4 +1,4 @@
-use super::background::spawn_then;
+use super::parts::spawn_then;
 use super::{Hub, HubEvent, Open};
 use crate::agents::{Agent, launch};
 use crate::beacon::Source;

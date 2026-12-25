@@ -1,9 +1,8 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
+use super::parts::{HubExt, cross, dispatches, menu_item, one_line, opens};
 use super::session::SessionTab;
-use super::workspace::{
-    GroupOpenTabs, ImportGroups, NewGroup, cross, dispatches, menu_item, opens,
-};
+use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
 use crate::agents::Agent;
 use crate::files;
@@ -1072,7 +1071,7 @@ impl GroupsPanel {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.hub.update(cx, |hub, cx| hub.open(Open::Group(id), cx));
+                    this.hub.open(Open::Group(id), cx);
                 })),
             )
             .child(
@@ -1083,9 +1082,7 @@ impl GroupsPanel {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.hub.update(cx, |hub, cx| {
-                        hub.open(Open::GroupHere { id, split: true }, cx);
-                    });
+                    this.hub.open(Open::GroupHere { id, split: true }, cx);
                 })),
             )
             .child(
@@ -1387,7 +1384,7 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                                 .gap_2()
                                 .text_size(px(11.5))
                                 .text_color(ink.muted)
-                                .child(div().flex_1().min_w_0().truncate().child(state))
+                                .child(one_line(state))
                                 .when(at < SHORTCUTS, |this| {
                                     this.child(
                                         div()

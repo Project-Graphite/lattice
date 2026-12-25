@@ -7,10 +7,11 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::theme::{Ink, MONO_FONT, ink};
 use crate::ui::links::open_link;
+use crate::ui::parts::{HubExt, chevron, one_line};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
 use crate::ui::source::manage::plural;
-use crate::ui::{Open, chevron, icon, motion, tool};
+use crate::ui::{Open, icon, motion, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -390,7 +391,7 @@ impl SessionTab {
                     0 => "Thinking".to_owned(),
                     _ => plural(count, "step"),
                 }))
-                .child(div().flex_1().min_w_0().truncate().child(used(entries)))
+                .child(one_line(used(entries)))
                 .children(
                     [(failed, "failed"), (refused, "not allowed")]
                         .into_iter()
@@ -440,7 +441,7 @@ impl SessionTab {
                 .stream_fade(state == Some(State::Open) && self.is_working)
                 .on_link_click(move |link, _, _, cx| {
                     let open = open_link(link, folder.as_deref());
-                    hub.update(cx, |hub, cx| hub.open(open, cx));
+                    hub.open(open, cx);
                 })
         };
         let copy = |text: &String| {
@@ -760,7 +761,7 @@ impl SessionTab {
                                     .hover(|style| style.text_color(ink.text).underline())
                                     .child(self.beside(&change.path))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open(Open::File(path.clone()), cx);
+                                        this.hub.open(Open::File(path.clone()), cx);
                                     })),
                             )
                             .when(lines > 0, |this| {

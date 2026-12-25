@@ -1,6 +1,7 @@
+use super::icon;
 use super::motion::fade;
+use super::parts::chevron;
 use super::preferences::wanted;
-use super::{chevron, icon};
 use crate::theme::{Ink, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};

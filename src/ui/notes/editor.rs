@@ -2,7 +2,7 @@ use super::lists::as_page;
 use super::{Editing, NotesPanel, SAVE_AFTER, Sending, View};
 use crate::strata::{Note, Problem};
 use crate::theme::ink;
-use crate::ui::background::{HubExt, quiet, small_button, spawn_then};
+use crate::ui::parts::{HubExt, quiet, small_button, spawn_then};
 use crate::ui::{Open, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;

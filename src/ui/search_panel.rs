@@ -1,6 +1,7 @@
 use super::asker::About;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
+use super::parts::{HubExt, one_line};
 use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
@@ -280,7 +281,7 @@ impl SearchPanel {
         } else {
             open
         };
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -358,7 +359,7 @@ impl SearchPanel {
         let typed = self.replacement.read(cx).value().to_string();
         let with = match With::new(&self.query, &typed) {
             Ok(with) => with,
-            Err(problem) => return self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            Err(problem) => return self.hub.fail(problem, cx),
         };
         let working = cx.background_spawn(async move {
             let (mut changes, mut problems, mut count) = (Vec::new(), Vec::new(), 0);
@@ -697,13 +698,7 @@ impl SearchPanel {
                 text.push_str(after);
                 base.pl(px(34.))
                     .pr_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(StyledText::new(text).with_highlights(highlights)),
-                    )
+                    .child(one_line(StyledText::new(text).with_highlights(highlights)))
                     .when(self.replacing, |this| {
                         this.child(replace(Target::Hit(file, hit), "Replace this one", cx))
                     })
@@ -728,9 +723,7 @@ impl Render for SearchPanel {
                             "Ask an agent about these",
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.update(cx, |hub, cx| {
-                                hub.open(Open::About(about.clone()), cx);
-                            });
+                            this.hub.open(Open::About(about.clone()), cx);
                         })),
                     )
                 })

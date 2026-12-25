@@ -2,7 +2,7 @@ use super::lists::listed;
 use super::{NotesPanel, View};
 use crate::strata::{Page, Task as Todo, date_in, split_due};
 use crate::theme::ink;
-use crate::ui::background::HubExt;
+use crate::ui::parts::HubExt;
 use crate::ui::{Open, empty, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};

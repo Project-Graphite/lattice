@@ -1,8 +1,5 @@
 use super::layout::Aim;
-use super::{
-    BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace, crossing, dispatches,
-    menu_item,
-};
+use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace, crossing};
 use crate::custom::{self, SHORTCUTS};
 use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
@@ -13,6 +10,7 @@ use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::motion::{fade, rise, slide_in};
+use crate::ui::parts::{dispatches, menu_item};
 use crate::ui::{empty, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;

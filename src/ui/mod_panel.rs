@@ -1,6 +1,6 @@
-use super::background::{quiet, small_button, tinted};
 use super::customised::{ModPart, mod_icon};
 use super::desk::{Desk, DeskEvent};
+use super::parts::{quiet, small_button, tinted};
 use super::{Hub, HubEvent, Open, empty, icon, panel_header, tool};
 use crate::mods::{self, Panel, Row, RowAct, RowState};
 use crate::theme::ink;

@@ -1,7 +1,7 @@
-use super::background::{quiet, spawn_then};
 use super::desk::Desk;
 use super::kinds::file_icon;
 use super::motion::glide;
+use super::parts::{quiet, spawn_then};
 use super::viewer::GoToLine;
 use super::viewer::language::{FileSymbols, ProjectSymbols};
 use super::{Hub, Open, agent_icon, ago, icon};

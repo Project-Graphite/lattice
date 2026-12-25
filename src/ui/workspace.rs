@@ -27,6 +27,7 @@ mod switcher;
 mod tabs;
 mod trail;
 
+use super::parts::HubExt;
 use crate::wsl;
 use beside::{
     MoveTabInto, MoveTabOut, MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything,
@@ -92,10 +93,10 @@ use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
 use crate::settings::{SavedPane, SavedTab, Shared, WindowPlace};
-use crate::theme::{self, Ink, ink};
+use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -212,40 +213,6 @@ fn bring_forward(window: &Window, cx: &App) {
     if let Some(frame) = Frame::of(window) {
         cx.spawn(async move |_| frame.bring_forward()).detach();
     }
-}
-
-pub fn menu_item<T: 'static>(
-    this: &WeakEntity<T>,
-    label: impl Into<SharedString>,
-    glyph: IconName,
-    act: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> PopupMenuItem {
-    let this = this.clone();
-    PopupMenuItem::new(label)
-        .icon(icon(glyph, 14.))
-        .on_click(move |_, window, cx| {
-            this.update(cx, |this, cx| act(this, window, cx)).ok();
-        })
-}
-
-pub fn dispatches(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
-    move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
-}
-
-pub fn opens(hub: &Entity<Hub>, open: Open) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
-    let hub = hub.clone();
-    move |_, _, cx| hub.update(cx, |hub, cx| hub.open(open.clone(), cx))
-}
-
-pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .hover(|style| style.bg(ink.outline_strong))
-        .child(icon(IconName::Close, 12.))
 }
 
 const COMMANDS: [(IconName, &dyn Action); 75] = [
@@ -3023,8 +2990,7 @@ impl Workspace {
             return;
         };
         let Some(text) = view.selection(cx) else {
-            self.hub
-                .update(cx, |hub, cx| hub.say("Select some text first", cx));
+            self.hub.say("Select some text first", cx);
             return;
         };
         let from = view

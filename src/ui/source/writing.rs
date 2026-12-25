@@ -1,6 +1,6 @@
 use crate::agents::words::{self, Asked};
 use crate::agents::{Agent, launch};
-use crate::ui::background::{HubExt, spawn_then_in};
+use crate::ui::parts::{HubExt, spawn_then_in};
 use crate::ui::{Hub, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;

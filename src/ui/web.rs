@@ -1,6 +1,7 @@
 mod bars;
 mod pages;
 
+use super::parts::HubExt;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Open, empty, icon, tool};
 use crate::browsers::{Saved, encoded, host, is_local};
@@ -242,8 +243,7 @@ impl WebTab {
                     self.last_window = Some(Instant::now());
                     self.browsed = true;
                     let private = self.private;
-                    self.hub
-                        .update(cx, |hub, cx| hub.open(Open::Tab { url, private }, cx));
+                    self.hub.open(Open::Tab { url, private }, cx);
                 }
             }
             Said::Downloading(path) => {
@@ -255,8 +255,7 @@ impl WebTab {
                 self.downloads = self.downloads.saturating_sub(1);
                 self.download = path.filter(|_| finished).map(Download::Done);
                 if !finished {
-                    self.hub
-                        .update(cx, |hub, cx| hub.fail("The download did not finish", cx));
+                    self.hub.fail("The download did not finish", cx);
                 }
             }
             Said::Icon(found) => {
@@ -452,8 +451,7 @@ impl WebTab {
         if let Some(view) = &self.view
             && let Err(error) = view.update(cx, |view, _| act(view))
         {
-            self.hub
-                .update(cx, |hub, cx| hub.fail(error.to_string(), cx));
+            self.hub.fail(error.to_string(), cx);
         }
     }
 

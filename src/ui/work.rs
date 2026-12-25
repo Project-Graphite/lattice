@@ -1,6 +1,7 @@
+use super::parts::tip;
 use super::source::manage::plural;
 use super::usage::date;
-use super::{Hub, heading, hint, tokens};
+use super::{Hub, heading, tokens};
 use crate::agents::Agent;
 use crate::theme::{DISPLAY_FONT, ink};
 use crate::worktime::{Spent, dollars, length, sum};
@@ -119,7 +120,7 @@ pub fn work(hub: &Hub, days: i64, only: Option<Agent>, cx: &App) -> Option<Div> 
                             .justify_end()
                             .hover(|style| style.bg(ink.soft))
                             .children(split(spent, busiest, true, cx).into_iter().flatten())
-                            .tooltip(hint(format!("{}: {}", date(*day), facts(spent))))
+                            .tooltip(tip(format!("{}: {}", date(*day), facts(spent))))
                     })),
             )
             .child(

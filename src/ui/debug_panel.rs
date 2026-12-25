@@ -1,6 +1,7 @@
 use super::debugger::{Debugger, DebuggerEvent, Phase, Wanted};
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
+use super::parts::{HubExt, one_line};
 use super::workspace::{
     DebugPause, DebugRestart, DebugStart, DebugStop, StepInto, StepOut, StepOver,
 };
@@ -478,7 +479,7 @@ impl DebugPanel {
                             line: line as u32 + 1,
                             column: 1,
                         };
-                        this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                        this.hub.open(open, cx);
                     }))
                     .into_any_element()
             }
@@ -591,9 +592,7 @@ impl DebugPanel {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         install.to_owned(),
                                     ));
-                                    this.hub.update(cx, |hub, cx| {
-                                        hub.say(format!("Copied: {install}"), cx);
-                                    });
+                                    this.hub.say(format!("Copied: {install}"), cx);
                                 })),
                         )
                     }),
@@ -617,7 +616,7 @@ impl DebugPanel {
             strips.push(
                 self.strip(cx)
                     .child(icon(mark, 13.).text_color(color))
-                    .child(div().flex_1().min_w_0().truncate().child(said)),
+                    .child(one_line(said)),
             );
         }
         strips

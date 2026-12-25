@@ -9,6 +9,7 @@ use crate::panes::{Rect, Tree};
 use crate::scopes::lead;
 use crate::theme::{Ink, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
+use crate::ui::parts::one_line;
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -457,7 +458,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                                 .child(agent_icon(Some(agent), 14.))
-                                .child(div().flex_1().min_w_0().truncate().child(title))
+                                .child(one_line(title))
                                 .child(
                                     div()
                                         .flex_shrink_0()

@@ -1,5 +1,6 @@
+use super::parts::{HubExt, after, on_mail};
 use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown, spot};
-use super::{Hub, after, now_ms, on_mail};
+use super::{Hub, now_ms};
 use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_current, is_ours};
 use crate::autostart::Start;
 use crate::away::{self, Gate};
@@ -352,9 +353,7 @@ impl Notifier {
             }
             Err(error) => {
                 self.gate = Gate::default();
-                self.hub.update(cx, |hub, cx| {
-                    hub.fail(format!("Away alerts are off: {error}"), cx);
-                });
+                self.hub.fail(format!("Away alerts are off: {error}"), cx);
                 return false;
             }
         };

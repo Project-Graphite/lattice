@@ -1,4 +1,4 @@
-use super::background::{HubExt, ask_for_folders, button, picks, quiet, spawn_then};
+use super::parts::{HubExt, ask_for_folders, button, picks, quiet, spawn_then};
 use super::preferences::wanted;
 use super::{Hub, agent_icon, icon, segments, setting, settings_section};
 use crate::away::{self, Service};

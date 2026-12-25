@@ -3,7 +3,7 @@ use crate::agents::edits::Record;
 use crate::agents::review::{self, Reviewed, Step, Undone};
 use crate::git::part::Place;
 use crate::theme::ink;
-use crate::ui::background::{HubExt, small_button, spawn_then};
+use crate::ui::parts::{HubExt, small_button, spawn_then};
 use crate::ui::source::manage::plural;
 use crate::ui::{Hub, Open, ago, dialogs, tool};
 use gpui_kit::assets::IconName;

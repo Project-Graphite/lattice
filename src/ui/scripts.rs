@@ -1,5 +1,5 @@
-use super::background::{HubExt, quiet, spawn_then, tip};
 use super::desk::{Desk, DeskEvent};
+use super::parts::{HubExt, quiet, spawn_then, tip};
 use super::session::SessionTab;
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files;

@@ -1,3 +1,4 @@
+use super::parts::HubExt;
 use super::{Hub, HubEvent};
 use crate::browsers::{self, Installed, Saved};
 use crate::{pictures, settings};
@@ -92,13 +93,13 @@ impl Browsing {
             this.update(cx, |this, cx| {
                 this.browsers = browsers;
                 if let Err(problem) = cleared {
-                    this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                    this.hub.fail(problem, cx);
                 }
                 match visits {
                     Ok(visits) => this.visits = visits,
-                    Err(error) => this.hub.update(cx, |hub, cx| {
-                        hub.fail(format!("Could not read the visited pages: {error}"), cx)
-                    }),
+                    Err(error) => this
+                        .hub
+                        .fail(format!("Could not read the visited pages: {error}"), cx),
                 }
                 cx.notify();
             })
@@ -141,7 +142,7 @@ impl Browsing {
                 }
                 this.chosen = chosen;
                 if let Some(problem) = problem {
-                    this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                    this.hub.fail(problem, cx);
                 }
                 cx.notify();
             })

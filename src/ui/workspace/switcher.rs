@@ -2,12 +2,13 @@ use super::crossing::follow_from_the_start;
 use super::layout::Aim;
 use super::layouts::outline;
 use super::tabs::spoken;
-use super::{DeedOn, Dragged, GoToWorkspace, NewWorkspace, Workspace, cross, menu_item};
+use super::{DeedOn, Dragged, GoToWorkspace, NewWorkspace, Workspace};
 use crate::custom::WORKSPACES;
 use crate::scopes::{Scope, lead};
 use crate::settings::TopStrip;
 use crate::theme::ink;
 use crate::ui::drag::chip;
+use crate::ui::parts::{cross, menu_item, one_line};
 use crate::ui::{icon, state_mark, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -134,7 +135,7 @@ impl Workspace {
             })
             .when(!tight, |this| this.child(picture))
             .children(mark)
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(one_line(name.clone()))
             .when(closes && (!tight || (shown && !marked)), |this| {
                 this.child(
                     cross(("close-space", id as usize), ink)

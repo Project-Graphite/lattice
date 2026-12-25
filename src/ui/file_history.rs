@@ -1,4 +1,5 @@
 use super::asker::About;
+use super::parts::{HubExt, one_line};
 use super::viewer::{Shape, language_of as language};
 use super::{Hub, Open, ago, empty, heading, icon, row, segments, tool};
 use crate::files;
@@ -366,7 +367,7 @@ impl HistoryTab {
 
     fn open_file(&self, cx: &mut Context<Self>) {
         let open = Open::File(self.path.clone());
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     fn put_back(&self, cx: &mut Context<Self>) {
@@ -384,14 +385,12 @@ impl HistoryTab {
                 return;
             };
             if let Err(error) = files::write(&path, &bytes) {
-                self.hub.update(cx, |hub, cx| {
-                    hub.fail(format!("Not put back: {error}"), cx);
-                });
+                self.hub.fail(format!("Not put back: {error}"), cx);
                 return;
             }
         }
         let open = Open::Restore { path, text };
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     pub fn about(&self) -> About {
@@ -496,7 +495,7 @@ impl HistoryTab {
                             .gap_2()
                             .text_size(px(11.5))
                             .text_color(ink.muted)
-                            .child(div().flex_1().min_w_0().truncate().child(who))
+                            .child(one_line(who))
                             .when_some(counts, |this, (added, removed)| {
                                 this.child(
                                     h_flex()
@@ -604,8 +603,7 @@ impl HistoryTab {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(text) = this.text.clone() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.hub
-                                .update(cx, |hub, cx| hub.say("Copied this version", cx));
+                            this.hub.say("Copied this version", cx);
                         }
                     })),
             )
@@ -613,8 +611,7 @@ impl HistoryTab {
                 tool("history-ask", IconName::BotMessageSquare, "Ask an agent").on_click(
                     cx.listener(|this, _, _, cx| {
                         let about = this.about();
-                        this.hub
-                            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+                        this.hub.open(Open::About(about), cx);
                     }),
                 ),
             )
