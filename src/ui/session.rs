@@ -641,6 +641,11 @@ impl SessionTab {
             if let Some(name) = named {
                 launch.args.extend(["--name".to_owned(), name]);
             }
+            if let Some(agent) = self.agent.filter(|_| self.id.is_some()) {
+                self.hub.update(cx, |hub, cx| {
+                    hub.leave_deleted_folder(&mut launch, agent, cx);
+                });
+            }
             let settings = self.hub.read(cx).settings.clone();
             Terminal::open(launch, &settings, cx)
                 .map_err(|error| format!("The terminal could not start: {error}"))

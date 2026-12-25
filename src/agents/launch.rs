@@ -293,6 +293,24 @@ fn continued(
     )
 }
 
+pub fn leave_deleted_folder(launch: &mut Launch, agent: Agent, home: &Path) -> Option<String> {
+    let deleted = launch.cwd.take_if(|cwd| !cwd.is_dir())?;
+    let folder = deleted
+        .ancestors()
+        .find(|folder| folder.parent().is_some() && folder.is_dir())
+        .unwrap_or(home);
+    if agent == Agent::Codex {
+        let folder = folder.to_string_lossy().into_owned();
+        launch.args.extend(["--cd".to_owned(), folder]);
+    }
+    launch.cwd = Some(folder.to_owned());
+    Some(format!(
+        "{} no longer exists, so the session continues in {}",
+        deleted.display(),
+        folder.display()
+    ))
+}
+
 pub fn shell(cwd: Option<PathBuf>, settings: &Settings) -> Launch {
     if let Some((distro, inside)) = cwd.as_deref().and_then(wsl::split) {
         return in_wsl(wsl::args(&distro, &inside), b"\x16");
@@ -396,6 +414,47 @@ mod tests {
             image_paste: b"",
         };
         assert_eq!(terminal_args(launch), ["-d", r"C:\work", "claude", r"a\;b"]);
+    }
+
+    #[test]
+    fn a_session_whose_folder_was_deleted_continues_in_the_closest_one_left() {
+        let left = std::env::temp_dir().join(format!("lattice-deleted-{}", std::process::id()));
+        fs::create_dir_all(&left).unwrap();
+        let home = Path::new("home");
+        let continued = |agent, cwd: &Path| {
+            let mut launch = Launch {
+                program: String::new(),
+                args: vec!["abc".to_owned()],
+                cwd: Some(cwd.to_owned()),
+                env: HashMap::new(),
+                image_paste: b"",
+            };
+            let told = leave_deleted_folder(&mut launch, agent, home);
+            (launch.cwd.unwrap(), launch.args, told)
+        };
+        let deleted = left.join("worktrees").join("late-frost");
+        let shown = left.to_string_lossy().into_owned();
+        let told = Some(format!(
+            "{} no longer exists, so the session continues in {shown}",
+            deleted.display()
+        ));
+        let abc = || "abc".to_owned();
+        assert_eq!(
+            continued(Agent::Claude, &deleted),
+            (left.clone(), vec![abc()], told.clone())
+        );
+        assert_eq!(
+            continued(Agent::Codex, &deleted),
+            (left.clone(), vec![abc(), "--cd".to_owned(), shown], told)
+        );
+        assert_eq!(
+            continued(Agent::Codex, &left),
+            (left.clone(), vec![abc()], None)
+        );
+        let root = left.ancestors().last().unwrap();
+        let (cwd, ..) = continued(Agent::Claude, &root.join("lattice-no-such-folder"));
+        assert_eq!(cwd, home);
+        fs::remove_dir_all(left).unwrap();
     }
 
     #[test]
