@@ -36,6 +36,7 @@ pub struct Link {
     is_ready: bool,
     is_leaving: bool,
     is_in_front: bool,
+    window: AnyWindowHandle,
     asks: Vec<Asked>,
     pub cards: Vec<(String, Entity<RequestCard>)>,
     _hearing: Option<Task<()>>,
@@ -199,6 +200,7 @@ impl SessionTab {
             is_ready: false,
             is_leaving: false,
             is_in_front: false,
+            window: window.window_handle(),
             asks: Vec::new(),
             cards: Vec::new(),
             _hearing: None,
@@ -211,6 +213,7 @@ impl SessionTab {
             return;
         };
         let told = link.connection.told.clone();
+        link.window = window.window_handle();
         link.cards.clear();
         link._hearing = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -223,6 +226,12 @@ impl SessionTab {
             }
         }));
         self.show_asks(window, cx);
+    }
+
+    pub(super) fn unheard(&self) -> Option<(AnyWindowHandle, VecDeque<Event>)> {
+        let link = self.direct.link.as_ref()?;
+        let events = link.connection.told.empty();
+        (!events.is_empty()).then_some((link.window, events))
     }
 
     pub(super) fn disconnect(&mut self, cx: &mut Context<Self>) {
@@ -524,8 +533,10 @@ impl SessionTab {
         self.direct.sent += 1;
         self.direct.began.get_or_insert_with(now_ms);
         let id = format!("said-{}", self.direct.sent);
-        self.conversation.say(id.clone(), message.text.clone());
-        self.arrange();
+        if !message.text.starts_with(['/', '!']) {
+            self.conversation.say(id.clone(), message.text.clone());
+            self.arrange();
+        }
         self.list.set_follow_mode(FollowMode::Tail);
         self.tell_agent(Command::Send {
             id,

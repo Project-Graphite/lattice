@@ -2919,7 +2919,7 @@ impl Workspace {
                 view.terminal
                     .iter()
                     .flat_map(|terminal| terminal.read(cx).palette_commands())
-                    .chain(view.turns().then_some(turn))
+                    .chain(view.turns(cx).then_some(turn))
                     .collect()
             }
             _ => Vec::new(),

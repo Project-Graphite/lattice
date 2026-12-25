@@ -329,11 +329,16 @@ impl SessionTab {
     }
 
     pub(super) fn row(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        match self.rows.get(at) {
+        let row = match self.rows.get(at) {
             Some(&Row::Entry(index)) => self.entry(index, at, cx),
             Some(&Row::Steps(from, to)) => self.steps(from, to, cx),
-            None => div().into_any_element(),
-        }
+            None => return div().into_any_element(),
+        };
+        h_flex()
+            .w_full()
+            .justify_center()
+            .child(row)
+            .into_any_element()
     }
 
     fn wide(&self) -> Div {
@@ -341,8 +346,7 @@ impl SessionTab {
         div()
             .w_full()
             .max_w(px(size * 54.))
-            .mx_auto()
-            .px_5()
+            .px_4()
             .text_size(px(size))
             .line_height(relative(spacing))
     }

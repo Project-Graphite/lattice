@@ -946,6 +946,12 @@ impl SessionTab {
             cx.background_spawn(async move { (transcript::read(agent, &path, from), path) });
         self._reading = Some(cx.spawn(async move |this, cx| {
             let (read, path) = reading.await;
+            if let Ok(Some((window, events))) = this.read_with(cx, |this, _| this.unheard()) {
+                cx.update_window(window, |_, window, cx| {
+                    this.update(cx, |this, cx| this.hear(events, window, cx))
+                })
+                .ok();
+            }
             this.update(cx, |this, cx| {
                 this._reading = None;
                 let same = read
@@ -1018,12 +1024,24 @@ impl SessionTab {
         cx.notify();
     }
 
-    pub fn turns(&self) -> bool {
-        self.is_open_here() && self.id.is_some()
+    pub fn turns(&self, cx: &App) -> bool {
+        self.is_open_here() && (self.id.is_some() || self.waits_for_first_words(cx))
+    }
+
+    fn waits_for_first_words(&self, cx: &App) -> bool {
+        let terminal = self.terminal.as_ref();
+        self.is_linked()
+            || self
+                .agent
+                .filter(|agent| *agent != Agent::Claude && self.program.is_none())
+                .zip(terminal)
+                .is_some_and(|(agent, terminal)| {
+                    self.reading || terminal.read(cx).seems(agent) == Some(Activity::Idle)
+                })
     }
 
     pub fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.turns() {
+        if !self.turns(cx) {
             return;
         }
         self.awaits = None;
@@ -1133,7 +1151,7 @@ impl SessionTab {
                     }))
             }))
             .children(fill.map(|fill| context::mark(fill, "context", cx)))
-            .when(self.turns(), |this| {
+            .when(self.turns(cx), |this| {
                 this.child(
                     tool(
                         "session-view",
@@ -1382,7 +1400,11 @@ impl Render for SessionTab {
                             return this.child(empty(
                                 IconName::MessageSquareText,
                                 "Nothing said yet",
-                                "The conversation appears here once there is one.",
+                                if self.takes_messages(cx) {
+                                    "Write the first message below."
+                                } else {
+                                    "The conversation appears here once there is one."
+                                },
                                 None,
                                 cx,
                             ));
