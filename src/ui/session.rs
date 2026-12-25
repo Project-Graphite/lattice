@@ -14,7 +14,7 @@ use crate::agents::background::{self as jobs, Job};
 use crate::agents::conversation::Conversation;
 use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
-use crate::agents::{Agent, Origin, launch, said};
+use crate::agents::{Agent, Origin, launch};
 use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
@@ -27,7 +27,7 @@ use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{SelectToEnd, SelectToStart};
-use gpui_kit::component::{Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -35,13 +35,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod entries;
+mod finding;
 mod link;
 mod talk;
 
 use entries::{Row, Unfolded};
+use finding::Search;
 use link::Direct;
 
 pub const PROMPT: &str = "Prompt";
+const CONVERSATION: &str = "Conversation";
 const KEEP_UP: Duration = Duration::from_secs(1);
 
 pub fn bind_keys(cx: &mut App) {
@@ -57,13 +60,6 @@ fn look(settings: &Settings) -> (f32, f32) {
         settings.conversation_text_size,
         settings.conversation_line_spacing,
     )
-}
-
-struct Search {
-    query: String,
-    places: Vec<u64>,
-    at: usize,
-    landed: bool,
 }
 
 pub struct SessionTab {
@@ -107,7 +103,7 @@ pub struct SessionTab {
     details: Option<Entity<SessionDetails>>,
     _reading: Option<Task<()>>,
     _keeping_up: Option<Task<()>>,
-    _searching: Option<Task<()>>,
+
     _composer: Subscription,
     _observation: Subscription,
     _told: Subscription,
@@ -185,7 +181,7 @@ impl SessionTab {
             reported: 0,
             _reading: None,
             _keeping_up: None,
-            _searching: None,
+
             _terminal: None,
         }
     }
@@ -985,70 +981,6 @@ impl SessionTab {
         }
     }
 
-    pub fn look_for(
-        &mut self,
-        query: String,
-        place: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((_, path, _)) = self.transcript(cx) {
-            let (database, query) = (self.hub.read(cx).paths.index(), query.clone());
-            let finding =
-                cx.background_spawn(async move { said::places(&database, &query, &path) });
-            self._searching = Some(cx.spawn(async move |this, cx| {
-                let places = finding.await.unwrap_or_default();
-                this.update(cx, |this, cx| {
-                    if let Some(at) = places.iter().position(|&known| known == place)
-                        && let Some(search) = &mut this.search
-                    {
-                        (search.places, search.at) = (places, at);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }));
-        }
-        self.search = Some(Search {
-            query,
-            places: vec![place],
-            at: 0,
-            landed: false,
-        });
-        self.reading = true;
-        self.land(cx);
-        self.follow(window, cx);
-    }
-
-    fn land(&mut self, cx: &mut Context<Self>) {
-        if self.read_to.is_none() {
-            return;
-        }
-        let Some(search) = self.search.as_mut().filter(|search| !search.landed) else {
-            return;
-        };
-        search.landed = true;
-        let place = search.places[search.at];
-        if self.reveal(place) {
-            return cx.notify();
-        }
-        let Some((agent, path, _)) = self.transcript(cx) else {
-            return;
-        };
-        let reading =
-            cx.background_spawn(async move { (transcript::around(agent, &path, place), path) });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let (read, path) = reading.await;
-            this.update(cx, |this, cx| {
-                this._reading = None;
-                this.take_part(read, path);
-                this.reveal(place);
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
     fn take_part(&mut self, read: std::io::Result<Transcript>, path: PathBuf) {
         self.part = None;
         match read {
@@ -1071,36 +1003,6 @@ impl SessionTab {
         }
     }
 
-    fn reveal(&mut self, place: u64) -> bool {
-        let Some(index) = (0..self.said().entries.len()).find(|&index| self.is_at(index, place))
-        else {
-            return false;
-        };
-        let folded = self.rows.iter().find_map(|row| match *row {
-            Row::Steps(from, to) => (from..to).contains(&index).then_some(from),
-            Row::Entry(_) => None,
-        });
-        if let Some(from) = folded {
-            self.opened.insert(from);
-            self.arrange();
-        }
-        if let Some(item_ix) = self.rows.iter().position(|&row| row == Row::Entry(index)) {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
-        }
-        true
-    }
-
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(search) = &mut self.search {
-            search.at = (search.at as isize + by).rem_euclid(search.places.len() as isize) as usize;
-            search.landed = false;
-        }
-        self.land(cx);
-    }
-
     fn show_latest(&mut self, cx: &mut Context<Self>) {
         self.search = None;
         if self.part.take().is_some() {
@@ -1109,50 +1011,6 @@ impl SessionTab {
         self.list.set_follow_mode(FollowMode::Tail);
         self.read_again(cx);
         cx.notify();
-    }
-
-    fn search_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
-        let search = self.search.as_ref()?;
-        let step = |id, glyph, tip, by| {
-            tool(id, glyph, tip)
-                .disabled(search.places.len() < 2)
-                .on_click(cx.listener(move |this, _, _, cx| this.step(by, cx)))
-        };
-        Some(
-            h_flex()
-                .h(px(32.))
-                .flex_shrink_0()
-                .px_3()
-                .gap_2()
-                .border_b_1()
-                .border_color(ink.outline)
-                .bg(ink.surface)
-                .text_size(px(12.))
-                .child(icon(IconName::Search, 12.).text_color(ink.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(search.query.clone()),
-                )
-                .child(div().text_color(ink.muted).child(format!(
-                    "{} of {}",
-                    search.at + 1,
-                    search.places.len()
-                )))
-                .child(step("earlier", IconName::ArrowUp, "Earlier message", -1))
-                .child(step("later", IconName::ArrowDown, "Later message", 1))
-                .child(
-                    tool("end-search", IconName::Close, "Stop looking").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.search = None;
-                            cx.notify();
-                        },
-                    )),
-                ),
-        )
     }
 
     pub fn turns(&self) -> bool {
@@ -1476,6 +1334,10 @@ impl Render for SessionTab {
         v_flex()
             .size_full()
             .track_focus(&self.focus)
+            .when(self.reading, |this| {
+                this.key_context(CONVERSATION)
+                    .on_action(cx.listener(Self::open_find))
+            })
             .on_key_down(cx.listener(|this, event, window, cx| {
                 if this.focus.is_focused(window) {
                     press(&this.asking(), event, window, cx);
@@ -1551,13 +1413,18 @@ impl Render for SessionTab {
                                 )
                             })
                             .child(
-                                div().flex_1().min_h_0().child(
-                                    list(
-                                        self.list.clone(),
-                                        cx.processor(|this, at, _, cx| this.row(at, cx)),
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(
+                                        list(
+                                            self.list.clone(),
+                                            cx.processor(|this, at, _, cx| this.row(at, cx)),
+                                        )
+                                        .size_full(),
                                     )
-                                    .size_full(),
-                                ),
+                                    .children(self.way_down(cx)),
                             );
                     }
                     this.when_some(self.terminal.clone(), |this, terminal| {

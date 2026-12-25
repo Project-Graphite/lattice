@@ -409,11 +409,13 @@ impl Composer {
             unchecked: false,
             value: model.key.clone(),
         });
-        let picked = self.situation.model.clone();
+        let running = self.situation.model.clone().unwrap_or_default();
         let picked = models
             .iter()
-            .find(|model| {
-                Some(&model.key) == picked.as_ref() || Some(&model.name) == picked.as_ref()
+            .find(|model| [&model.key, &model.name].contains(&&running))
+            .or_else(|| {
+                let family = |model: &&Model| running.split('-').any(|part| part == model.key);
+                models.iter().find(family)
             })
             .map(|model| model.key.clone());
         self.list_of(items.collect(), picked.as_deref(), "No model was offered");
@@ -656,24 +658,26 @@ impl Composer {
         h_flex()
             .min_w_0()
             .gap_0p5()
-            .child(pill(
-                "mode",
-                Listing::Modes,
-                Some(if skips {
-                    IconName::ShieldAlert
-                } else {
-                    IconName::Shield
-                }),
-                self.mode_name().unwrap_or_else(|| "Permissions".to_owned()),
-                skips,
-                "What it may do without asking. Alt+P, or Shift+Tab for the next one",
-            ))
+            .when(self.situation.has_modes, |this| {
+                this.child(pill(
+                    "mode",
+                    Listing::Modes,
+                    Some(if skips {
+                        IconName::ShieldAlert
+                    } else {
+                        IconName::Shield
+                    }),
+                    self.mode_name().unwrap_or_else(|| "Permissions".to_owned()),
+                    skips,
+                    "What it may do without asking. Alt+P, or Shift+Tab for the next one",
+                ))
+            })
             .child(pill(
                 "model",
                 Listing::Models,
                 None,
                 self.situation
-                    .model
+                    .model_name
                     .clone()
                     .unwrap_or_else(|| "Model".to_owned()),
                 false,
@@ -782,7 +786,7 @@ impl Render for Composer {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
-                if this.situation.has_settings {
+                if this.situation.has_settings && this.situation.has_modes {
                     cx.emit(ComposerEvent::NextMode);
                 }
                 cx.stop_propagation();
@@ -804,7 +808,9 @@ impl Render for Composer {
                     "escape" if this.list.take().is_some() => cx.notify(),
                     "escape" if this.situation.can_stop => cx.emit(ComposerEvent::Stop),
                     "m" if has_settings => this.offer(Listing::Models, cx),
-                    "p" if has_settings => this.offer(Listing::Modes, cx),
+                    "p" if has_settings && this.situation.has_modes => {
+                        this.offer(Listing::Modes, cx);
+                    }
                     "e" if has_settings => this.offer(Listing::Efforts, cx),
                     _ => return,
                 }

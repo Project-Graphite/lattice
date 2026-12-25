@@ -225,7 +225,7 @@ impl Body {
 
     pub fn show(&self, cx: &App) -> Div {
         let ink = ink(cx);
-        let mono = || div().font_family(MONO_FONT).text_size(px(12.));
+        let mono = || div().font_family(MONO_FONT).text_size(px(13.));
         let block = |id: &'static str| {
             div()
                 .id(id)
@@ -235,7 +235,7 @@ impl Body {
                 .rounded(px(6.))
                 .bg(ink.raised)
         };
-        let quiet = |text: String| div().text_size(px(12.)).text_color(ink.muted).child(text);
+        let quiet = |text: String| div().text_size(px(13.)).text_color(ink.muted).child(text);
         let listed = |fields: &[(String, String)]| {
             v_flex()
                 .gap_1p5()
@@ -266,7 +266,7 @@ impl Body {
                 )
                 .children(outside.then(|| {
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .text_color(ink.danger)
                         .child("Asks to run outside the sandbox")
                 })),

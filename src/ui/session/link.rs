@@ -24,6 +24,7 @@ const LOOKS_AGAIN: Duration = Duration::from_millis(50);
 const ENDS_WITHIN: Duration = Duration::from_secs(8);
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
 const TAKEN_WITHIN: Duration = Duration::from_secs(20);
+const MODE_TURNS_WITHIN: Duration = Duration::from_secs(3);
 const MODES_TRIED: u8 = 6;
 const NEXT_MODE: &[u8] = b"\x1b[Z";
 
@@ -67,7 +68,7 @@ pub struct Direct {
     sent: usize,
     told: Option<(Activity, Option<Instant>)>,
     meant: Option<String>,
-    wants_mode: Option<(String, u8)>,
+    wants_mode: Option<(String, u8, Instant)>,
     _taking: Option<Task<()>>,
 }
 
@@ -225,7 +226,9 @@ impl SessionTab {
                 }
                 Event::Status(status) => {
                     self.direct.status.take(status.clone());
-                    self.follow_mode(cx);
+                    if status.mode.is_some() {
+                        self.follow_mode(cx);
+                    }
                 }
                 Event::Offers(offers) => {
                     joined(&mut self.direct.offers, offers.clone());
@@ -650,7 +653,7 @@ impl SessionTab {
         if self.agent != Some(Agent::Claude) {
             self.direct.status.mode = Some(mode);
         } else if self.direct.status.mode.as_ref() != Some(&mode) {
-            self.direct.wants_mode = Some((mode, 0));
+            self.direct.wants_mode = Some((mode, 0, Instant::now()));
             self.step_mode(cx);
         }
     }
@@ -692,10 +695,11 @@ impl SessionTab {
     }
 
     fn follow_mode(&mut self, cx: &mut Context<Self>) {
-        let Some((wanted, tried)) = self.direct.wants_mode.take() else {
+        let Some((wanted, tried, since)) = self.direct.wants_mode.take() else {
             return;
         };
-        if self.direct.status.mode.as_ref() == Some(&wanted) {
+        if self.direct.status.mode.as_ref() == Some(&wanted) || since.elapsed() > MODE_TURNS_WITHIN
+        {
             return;
         }
         if tried == MODES_TRIED {
@@ -703,7 +707,7 @@ impl SessionTab {
                 hub.fail("Claude Code does not offer that in this session", cx);
             });
         }
-        self.direct.wants_mode = Some((wanted, tried + 1));
+        self.direct.wants_mode = Some((wanted, tried + 1, Instant::now()));
         self.step_mode(cx);
     }
 
@@ -770,5 +774,202 @@ impl SessionTab {
         };
         cx.notify();
         self.direct.notice.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::direct::Answer;
+    use crate::mailbox::Mailbox;
+    use crate::terminal::Terminal;
+    use crate::ui::saying::tests::{echoing, live};
+    use crate::ui::session::tests::Told;
+    use beacon_core::PermissionKind;
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+    use std::cell::RefCell;
+    use std::prelude::v1::test;
+
+    struct Wire {
+        told: Mailbox<Event>,
+        commands: Rc<RefCell<Vec<Command>>>,
+        tab: Entity<SessionTab>,
+    }
+
+    impl Wire {
+        fn new(told: &mut Told, terminal: Option<Entity<Terminal>>) -> Self {
+            let mailbox = Mailbox::new();
+            let commands = Rc::<RefCell<Vec<_>>>::default();
+            let (hub, heard) = (told.hub.clone(), commands.clone());
+            let connection = Connection::new(mailbox.clone(), move |command| {
+                heard.borrow_mut().push(command);
+            });
+            let tab = told.cx.update(|window, cx| {
+                cx.new(|cx| {
+                    let mut tab = SessionTab::past(hub, "gate".to_owned(), window, cx);
+                    let has_taken_over = terminal.is_none();
+                    if has_taken_over {
+                        tab.agent = Some(Agent::Codex);
+                    }
+                    tab.terminal = terminal;
+                    tab.offer(cx);
+                    tab.show(true, window, cx);
+                    tab.connect(connection, has_taken_over, window, cx);
+                    tab
+                })
+            });
+            told.show(&tab);
+            Self {
+                told: mailbox,
+                commands,
+                tab,
+            }
+        }
+
+        fn say(&self, told: &mut Told, events: impl IntoIterator<Item = Event>) {
+            for event in events {
+                self.told.send(event);
+            }
+            told.cx.executor().advance_clock(TOGETHER);
+            told.cx.run_until_parked();
+        }
+
+        fn send(&self, told: &mut Told, text: &str) {
+            told.cx.update(|window, cx| {
+                self.tab.update(cx, |tab, cx| {
+                    tab.composer
+                        .update(cx, |composer, cx| composer.write(text, window, cx));
+                    tab.send(false, window, cx);
+                });
+            });
+            told.cx.run_until_parked();
+        }
+
+        fn sent(&self) -> Vec<String> {
+            let commands = self.commands.borrow();
+            let sent = commands.iter().filter_map(|command| match command {
+                Command::Send { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            sent.collect()
+        }
+
+        fn written(&self, told: &mut Told) -> String {
+            self.tab
+                .read_with(told.cx, |tab, cx| tab.composer.read(cx).text(cx))
+        }
+
+        fn activity(&self, told: &mut Told) -> Option<Activity> {
+            told.hub
+                .read_with(told.cx, |hub, _| Some(hub.live_session("gate")?.activity))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_moved_here_is_talked_to_one_turn_at_a_time(cx: &mut TestAppContext) {
+        let mut told = Told::new("moved-here", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Idle));
+        wire.send(&mut told, "Oil the hinge");
+        assert_eq!(wire.sent(), ["Oil the hinge"]);
+        assert_eq!(wire.written(&mut told), "");
+        let taken = Event::Taken("said-1".to_owned());
+        wire.say(&mut told, [Event::Began, taken]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Working));
+
+        wire.send(&mut told, "Paint the post");
+        assert_eq!(wire.sent().len(), 1);
+        wire.say(&mut told, [Event::Over(Ending::Done)]);
+        assert_eq!(wire.sent(), ["Oil the hinge", "Paint the post"]);
+
+        wire.send(&mut told, "Close the gate");
+        let trouble = Event::Problem("The model is busy".to_owned());
+        wire.say(
+            &mut told,
+            [Event::Began, trouble, Event::Over(Ending::Failed)],
+        );
+        assert_eq!(wire.sent().len(), 2);
+        assert_eq!(wire.written(&mut told), "Close the gate");
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert_eq!(tab.direct.failed.as_deref(), Some("The model is busy"));
+        });
+
+        wire.send(&mut told, "Close the gate");
+        assert_eq!(wire.sent().len(), 3);
+        let turn = |told: &mut Told| {
+            told.cx
+                .update(|window, cx| wire.tab.update(cx, |tab, cx| tab.turn(window, cx)));
+        };
+        turn(&mut told);
+        assert!(!wire.commands.borrow().contains(&Command::End));
+        wire.say(&mut told, [Event::Began, Event::Over(Ending::Done)]);
+        assert!(wire.commands.borrow().contains(&Command::End));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_terminal_with_a_bridge_asks_in_its_conversation(cx: &mut TestAppContext) {
+        let mut told = Told::new("bridged", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.live.sessions = vec![live("gate", Activity::Working, 1)];
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let asked = Asked {
+            key: "7".to_owned(),
+            kind: PermissionKind::Tool,
+            tool: "Bash".to_owned(),
+            input: json!({"command": "cargo test"}),
+            why: None,
+            plan: None,
+            lasting: Vec::new(),
+        };
+        told.cx
+            .update(|window, cx| wire.tab.update(cx, |tab, cx| tab.focus(window, cx)));
+        wire.say(
+            &mut told,
+            [
+                Event::Session("gate".to_owned()),
+                Event::Ready,
+                Event::Began,
+                Event::Text {
+                    at: "a".to_owned(),
+                    piece: "Let me look".to_owned(),
+                },
+                Event::Asks(asked),
+            ],
+        );
+        assert_eq!(wire.commands.borrow()[..], [Command::Front(true)]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.is_working);
+            assert_eq!(tab.asks_here().len(), 1);
+        });
+        std::thread::sleep(Duration::from_millis(450));
+        told.cx.simulate_keystrokes("alt-y");
+        told.cx.run_until_parked();
+        let allowed = Command::Answer {
+            key: "7".to_owned(),
+            answer: Answer::Allow,
+        };
+        assert_eq!(wire.commands.borrow().last(), Some(&allowed));
+        wire.say(&mut told, [Event::Settled("7".to_owned())]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Working));
+        wire.tab
+            .read_with(told.cx, |tab, _| assert!(tab.asks_here().is_empty()));
+
+        wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
+        wire.tab.read_with(told.cx, |tab, cx| {
+            assert!(!tab.is_linked() && tab.is_running(cx));
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
     }
 }

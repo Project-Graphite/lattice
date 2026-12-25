@@ -334,7 +334,7 @@ impl RequestCard {
             .border_color(ink.outline_strong)
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(13.))
                     .text_color(ink.muted)
                     .child("Always allow what matches"),
             )
@@ -354,7 +354,7 @@ impl RequestCard {
                             .rounded(px(6.))
                             .border_1()
                             .border_color(if on { ink.text } else { ink.outline_strong })
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(if on { ink.text } else { ink.muted })
                             .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
@@ -421,7 +421,7 @@ impl RequestCard {
                 .gap_2()
                 .child(if unread(&self.request) {
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.))
                         .text_color(ink.muted)
                         .child("The plan is still loading. Read it in the session")
                         .into_any_element()
@@ -452,7 +452,7 @@ impl RequestCard {
                         .into_iter()
                         .flatten()
                         .map(|allowed| {
-                            div().text_size(px(12.)).child(self.readable(&format!(
+                            div().text_size(px(13.)).child(self.readable(&format!(
                                 "Also asks to allow {}: {}",
                                 allowed["tool"].as_str().unwrap_or_default(),
                                 allowed["prompt"].as_str().unwrap_or_default()
@@ -492,11 +492,11 @@ impl RequestCard {
                                         v_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(div().text_size(px(12.5)).child(label.clone()))
+                                            .child(div().text_size(px(13.)).child(label.clone()))
                                             .when(!about.is_empty(), |this| {
                                                 this.child(
                                                     div()
-                                                        .text_size(px(11.5))
+                                                        .text_size(px(13.))
                                                         .text_color(ink.muted)
                                                         .child(about.clone()),
                                                 )
@@ -571,7 +571,7 @@ impl Render for RequestCard {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.5))
+                                    .text_size(px(13.))
                                     .text_color(ink.muted)
                                     .child(about),
                             ),
@@ -605,7 +605,7 @@ impl Render for RequestCard {
             .children(self.danger.clone().map(|reason| {
                 h_flex()
                     .gap_1p5()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .text_color(ink.danger)
                     .child(icon(IconName::TriangleAlert, 12.))
                     .child(format!("This can destroy something: {reason}"))
@@ -630,12 +630,16 @@ impl RequestCard {
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = ink(cx);
+        let (allow, deny) = match &self.here {
+            Some(_) => ("Alt+Y", "Alt+N"),
+            None => ("A", "D"),
+        };
         let hint = |key: &'static str| {
             self.keys.then(|| {
                 div()
                     .font_family(MONO_FONT)
-                    .text_size(px(10.5))
-                    .opacity(0.6)
+                    .text_size(px(12.))
+                    .opacity(0.8)
                     .child(key)
             })
         };
@@ -673,7 +677,7 @@ impl RequestCard {
                                 _ if self.armed.is_some() => "Press again to allow",
                                 _ => "Allow",
                             })
-                            .children(hint("A"))
+                            .children(hint(allow))
                             .loading(self.sending)
                             .disabled(unread(&self.request))
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
@@ -721,7 +725,7 @@ impl RequestCard {
                     } else {
                         "Deny"
                     })
-                    .children(hint("D"))
+                    .children(hint(deny))
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, _, cx| this.deny(false, cx))),
             )

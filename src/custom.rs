@@ -436,7 +436,11 @@ pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
 ];
 
 pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
-    shortcut("terminal::Find", "Find in the terminal", &["ctrl-f"]),
+    shortcut(
+        "terminal::Find",
+        "Find in the terminal or the conversation",
+        &["ctrl-f"],
+    ),
     shortcut(
         "terminal::PreviousCommand",
         "Go to the command above",

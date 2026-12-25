@@ -1,4 +1,5 @@
-use super::{Search, SessionTab};
+use super::SessionTab;
+use super::finding::Search;
 use crate::agents::conversation::{Conversation, State};
 use crate::agents::edits::Kind;
 use crate::agents::steps::{Change, Ending, Picture, Step};
@@ -273,6 +274,47 @@ impl SessionTab {
         self.rows = rows;
     }
 
+    pub(super) fn way_down(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        if self.part.is_some()
+            || self.list.is_following_tail()
+            || self.list.is_scrolled_to_end() == Some(true)
+        {
+            return None;
+        }
+        Some(
+            h_flex()
+                .absolute()
+                .bottom_3()
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    h_flex()
+                        .id("down")
+                        .h(px(32.))
+                        .px_3()
+                        .gap_1p5()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(ink.outline_strong)
+                        .bg(ink.overlay)
+                        .shadow_md()
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(ink.text)
+                        .hover(|style| style.bg(ink.raised))
+                        .child(icon(IconName::ArrowDown, 13.))
+                        .child(if self.is_working {
+                            "Follow along"
+                        } else {
+                            "Latest"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.show_latest(cx))),
+                ),
+        )
+    }
+
     pub(super) fn measure_from(&mut self, index: usize) {
         let from = self.rows.partition_point(|row| match row {
             Row::Entry(at) => *at < index,
@@ -382,7 +424,8 @@ impl SessionTab {
         let sought = self
             .search
             .as_ref()
-            .is_some_and(|search: &Search| self.is_at(index, search.places[search.at]));
+            .and_then(Search::place)
+            .is_some_and(|place| self.is_at(index, place));
         let state = self.said().state(index);
         let wide = self.wide().when(sought, |this| {
             this.rounded(px(8.)).bg(ink.selection.opacity(0.6))

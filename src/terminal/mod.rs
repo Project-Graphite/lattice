@@ -1,6 +1,7 @@
 mod draft;
 mod element;
 mod find;
+pub use find::Find;
 mod keys;
 mod links;
 mod marks;
