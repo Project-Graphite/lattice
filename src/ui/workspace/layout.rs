@@ -1,3 +1,4 @@
+use super::docking::sliver;
 use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace, bring_forward, fresh};
 use crate::panes::{self, GAP, Rect, Side, Tree};
 use crate::theme::ink;
@@ -55,6 +56,14 @@ impl Workspace {
             .into_iter()
             .map(|(pane, rect)| (pane.id, rect))
             .collect()
+    }
+
+    pub(super) fn rect_of(&self, pane: u64, window: &Window) -> Rect {
+        self.rects(window)
+            .into_iter()
+            .find(|(known, _)| *known == pane)
+            .map(|(_, rect)| rect)
+            .unwrap_or_default()
     }
 
     pub(super) fn join_panes(&mut self) {
@@ -316,7 +325,12 @@ impl Workspace {
         }
     }
 
-    fn land_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn land_files(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mut aim) = self.aim.take() else {
             return;
         };
@@ -459,31 +473,14 @@ impl Workspace {
                     this.aim_body(pane, event.event.position, event.bounds, None, true, cx);
                 }),
             )
-            .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
-                if let Some(aim) = this.aim.take() {
-                    this.land(dragged.load.clone(), aim, window, cx);
-                }
-            }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.land_files(paths, window, cx);
-            }))
+            .map(|this| Self::lands(this, cx))
             .child(view)
             .children(preview)
     }
 
-    pub(super) fn drop_on_strip(
-        &mut self,
-        load: Option<Load>,
-        paths: Option<&ExternalPaths>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(paths) = paths {
-            self.land_files(paths, window, cx);
-        } else if let Some(load) = load
-            && let Some(aim) = self.aim.take()
-        {
-            self.land(load, aim, window, cx);
+    pub(super) fn land_aimed(&mut self, load: &Load, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(aim) = self.aim.take() {
+            self.land(load.clone(), aim, window, cx);
         }
     }
 
@@ -561,16 +558,9 @@ impl Workspace {
                             }
                         })
                         .child(
-                            div()
+                            sliver(across, 1.)
                                 .bg(ink.outline)
-                                .group_hover(name, |style| style.bg(ink.muted))
-                                .map(|this| {
-                                    if across {
-                                        this.w(px(1.)).h_full()
-                                    } else {
-                                        this.h(px(1.)).w_full()
-                                    }
-                                }),
+                                .group_hover(name, |style| style.bg(ink.muted)),
                         )
                         .on_drag(grip, |grip, _, _, cx| cx.new(|_| grip.clone()))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -629,22 +619,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let focuses = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+            if this.order().contains(&pane) {
+                this.focus_pane(pane, cx);
+            }
+        });
         if single {
-            return self
-                .body(pane, window, cx)
-                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                    if this.order().contains(&pane) {
-                        this.focus_pane(pane, cx);
-                    }
-                }))
-                .into_any_element();
+            let body = self.body(pane, window, cx);
+            return body.capture_any_mouse_down(focuses).into_any_element();
         }
-        let rect = self
-            .rects(window)
-            .into_iter()
-            .find(|(known, _)| *known == pane)
-            .map(|(_, rect)| rect)
-            .unwrap_or_default();
+        let rect = self.rect_of(pane, window);
         let lower = rect.y > self.area.y + 1.;
         let strip = lower.then(|| self.lower_strip(pane, rect.w, window, cx));
         let body = self.body(pane, window, cx);
@@ -653,11 +637,7 @@ impl Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                if this.order().contains(&pane) {
-                    this.focus_pane(pane, cx);
-                }
-            }))
+            .capture_any_mouse_down(focuses)
             .children(strip)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()

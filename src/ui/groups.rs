@@ -1,7 +1,9 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
 use super::session::SessionTab;
-use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
+use super::workspace::{
+    GroupOpenTabs, ImportGroups, NewGroup, cross, dispatches, menu_item, opens,
+};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
 use crate::agents::Agent;
 use crate::files;
@@ -101,12 +103,21 @@ impl Hub {
         homes.is_empty() || sight.root().is_some_and(|root| homes.contains(&root.space))
     }
 
-    pub fn change_groups(&mut self, change: impl FnOnce(&mut Groups), cx: &mut Context<Self>) {
+    pub fn change_groups<T>(
+        &mut self,
+        change: impl FnOnce(&mut Groups) -> T,
+        cx: &mut Context<Self>,
+    ) -> T {
         self.grouping.undo = None;
-        change(&mut self.state.groups);
+        let changed = change(&mut self.state.groups);
         self.save_state(cx);
         self.look_for_groups(cx);
         cx.notify();
+        changed
+    }
+
+    fn change_group(&mut self, id: u64, change: impl FnOnce(&mut Group), cx: &mut Context<Self>) {
+        self.change_groups(|groups| groups.get_mut(id).map(change), cx);
     }
 
     fn take_away(
@@ -154,13 +165,13 @@ impl Hub {
     fn create_group(&mut self, name: &str, members: Vec<Member>, cx: &mut Context<Self>) -> u64 {
         let space = self.screens.front().map(|screen| screen.saved.current);
         let space = space.map(|space| lead(&self.scopes, space));
-        let mut id = 0;
-        self.change_groups(
+        let id = self.change_groups(
             |groups| {
-                id = groups.create(name, members);
+                let id = groups.create(name, members);
                 if let Some(group) = groups.get_mut(id) {
                     group.space = space;
                 }
+                id
             },
             cx,
         );
@@ -467,12 +478,9 @@ fn takes<E: InteractiveElement>(
                 return new_group(&inside, vec![member], |_, _, _| {}, window, cx);
             };
             inside.update(cx, |hub, cx| match dropped.from {
-                Some(from) => hub.change_groups(
-                    |groups| {
-                        groups.move_member(from, into, at);
-                    },
-                    cx,
-                ),
+                Some(from) => {
+                    hub.change_groups(|groups| groups.move_member(from, into, at), cx);
+                }
                 None => hub.add_to_group(into, vec![member], at, cx),
             });
         })
@@ -493,18 +501,6 @@ fn takes<E: InteractiveElement>(
                 ),
             }
         })
-}
-
-fn act(
-    hub: &Entity<Hub>,
-    label: impl Into<SharedString>,
-    name: IconName,
-    run: impl Fn(&mut Hub, &mut Context<Hub>) + 'static,
-) -> PopupMenuItem {
-    let hub = hub.clone();
-    PopupMenuItem::new(label)
-        .icon(icon(name, 14.))
-        .on_click(move |_, _, cx| hub.update(cx, |hub, cx| run(hub, cx)))
 }
 
 pub fn new_group(
@@ -571,10 +567,10 @@ pub fn add_menu(
             let menu = menu.min_w(px(180.)).check_side(Side::Right);
             let menu = groups.iter().fold(menu, |menu, (group, holds)| {
                 let (id, member) = (group.id, member.clone());
-                let toggle = move |hub: &mut Hub, cx: &mut Context<Hub>| {
+                let (name, glyph) = (group.name.clone(), group.mark.icon());
+                let item = menu_item(&hub.downgrade(), name, glyph, move |hub, _, cx| {
                     hub.toggle_member(id, member.clone(), cx);
-                };
-                let item = act(&hub, group.name.clone(), group.mark.icon(), toggle);
+                });
                 menu.item(item.checked(*holds))
             });
             let (hub, member) = (hub.clone(), member.clone());
@@ -691,12 +687,10 @@ impl GroupsPanel {
         let text = editing.input.read(cx).value().trim().to_owned();
         self.hub.update(cx, |hub, cx| match editing.edit {
             Edit::Name(id) => hub.change_groups(|groups| groups.rename(id, &text), cx),
-            Edit::Command(id, at) => hub.change_groups(
-                |groups| {
-                    if let Some(Member::Terminal { command, .. }) = groups
-                        .get_mut(id)
-                        .and_then(|group| group.members.get_mut(at))
-                    {
+            Edit::Command(id, at) => hub.change_group(
+                id,
+                |group| {
+                    if let Some(Member::Terminal { command, .. }) = group.members.get_mut(at) {
                         *command = (!text.is_empty()).then_some(text);
                     }
                 },
@@ -753,12 +747,11 @@ impl GroupsPanel {
         self.choose_paths(
             true,
             move |paths, hub, cx| {
-                hub.change_groups(
-                    |groups| {
+                hub.change_group(
+                    id,
+                    |group| {
                         if let Some(Member::New { folder, .. } | Member::Terminal { folder, .. }) =
-                            groups
-                                .get_mut(id)
-                                .and_then(|group| group.members.get_mut(at))
+                            group.members.get_mut(at)
                             && let Some(chosen) = paths.into_iter().next()
                         {
                             *folder = chosen;
@@ -778,24 +771,22 @@ impl GroupsPanel {
             let folder = self.desk.read(cx).folder.clone();
             folder.unwrap_or_else(|| hub.paths.home.clone())
         };
-        let panel = cx.entity();
+        let panel = cx.weak_entity();
         PopupMenu::build(window, cx, move |menu, _, cx| {
             let add = |label: String, name, member: Member| {
-                act(&hub, label, name, move |hub, cx| {
+                menu_item(&hub.downgrade(), label, name, move |hub, _, cx| {
                     hub.add_to_group(id, vec![member.clone()], None, cx);
                 })
             };
-            let own =
-                |label: &'static str,
-                 name,
-                 run: fn(&mut Self, u64, &mut Window, &mut Context<Self>)| {
-                    let panel = panel.clone();
-                    PopupMenuItem::new(label).icon(icon(name, 14.)).on_click(
-                        move |_, window, cx| {
-                            panel.update(cx, |this, cx| run(this, id, window, cx));
-                        },
-                    )
-                };
+            let pick = |label: &'static str, name, directories| {
+                menu_item(&panel, label, name, move |this, _, cx| {
+                    this.choose_paths(
+                        directories,
+                        move |paths, hub, cx| hub.add_paths(id, paths, None, cx),
+                        cx,
+                    );
+                })
+            };
             let place = files::name(&folder);
             let menu = menu.min_w(px(240.)).label(format!("In {place}")).item(add(
                 "Terminal".to_owned(),
@@ -818,27 +809,14 @@ impl GroupsPanel {
                     ))
                 })
                 .separator()
-                .item(own(
+                .item(menu_item(
+                    &panel,
                     "Web page…",
                     IconName::Globe,
-                    |this, id, window, cx| {
-                        this.edit(Edit::Page(id), window, cx);
-                    },
+                    move |this, window, cx| this.edit(Edit::Page(id), window, cx),
                 ))
-                .item(own("Files…", IconName::File, |this, id, _, cx| {
-                    this.choose_paths(
-                        false,
-                        move |paths, hub, cx| hub.add_paths(id, paths, None, cx),
-                        cx,
-                    );
-                }))
-                .item(own("Folder…", IconName::Folder, |this, id, _, cx| {
-                    this.choose_paths(
-                        true,
-                        move |paths, hub, cx| hub.add_paths(id, paths, None, cx),
-                        cx,
-                    );
-                }))
+                .item(pick("Files…", IconName::File, false))
+                .item(pick("Folder…", IconName::Folder, true))
         })
     }
 
@@ -848,31 +826,24 @@ impl GroupsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
-        let hub = self.hub.clone();
-        let panel = cx.entity();
-        let (mark, listening) = {
-            let hub = hub.read(cx);
-            hub.state
-                .groups
-                .get(id)
-                .map_or_else(Default::default, |group| {
-                    (group.mark, hub.listeners(group).len())
-                })
-        };
+        let (hub, panel) = (self.hub.downgrade(), cx.weak_entity());
+        let known = self.hub.read(cx);
+        let group = known.state.groups.get(id);
+        let (mark, listening) = group.map_or_else(Default::default, |group| {
+            (group.mark, known.listeners(group).len())
+        });
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let own = |label: &'static str, name, edit: Edit| {
-                let panel = panel.clone();
-                PopupMenuItem::new(label)
-                    .icon(icon(name, 14.))
-                    .on_click(move |_, window, cx| {
-                        panel.update(cx, |this, cx| this.edit(edit, window, cx));
-                    })
+                menu_item(&panel, label, name, move |this, window, cx| {
+                    this.edit(edit, window, cx);
+                })
             };
             let open = |label: &'static str, name, open: Open| {
-                act(&hub, label, name, move |hub, cx| hub.open(open.clone(), cx))
+                menu_item(&hub, label, name, move |hub, _, cx| {
+                    hub.open(open.clone(), cx);
+                })
             };
             let marks = hub.clone();
-            let copied = hub.clone();
             menu.min_w(px(200.))
                 .item(open("Switch to it", IconName::Play, Open::Group(id)))
                 .item(open(
@@ -897,34 +868,29 @@ impl GroupsPanel {
                     cx,
                     move |menu, _, _| {
                         Mark::ALL.into_iter().fold(menu, |menu, other| {
-                            menu.item(
-                                act(&marks, other.name(), other.icon(), move |hub, cx| {
-                                    hub.change_groups(
-                                        |groups| {
-                                            if let Some(group) = groups.get_mut(id) {
-                                                group.mark = other;
-                                            }
-                                        },
-                                        cx,
-                                    );
-                                })
-                                .checked(other == mark),
-                            )
+                            let (name, glyph) = (other.name(), other.icon());
+                            let item = menu_item(&marks, name, glyph, move |hub, _, cx| {
+                                hub.change_group(id, |group| group.mark = other, cx);
+                            });
+                            menu.item(item.checked(other == mark))
                         })
                     },
                 )
-                .item(act(&copied, "Duplicate", IconName::Copy, move |hub, cx| {
-                    hub.change_groups(
-                        |groups| {
-                            groups.duplicate(id);
-                        },
-                        cx,
-                    );
-                }))
+                .item(menu_item(
+                    &hub,
+                    "Duplicate",
+                    IconName::Copy,
+                    move |hub, _, cx| {
+                        hub.change_groups(|groups| groups.duplicate(id), cx);
+                    },
+                ))
                 .separator()
-                .item(act(&hub, "Delete", IconName::Trash, move |hub, cx| {
-                    hub.delete_group(id, cx);
-                }))
+                .item(menu_item(
+                    &hub,
+                    "Delete",
+                    IconName::Trash,
+                    move |hub, _, cx| hub.delete_group(id, cx),
+                ))
         })
     }
 
@@ -936,58 +902,46 @@ impl GroupsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
-        let hub = self.hub.clone();
-        let panel = cx.entity();
+        let (hub, panel) = (self.hub.downgrade(), cx.weak_entity());
         PopupMenu::build(window, cx, move |menu, _, _| {
-            let opened = member.clone();
-            let commanded = matches!(
-                member,
-                Member::Terminal {
-                    command: Some(_),
-                    ..
-                }
-            );
+            let command = match &member {
+                Member::Terminal { command, .. } => Some(if command.is_some() {
+                    "Change the command…"
+                } else {
+                    "Run a command when it opens…"
+                }),
+                _ => None,
+            };
+            let starts = matches!(member, Member::Terminal { .. } | Member::New { .. });
             menu.min_w(px(200.))
-                .item(act(&hub, "Open", IconName::Play, move |hub, cx| {
-                    hub.open(Open::Member(opened.clone()), cx);
-                }))
-                .when(matches!(member, Member::Terminal { .. }), |menu| {
-                    let panel = panel.clone();
-                    menu.item(
-                        PopupMenuItem::new(if commanded {
-                            "Change the command…"
-                        } else {
-                            "Run a command when it opens…"
-                        })
-                        .icon(icon(IconName::Code, 14.))
-                        .on_click(move |_, window, cx| {
-                            panel.update(cx, |this, cx| {
-                                this.edit(Edit::Command(id, at), window, cx);
-                            });
-                        }),
-                    )
+                .item(menu_item(
+                    &hub,
+                    "Open",
+                    IconName::Play,
+                    move |hub, _, cx| hub.open(Open::Member(member.clone()), cx),
+                ))
+                .when_some(command, |menu, label| {
+                    menu.item(menu_item(
+                        &panel,
+                        label,
+                        IconName::Code,
+                        move |this, window, cx| this.edit(Edit::Command(id, at), window, cx),
+                    ))
                 })
-                .when(
-                    matches!(member, Member::Terminal { .. } | Member::New { .. }),
-                    |menu| {
-                        let panel = panel.clone();
-                        menu.item(
-                            PopupMenuItem::new("Choose another folder…")
-                                .icon(icon(IconName::FolderOpen, 14.))
-                                .on_click(move |_, _, cx| {
-                                    panel.update(cx, |this, cx| this.move_to_folder(id, at, cx));
-                                }),
-                        )
-                    },
-                )
+                .when(starts, |menu| {
+                    menu.item(menu_item(
+                        &panel,
+                        "Choose another folder…",
+                        IconName::FolderOpen,
+                        move |this, _, cx| this.move_to_folder(id, at, cx),
+                    ))
+                })
                 .separator()
-                .item(act(
+                .item(menu_item(
                     &hub,
                     "Remove from group",
                     IconName::Close,
-                    move |hub, cx| {
-                        hub.remove_member(id, at, cx);
-                    },
+                    move |hub, _, cx| hub.remove_member(id, at, cx),
                 ))
         })
     }
@@ -1007,7 +961,7 @@ impl GroupsPanel {
         let mark = hub
             .member_activity(member, cx)
             .map(|activity| state_mark(activity, cx));
-        let (opened, menu) = (member.clone(), member.clone());
+        let menu = member.clone();
         let key = group * 10_000 + at as u64;
         let line = h_flex()
             .id(("member", key))
@@ -1055,18 +1009,11 @@ impl GroupsPanel {
                             .child(mark)
                     }))
                     .child(
-                        div()
-                            .id(("remove", key))
+                        cross(("remove", key), ink)
                             .absolute()
                             .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
                             .when(!gone, |this| this.invisible())
                             .group_hover("member", |style| style.visible())
-                            .hover(|style| style.bg(ink.outline_strong))
-                            .child(icon(IconName::Close, 12.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.hub
@@ -1088,11 +1035,7 @@ impl GroupsPanel {
                 },
                 Dragged::preview,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let member = opened.clone();
-                this.hub
-                    .update(cx, |hub, cx| hub.open(Open::Member(member), cx));
-            }))
+            .on_click(opens(&self.hub, Open::Member(member.clone())))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1228,12 +1171,7 @@ impl GroupsPanel {
             .on_drop(cx.listener(move |this, dropped: &CarriedGroup, _, cx| {
                 let moved = dropped.id;
                 this.hub.update(cx, |hub, cx| {
-                    hub.change_groups(
-                        |groups| {
-                            groups.move_group(moved, id);
-                        },
-                        cx,
-                    );
+                    hub.change_groups(|groups| groups.move_group(moved, id), cx);
                 });
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1244,14 +1182,7 @@ impl GroupsPanel {
                     this.edit(Edit::Name(id), window, cx);
                 }
                 this.hub.update(cx, |hub, cx| {
-                    hub.change_groups(
-                        |groups| {
-                            if let Some(group) = groups.get_mut(id) {
-                                group.folded = !group.folded;
-                            }
-                        },
-                        cx,
-                    );
+                    hub.change_group(id, |group| group.folded = !group.folded, cx);
                 });
             }))
             .on_mouse_down(
@@ -1334,7 +1265,7 @@ impl Render for GroupsPanel {
             .hover(|style| style.text_color(ink.text))
             .child(icon(IconName::Plus, 13.))
             .child("New group")
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewGroup), cx));
+            .on_click(dispatches(NewGroup));
         v_flex()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -1352,21 +1283,15 @@ impl Render for GroupsPanel {
                             IconName::FolderInput,
                             "Bring in VS Code's session groups",
                         )
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ImportGroups), cx);
-                        }),
+                        .on_click(dispatches(ImportGroups)),
                     )
                     .child(
-                        tool("group-tabs", IconName::ListPlus, "Group the open tabs").on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(Box::new(GroupOpenTabs), cx);
-                            },
-                        ),
+                        tool("group-tabs", IconName::ListPlus, "Group the open tabs")
+                            .on_click(dispatches(GroupOpenTabs)),
                     )
                     .child(
-                        tool("new-group", IconName::Plus, "New group").on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(NewGroup), cx);
-                        }),
+                        tool("new-group", IconName::Plus, "New group")
+                            .on_click(dispatches(NewGroup)),
                     ),
                 cx,
             ))
@@ -1388,9 +1313,7 @@ impl Render for GroupsPanel {
                                     Button::new("group-open-tabs")
                                         .small()
                                         .label("Group the open tabs")
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(GroupOpenTabs), cx);
-                                        })
+                                        .on_click(dispatches(GroupOpenTabs))
                                         .into_any_element(),
                                 ),
                                 cx,
@@ -1417,7 +1340,6 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                 .children(groups.iter().enumerate().map(|(at, group)| {
                     let id = group.id;
                     let (strongest, state) = known.group_state(group, cx);
-                    let opening = hub.clone();
                     let mut kinds: Vec<&Member> = Vec::new();
                     for member in &group.members {
                         if kinds.iter().all(|seen| {
@@ -1474,9 +1396,7 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                                     )
                                 }),
                         )
-                        .on_click(move |_, _, cx| {
-                            opening.update(cx, |hub, cx| hub.open(Open::Group(id), cx));
-                        });
+                        .on_click(opens(hub, Open::Group(id)));
                     takes(card, hub, Some(id), None, cx)
                 })),
         )

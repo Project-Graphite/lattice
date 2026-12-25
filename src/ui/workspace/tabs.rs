@@ -1,5 +1,5 @@
 use super::layout::Aim;
-use super::{BOTTOM, Dragged, Load, NewSession, View, Workspace};
+use super::{BOTTOM, DeedOn, Dragged, Load, NewSession, View, Workspace, cross, menu_item};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::system::WINDOW_BUTTONS;
@@ -109,6 +109,28 @@ impl Strip {
                 _ if y >= ROW => self.first + column,
                 _ => column.min(self.first.saturating_sub(1)),
             }
+    }
+}
+
+pub(super) fn spoken(
+    name: impl Into<SharedString>,
+    lines: Vec<String>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let name = name.into();
+    move |window, cx| {
+        let (name, lines) = (name.clone(), lines.clone());
+        Tooltip::element(move |_, cx| {
+            div()
+                .max_w(px(420.))
+                .child(div().truncate().child(name.clone()))
+                .children(lines.iter().filter(|line| !line.is_empty()).map(|line| {
+                    div()
+                        .truncate()
+                        .text_color(crate::theme::ink(cx).muted)
+                        .child(line.clone())
+                }))
+        })
+        .build(window, cx)
     }
 }
 
@@ -223,167 +245,139 @@ impl Workspace {
         let apart = !self.has_only(id);
         let windows = self.other_windows(cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
-            type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
-            let item = |label: &'static str, glyph, act: Act| {
-                let this = this.clone();
-                PopupMenuItem::new(label)
-                    .icon(icon(glyph, 14.))
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| act(this, id, window, cx)).ok();
-                    })
+            let item = |label: &'static str, glyph, act: DeedOn| {
+                menu_item(&this, label, glyph, move |this, window, cx| {
+                    act(this, id, window, cx);
+                })
             };
-            let mut menu = menu.min_w(px(190.));
-            if preview {
-                menu = menu.item(item("Keep open", IconName::Check, |this, id, _, cx| {
-                    this.keep(id, cx)
-                }));
-            }
             let (label, glyph) = if pinned {
                 ("Unpin tab", IconName::PinOff)
             } else {
                 ("Pin tab", IconName::Pin)
             };
-            menu = menu
-                .item(item(label, glyph, |this, id, _, cx| this.pin(id, cx)))
-                .separator();
-            menu = if below {
-                menu.item(item(
-                    "Move up with the tabs",
-                    IconName::ArrowUp,
-                    |this, id, window, cx| this.move_to_pane(id, this.editor_pane(), window, cx),
-                ))
-            } else {
-                menu.item(item(
-                    "Move to the bottom",
-                    IconName::PanelBottom,
-                    |this, id, window, cx| this.move_to_pane(id, BOTTOM, window, cx),
-                ))
-            };
-            menu.when(splits, |menu| {
-                menu.item(item(
-                    "Split right",
-                    IconName::Columns2,
-                    |this, id, window, cx| this.split_tab(id, Side::Right, window, cx),
-                ))
-                .item(item(
-                    "Split down",
-                    IconName::Rows2,
-                    |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
-                ))
-                .when(across, |menu| {
-                    menu.item(item(
-                        "Move the tab to the other side",
-                        IconName::ArrowRight,
-                        |this, id, window, cx| this.move_across(id, window, cx),
-                    ))
+            let menu = menu
+                .min_w(px(190.))
+                .when(preview, |menu| {
+                    menu.item(item("Keep open", IconName::Check, |this, id, _, cx| {
+                        this.keep(id, cx);
+                    }))
                 })
-            })
-            .when_some(address.clone(), |menu, address| {
-                let copy = |label: &'static str, text: String| {
-                    PopupMenuItem::new(label)
-                        .icon(icon(IconName::Copy, 14.))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        })
-                };
-                let place = place.clone();
-                menu.separator()
-                    .item(copy(
-                        if place.is_some() {
-                            "Copy path"
-                        } else {
-                            "Copy address"
-                        },
-                        address,
+                .item(item(label, glyph, |this, id, _, cx| this.pin(id, cx)))
+                .separator()
+                .item(if below {
+                    let label = "Move up with the tabs";
+                    item(label, IconName::ArrowUp, |this, id, window, cx| {
+                        this.move_to_pane(id, this.editor_pane(), window, cx);
+                    })
+                } else {
+                    let label = "Move to the bottom";
+                    item(label, IconName::PanelBottom, |this, id, window, cx| {
+                        this.move_to_pane(id, BOTTOM, window, cx);
+                    })
+                })
+                .when(splits, |menu| {
+                    menu.item(item(
+                        "Split right",
+                        IconName::Columns2,
+                        |this, id, window, cx| this.split_tab(id, Side::Right, window, cx),
                     ))
-                    .when_some(relative.clone(), |menu, relative| {
-                        menu.item(copy("Copy relative path", relative))
+                    .item(item(
+                        "Split down",
+                        IconName::Rows2,
+                        |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
+                    ))
+                    .when(across, |menu| {
+                        let label = "Move the tab to the other side";
+                        menu.item(item(label, IconName::ArrowRight, Self::move_across))
                     })
-                    .when_some(place, |menu, place| {
-                        let this = this.clone();
-                        menu.item(
-                            PopupMenuItem::new("Show in the file list")
-                                .icon(icon(IconName::FolderTree, 14.))
-                                .on_click(move |_, window, cx| {
-                                    let open = Open::Place(place.clone());
-                                    this.update(cx, |this, cx| this.open(open, window, cx)).ok();
-                                }),
-                        )
-                    })
-            })
-            .when_some(member, |menu, member| {
-                add_menu(menu.separator(), &hub, member, window, cx)
-            })
-            .when(!others.is_empty(), |menu| {
-                let (this, others) = (this.clone(), others.clone());
-                menu.separator().submenu_with_icon(
-                    Some(icon(IconName::AppWindow, 14.)),
-                    "Move to workspace",
-                    window,
-                    cx,
-                    move |mut menu, _, _| {
-                        for (space, name) in others.clone() {
-                            let this = this.clone();
-                            menu = menu.item(PopupMenuItem::new(name).on_click(
-                                move |_, window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.move_to_space(id, space, window, cx);
-                                    })
-                                    .ok();
+                })
+                .when_some(address, |menu, address| {
+                    let copy = |label: &'static str, text: String| {
+                        PopupMenuItem::new(label)
+                            .icon(icon(IconName::Copy, 14.))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            })
+                    };
+                    let label = if place.is_some() {
+                        "Copy path"
+                    } else {
+                        "Copy address"
+                    };
+                    menu.separator()
+                        .item(copy(label, address))
+                        .when_some(relative, |menu, relative| {
+                            menu.item(copy("Copy relative path", relative))
+                        })
+                        .when_some(place, |menu, place| {
+                            let label = "Show in the file list";
+                            menu.item(menu_item(
+                                &this,
+                                label,
+                                IconName::FolderTree,
+                                move |this, window, cx| {
+                                    this.open(Open::Place(place.clone()), window, cx);
                                 },
-                            ));
-                        }
-                        menu
-                    },
-                )
-            })
-            .separator()
-            .when(apart, |menu| {
-                menu.item(item(
-                    "Move to its own window",
-                    IconName::ExternalLink,
-                    |this, id, window, cx| this.tear_off(Load::Tab(id), None, window, cx),
-                ))
-            })
-            .map(|menu| {
-                windows.iter().fold(menu, |menu, (name, screen)| {
-                    let (this, screen) = (this.clone(), screen.clone());
-                    menu.item(
-                        PopupMenuItem::new(format!("Move to {name}'s window"))
-                            .icon(icon(IconName::AppWindow, 14.))
-                            .on_click(move |_, window, cx| {
-                                let screen = screen.clone();
-                                this.update(cx, |this, cx| {
-                                    this.hand_tab(id, screen, None, window, cx);
-                                })
-                                .ok();
-                            }),
+                            ))
+                        })
+                })
+                .when_some(member, |menu, member| {
+                    add_menu(menu.separator(), &hub, member, window, cx)
+                })
+                .when(!others.is_empty(), |menu| {
+                    let this = this.clone();
+                    menu.separator().submenu_with_icon(
+                        Some(icon(IconName::AppWindow, 14.)),
+                        "Move to workspace",
+                        window,
+                        cx,
+                        move |menu, _, _| {
+                            others.iter().fold(menu, |menu, (space, name)| {
+                                let (this, space) = (this.clone(), *space);
+                                menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                    move |_, window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.move_to_space(id, space, window, cx);
+                                        })
+                                        .ok();
+                                    },
+                                ))
+                            })
+                        },
                     )
                 })
-            })
-            .separator()
-            .item(item("Close", IconName::Close, |this, id, window, cx| {
-                this.close(id, window, cx)
-            }))
-            .when(closes_others, |menu| {
-                menu.item(item(
-                    "Close others",
-                    IconName::Close,
-                    |this, id, window, cx| this.close_others(id, window, cx),
-                ))
-                .when(!last, |menu| {
+                .separator()
+                .when(apart, |menu| {
                     menu.item(item(
-                        "Close to the right",
-                        IconName::Close,
-                        |this, id, window, cx| this.close_right(id, window, cx),
+                        "Move to its own window",
+                        IconName::ExternalLink,
+                        |this, id, window, cx| this.tear_off(Load::Tab(id), None, window, cx),
                     ))
-                })
-                .item(item(
-                    "Close all",
-                    IconName::Close,
-                    |this, id, window, cx| this.close_all(id, window, cx),
+                });
+            let menu = windows.into_iter().fold(menu, |menu, (name, screen)| {
+                let label = format!("Move to {name}'s window");
+                menu.item(menu_item(
+                    &this,
+                    label,
+                    IconName::AppWindow,
+                    move |this, window, cx| {
+                        this.hand_tab(id, screen.clone(), None, window, cx);
+                    },
                 ))
-            })
+            });
+            menu.separator()
+                .item(item("Close", IconName::Close, Self::close))
+                .when(closes_others, |menu| {
+                    menu.item(item("Close others", IconName::Close, Self::close_others))
+                        .when(!last, |menu| {
+                            menu.item(item(
+                                "Close to the right",
+                                IconName::Close,
+                                Self::close_right,
+                            ))
+                        })
+                        .item(item("Close all", IconName::Close, Self::close_all))
+                })
         })
     }
 
@@ -474,19 +468,12 @@ impl Workspace {
                                     .child(mark)
                             }))
                             .child(
-                                div()
-                                    .id(("close-tab", id))
+                                cross(("close-tab", id), ink)
                                     .absolute()
                                     .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(4.))
                                     .when(!active || has_mark || tight, |this| this.invisible())
                                     .when(tight, |this| this.bg(ink.overlay))
                                     .group_hover("tab", |style| style.visible())
-                                    .hover(|style| style.bg(ink.outline_strong))
-                                    .child(icon(IconName::Close, 12.))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close(id, window, cx);
@@ -517,27 +504,7 @@ impl Workspace {
                     ink.muted
                 })
                 .child(pill.when(held, |this| this.opacity(0.35)))
-                .tooltip({
-                    let title = title.clone();
-                    move |window, cx| {
-                        let place = place.clone();
-                        let title = title.clone();
-                        Tooltip::element(move |_, cx| {
-                            div()
-                                .max_w(px(420.))
-                                .child(div().truncate().child(title.clone()))
-                                .when(!place.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .truncate()
-                                            .text_color(crate::theme::ink(cx).muted)
-                                            .child(place.clone()),
-                                    )
-                                })
-                        })
-                        .build(window, cx)
-                    }
-                })
+                .tooltip(spoken(title.clone(), vec![place]))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.keep(id, cx);
@@ -729,13 +696,13 @@ impl Workspace {
             .map(|this| Self::lands(this, cx))
     }
 
-    fn lands<E: InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
+    pub(super) fn lands<E: InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
         element
             .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
-                this.drop_on_strip(Some(dragged.load.clone()), None, window, cx);
+                this.land_aimed(&dragged.load, window, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.drop_on_strip(None, Some(paths), window, cx);
+                this.land_files(paths, window, cx);
             }))
     }
 

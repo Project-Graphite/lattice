@@ -1,4 +1,4 @@
-use super::{Dragged, Panel, View, Workspace};
+use super::{Panel, View, Workspace};
 use crate::groups::Member;
 use crate::ui::groups::{Opened, new_group};
 use crate::ui::session::{SessionEvent, SessionTab};
@@ -272,22 +272,6 @@ impl Workspace {
             return;
         }
         self.new_group(members, window, cx);
-    }
-
-    pub(super) fn groups_button(
-        &self,
-        button: Stateful<Div>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        button.on_drag_move(
-            cx.listener(|this, event: &DragMoveEvent<Dragged>, window, cx| {
-                if event.bounds.contains(&event.event.position)
-                    && !this.shows(Panel::Groups.key(), window, cx)
-                {
-                    this.show_panel(Panel::Groups, window, cx);
-                }
-            }),
-        )
     }
 
     pub(super) fn undo_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {

@@ -1,4 +1,3 @@
-use super::layouts::NewLayout;
 use super::packing::Packed;
 use super::saved::{self, SavedSpace, Spaces};
 use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh};
@@ -255,37 +254,26 @@ impl Workspace {
 
     pub(super) fn parked_session(&self, id: &str, cx: &App) -> Option<usize> {
         let held = self
-            .tabs
-            .iter()
-            .filter(|tab| {
-                matches!(&tab.view, View::Session(view) if view.read(cx).id.as_deref() == Some(id))
-            })
-            .filter_map(|tab| self.space_of(tab.id))
+            .tabs_where(|tab| tab.view.session_id(cx) == Some(id))
+            .filter_map(|tab| self.space_of(tab))
             .collect::<Vec<_>>();
-        (!held.contains(&self.shown))
-            .then(|| held.first().copied())
-            .flatten()
+        held.first()
+            .copied()
+            .filter(|_| !held.contains(&self.shown))
     }
 
     pub(super) fn saved_space(&self, at: usize, cx: &App) -> SavedSpace {
         let space = &self.spaces[at];
-        let (folder, panes, focused, visited, bottom, docks) = if at == self.shown {
-            (
-                &self.desk.read(cx).folder,
-                &self.panes,
-                self.focused,
-                &self.visited,
-                &self.bottom,
-                &self.docks,
-            )
+        let panes = self.panes_of(at);
+        let (folder, focused, visited, docks) = if at == self.shown {
+            let folder = &self.desk.read(cx).folder;
+            (folder, self.focused, &self.visited, &self.docks)
         } else {
             let layout = &space.layout;
             (
                 &space.folder,
-                &layout.panes,
                 layout.focused,
                 &layout.visited,
-                &layout.bottom,
                 &layout.docks,
             )
         };
@@ -305,7 +293,7 @@ impl Workspace {
                 .unwrap_or(0),
             panes: panes.filter_map(&mut |pane| Some(self.saved_pane(pane, cx))),
             docks: Some(docks.clone()),
-            bottom: self.saved_pane(bottom, cx),
+            bottom: self.saved_pane(self.bottom_of(at), cx),
             arranged: space.arranged,
             group: space.group,
             members: space.members.clone(),
@@ -331,10 +319,7 @@ impl Workspace {
                         .tabs
                         .iter()
                         .filter(|tab| !tab.preview && held.contains(&tab.id))
-                        .filter_map(|tab| match &tab.view {
-                            View::Session(view) => view.read(cx).id.clone(),
-                            _ => None,
-                        })
+                        .filter_map(|tab| tab.view.session_id(cx).map(str::to_owned))
                         .collect(),
                     everything: space.everything,
                     closed: false,
@@ -598,11 +583,8 @@ impl Workspace {
             self.say("This is the only workspace".into(), false, cx);
             return;
         }
-        let risky = self
-            .with_layouts(id)
-            .into_iter()
-            .filter_map(|id| self.space_at(id))
-            .flat_map(|at| self.tabs_of(at))
+        let tabs = self.tabs_within(&self.with_layouts(id)).into_iter();
+        let risky = tabs
             .filter_map(|tab| self.at_risk(tab, cx))
             .collect::<Vec<_>>();
         let reason = match risky[..] {
@@ -710,9 +692,7 @@ impl Workspace {
         self.detach(tab);
         self.tidy(from);
         self.entry_mut(tab).preview = false;
-        if let View::Session(view) = &self.entry(tab).view
-            && let Some(session) = view.read(cx).id.clone()
-        {
+        if let Some(session) = self.session_in(tab, cx) {
             self.own(to, session);
         }
         self.entry(tab).view.clone().show(false, window, cx);
@@ -772,18 +752,17 @@ impl Workspace {
                     if self.is_here(at) || !self.is_home(&homes, cx) {
                         return self.show_space(at, window, cx);
                     }
-                    let tab = self.tabs_of(at).into_iter().find(|&tab| {
-                        matches!(self.view(tab), Some(View::Session(view)) if view.read(cx).id.as_ref() == Some(id))
-                    });
+                    let tab = self
+                        .tabs_of(at)
+                        .into_iter()
+                        .find(|&tab| self.session_in(tab, cx).as_ref() == Some(id));
                     if let Some(tab) = tab {
                         let pane = self.vacancy().unwrap_or_else(|| self.editor_pane());
                         self.bring(tab, pane);
                     }
                     return;
                 }
-                if self.tabs.iter().any(|tab| {
-                    matches!(&tab.view, View::Session(view) if view.read(cx).id.as_ref() == Some(id))
-                }) {
+                if self.holds(id, cx) {
                     return;
                 }
                 homes
@@ -867,7 +846,7 @@ impl Workspace {
         });
     }
 
-    fn pick_folder(
+    pub(super) fn pick_folder(
         &mut self,
         prompt: &'static str,
         window: &mut Window,
@@ -1017,43 +996,24 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn space_actions(element: Div, cx: &mut Context<Self>) -> Div {
-        element
-            .on_action(cx.listener(|this, new: &NewLayout, window, cx| {
-                this.new_layout(new.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, go: &GoToWorkspace, window, cx| {
-                if let Some(&at) = this.leads().get(go.0 - 1) {
-                    this.show_workspace(this.spaces[at].id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, reopen: &ReopenWorkspace, window, cx| {
-                this.reopen_space(reopen.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CloseWorkspace, window, cx| {
-                this.close_space(this.spaces[this.shown].id, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RenameWorkspace, window, cx| {
-                this.rename_space(this.spaces[this.shown].id, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &AddWorkspaceFolder, window, cx| {
-                this.add_folder(this.spaces[this.shown].id, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ChooseWorkspaceFolder, window, cx| {
-                this.pick_folder("Open", window, cx, |this, folder, window, cx| {
-                    this.hub.update(cx, |hub, cx| {
-                        hub.change_settings(
-                            |settings| {
-                                if !settings.folders.contains(&folder) {
-                                    settings.folders.push(folder.clone());
-                                }
-                            },
-                            cx,
-                        );
-                    });
-                    this.open(Open::Workspace(folder), window, cx);
-                });
-            }))
+    pub(super) fn choose_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder("Open", window, cx, |this, folder, window, cx| {
+            this.keep_folder(folder.clone(), cx);
+            this.open(Open::Workspace(folder), window, cx);
+        });
+    }
+
+    pub(super) fn keep_folder(&self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| {
+                    if !settings.folders.contains(&folder) {
+                        settings.folders.push(folder);
+                    }
+                },
+                cx,
+            );
+        });
     }
 }
 

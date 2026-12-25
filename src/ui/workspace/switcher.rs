@@ -1,7 +1,8 @@
 use super::crossing::follow_from_the_start;
 use super::layout::Aim;
 use super::layouts::outline;
-use super::{Dragged, GoToWorkspace, NewWorkspace, Workspace};
+use super::tabs::spoken;
+use super::{DeedOn, Dragged, GoToWorkspace, NewWorkspace, Workspace, cross, menu_item};
 use crate::custom::WORKSPACES;
 use crate::scopes::{Scope, lead};
 use crate::settings::TopStrip;
@@ -84,17 +85,15 @@ impl Workspace {
         let state = self.space_activity(at, cx);
         let hub = self.hub.read(cx);
         let closes = is_layout || hub.settings.workspaces.strip == TopStrip::Workspaces;
-        let places = space
-            .folders
-            .iter()
-            .map(|folder| hub.short(folder))
-            .collect::<Vec<_>>();
+        let places = space.folders.iter().map(|folder| hub.short(folder));
+        let places = places
+            .chain(state.as_ref().map(|(_, said)| said.clone()))
+            .collect();
         let dragged = DraggedSpace {
             id,
             name: name.clone(),
         };
         let marked = state.is_some();
-        let said = state.as_ref().map(|(_, text)| text.clone());
         let mark = state.map(|(activity, _)| state_mark(activity, cx));
         let color = if shown { ink.text } else { ink.faint };
         let group = space
@@ -138,18 +137,11 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
             .when(closes && (!tight || (shown && !marked)), |this| {
                 this.child(
-                    div()
-                        .id(("close-space", id as usize))
+                    cross(("close-space", id as usize), ink)
                         .size(px(18.))
                         .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
                         .invisible()
                         .group_hover("space", |style| style.visible())
-                        .hover(|style| style.bg(ink.outline_strong))
-                        .child(icon(IconName::Close, 12.))
                         .tooltip(move |window, cx| {
                             Tooltip::new(if is_layout {
                                 "Close layout"
@@ -164,24 +156,7 @@ impl Workspace {
                         })),
                 )
             })
-            .tooltip({
-                let name = name.clone();
-                move |window, cx| {
-                    let (name, places, said) = (name.clone(), places.clone(), said.clone());
-                    Tooltip::element(move |_, cx| {
-                        div()
-                            .max_w(px(420.))
-                            .child(div().truncate().child(name.clone()))
-                            .children(places.iter().chain(&said).map(|line| {
-                                div()
-                                    .truncate()
-                                    .text_color(crate::theme::ink(cx).muted)
-                                    .child(line.clone())
-                            }))
-                    })
-                    .build(window, cx)
-                }
-            })
+            .tooltip(spoken(name, places))
             .on_click(cx.listener(move |this, _, window, cx| this.show_space(at, window, cx)))
             .when(closes, |this| {
                 this.on_mouse_down(
@@ -337,83 +312,67 @@ impl Workspace {
         let (alone, everything) = (sight.is_alone(), sight.everything());
         let apart = self.can_move_out(id);
         move |menu| {
-            type Act = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
-            let item = |label: &'static str, glyph, act: Act| {
-                let this = this.clone();
-                PopupMenuItem::new(label)
-                    .icon(icon(glyph, 14.))
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| act(this, id, window, cx)).ok();
-                    })
+            let item = |label: &'static str, glyph, act: DeedOn| {
+                menu_item(&this, label, glyph, move |this, window, cx| {
+                    act(this, id, window, cx);
+                })
             };
             let mut menu = menu
                 .min_w(px(210.))
-                .item(item(
-                    "Rename",
-                    IconName::SquarePen,
-                    |this, id, window, cx| this.rename_space(id, window, cx),
-                ))
+                .item(item("Rename", IconName::SquarePen, Self::rename_space))
                 .item(item(
                     "Add a folder…",
                     IconName::FolderPlus,
-                    |this, id, window, cx| this.add_folder(id, window, cx),
+                    Self::add_folder,
                 ));
             if folders.len() > 1 {
-                for folder in folders.clone() {
-                    let this = this.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("Remove {}", crate::files::name(&folder)))
-                            .icon(icon(IconName::Folder, 14.))
-                            .on_click(move |_, _, cx| {
-                                this.update(cx, |this, cx| this.remove_folder(id, &folder, cx))
-                                    .ok();
-                            }),
-                    );
+                for folder in folders {
+                    let label = format!("Remove {}", crate::files::name(&folder));
+                    menu = menu.item(menu_item(
+                        &this,
+                        label,
+                        IconName::Folder,
+                        move |this, _, cx| {
+                            this.remove_folder(id, &folder, cx);
+                        },
+                    ));
                 }
             }
             menu = menu.separator();
             if apart {
-                menu = menu.item(item(
-                    "Move to its own window",
-                    IconName::ExternalLink,
-                    |this, id, window, cx| this.move_out(id, window, cx),
-                ));
+                let label = "Move to its own window";
+                menu = menu.item(item(label, IconName::ExternalLink, Self::move_out));
             }
             for (name, screen) in windows {
-                let this = this.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(format!("Move to {name}'s window"))
-                        .icon(icon(IconName::AppWindow, 14.))
-                        .on_click(move |_, window, cx| {
-                            let screen = screen.clone();
-                            this.update(cx, |this, cx| this.move_into(id, screen, window, cx))
-                                .ok();
-                        }),
-                );
+                let label = format!("Move to {name}'s window");
+                menu = menu.item(menu_item(
+                    &this,
+                    label,
+                    IconName::AppWindow,
+                    move |this, window, cx| {
+                        this.move_into(id, screen.clone(), window, cx);
+                    },
+                ));
             }
             if !alone {
-                let this = this.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(if everything {
-                        "Show only its own sessions"
-                    } else {
-                        "Show every session here"
-                    })
-                    .icon(icon(IconName::ListFilter, 14.))
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| {
-                            if let Some(at) = this.space_at(id) {
-                                this.show_everything(at, !everything, cx);
-                            }
-                        })
-                        .ok();
-                    }),
-                );
+                let label = if everything {
+                    "Show only its own sessions"
+                } else {
+                    "Show every session here"
+                };
+                menu = menu.item(menu_item(
+                    &this,
+                    label,
+                    IconName::ListFilter,
+                    move |this, _, cx| {
+                        if let Some(at) = this.space_at(id) {
+                            this.show_everything(at, !everything, cx);
+                        }
+                    },
+                ));
             }
             menu.separator()
-                .item(item(closing, IconName::Close, |this, id, window, cx| {
-                    this.close_space(id, window, cx)
-                }))
+                .item(item(closing, IconName::Close, Self::close_space))
         }
     }
 }
