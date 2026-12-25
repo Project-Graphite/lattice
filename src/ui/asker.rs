@@ -577,20 +577,19 @@ impl Asker {
                 )
                 .child(icon(IconName::ChevronDown, 12.))
                 .tooltip(hint(keys))
+                .on_click(cx.listener(move |this, _, _, cx| this.offer(what, cx)))
         };
-        let models = pick("model", "Model", model, false, "Alt+M", What::Model);
-        let modes = pick(
-            "permissions",
-            "Permissions",
-            permissions,
-            unchecked,
-            "Alt+P",
-            What::Permissions,
-        );
         h_flex()
             .gap_1p5()
-            .child(models.on_click(cx.listener(|this, _, _, cx| this.offer(What::Model, cx))))
-            .child(modes.on_click(cx.listener(|this, _, _, cx| this.offer(What::Permissions, cx))))
+            .child(pick("model", "Model", model, false, "Alt+M", What::Model))
+            .child(pick(
+                "permissions",
+                "Permissions",
+                permissions,
+                unchecked,
+                "Alt+P",
+                What::Permissions,
+            ))
     }
 
     fn claude(&self, cx: &mut Context<Self>) -> Div {

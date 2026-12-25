@@ -359,7 +359,7 @@ impl SessionTab {
         small(self.look.0)
     }
 
-    fn steps(&self, from: usize, to: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn steps(&self, from: usize, to: usize, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let open = self.opened.contains(&from);
         let entries = &self.said().entries[from..to];
@@ -373,57 +373,54 @@ impl SessionTab {
             removed += less;
         }
         let working = to == self.said().entries.len() && self.is_at_work(from);
-        self.wide()
-            .py_1()
-            .child(
-                h_flex()
-                    .id(("steps", from))
-                    .min_h(px(32.))
-                    .px_3()
-                    .gap_2()
-                    .rounded(px(8.))
-                    .bg(ink.surface)
-                    .cursor_pointer()
-                    .text_size(self.small())
-                    .text_color(ink.muted)
-                    .hover(|style| style.text_color(ink.text).bg(ink.raised))
-                    .child(chevron(open, 14.))
-                    .child(div().flex_shrink_0().child(match count {
-                        0 => "Thinking".to_owned(),
-                        _ => plural(count, "step"),
-                    }))
-                    .child(div().flex_1().min_w_0().truncate().child(used(entries)))
-                    .children(
-                        [(failed, "failed"), (refused, "not allowed")]
-                            .into_iter()
-                            .filter(|(steps, _)| *steps > 0)
-                            .map(|(steps, how)| {
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(ink.danger)
-                                    .child(format!("{steps} {how}"))
-                            }),
-                    )
-                    .child(plus_minus(added, removed, ink).flex_shrink_0())
-                    .children(
-                        worth_telling(took(entries))
-                            .filter(|_| !working)
-                            .map(|took| div().flex_shrink_0().child(took)),
-                    )
-                    .when(working, |this| this.child(motion::working(ink.muted, cx)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.opened.remove(&from) {
-                            this.opened.insert(from);
-                        }
-                        this.list.pause_following_tail();
-                        this.arrange();
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+        self.wide().py_1().child(
+            h_flex()
+                .id(("steps", from))
+                .min_h(px(32.))
+                .px_3()
+                .gap_2()
+                .rounded(px(8.))
+                .bg(ink.surface)
+                .cursor_pointer()
+                .text_size(self.small())
+                .text_color(ink.muted)
+                .hover(|style| style.text_color(ink.text).bg(ink.raised))
+                .child(chevron(open, 14.))
+                .child(div().flex_shrink_0().child(match count {
+                    0 => "Thinking".to_owned(),
+                    _ => plural(count, "step"),
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(used(entries)))
+                .children(
+                    [(failed, "failed"), (refused, "not allowed")]
+                        .into_iter()
+                        .filter(|(steps, _)| *steps > 0)
+                        .map(|(steps, how)| {
+                            div()
+                                .flex_shrink_0()
+                                .text_color(ink.danger)
+                                .child(format!("{steps} {how}"))
+                        }),
+                )
+                .child(plus_minus(added, removed, ink).flex_shrink_0())
+                .children(
+                    worth_telling(took(entries))
+                        .filter(|_| !working)
+                        .map(|took| div().flex_shrink_0().child(took)),
+                )
+                .when(working, |this| this.child(motion::working(ink.muted, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.opened.remove(&from) {
+                        this.opened.insert(from);
+                    }
+                    this.list.pause_following_tail();
+                    this.arrange();
+                    cx.notify();
+                })),
+        )
     }
 
-    fn entry(&self, index: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn entry(&self, index: usize, at: usize, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let sought = self
             .search
@@ -497,46 +494,35 @@ impl SessionTab {
                                 .child("Sending"),
                         )
                     })
-                    .into_any_element()
             }
-            Some(Entry::Reply(text)) => wide
-                .py_3()
-                .child(
-                    div()
-                        .group("said")
-                        .relative()
-                        .child(markdown(text).text_color(ink.text))
-                        .when(state != Some(State::Open), |this| this.child(copy(text))),
-                )
-                .into_any_element(),
-            Some(Entry::Note(text)) => wide
-                .py_1()
-                .child(
-                    div()
-                        .pl_5()
-                        .text_size(self.small())
-                        .child(markdown(text).text_color(ink.muted)),
-                )
-                .into_any_element(),
+            Some(Entry::Reply(text)) => wide.py_3().child(
+                div()
+                    .group("said")
+                    .relative()
+                    .child(markdown(text).text_color(ink.text))
+                    .when(state != Some(State::Open), |this| this.child(copy(text))),
+            ),
+            Some(Entry::Note(text)) => wide.py_1().child(
+                div()
+                    .pl_5()
+                    .text_size(self.small())
+                    .child(markdown(text).text_color(ink.muted)),
+            ),
             Some(Entry::Thought(text)) => self.thought(wide, index, at, text, cx),
-            Some(Entry::Mark(text)) => wide
-                .py_2()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .text_size(self.small())
-                        .text_color(ink.muted)
-                        .child(div().flex_1().h(px(1.)).bg(ink.outline))
-                        .child(text.clone())
-                        .child(div().flex_1().h(px(1.)).bg(ink.outline)),
-                )
-                .into_any_element(),
-            Some(Entry::Picture(picture)) => wide
-                .py_1()
-                .child(shown(self.unfolded.picture(picture)))
-                .into_any_element(),
+            Some(Entry::Mark(text)) => wide.py_2().child(
+                h_flex()
+                    .gap_3()
+                    .text_size(self.small())
+                    .text_color(ink.muted)
+                    .child(div().flex_1().h(px(1.)).bg(ink.outline))
+                    .child(text.clone())
+                    .child(div().flex_1().h(px(1.)).bg(ink.outline)),
+            ),
+            Some(Entry::Picture(picture)) => {
+                wide.py_1().child(shown(self.unfolded.picture(picture)))
+            }
             Some(Entry::Step(step)) => self.step_row(wide, index, at, step, cx),
-            None => div().into_any_element(),
+            None => div(),
         }
     }
 
@@ -547,7 +533,7 @@ impl SessionTab {
         at: usize,
         text: &str,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
         let ink = ink(cx);
         let is_open = self.unfolded.turned.get(&self.key(index)) == Some(&true);
         let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
@@ -596,7 +582,6 @@ impl SessionTab {
                     ),
             )
         })
-        .into_any_element()
     }
 
     fn result(&self, index: usize, step: &Step, cx: &App) -> Div {
@@ -630,7 +615,7 @@ impl SessionTab {
         at: usize,
         step: &Step,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
         let ink = ink(cx);
         let is_open = self.is_open(index, step);
         let paths = step
@@ -683,7 +668,6 @@ impl SessionTab {
                 ),
         )
         .children(body)
-        .into_any_element()
     }
 
     fn beside(&self, path: &str) -> String {
