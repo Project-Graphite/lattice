@@ -11,11 +11,7 @@ impl Hub {
         if self.job(id).is_some_and(|job| job.running) {
             return Some("It runs in the background. Stop it first, then delete it");
         }
-        let in_a_terminal = self
-            .terminals
-            .get(id)
-            .and_then(WeakEntity::upgrade)
-            .is_some_and(|terminal| terminal.read(cx).exit_code().is_none());
+
         let in_use = self
             .live
             .sessions
@@ -26,7 +22,8 @@ impl Hub {
                 session.agent == Agent::Claude
                     || matches!(live.activity, Activity::Working | Activity::NeedsYou)
             });
-        (in_a_terminal || in_use).then_some("It is still open. Close it first, then delete it")
+        (self.runs_here(id, cx) || in_use)
+            .then_some("It is still open. Close it first, then delete it")
     }
 
     pub(super) fn delete_session(&mut self, session: SessionRecord, cx: &mut Context<Self>) {
@@ -58,6 +55,7 @@ impl Hub {
         self.state.pinned.remove(id);
         self.state.archived.remove(id);
         self.state.kept.remove(id);
+        self.state.drafts.remove(id);
         for order in [&mut self.state.pinned_order, &mut self.state.session_order] {
             order.retain(|known| known != id);
         }

@@ -8,7 +8,9 @@ mod problems;
 mod shells;
 mod tags;
 
+use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
+use crate::live::Activity;
 use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
@@ -287,6 +289,7 @@ const FIRST_SIZE: GridSize = GridSize {
 };
 
 const LINES_READ: i32 = 600;
+const BOTTOM_LINES: usize = 12;
 
 fn tail(text: &str, most: usize) -> String {
     let lines = text.trim_end().lines().collect::<Vec<_>>();
@@ -535,6 +538,31 @@ impl Terminal {
                 true
             }
             None => false,
+        }
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub fn seen(&self, path: &Path) -> String {
+        if self.launch.program == "wsl.exe" {
+            wsl::inside(path)
+        } else {
+            path.to_string_lossy().replace('\\', "/")
+        }
+    }
+
+    pub fn seems(&self, agent: Agent) -> Option<Activity> {
+        let title = self.title().unwrap_or_default();
+        let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);
+        match agent {
+            Agent::Claude => None,
+            _ if title.starts_with("[ ! ]") => Some(Activity::NeedsYou),
+            _ if title.starts_with(spins) || self.last_lines(BOTTOM_LINES).contains("esc to ") => {
+                Some(Activity::Working)
+            }
+            _ => Some(Activity::Idle),
         }
     }
 

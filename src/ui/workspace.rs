@@ -924,7 +924,10 @@ impl Workspace {
                         this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
                     });
                 }
-                HubEvent::Staged => {}
+                HubEvent::Staged
+                | HubEvent::Typed(..)
+                | HubEvent::Deliver(..)
+                | HubEvent::Interrupt(_) => {}
                 HubEvent::Undoable(text) => {
                     this.say(text.clone(), false, cx);
                     this.undoable = true;

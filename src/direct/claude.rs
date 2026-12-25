@@ -24,6 +24,7 @@ const FILES: [(&str, &str); 3] = [
         include_str!("../../assets/claude/hooks/register.js"),
     ),
 ];
+const STAYS: [&str; 4] = ["compact", "clear", "init", "review"];
 const REFUSED: &str = "The user refused this in Lattice";
 
 pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> {
@@ -156,6 +157,8 @@ impl Told {
                 let known = known.filter_map(|one| {
                     let name = one["name"].as_str()?.to_owned();
                     Some(Offer {
+                        opens_terminal: one["source"] == "builtin"
+                            && !STAYS.contains(&name.as_str()),
                         key: name.clone(),
                         name,
                         about: one["description"].as_str().unwrap_or_default().to_owned(),
@@ -179,7 +182,14 @@ fn status(said: &Value) -> Status {
             Value::Number(effort) => Some(effort.to_string()),
             _ => None,
         },
-        mode: said["mode"].as_str().map(str::to_owned),
+        mode: said["mode"].as_str().map(|mode| {
+            match mode {
+                "default" => "manual",
+                "bypassPermissions" => "skip",
+                other => other,
+            }
+            .to_owned()
+        }),
         ..Status::default()
     }
 }

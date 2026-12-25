@@ -7,6 +7,7 @@ mod browser_settings;
 pub mod cast;
 mod changes;
 mod companions;
+mod composer;
 mod context;
 mod controls;
 mod customise;
@@ -24,6 +25,7 @@ mod groups;
 mod home;
 mod kinds;
 mod launcher;
+mod linked;
 mod links;
 mod log_lines;
 mod mod_panel;
@@ -99,6 +101,7 @@ use viewer::safety::Stamp;
 
 const FILES_KEPT: usize = 50;
 const COMMANDS_KEPT: usize = 20;
+const DRAFT_RESTS: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
@@ -230,6 +233,9 @@ pub enum HubEvent {
     Started(String),
     Raise,
     Said(SharedString, bool),
+    Typed(String, String),
+    Deliver(String, saying::Message),
+    Interrupt(String),
     Folder(PathBuf),
     SettingsChanged,
     Undoable(SharedString),
@@ -264,6 +270,7 @@ pub struct Hub {
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub without_tab: HashMap<String, Entity<session::SessionTab>>,
     held: HashMap<String, saying::Queue>,
+    links: HashMap<String, linked::Linked>,
     pub first_words: HashMap<String, String>,
     pub background: bool,
     pub log: Log,
@@ -272,6 +279,8 @@ pub struct Hub {
     asked_claude_ms: u64,
     claude_limits: Vec<Limits>,
     _asking_claude: Option<Task<()>>,
+    _keeping_drafts: Option<Task<()>>,
+    _looking_again: Option<Task<()>>,
     repairing: Option<Task<()>>,
     met: HashSet<String>,
     pub starts: Start,
@@ -336,6 +345,8 @@ impl Hub {
             asked_claude_ms: 0,
             claude_limits: Vec::new(),
             _asking_claude: None,
+            _keeping_drafts: None,
+            _looking_again: None,
             repairing: None,
             met: HashSet::new(),
             starts: autostart::now(&paths.beacon),
@@ -379,6 +390,7 @@ impl Hub {
             terminals: HashMap::new(),
             without_tab: HashMap::new(),
             held: HashMap::new(),
+            links: HashMap::new(),
             first_words: HashMap::new(),
             screens: Default::default(),
             scopes: Vec::new(),
@@ -441,6 +453,7 @@ impl Hub {
                 session.show_in(&front, next.quiet_until_ms.is_some());
             }
         }
+        self.show_links(&mut next);
         live::sort(&mut next.sessions);
         let turns = |live: &Live| {
             live.sessions
@@ -652,13 +665,21 @@ impl Hub {
             self.save_state(cx);
             cx.notify();
         }
+        let is_linked = self.has_taken_over(id);
+        if let Some(link) = self
+            .links
+            .get_mut(id)
+            .filter(|link| link.activity == Activity::Finished)
+        {
+            link.activity = Activity::Idle;
+        }
         let mut sessions = self.live.sessions.iter_mut();
         let session = sessions.find(|session| session.id == id);
         let Some(session) = session.filter(|session| session.activity == Activity::Finished) else {
             return;
         };
         let beacon = session.beacon.as_ref().map(|beacon| beacon.key.clone());
-        if beacon.is_none() && session.wsl.is_none() {
+        if beacon.is_none() && session.wsl.is_none() && !is_linked {
             return;
         }
         session.activity = Activity::Idle;
@@ -871,6 +892,22 @@ impl Hub {
         if let Err(error) = settings::save(&self.paths.state, &self.state) {
             self.fail(format!("Could not save the window state: {error}"), cx);
         }
+    }
+
+    fn keep_draft(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+        let known = self.state.drafts.get(id).map_or("", String::as_str);
+        if known == text {
+            return;
+        }
+        if text.trim().is_empty() {
+            self.state.drafts.remove(id);
+        } else {
+            self.state.drafts.insert(id.to_owned(), text);
+        }
+        self._keeping_drafts = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFT_RESTS).await;
+            this.update(cx, |this, cx| this.save_state(cx)).ok();
+        }));
     }
 
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {

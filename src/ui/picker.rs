@@ -194,7 +194,7 @@ pub fn mention(text: &str, cursor: usize) -> Option<Range<usize>> {
         .then_some(start..cursor)
 }
 
-fn named(path: &str) -> String {
+pub fn named(path: &str) -> String {
     if path.contains(char::is_whitespace) {
         format!("@\"{path}\" ")
     } else {

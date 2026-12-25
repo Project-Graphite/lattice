@@ -25,10 +25,6 @@ impl Entry {
     pub fn is_work(&self) -> bool {
         matches!(self, Self::Note(_) | Self::Thought(_) | Self::Step(_))
     }
-
-    pub fn is_spoken(&self) -> bool {
-        matches!(self, Self::User(_) | Self::Reply(_) | Self::Note(_))
-    }
 }
 
 #[derive(Default)]

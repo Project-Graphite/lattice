@@ -135,6 +135,11 @@ fn modes(agent: Agent) -> &'static [Mode] {
     }
 }
 
+pub fn mode_name(agent: Agent, key: &str) -> Option<&'static str> {
+    let mode = modes(agent).iter().find(|mode| mode.key == key)?;
+    Some(mode.name)
+}
+
 fn is_unchecked(arg: &str) -> bool {
     UNCHECKED.contains(&long(arg.rsplit('=').next().unwrap_or(arg)))
 }

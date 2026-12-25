@@ -23,6 +23,7 @@ struct Live {
 #[derive(Default)]
 pub struct Conversation {
     pub entries: Vec<Entry>,
+    pub truncated: bool,
     places: Vec<u64>,
     live: Vec<Live>,
     gone: HashSet<String>,
@@ -78,9 +79,11 @@ impl Conversation {
             places,
             outcomes,
             from_the_start,
+            truncated,
             ..
         } = transcript;
         if from_the_start {
+            self.truncated = truncated;
             self.start_over();
         }
         let first = if from_the_start {
@@ -103,7 +106,15 @@ impl Conversation {
         end_steps(&mut self.entries, outcomes);
     }
 
-    fn turn(&self) -> usize {
+    pub fn said(&self) -> Vec<String> {
+        let said = self.entries.iter().filter_map(|entry| match entry {
+            Entry::User(text) => Some(text.clone()),
+            _ => None,
+        });
+        said.collect()
+    }
+
+    pub fn turn(&self) -> usize {
         self.entries[..self.saved()]
             .iter()
             .rposition(|entry| matches!(entry, Entry::User(_)))

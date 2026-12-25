@@ -217,6 +217,22 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
     [flag, &session.id]
 }
 
+pub fn serve(session: &SessionRecord, home: &Path) -> Result<Launch, String> {
+    let command = match session.agent {
+        Agent::Codex => "app-server",
+        _ => "acp",
+    };
+    if let Some(cwd) = session.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+        return Err(format!("{} no longer exists", cwd.display()));
+    }
+    call(
+        session.agent,
+        vec![command.to_owned()],
+        session.cwd.clone(),
+        home,
+    )
+}
+
 pub fn powershell_quoted(text: &str) -> String {
     let mut quoted = "'".to_owned();
     for letter in text.chars() {

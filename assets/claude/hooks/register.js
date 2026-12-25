@@ -37,7 +37,7 @@ async function measure($) {
 async function introduce($) {
   mode = (await $.state.get({ plugin: 'engine', key: 'mode' })).value
   tell({ k: 'session', id: await $.session.id(), model: await $.session.model(), mode })
-  tell({ k: 'commands', list: (await $.command.list()).map(({ name, description }) => ({ name, description })) })
+  tell({ k: 'commands', list: (await $.command.list()).map(({ name, description, source }) => ({ name, description, source })) })
   await measure($)
 }
 

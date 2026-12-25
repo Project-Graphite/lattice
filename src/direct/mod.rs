@@ -106,6 +106,7 @@ pub struct Offer {
     pub key: String,
     pub name: String,
     pub about: String,
+    pub opens_terminal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,7 +1,9 @@
 use super::links::open_link;
 use super::request_body::{Body, facts, has_secrets};
 use super::{Hub, icon, now_ms, tool};
+use crate::agents::Agent;
 use crate::beacon::ask;
+use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{MONO_FONT, ink};
@@ -15,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -73,8 +76,18 @@ fn rule(text: &str, scope: usize) -> Option<Value> {
     })
 }
 
+type Answering = Rc<dyn Fn(Answer, &mut App)>;
+
+struct Here {
+    agent: Agent,
+    why: Option<String>,
+    lasting: Vec<(String, String)>,
+    answer: Answering,
+}
+
 pub struct RequestCard {
     hub: Entity<Hub>,
+    here: Option<Here>,
     request: PendingDecision,
     questions: Vec<Question>,
     picked: Vec<Vec<String>>,
@@ -126,6 +139,7 @@ impl RequestCard {
             armed: None,
             came: Instant::now(),
             keys: false,
+            here: None,
             hub,
             rule: cx.new(|cx| InputState::new(window, cx).default_value(rule)),
             scope,
@@ -139,6 +153,43 @@ impl RequestCard {
             questions,
             request,
             sending: false,
+        }
+    }
+
+    pub fn here(
+        hub: Entity<Hub>,
+        asked: Asked,
+        (agent, session_id, cwd): (Agent, String, Option<String>),
+        answer: Answering,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let request = PendingDecision {
+            id: 0,
+            session_id,
+            agent_id: None,
+            tool_name: asked.tool,
+            tool_input: asked.input,
+            permission_suggestions: Value::Null,
+            kind: asked.kind,
+            created_ms: now_ms(),
+            tool_use_id: None,
+            preview: String::new(),
+            cwd,
+            permission_mode: None,
+            agent_type: None,
+            expires_ms: 0,
+            plan: asked.plan,
+        };
+        Self {
+            here: Some(Here {
+                agent,
+                why: asked.why.filter(|why| !why.trim().is_empty()),
+                lasting: asked.lasting,
+                answer,
+            }),
+            keys: true,
+            ..Self::new(hub, request, window, cx)
         }
     }
 
@@ -162,6 +213,24 @@ impl RequestCard {
         }
         self.sending = true;
         cx.notify();
+        if let Some(here) = &self.here {
+            let answering = here.answer.clone();
+            return answering(
+                match decision {
+                    Decision::Deny { message } => Answer::Deny {
+                        message,
+                        stop: false,
+                    },
+                    Decision::DenyAndStop { message } => Answer::Deny {
+                        message,
+                        stop: true,
+                    },
+                    Decision::Answer { answers } => Answer::Answers(answers),
+                    _ => Answer::Allow,
+                },
+                cx,
+            );
+        }
         let request = Request::Decide {
             id: self.request.id,
             decision,
@@ -202,6 +271,15 @@ impl RequestCard {
             }
             Some(since) if since.elapsed() < SETTLE => {}
             _ => self.decide(Decision::Allow, cx),
+        }
+    }
+
+    fn allow_from_now_on(&mut self, key: String, cx: &mut Context<Self>) {
+        if let Some(here) = self.here.as_ref().filter(|_| self.settled()) {
+            let answering = here.answer.clone();
+            self.sending = true;
+            cx.notify();
+            answering(Answer::Lasting(key), cx);
         }
     }
 
@@ -464,11 +542,14 @@ impl Render for RequestCard {
             .collect::<Vec<_>>()
             .join(" · ");
         let kind = self.request.kind;
+        let agent = self.here.as_ref().map_or(Agent::Claude, |here| here.agent);
+        let agent = agent.name();
         let title = match kind {
             PermissionKind::Tool => format!("Allow {}?", self.request.tool_name),
-            PermissionKind::Question => "Claude has a question".to_owned(),
-            PermissionKind::Plan => "Claude has a plan ready".to_owned(),
+            PermissionKind::Question => format!("{agent} has a question"),
+            PermissionKind::Plan => format!("{agent} has a plan ready"),
         };
+        let why = self.here.as_ref().and_then(|here| here.why.clone());
         let reply = answers(&self.questions, &self.all_picked(cx));
         v_flex()
             .gap_3()
@@ -514,6 +595,12 @@ impl Render for RequestCard {
                         )
                     }),
             )
+            .children(why.map(|why| {
+                div()
+                    .text_size(px(13.))
+                    .text_color(ink.muted)
+                    .child(self.readable(&why))
+            }))
             .child(self.body(cx))
             .children(self.danger.clone().map(|reason| {
                 h_flex()
@@ -591,8 +678,26 @@ impl RequestCard {
                             .disabled(unread(&self.request))
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
                     )
+                    .children(
+                        self.here
+                            .iter()
+                            .filter(|_| self.danger.is_none())
+                            .flat_map(|here| &here.lasting)
+                            .map(|(key, label)| {
+                                let lasting = key.clone();
+                                Button::new(SharedString::from(format!("lasting-{key}")))
+                                    .small()
+                                    .label(label.clone())
+                                    .disabled(self.sending)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.allow_from_now_on(lasting.clone(), cx);
+                                    }))
+                            }),
+                    )
                     .when(
-                        kind == PermissionKind::Tool && self.danger.is_none(),
+                        kind == PermissionKind::Tool
+                            && self.danger.is_none()
+                            && self.here.is_none(),
                         |this| {
                             this.child(
                                 Button::new("always")

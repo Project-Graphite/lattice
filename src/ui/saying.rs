@@ -1,27 +1,48 @@
-use super::Hub;
+use super::{Hub, HubEvent, now_ms};
 use crate::agents::{Agent, launch};
 use crate::live::Activity;
 use crate::terminal::Terminal;
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const LOOKS_AGAIN: Duration = Duration::from_secs(1);
+const PICTURE_LANDS: Duration = Duration::from_millis(600);
 const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
 const NOT_HERE: &str = "This session does not run in Lattice";
 const NOT_READY: &str = "This agent is not ready for a message yet";
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Message {
+    pub text: String,
+    pub pictures: Vec<PathBuf>,
+    pub takes_over: bool,
+    pub at_ms: u64,
+}
+
+impl Message {
+    pub fn new(text: String, pictures: Vec<PathBuf>) -> Self {
+        Self {
+            text,
+            pictures,
+            takes_over: false,
+            at_ms: now_ms(),
+        }
+    }
+}
+
 pub struct Queue {
-    terminal: WeakEntity<Terminal>,
-    texts: VecDeque<String>,
+    terminal: Option<WeakEntity<Terminal>>,
+    texts: VecDeque<Message>,
     typed_at: Option<u64>,
     waiting: Option<Task<()>>,
 }
 
 impl Queue {
-    fn new(terminal: WeakEntity<Terminal>) -> Self {
+    fn new(terminal: Option<WeakEntity<Terminal>>) -> Self {
         Self {
             terminal,
             texts: VecDeque::new(),
@@ -30,9 +51,11 @@ impl Queue {
         }
     }
 
-    fn due(&mut self, state: Option<(Activity, u64)>) -> Option<String> {
+    fn due(&mut self, state: Option<(Activity, u64)>) -> Option<Message> {
         let (activity, since) = state?;
-        if !rests(activity) || self.typed_at == Some(since) {
+        let first = self.texts.front()?;
+        let has_failed = activity == Activity::Failed && since > first.at_ms;
+        if !rests(activity) || has_failed || self.typed_at == Some(since) {
             return None;
         }
         let text = self.texts.pop_front()?;
@@ -41,7 +64,7 @@ impl Queue {
     }
 }
 
-fn rests(activity: Activity) -> bool {
+pub fn rests(activity: Activity) -> bool {
     matches!(
         activity,
         Activity::Idle | Activity::Finished | Activity::Failed
@@ -50,16 +73,31 @@ fn rests(activity: Activity) -> bool {
 
 pub(super) fn type_into(
     terminal: &Entity<Terminal>,
-    text: &str,
+    message: &Message,
     cx: &mut App,
 ) -> Result<(), String> {
     if !terminal.read(cx).takes_a_paste() {
         return Err(NOT_READY.to_owned());
     }
-    terminal.update(cx, |terminal, cx| terminal.paste_text(text, cx));
+    let pictures = message.pictures.iter();
+    let mut pieces = pictures
+        .map(|path| (terminal.read(cx).seen(path), PICTURE_LANDS))
+        .chain((!message.text.is_empty()).then(|| (message.text.clone(), PASTE_LANDS)))
+        .collect::<VecDeque<_>>();
+    let mut wait = PASTE_LANDS;
+    if let Some((first, lands)) = pieces.pop_front() {
+        terminal.update(cx, |terminal, cx| terminal.paste_text(&first, cx));
+        wait = lands;
+    }
     let pasted = terminal.downgrade();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(PASTE_LANDS).await;
+        cx.background_executor().timer(wait).await;
+        for (piece, lands) in pieces {
+            pasted
+                .update(cx, |terminal, cx| terminal.paste_text(&piece, cx))
+                .ok();
+            cx.background_executor().timer(lands).await;
+        }
         pasted.update(cx, |terminal, _| terminal.write(b"\r")).ok();
     })
     .detach();
@@ -83,17 +121,34 @@ impl Hub {
             .filter(|terminal| terminal.read(cx).exit_code().is_none())
     }
 
-    fn state_of(&self, id: &str) -> Option<(Activity, u64)> {
-        self.live
-            .sessions
-            .iter()
-            .chain(&self.live.hidden)
+    pub(super) fn state_of(&self, id: &str) -> Option<(Activity, u64)> {
+        let mut known = self.live.sessions.iter().chain(&self.live.hidden);
+        let live = known
             .find(|session| session.id == id)
-            .map(|session| (session.turn(), session.since_ms))
+            .map(|session| (session.turn(), session.since_ms));
+        let told = self
+            .links
+            .get(id)
+            .map(|link| (link.activity, link.since_ms));
+        match live {
+            Some((Activity::NeedsYou, _)) => live,
+            _ => told.or(live),
+        }
     }
 
-    fn known_state(&self, id: &str) -> Result<Activity, String> {
-        self.state_of(id)
+    fn seen_in_terminal(&self, id: &str, cx: &App) -> Option<(Activity, u64)> {
+        let agent = self.session(id)?.agent;
+        let terminal = self.terminal_of(id, cx)?;
+        let activity = terminal.read(cx).seems(agent)?;
+        Some((activity, 0))
+    }
+
+    pub(super) fn turn_of(&self, id: &str, cx: &App) -> Option<(Activity, u64)> {
+        self.state_of(id).or_else(|| self.seen_in_terminal(id, cx))
+    }
+
+    fn known_state(&self, id: &str, cx: &App) -> Result<Activity, String> {
+        self.turn_of(id, cx)
             .map(|(activity, _)| activity)
             .ok_or_else(|| "Lattice cannot tell yet what this session is doing".to_owned())
     }
@@ -104,18 +159,37 @@ impl Hub {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        let terminal = self.terminal_of(id, cx).ok_or(NOT_HERE)?;
-        if rests(self.known_state(id)?) && !terminal.read(cx).takes_a_paste() {
-            return Err(NOT_READY.to_owned());
+        self.send_to(id, Message::new(text, Vec::new()), cx)
+    }
+
+    pub(super) fn send_to(
+        &mut self,
+        id: &str,
+        message: Message,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let terminal = self.terminal_of(id, cx);
+        match &terminal {
+            None if !self.has_taken_over(id) => return Err(NOT_HERE.to_owned()),
+            Some(terminal)
+                if !message.takes_over
+                    && rests(self.known_state(id, cx)?)
+                    && !terminal.read(cx).takes_a_paste() =>
+            {
+                return Err(NOT_READY.to_owned());
+            }
+            _ => {}
         }
+        let terminal = terminal.map(|terminal| terminal.downgrade());
         let queue = self
             .held
             .entry(id.to_owned())
-            .or_insert_with(|| Queue::new(terminal.downgrade()));
-        if queue.terminal.entity_id() != terminal.entity_id() {
-            *queue = Queue::new(terminal.downgrade());
+            .or_insert_with(|| Queue::new(terminal.clone()));
+        if queue.terminal != terminal {
+            queue.terminal = terminal;
+            queue.typed_at = None;
         }
-        queue.texts.push_back(text);
+        queue.texts.push_back(message);
         self.type_held(cx);
         Ok(self
             .held
@@ -124,7 +198,15 @@ impl Hub {
     }
 
     pub(super) fn waiting_for(&self, id: &str) -> impl Iterator<Item = &String> {
-        self.held.get(id).into_iter().flat_map(|queue| &queue.texts)
+        let queue = self.held.get(id).into_iter();
+        queue.flat_map(|queue| queue.texts.iter().map(|message| &message.text))
+    }
+
+    pub(super) fn take_back(&mut self, id: &str) -> Vec<Message> {
+        let queue = self.held.get_mut(id).into_iter();
+        queue
+            .flat_map(|queue| std::mem::take(&mut queue.texts))
+            .collect()
     }
 
     pub(super) fn unsay(&mut self, id: &str, at: usize, cx: &mut Context<Self>) {
@@ -136,22 +218,30 @@ impl Hub {
 
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
         for id in self.held.keys().cloned().collect::<Vec<_>>() {
-            let state = self.state_of(&id);
+            let state = self.turn_of(&id, cx);
             let Some(queue) = self.held.get_mut(&id) else {
                 continue;
             };
-            let Some(terminal) = queue
-                .terminal
-                .upgrade()
-                .filter(|terminal| terminal.read(cx).exit_code().is_none())
-            else {
+            let terminal = queue.terminal.as_ref().and_then(WeakEntity::upgrade);
+            let terminal = terminal.filter(|terminal| terminal.read(cx).exit_code().is_none());
+            let by_tab = self.links.get(&id).is_some_and(|link| link.has_taken_over);
+            if terminal.is_none() && !by_tab {
                 self.held.remove(&id);
                 continue;
-            };
-            if terminal.read(cx).takes_a_paste()
-                && let Some(text) = queue.due(state)
-                && type_into(&terminal, &text, cx).is_ok()
-            {
+            }
+            let takes_over = queue.texts.front().is_some_and(|first| first.takes_over);
+            let takes_a_paste = |terminal: &Entity<Terminal>| terminal.read(cx).takes_a_paste();
+            let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(takes_a_paste);
+            if is_ready && let Some(message) = queue.due(state) {
+                match &terminal {
+                    Some(terminal) if !by_tab && !takes_over => {
+                        if type_into(terminal, &message, cx).is_err() {
+                            continue;
+                        }
+                        cx.emit(HubEvent::Typed(id.clone(), message.text));
+                    }
+                    _ => cx.emit(HubEvent::Deliver(id.clone(), message)),
+                }
                 let session = id.clone();
                 queue.waiting = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(TURN_STARTS).await;
@@ -167,13 +257,26 @@ impl Hub {
         }
         self.held
             .retain(|_, queue| !queue.texts.is_empty() || queue.typed_at.is_some());
+        let is_guessed = |id: &String| self.state_of(id).is_none();
+        self._looking_again = self.held.keys().any(is_guessed).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOOKS_AGAIN).await;
+                this.update(cx, |this, cx| this.type_held(cx)).ok();
+            })
+        });
     }
 
     pub(super) fn interrupt(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let terminal = self.terminal_of(id, cx).ok_or(NOT_HERE)?;
-        match self.known_state(id)? {
+        let terminal = self.terminal_of(id, cx);
+        if terminal.is_none() && !self.has_taken_over(id) {
+            return Err(NOT_HERE.to_owned());
+        }
+        match self.known_state(id, cx)? {
             Activity::Working | Activity::Stalled => {
-                terminal.read(cx).write(b"\x1b");
+                match terminal {
+                    Some(terminal) => terminal.read(cx).write(b"\x1b"),
+                    None => cx.emit(HubEvent::Interrupt(id.to_owned())),
+                }
                 Ok(())
             }
             Activity::NeedsYou => {
@@ -206,7 +309,7 @@ impl Hub {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        if self.terminal_of(id, cx).is_some() {
+        if self.runs_here(id, cx) {
             return self.say_to(id, text, cx);
         }
         let session = self
