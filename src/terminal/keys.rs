@@ -31,55 +31,40 @@ pub fn escape_sequence(keystroke: &Keystroke, mode: TermMode) -> Option<Cow<'sta
         return Some(Cow::Borrowed(bytes));
     }
     let modifier = 1 + shift as u8 + 2 * alt as u8 + 4 * control as u8;
-    let cursor = |letter: char| {
-        if !plain {
-            format!("\x1b[1;{modifier}{letter}")
-        } else if mode.contains(TermMode::APP_CURSOR) {
-            format!("\x1bO{letter}")
-        } else {
-            format!("\x1b[{letter}")
-        }
+    let ending = match keystroke.key.as_str() {
+        "up" => "A",
+        "down" => "B",
+        "right" => "C",
+        "left" => "D",
+        "home" => "H",
+        "end" => "F",
+        "insert" => "2~",
+        "delete" => "3~",
+        "pageup" => "5~",
+        "pagedown" => "6~",
+        "f1" => "P",
+        "f2" => "Q",
+        "f3" => "R",
+        "f4" => "S",
+        "f5" => "15~",
+        "f6" => "17~",
+        "f7" => "18~",
+        "f8" => "19~",
+        "f9" => "20~",
+        "f10" => "21~",
+        "f11" => "23~",
+        "f12" => "24~",
+        _ => "",
     };
-    let tilde = |code: u8| {
-        if plain {
-            format!("\x1b[{code}~")
-        } else {
-            format!("\x1b[{code};{modifier}~")
-        }
-    };
-    let function = |letter: char| {
-        if plain {
-            format!("\x1bO{letter}")
-        } else {
-            format!("\x1b[1;{modifier}{letter}")
-        }
-    };
-    let named = match keystroke.key.as_str() {
-        "up" => Some(cursor('A')),
-        "down" => Some(cursor('B')),
-        "right" => Some(cursor('C')),
-        "left" => Some(cursor('D')),
-        "home" => Some(cursor('H')),
-        "end" => Some(cursor('F')),
-        "insert" => Some(tilde(2)),
-        "delete" => Some(tilde(3)),
-        "pageup" => Some(tilde(5)),
-        "pagedown" => Some(tilde(6)),
-        "f1" => Some(function('P')),
-        "f2" => Some(function('Q')),
-        "f3" => Some(function('R')),
-        "f4" => Some(function('S')),
-        "f5" => Some(tilde(15)),
-        "f6" => Some(tilde(17)),
-        "f7" => Some(tilde(18)),
-        "f8" => Some(tilde(19)),
-        "f9" => Some(tilde(20)),
-        "f10" => Some(tilde(21)),
-        "f11" => Some(tilde(23)),
-        "f12" => Some(tilde(24)),
-        _ => None,
-    };
-    if let Some(sequence) = named {
+    if !ending.is_empty() {
+        let sequence = match ending.strip_suffix('~') {
+            Some(code) if !plain => format!("\x1b[{code};{modifier}~"),
+            None if !plain => format!("\x1b[1;{modifier}{ending}"),
+            None if "PQRS".contains(ending) || mode.contains(TermMode::APP_CURSOR) => {
+                format!("\x1bO{ending}")
+            }
+            _ => format!("\x1b[{ending}"),
+        };
         return Some(Cow::Owned(sequence.into_bytes()));
     }
     let mut characters = keystroke.key.chars();

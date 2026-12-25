@@ -38,7 +38,7 @@ const MENTIONS: &[&str] = &[
     "findstr",
     "select-string",
 ];
-const DOWNLOADERS: &[&str] = &[
+pub const DOWNLOADERS: &[&str] = &[
     "curl",
     "wget",
     "iwr",
@@ -47,7 +47,7 @@ const DOWNLOADERS: &[&str] = &[
     "invoke-restmethod",
     "start-bitstransfer",
 ];
-const DOTNET_DOWNLOADS: &[&str] = &["webclient", "downloadstring", "downloadfile"];
+pub const DOTNET_DOWNLOADS: &[&str] = &["webclient", "downloadstring", "downloadfile"];
 const RUNNERS: &[&str] = &[
     "sh",
     "bash",
@@ -240,11 +240,7 @@ fn without_prefixes(words: &[String]) -> &[String] {
         };
         at += 1;
         while let Some(option) = words.get(at).filter(|word| word.starts_with('-')) {
-            at += if valued.contains(&option.as_str()) {
-                2
-            } else {
-                1
-            };
+            at += 1 + usize::from(valued.contains(&option.as_str()));
         }
         if name == "timeout" {
             at += 1;
@@ -312,11 +308,8 @@ fn rm(args: &[String]) -> Option<&'static str> {
 fn git(args: &[String]) -> Option<&'static str> {
     let mut at = 0;
     while let Some(option) = args.get(at).filter(|arg| arg.starts_with('-')) {
-        at += if ["-C", "-c", "--git-dir", "--work-tree"].contains(&option.as_str()) {
-            2
-        } else {
-            1
-        };
+        let valued = ["-C", "-c", "--git-dir", "--work-tree"];
+        at += 1 + usize::from(valued.contains(&option.as_str()));
     }
     let (command, rest) = args.get(at..)?.split_first()?;
     let marked = |mark: char| {

@@ -1,12 +1,13 @@
 use crate::agents::launch::{on_path, powershell_quoted};
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-    STILL_ACTIVE, SYSTEMTIME, WAIT_TIMEOUT,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    SYSTEMTIME, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
@@ -34,7 +35,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextW, MB_ICONASTERISK, MB_ICONERROR, MB_ICONEXCLAMATION, MB_OK,
     MessageBoxW,
 };
-use windows_sys::core::PCWSTR;
 use windows_sys::w;
 
 pub const NAME: &str = "Windows";
@@ -58,8 +58,8 @@ const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 const DAY: u64 = 864_000_000_000;
 const TIME_TO_END: u32 = 5_000;
 const BEACON: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Beacon";
-const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const RUN_NAME: PCWSTR = w!("Lattice");
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_NAME: &str = "Lattice";
 
 pub trait Quietly {
     fn quietly(&mut self) -> &mut Self;
@@ -127,6 +127,20 @@ pub fn registry_text(root: HKEY, path: &str, name: Option<&str>) -> Option<Strin
     })
 }
 
+pub fn keep_in_registry(path: &str, name: &str, text: &str) -> io::Result<()> {
+    let text = wide(text);
+    answer(unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            wide(path).as_ptr(),
+            wide(name).as_ptr(),
+            REG_SZ,
+            text.as_ptr().cast(),
+            size_of_val(text.as_slice()) as u32,
+        )
+    })
+}
+
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
@@ -164,57 +178,42 @@ pub fn run_at_low_priority() {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
+fn open(pid: u32, access: u32) -> Option<OwnedHandle> {
+    let process = unsafe { OpenProcess(access, 0, pid) };
+    (!process.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(process) })
+}
+
 pub fn is_running(pid: u32) -> bool {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return false;
-        }
+    open(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_some_and(|process| {
         let mut code = 0;
-        let read = GetExitCodeProcess(process, &mut code) != 0;
-        CloseHandle(process);
-        read && code == STILL_ACTIVE as u32
-    }
+        let read = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
+        read != 0 && code == STILL_ACTIVE as u32
+    })
 }
 
 pub fn end(pid: u32) {
-    unsafe {
-        let process = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !process.is_null() {
-            TerminateProcess(process, 1);
-            CloseHandle(process);
-        }
+    if let Some(process) = open(pid, PROCESS_TERMINATE) {
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
     }
 }
 
 pub fn end_if_it_stays(pid: u32) {
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) } as usize;
-    if process == 0 {
-        return;
-    }
-    std::thread::spawn(move || {
-        let process = process as HANDLE;
-        unsafe {
-            if WaitForSingleObject(process, TIME_TO_END) == WAIT_TIMEOUT {
-                TerminateProcess(process, 1);
+    if let Some(process) = open(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE) {
+        std::thread::spawn(move || unsafe {
+            if WaitForSingleObject(process.as_raw_handle(), TIME_TO_END) == WAIT_TIMEOUT {
+                TerminateProcess(process.as_raw_handle(), 1);
             }
-            CloseHandle(process);
-        }
-    });
+        });
+    }
 }
 
 fn created(pid: u32) -> Option<u64> {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
-        }
-        let mut times = [FILETIME::default(); 4];
-        let [made, ended, kernel, user] = &mut times;
-        let read = GetProcessTimes(process, made, ended, kernel, user) != 0;
-        CloseHandle(process);
-        read.then(|| u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
-    }
+    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut times = [FILETIME::default(); 4];
+    let [made, ended, kernel, user] = &mut times;
+    let read = unsafe { GetProcessTimes(process.as_raw_handle(), made, ended, kernel, user) };
+    (read != 0)
+        .then(|| u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
 }
 
 fn processes() -> Vec<PROCESSENTRY32W> {
@@ -378,45 +377,35 @@ pub fn shift_is_held() -> bool {
 }
 
 pub fn starts_at_sign_in() -> bool {
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN,
-            RUN_NAME,
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        ) == ERROR_SUCCESS
-    }
+    registry_text(HKEY_CURRENT_USER, RUN, Some(RUN_NAME)).is_some()
 }
 
 pub fn start_at_sign_in(command: Option<(&Path, &str)>) -> io::Result<()> {
-    let code = unsafe {
-        if let Some((program, argument)) = command {
-            let command = wide(&format!("\"{}\" {argument}", program.display()));
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN,
-                RUN_NAME,
-                REG_SZ,
-                command.as_ptr().cast(),
-                size_of_val(command.as_slice()) as u32,
-            )
-        } else {
-            match RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, RUN_NAME) {
-                ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
-                code => code,
-            }
+    match command {
+        Some((program, argument)) => {
+            let command = format!("\"{}\" {argument}", program.display());
+            keep_in_registry(RUN, RUN_NAME, &command)
         }
-    };
-    answer(code)
+        None => removed(unsafe {
+            RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(RUN).as_ptr(),
+                wide(RUN_NAME).as_ptr(),
+            )
+        }),
+    }
+}
+
+pub fn removed(code: u32) -> io::Result<()> {
+    match code {
+        ERROR_FILE_NOT_FOUND => Ok(()),
+        code => answer(code),
+    }
 }
 
 pub fn answer(code: u32) -> io::Result<()> {
-    if code == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code as i32))
+    match code {
+        ERROR_SUCCESS => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
     }
 }

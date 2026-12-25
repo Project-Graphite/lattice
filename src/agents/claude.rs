@@ -54,15 +54,12 @@ struct Message {
     content: Option<Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Tokens {
-    #[serde(default)]
     input_tokens: u64,
-    #[serde(default)]
     output_tokens: u64,
-    #[serde(default)]
     cache_creation_input_tokens: u64,
-    #[serde(default)]
     cache_read_input_tokens: u64,
 }
 
@@ -214,24 +211,19 @@ pub fn window(model: &str, tokens: u64, settings: &Value) -> Option<u64> {
     if env("CLAUDE_CODE_DISABLE_1M_CONTEXT") == Some("1") {
         full = full.min(SMALL);
     }
-    let number = |value: &Value| value.as_u64();
     let chosen = env("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
         .and_then(|value| value.parse().ok())
         .or_else(|| {
-            let of_model = &settings["modelSettings"][model]["autoCompactWindow"];
-            let set = if of_model.is_null() {
-                &settings["autoCompactWindow"]
-            } else {
-                of_model
-            };
-            number(set)
+            [&settings["modelSettings"][model], settings]
+                .map(|set| &set["autoCompactWindow"])
+                .into_iter()
+                .find(|set| !set.is_null())?
+                .as_u64()
         });
-    let compacts = chosen.unwrap_or(if native { AUTOMATIC } else { full });
-    Some(if tokens > compacts.min(full) {
-        full
-    } else {
-        compacts.min(full)
-    })
+    let compacts = chosen
+        .unwrap_or(if native { AUTOMATIC } else { full })
+        .min(full);
+    Some(if tokens > compacts { full } else { compacts })
 }
 
 #[cfg(test)]

@@ -1,10 +1,10 @@
 use crate::agents::{Agent, launch};
 use crate::system::Quietly;
 use crate::versions::PROGRAM;
+use beacon_core::now_ms;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const MOD_BRIEF: &str = include_str!("../assets/briefs/mod.md");
@@ -47,11 +47,7 @@ fn quoted(request: &str) -> String {
 
 pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
     let folder = data.join("briefs");
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let file = folder.join(format!("{now}.md"));
+    let file = folder.join(format!("{}.md", now_ms()));
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&file, brief))
         .map_err(|error| format!("The brief could not be written: {error}"))?;
@@ -118,14 +114,8 @@ pub fn prepare_source(folder: &Path, repository: &str) -> Result<(), String> {
         ));
     }
     if !git(folder, &["branch", "--show-current"])?.starts_with(BRANCH) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        git(
-            folder,
-            &["switch", "--quiet", "-c", &format!("{BRANCH}{now}")],
-        )?;
+        let branch = format!("{BRANCH}{}", now_ms() / 1_000);
+        git(folder, &["switch", "--quiet", "-c", &branch])?;
     }
     Ok(())
 }

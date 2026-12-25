@@ -1,6 +1,6 @@
 use crate::docks::Area;
 use crate::settings::{Appearance, Settings, ThemeName};
-use crate::{features, mods};
+use crate::{features, files, mods};
 use gpui_kit::{Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -619,7 +619,7 @@ pub struct Bundle {
 
 pub fn bundle(settings: &Settings, folder: &Path) -> Result<Bundle, String> {
     let mut found = BTreeMap::new();
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+    for entry in files::entries(folder) {
         if !entry.path().is_dir() {
             continue;
         }

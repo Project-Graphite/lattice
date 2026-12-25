@@ -1,3 +1,4 @@
+use crate::files::with_ending;
 use crate::scripts::without_comments;
 use crate::strata::date_in;
 use crate::system;
@@ -47,28 +48,17 @@ pub fn load(data: &Path, home: &Path, folders: &[PathBuf], language: &str) -> Ve
     [data.join("snippets"), editor]
         .into_iter()
         .flat_map(|folder| {
-            std::iter::once(folder.join(format!("{language}.json"))).chain(shared(&folder))
+            std::iter::once(folder.join(format!("{language}.json")))
+                .chain(with_ending(&folder, SHARED))
         })
         .chain(
             folders
                 .iter()
-                .flat_map(|folder| shared(&folder.join(".vscode"))),
+                .flat_map(|folder| with_ending(&folder.join(".vscode"), SHARED)),
         )
         .filter_map(|file| fs::read_to_string(file).ok())
         .flat_map(|text| parse(&text, language))
         .collect()
-}
-
-fn shared(folder: &Path) -> Vec<PathBuf> {
-    let mut files = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|end| end == SHARED))
-        .collect::<Vec<_>>();
-    files.sort();
-    files
 }
 
 fn parse(text: &str, language: &str) -> Vec<Snippet> {

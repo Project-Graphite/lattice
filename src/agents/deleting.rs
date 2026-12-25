@@ -1,11 +1,9 @@
 use super::background::plain;
 use super::{Agent, SessionRecord, launch};
 use crate::files::ops;
-use crate::system::Quietly;
 use crate::wsl;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const BESIDE_PROJECTS: [&str; 3] = ["file-history", "session-env", "tasks"];
 const TERMINAL_HOME: &str = "antigravity-cli";
@@ -56,16 +54,14 @@ fn is_already_gone(session: &SessionRecord) -> bool {
 }
 
 fn own_command(session: &SessionRecord) -> Vec<String> {
-    let words: &[&str] = match session.agent {
-        Agent::Codex => &["delete", "--force"],
-        _ => &["conversations", "clean", "--yes"],
-    };
-    words
-        .iter()
-        .copied()
-        .chain([session.id.as_str()])
-        .map(str::to_owned)
-        .collect()
+    let id = session.id.as_str();
+    match session.agent {
+        Agent::Codex => vec!["delete", "--force", id],
+        _ => vec!["conversations", "clean", "--yes", id],
+    }
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 pub fn delete(session: &SessionRecord, home: &Path) -> Result<(), String> {
@@ -91,21 +87,14 @@ pub fn delete(session: &SessionRecord, home: &Path) -> Result<(), String> {
         (Agent::Antigravity, _) if is_already_gone(session) => Ok(()),
         (agent, _) => {
             let distro = wsl::split(&session.transcript).map(|(name, _)| wsl::unc(&name, "/"));
-            let launch = launch::call(agent, own_command(session), distro, home)?;
-            let output = Command::new(launch.program)
-                .args(launch.args)
-                .current_dir(home)
-                .quietly()
-                .output()
-                .map_err(|error| format!("{} could not start: {error}", agent.name()))?;
-            if output.status.success() {
+            let (status, said) = launch::run(agent, own_command(session), distro, home)?;
+            if status.success() {
                 return Ok(());
             }
-            let said = [output.stdout, output.stderr].concat();
             Err(format!(
                 "{} did not delete it. {}",
                 agent.name(),
-                plain(&String::from_utf8_lossy(&said))
+                plain(&said)
             ))
         }
     }

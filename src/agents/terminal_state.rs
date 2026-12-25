@@ -1,4 +1,4 @@
-use crate::files::{forget_older, write};
+use crate::files::{self, forget_older, write};
 use crate::live::Activity;
 use crate::terminal::Launch;
 use crate::versions::program;
@@ -35,7 +35,7 @@ pub fn keep(told: &str) -> Option<()> {
 }
 
 pub fn read(file: &Path) -> Option<Told> {
-    let told: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let told: Value = files::json(file)?;
     let text = |name: &str| told[name].as_str().map(str::to_owned);
     Some(Told {
         model: text("model"),
@@ -51,9 +51,7 @@ pub fn read(file: &Path) -> Option<Told> {
 }
 
 fn has_its_own(home: &Path) -> bool {
-    fs::read(home.join(".gemini/antigravity-cli/settings.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    files::json::<Value>(&home.join(".gemini/antigravity-cli/settings.json"))
         .is_some_and(|settings| !settings["statusLine"].is_null())
 }
 

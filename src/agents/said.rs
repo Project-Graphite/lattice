@@ -1,8 +1,8 @@
 use super::transcript;
-use super::{Agent, SessionRecord};
+use super::{Agent, SessionRecord, read_only};
 use crate::wsl;
 use regex::Regex;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
@@ -286,16 +286,12 @@ fn excerpt(text: &str, wanted: &[Regex]) -> (String, Vec<Range<usize>>) {
     (format!("{lead}{}{tail}", &text[from..until]), marks)
 }
 
-fn look(database: &Path) -> rusqlite::Result<Connection> {
-    Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
-}
-
 pub fn search(database: &Path, query: &str, sessions: Vec<Within>) -> rusqlite::Result<Found> {
     let terms = terms(query);
     if terms.is_empty() {
         return Ok(Found::default());
     }
-    let mut found = look(database)?
+    let mut found = read_only(database)?
         .prepare(
             "SELECT talk.path, newest & ?2, times FROM talk JOIN (
                  SELECT rowid >> ?3 AS id, max(rowid) AS newest, count(*) AS times
@@ -345,7 +341,7 @@ pub fn search(database: &Path, query: &str, sessions: Vec<Within>) -> rusqlite::
 }
 
 pub fn places(database: &Path, query: &str, path: &Path) -> rusqlite::Result<Vec<u64>> {
-    look(database)?
+    read_only(database)?
         .prepare(
             "SELECT words.rowid & ?3 FROM words
              WHERE words MATCH ?1 AND rowid BETWEEN

@@ -1,5 +1,6 @@
 use super::Agent;
 use crate::lsp::process::{self, Running};
+use crate::mailbox::locked;
 use serde_json::Value;
 use std::io::{Read, Write as _};
 use std::path::Path;
@@ -58,9 +59,7 @@ pub struct Asked(Arc<Mutex<Turn>>);
 
 impl Asked {
     fn turn(&self) -> MutexGuard<'_, Turn> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        locked(&self.0)
     }
 
     pub fn stop(&self) {

@@ -1,10 +1,10 @@
 use super::{Agent, launch, text};
+use crate::files;
 use crate::lsp::process;
 use crate::wsl;
 use beacon_core::AccountUsage;
 pub use graphite_usage_limits::Window;
 use serde_json::Value;
-use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -65,6 +65,17 @@ pub struct Limits {
 }
 
 impl Limits {
+    pub(super) fn of(agent: Agent, at_ms: u64, windows: Vec<Window>) -> Self {
+        Self {
+            agent,
+            account: None,
+            owner: None,
+            at_ms,
+            windows,
+            spend: None,
+        }
+    }
+
     pub fn used_at(&self, now_ms: u64) -> Vec<(String, f64)> {
         let spend = self.spend.iter();
         self.windows
@@ -107,10 +118,7 @@ pub fn claude_accounts(home: &Path) -> Vec<Account> {
         name: None,
         config: home.join(".claude.json"),
     }];
-    let mut others = fs::read_dir(home.join(".claude-profiles"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut others = files::entries(&home.join(".claude-profiles"))
         .filter_map(|entry| {
             let config = entry.path().join(".claude.json");
             config.is_file().then(|| Account {
@@ -133,13 +141,10 @@ pub fn from_beacon(usage: &AccountUsage) -> Option<Limits> {
             scope: None,
         })
     };
-    Some(Limits {
-        agent: Agent::Claude,
-        account: None,
-        owner: None,
-        spend: None,
-        at_ms: usage.fetched_ms?,
-        windows: [
+    Some(Limits::of(
+        Agent::Claude,
+        usage.fetched_ms?,
+        [
             window(300, usage.five_hour_percent, &usage.five_hour_resets_at),
             window(
                 WEEK_MINUTES,
@@ -150,26 +155,20 @@ pub fn from_beacon(usage: &AccountUsage) -> Option<Limits> {
         .into_iter()
         .flatten()
         .collect(),
-    })
+    ))
 }
 
 pub fn claude(home: &Path) -> Vec<Limits> {
     claude_accounts(home)
         .into_iter()
-        .filter_map(|account| {
-            read_claude(
-                account.name,
-                &serde_json::from_slice(&fs::read(account.config).ok()?).ok()?,
-            )
-        })
+        .filter_map(|account| read_claude(account.name, &files::json(&account.config)?))
         .collect()
 }
 
 pub fn claude_in_wsl(distro: &str, home: &Path) -> Option<Limits> {
-    let config = fs::read(home.join(".claude.json")).ok()?;
     read_claude(
         Some(distro.to_owned()),
-        &serde_json::from_slice(&config).ok()?,
+        &files::json(&home.join(".claude.json"))?,
     )
 }
 
@@ -193,10 +192,7 @@ pub fn ask_claude(distro: Option<String>, home: &Path, now_ms: u64) -> Option<Li
     let args = args.map(str::to_owned).to_vec();
     let launch = launch::call(Agent::Claude, args, Some(own.clone()), home).ok()?;
     let said = answer(Path::new(&launch.program), &launch.args, home, QUESTION)?;
-    let config = fs::read(own.join(".claude.json"))
-        .ok()
-        .and_then(|config| serde_json::from_slice::<Value>(&config).ok())
-        .unwrap_or_default();
+    let config = files::json(&own.join(".claude.json")).unwrap_or_default();
     read_usage(distro, &config, &answered(&said)?, now_ms)
 }
 
@@ -261,14 +257,7 @@ fn answer(program: &Path, args: &[String], folder: &Path, question: &str) -> Opt
 fn read_antigravity(reply: &Value, now_ms: u64) -> Option<Limits> {
     let mut windows = graphite_usage_limits::antigravity(reply);
     windows.sort_by_key(|window| window.minutes);
-    (!windows.is_empty()).then_some(Limits {
-        agent: Agent::Antigravity,
-        account: None,
-        owner: None,
-        at_ms: now_ms,
-        windows,
-        spend: None,
-    })
+    (!windows.is_empty()).then(|| Limits::of(Agent::Antigravity, now_ms, windows))
 }
 
 #[cfg(test)]

@@ -4,11 +4,12 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use regex::Regex;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
-pub const PROMPT_LOOKED_FOR: usize = 2_000;
+const PROMPT_LOOKED_FOR: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Name {
@@ -55,7 +56,14 @@ pub fn names_at<T>(term: &Term<T>, point: Point, cwd: Option<&Path>) -> Option<N
     (!names.is_empty()).then(|| Names {
         cells,
         names,
-        folders: prompt_folder(term, point.line)
+        folders: lines_above(term, point.line)
+            .find_map(|line| {
+                let row = &term.grid()[line];
+                let text = (0..term.columns())
+                    .map(|column| row[Column(column)].c)
+                    .collect::<String>();
+                prompt(&text)
+            })
             .into_iter()
             .chain(cwd.map(Path::to_owned))
             .chain([PathBuf::new()])
@@ -70,17 +78,21 @@ pub fn prompt(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(PROMPT.captures(text)?.get(1)?.as_str()))
 }
 
-fn prompt_folder<T>(term: &Term<T>, line: Line) -> Option<PathBuf> {
+pub fn lines_above<T>(term: &Term<T>, line: Line) -> impl Iterator<Item = Line> {
     (term.topmost_line().0..=line.0)
         .rev()
         .take(PROMPT_LOOKED_FOR)
-        .find_map(|line| {
-            let row = &term.grid()[Line(line)];
-            let text = (0..term.columns())
-                .map(|column| row[Column(column)].c)
-                .collect::<String>();
-            prompt(&text)
-        })
+        .map(Line)
+}
+
+fn word(text: &[char], here: usize) -> Option<Range<usize>> {
+    let breaks = |c: &char| c.is_whitespace() || "\0\"'<>`|│".contains(*c);
+    if breaks(text.get(here)?) {
+        return None;
+    }
+    let left = text[..here].iter().rposition(breaks);
+    let right = text[here..].iter().position(breaks);
+    Some(left.map_or(0, |at| at + 1)..right.map_or(text.len(), |at| here + at))
 }
 
 fn names_around(text: &[char], here: usize) -> Vec<Name> {
@@ -105,22 +117,13 @@ fn names_around(text: &[char], here: usize) -> Vec<Name> {
                 .and_then(|found| Some((number(found.get(1)?)?, 1))),
         });
     }
-    let breaks = |c: char| c.is_whitespace() || c == '\0' || "\"'<>`|│".contains(c);
-    if breaks(text[here]) {
+    let Some(word) = word(text, here) else {
         return names;
-    }
-    let left = text[..here]
-        .iter()
-        .rposition(|&c| breaks(c))
-        .map_or(0, |at| at + 1);
-    let right = text[here..]
-        .iter()
-        .position(|&c| breaks(c))
-        .map_or(text.len(), |at| here + at);
-    let start = (left..here)
+    };
+    let start = (word.start..here)
         .find(|&at| !"([{".contains(text[at]))
         .unwrap_or(here);
-    let word = text[start..right].iter().collect::<String>();
+    let word = text[start..word.end].iter().collect::<String>();
     let mut add = |path: &str, length: usize, position| {
         let whole = Name {
             start,
@@ -195,28 +198,17 @@ pub fn link_at<T>(term: &Term<T>, point: Point) -> Option<(Point, Point, String)
 }
 
 fn url_around(text: &[char], column: usize) -> Option<(usize, usize)> {
-    let breaks = |c: char| c.is_whitespace() || "\"'<>`|│".contains(c);
-    if breaks(*text.get(column)?) {
-        return None;
-    }
-    let left = text[..column]
-        .iter()
-        .rposition(|&c| breaks(c))
-        .map_or(0, |at| at + 1);
-    let right = text[column..]
-        .iter()
-        .position(|&c| breaks(c))
-        .map_or(text.len(), |at| column + at);
-    let start = (left..=column).find(|&at| {
+    let word = word(text, column)?;
+    let start = (word.start..=column).find(|&at| {
         SCHEMES.iter().any(|scheme| {
-            text[at..right]
+            text[at..word.end]
                 .iter()
                 .copied()
                 .take(scheme.len())
                 .eq(scheme.chars())
         })
     })?;
-    let mut end = right - 1;
+    let mut end = word.end - 1;
     while ".,;:!?)]}".contains(text[end]) {
         if text[end] == ')' && text[start..end].contains(&'(') {
             break;

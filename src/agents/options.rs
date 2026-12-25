@@ -1,11 +1,9 @@
-use super::{Agent, launch, limits};
+use super::{Agent, launch, limits, text};
 use crate::settings::Settings;
-use crate::system::Quietly;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 
 const ENTRY_INDENT: usize = 6;
 const SHORT: [(&str, &str); 4] = [
@@ -157,9 +155,12 @@ pub fn mode_of(agent: Agent, args: &[String]) -> Option<String> {
     Some(mode.key.to_owned())
 }
 
+fn mode(agent: Agent, key: &str) -> Option<&'static Mode> {
+    modes(agent).iter().find(|mode| mode.key == key)
+}
+
 pub fn mode_name(agent: Agent, key: &str) -> Option<&'static str> {
-    let mode = modes(agent).iter().find(|mode| mode.key == key)?;
-    Some(mode.name)
+    Some(mode(agent, key)?.name)
 }
 
 fn is_unchecked(arg: &str) -> bool {
@@ -196,8 +197,7 @@ pub struct Picks {
 
 impl Picks {
     fn mode(&self, agent: Agent) -> Option<&'static Mode> {
-        let key = self.permissions.as_deref()?;
-        modes(agent).iter().find(|mode| mode.key == key)
+        mode(agent, self.permissions.as_deref()?)
     }
 
     pub fn shown(&self, agent: Agent, own: &[String]) -> (String, bool) {
@@ -348,7 +348,7 @@ fn models(agent: Agent, said: &str) -> Vec<Choice> {
                 Some(model(
                     key,
                     known["display_name"].as_str().unwrap_or(key),
-                    known["description"].as_str().unwrap_or_default(),
+                    text::of(&known["description"]),
                 ))
             })
             .collect(),
@@ -366,29 +366,20 @@ pub fn offered(
     folder: &Path,
     home: &Path,
 ) -> Result<Vec<Choice>, String> {
-    let ask = |args: &[&str]| {
-        let args = args.iter().map(|&arg| arg.to_owned()).collect();
-        launch::call(agent, args, Some(folder.to_owned()), home)
-    };
+    let owned = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect();
+    let cwd = Some(folder.to_owned());
     let choices = match (what, agent) {
         (What::Model, Agent::Codex | Agent::Antigravity) => {
-            let launch = ask(match agent {
+            let args = owned(match agent {
                 Agent::Codex => &["debug", "models"],
                 _ => &["models"],
-            })?;
+            });
+            let launch = launch::call(agent, args, cwd, home)?;
             let said = limits::said(Path::new(&launch.program), &launch.args, home);
             models(agent, &String::from_utf8_lossy(&said.unwrap_or_default()))
         }
         _ => {
-            let launch = ask(&["--help"])?;
-            let output = Command::new(launch.program)
-                .args(launch.args)
-                .current_dir(home)
-                .quietly()
-                .output()
-                .map_err(|error| format!("{} could not start: {error}", agent.name()))?;
-            let help = [output.stdout, output.stderr].concat();
-            let help = String::from_utf8_lossy(&help);
+            let (_, help) = launch::run(agent, owned(&["--help"]), cwd, home)?;
             match what {
                 What::Model => models(agent, &help),
                 What::Permissions => permissions(agent, &help),
