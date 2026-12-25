@@ -211,6 +211,10 @@ pub fn detail(input: &Value) -> String {
         .as_str()
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
     let input = parsed.as_ref().unwrap_or(input);
+    let questions = input["questions"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let questions = questions.as_ref().unwrap_or(&input["questions"]);
     let detail = [
         "command",
         "cmd",
@@ -225,7 +229,7 @@ pub fn detail(input: &Value) -> String {
     ]
     .iter()
     .find_map(|key| input[key].as_str())
-    .or(input["questions"][0]["question"].as_str())
+    .or(questions[0]["question"].as_str())
     .or(input.as_str())
     .map_or_else(
         || match input {

@@ -573,7 +573,9 @@ impl Terminal {
 
     pub fn seems(&self, agent: Agent) -> Option<Activity> {
         if let Some(activity) = self.told().and_then(|told| told.activity) {
-            return Some(activity);
+            let asks = activity == Activity::Working
+                && self.last_lines(BOTTOM_LINES).contains("↑/↓ Navigate");
+            return Some(if asks { Activity::NeedsYou } else { activity });
         }
         if self.exit_code.is_some() {
             return None;

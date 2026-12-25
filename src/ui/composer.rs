@@ -155,6 +155,15 @@ fn command(text: &str, cursor: usize) -> Option<&str> {
         .filter(|name| !name.contains(char::is_whitespace))
 }
 
+fn is_whole(list: &List<Listing>, text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    list.of == Listing::Commands
+        && list.items.get(list.at).is_some_and(|item| {
+            let command = item.value.trim().to_lowercase();
+            command == text || list.at == 0 && !command.starts_with(&text)
+        })
+}
+
 fn spoken(effort: &str) -> String {
     match effort {
         "xhigh" => "Extra high".to_owned(),
@@ -510,12 +519,8 @@ impl Composer {
     }
 
     fn enter(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let whole = |list: &List<Listing>, text: &str| {
-            list.of == Listing::Commands
-                && list.items.get(list.at).map(|item| item.value.trim()) == Some(text.trim())
-        };
         match &self.list {
-            Some(list) if whole(list, &self.input.read(cx).value()) => {
+            Some(list) if is_whole(list, &self.input.read(cx).value()) => {
                 self.list = None;
                 self.send(now, cx);
             }
@@ -947,6 +952,13 @@ mod tests {
         assert_eq!(found("").len(), 3);
         assert!(found("nothing").is_empty());
         assert_eq!(commands(&offers, "com")[0].detail, "First line");
+        let sent_as_typed = |text: &str, at: usize| {
+            let mut list = List::new(Listing::Commands, String::new());
+            list.fill(commands(&offers, &text[1..]), "", at);
+            is_whole(&list, text)
+        };
+        assert!(sent_as_typed("/review", 0) && !sent_as_typed("/rev", 0));
+        assert!(sent_as_typed("/view", 0) && !sent_as_typed("/view", 1));
         assert_eq!(command("/co", 3), Some("co"));
         assert_eq!(command("/compact now", 12), None);
         assert_eq!(command("see /co", 7), None);
