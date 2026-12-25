@@ -251,15 +251,13 @@ impl WebTab {
                 self.downloads += 1;
                 self.download = Some(Download::Running(path));
             }
-            Said::Downloaded(path, true) => {
+            Said::Downloaded(path, finished) => {
                 self.downloads = self.downloads.saturating_sub(1);
-                self.download = path.map(Download::Done);
-            }
-            Said::Downloaded(_, false) => {
-                self.downloads = self.downloads.saturating_sub(1);
-                self.download = None;
-                self.hub
-                    .update(cx, |hub, cx| hub.fail("The download did not finish", cx));
+                self.download = path.filter(|_| finished).map(Download::Done);
+                if !finished {
+                    self.hub
+                        .update(cx, |hub, cx| hub.fail("The download did not finish", cx));
+                }
             }
             Said::Icon(found) => {
                 if let Ok(address) = serde_json::from_str::<String>(&found) {
@@ -298,7 +296,6 @@ impl WebTab {
                 .evaluate_script_with_callback(ICON, move |found| {
                     icons.send(Said::Icon(found));
                 })
-                .map_err(|error| error.to_string())
         });
     }
 
@@ -330,7 +327,7 @@ impl WebTab {
         } else {
             self.with_view(cx, |view| {
                 view.load_url(&url);
-                view.focus().map_err(|error| error.to_string())
+                view.focus()
             });
         }
         cx.emit(WebEvent::Changed);
@@ -367,30 +364,20 @@ impl WebTab {
             .as_ref()
             .is_some_and(|view| view.read(cx).visible())
         {
-            self.with_view(cx, |view| {
-                view.raw().focus_parent().map_err(|error| error.to_string())
-            });
+            self.with_view(cx, |view| view.raw().focus_parent());
         }
     }
 
     pub fn restyle(&mut self, cx: &mut Context<Self>) {
         let theme = theme(cx);
-        self.with_view(cx, |view| {
-            view.set_theme(theme).map_err(|error| error.to_string())
-        });
+        self.with_view(cx, |view| view.set_theme(theme));
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = cx.theme().is_dark();
         let theme = theme(cx);
-        let (titles, loads, windows, starts, downloads, keys) = (
-            self.said.clone(),
-            self.said.clone(),
-            self.said.clone(),
-            self.said.clone(),
-            self.said.clone(),
-            self.said.clone(),
-        );
+        let [titles, loads, windows, starts, downloads, keys] =
+            std::array::from_fn(|_| self.said.clone());
         let url = self.url.clone();
         let private = self.private;
         let strata = &self.hub.read(cx).settings.strata_url;
@@ -457,24 +444,23 @@ impl WebTab {
         cx.notify();
     }
 
-    fn with_view(
+    fn with_view<E: ToString>(
         &mut self,
         cx: &mut Context<Self>,
-        act: impl FnOnce(&mut WebView) -> Result<(), String>,
+        act: impl FnOnce(&mut WebView) -> Result<(), E>,
     ) {
         if let Some(view) = &self.view
             && let Err(error) = view.update(cx, |view, _| act(view))
         {
-            self.hub.update(cx, |hub, cx| hub.fail(error, cx));
+            self.hub
+                .update(cx, |hub, cx| hub.fail(error.to_string(), cx));
         }
     }
 
     fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
         self.zoom = zoom.clamp(0.3, 3.);
         let zoom = self.zoom;
-        self.with_view(cx, |view| {
-            view.set_zoom(zoom).map_err(|error| error.to_string())
-        });
+        self.with_view(cx, |view| view.set_zoom(zoom));
         cx.notify();
     }
 
@@ -518,22 +504,14 @@ impl Render for WebTab {
                     .border_b_1()
                     .border_color(ink.outline)
                     .child(
-                        tool("web-back", IconName::ArrowLeft, "Back").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.with_view(cx, |view| {
-                                    view.back().map_err(|error| error.to_string())
-                                });
-                            },
-                        )),
+                        tool("web-back", IconName::ArrowLeft, "Back").on_click(
+                            cx.listener(|this, _, _, cx| this.with_view(cx, WebView::back)),
+                        ),
                     )
                     .child(
-                        tool("web-forward", IconName::ArrowRight, "Forward").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.with_view(cx, |view| {
-                                    view.forward().map_err(|error| error.to_string())
-                                });
-                            },
-                        )),
+                        tool("web-forward", IconName::ArrowRight, "Forward").on_click(
+                            cx.listener(|this, _, _, cx| this.with_view(cx, WebView::forward)),
+                        ),
                     )
                     .child(
                         tool(
@@ -622,8 +600,11 @@ impl Render for WebTab {
                         None,
                         cx,
                     ))
-                } else if self.suggestions.is_some() {
-                    this.child(self.suggestion_list(cx))
+                } else if let Some((found, picked)) = &self.suggestions {
+                    let rows = found.iter().enumerate();
+                    this.child(v_flex().flex_1().p_2().gap_0p5().children(rows.map(
+                        |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
+                    )))
                 } else if let Some(view) = &self.view {
                     this.child(page(view, cx))
                 } else if self.url == START {

@@ -1,6 +1,7 @@
 use super::desk::Desk;
 use super::motion::glide;
 use super::palette::{Act, PaletteEvent};
+use super::workspace::{NewWebTab, ShowCustomise};
 use super::{Hub, Open, icon};
 use crate::agents::background::Start;
 use crate::agents::{Agent, launch, limits};
@@ -28,40 +29,13 @@ enum What {
     Add,
 }
 
-fn tiles(hub: &Hub) -> Vec<What> {
-    hub.agents()
-        .map(What::Agent)
-        .chain([What::Terminal])
-        .chain(hub.on("web").then_some(What::Web))
-        .chain(hub.lacks_an_agent().then_some(What::Add))
-        .collect()
-}
-
 impl What {
-    fn icon(self) -> IconName {
+    fn parts(self) -> (&'static str, IconName, &'static str) {
         match self {
-            Self::Agent(agent) => agent.icon(),
-            Self::Terminal => IconName::SquareTerminal,
-            Self::Web => IconName::Globe,
-            Self::Add => IconName::Plus,
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Agent(agent) => agent.key(),
-            Self::Terminal => "terminal",
-            Self::Web => "web",
-            Self::Add => "add",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Agent(agent) => agent.name(),
-            Self::Terminal => "Terminal",
-            Self::Web => "Web page",
-            Self::Add => "Add an agent",
+            Self::Agent(agent) => (agent.key(), agent.icon(), agent.name()),
+            Self::Terminal => ("terminal", IconName::SquareTerminal, "Terminal"),
+            Self::Web => ("web", IconName::Globe, "Web page"),
+            Self::Add => ("add", IconName::Plus, "Add an agent"),
         }
     }
 }
@@ -100,10 +74,16 @@ impl Launcher {
         if !folders.contains(&known.paths.home) {
             folders.push(known.paths.home.clone());
         }
-        let tiles = tiles(known);
+        let tiles = known
+            .agents()
+            .map(What::Agent)
+            .chain([What::Terminal])
+            .chain(known.on("web").then_some(What::Web))
+            .chain(known.lacks_an_agent().then_some(What::Add))
+            .collect::<Vec<_>>();
         let tile = tiles
             .iter()
-            .position(|what| Some(what.key()) == known.state.last_started.as_deref())
+            .position(|what| Some(what.parts().0) == known.state.last_started.as_deref())
             .unwrap_or(0);
         let accounts = limits::claude_accounts(&known.paths.home);
         Self {
@@ -142,12 +122,19 @@ impl Launcher {
         }
     }
 
+    fn picked(&self) -> Option<PathBuf> {
+        Some(self.folders[*self.shown.get(self.folder)?].clone())
+    }
+
+    fn typed_name(&self, cx: &App) -> Option<String> {
+        Some(self.name.read(cx).value().trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
     fn in_background(&mut self, cx: &mut Context<Self>) {
-        if let Some(&at) = self.shown.get(self.folder) {
+        if let Some(cwd) = self.picked() {
             cx.emit(PaletteEvent::Chosen(Act::Background(Start {
-                cwd: self.folders[at].clone(),
-                name: Some(self.name.read(cx).value().trim().to_owned())
-                    .filter(|name| !name.is_empty()),
+                cwd,
+                name: self.typed_name(cx),
                 account: self.account_config(),
                 ..Start::default()
             })));
@@ -170,26 +157,23 @@ impl Launcher {
     fn start(&mut self, tile: usize, cx: &mut Context<Self>) {
         let what = self.tiles[tile];
         if what == What::Add {
-            return cx.emit(PaletteEvent::Chosen(Act::Dispatch(Box::new(
-                super::workspace::ShowCustomise,
-            ))));
+            let act = Act::Dispatch(Box::new(ShowCustomise));
+            return cx.emit(PaletteEvent::Chosen(act));
         }
-        let name = Some(self.name.read(cx).value().trim().to_owned())
-            .filter(|name| !name.is_empty() && what == What::Agent(Agent::Claude));
+        let name = self.typed_name(cx);
+        let name = name.filter(|_| what == What::Agent(Agent::Claude));
         self.hub.update(cx, |hub, cx| {
             hub.naming = name;
-            hub.state.last_started = Some(what.key().to_owned());
+            hub.state.last_started = Some(what.parts().0.to_owned());
             hub.save_state(cx);
         });
         if what == What::Web {
-            return cx.emit(PaletteEvent::Chosen(Act::Dispatch(Box::new(
-                super::workspace::NewWebTab,
-            ))));
+            let act = Act::Dispatch(Box::new(NewWebTab));
+            return cx.emit(PaletteEvent::Chosen(act));
         }
-        let Some(&at) = self.shown.get(self.folder) else {
+        let Some(cwd) = self.picked() else {
             return;
         };
-        let cwd = self.folders[at].clone();
         if let Some(wt) = self.outside(cx) {
             self.hub.update(cx, |hub, cx| {
                 let (settings, home) = (&hub.settings, &hub.paths.home);
@@ -235,10 +219,8 @@ impl Launcher {
     }
 
     fn open_workspace(&mut self, cx: &mut Context<Self>) {
-        if let Some(&at) = self.shown.get(self.folder) {
-            cx.emit(PaletteEvent::Chosen(Act::Open(Open::Workspace(
-                self.folders[at].clone(),
-            ))));
+        if let Some(folder) = self.picked() {
+            cx.emit(PaletteEvent::Chosen(Act::Open(Open::Workspace(folder))));
         }
     }
 
@@ -294,36 +276,31 @@ impl Launcher {
                     .border_1()
                     .border_color(ink.outline_strong),
             )
-            .children(
-                self.tiles
-                    .clone()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, what)| {
-                        v_flex()
-                            .id(what.name())
-                            .absolute()
-                            .left(px(at as f32 * width))
-                            .top_0()
-                            .w(px(width))
-                            .h_full()
-                            .gap_2p5()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(12.5))
-                            .text_color(if at == self.tile { ink.text } else { ink.muted })
-                            .child(icon(what.icon(), 20.))
-                            .child(what.name())
-                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                if this.tile != at {
-                                    this.tile = at;
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| this.start(at, cx)))
-                    }),
-            )
+            .children(self.tiles.iter().enumerate().map(|(at, what)| {
+                let (_, glyph, name) = what.parts();
+                v_flex()
+                    .id(name)
+                    .absolute()
+                    .left(px(at as f32 * width))
+                    .top_0()
+                    .w(px(width))
+                    .h_full()
+                    .gap_2p5()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .text_color(if at == self.tile { ink.text } else { ink.muted })
+                    .child(icon(glyph, 20.))
+                    .child(name)
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.tile != at {
+                            this.tile = at;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.start(at, cx)))
+            }))
     }
 
     fn places(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -452,6 +429,20 @@ impl Render for Launcher {
                 .text_size(px(15.))
                 .child(text)
         };
+        let button = |id: &'static str, glyph, label: &'static str| {
+            h_flex()
+                .id(id)
+                .h(px(ROW))
+                .px_3()
+                .gap_2p5()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(ink.muted)
+                .hover(|style| style.bg(ink.raised).text_color(ink.text))
+                .child(icon(glyph, 14.))
+                .child(label)
+        };
         let needs_folder = self.tiles[self.tile] != What::Web;
         v_flex()
             .w(px(WIDTH))
@@ -495,45 +486,21 @@ impl Render for Launcher {
                         h_flex()
                             .justify_between()
                             .child(
-                                h_flex()
-                                    .id("another-folder")
-                                    .h(px(ROW))
-                                    .px_3()
-                                    .gap_2p5()
-                                    .rounded(px(7.))
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .text_color(ink.muted)
-                                    .hover(|style| style.bg(ink.raised).text_color(ink.text))
-                                    .child(icon(IconName::FolderPlus, 14.))
-                                    .child("Another folder…")
+                                button("another-folder", IconName::FolderPlus, "Another folder…")
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(PaletteEvent::Chosen(Act::ChooseFolder));
                                     })),
                             )
                             .when(self.windows_terminal.is_some(), |this| {
                                 let on = self.outside(cx).is_some();
+                                let glyph = if on {
+                                    IconName::Check
+                                } else {
+                                    IconName::SquareTerminal
+                                };
                                 this.child(
-                                    h_flex()
-                                        .id("in-windows-terminal")
-                                        .h(px(ROW))
-                                        .px_3()
-                                        .gap_2p5()
-                                        .rounded(px(7.))
-                                        .cursor_pointer()
-                                        .text_size(px(13.))
-                                        .text_color(if on { ink.text } else { ink.muted })
-                                        .when(on, |this| this.bg(ink.overlay))
-                                        .hover(|style| style.bg(ink.raised).text_color(ink.text))
-                                        .child(icon(
-                                            if on {
-                                                IconName::Check
-                                            } else {
-                                                IconName::SquareTerminal
-                                            },
-                                            14.,
-                                        ))
-                                        .child("In Windows Terminal")
+                                    button("in-windows-terminal", glyph, "In Windows Terminal")
+                                        .when(on, |this| this.bg(ink.overlay).text_color(ink.text))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.hub.update(cx, |hub, cx| {
                                                 hub.state.in_windows_terminal ^= true;
@@ -544,18 +511,7 @@ impl Render for Launcher {
                                 )
                             })
                             .child(
-                                h_flex()
-                                    .id("as-workspace")
-                                    .h(px(ROW))
-                                    .px_3()
-                                    .gap_2p5()
-                                    .rounded(px(7.))
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .text_color(ink.muted)
-                                    .hover(|style| style.bg(ink.raised).text_color(ink.text))
-                                    .child(icon(IconName::AppWindow, 14.))
-                                    .child("Open as a workspace")
+                                button("as-workspace", IconName::AppWindow, "Open as a workspace")
                                     .child(
                                         div()
                                             .text_size(px(11.5))
@@ -576,18 +532,7 @@ impl Render for Launcher {
                             .gap_2()
                             .child(div().flex_1().child(Input::new(&self.name).small()))
                             .child(
-                                h_flex()
-                                    .id("in-background")
-                                    .h(px(ROW))
-                                    .px_3()
-                                    .gap_2p5()
-                                    .rounded(px(7.))
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .text_color(ink.muted)
-                                    .hover(|style| style.bg(ink.raised).text_color(ink.text))
-                                    .child(icon(IconName::Layers, 14.))
-                                    .child("Run in the background…")
+                                button("in-background", IconName::Layers, "Run in the background…")
                                     .on_click(cx.listener(|this, _, _, cx| this.in_background(cx))),
                             ),
                     )

@@ -80,6 +80,10 @@ impl Screens {
         self.list.iter().find(|screen| screen.window == window)
     }
 
+    fn of_mut(&mut self, window: AnyWindowHandle) -> Option<&mut Screen> {
+        self.list.iter_mut().find(|screen| screen.window == window)
+    }
+
     pub fn is_front(&self, window: AnyWindowHandle) -> bool {
         self.front().is_none_or(|screen| screen.window == window)
     }
@@ -187,33 +191,21 @@ impl Hub {
         scopes: Vec<Scope>,
         cx: &mut Context<Self>,
     ) {
-        let Some(screen) = self
-            .screens
-            .list
-            .iter_mut()
-            .find(|screen| screen.window == window)
-        else {
+        let Some(screen) = self.screens.of_mut(window) else {
             return;
         };
-        self.screens.waiting.retain(|waiting| {
-            !waiting
-                .open
-                .iter()
-                .any(|space| open.iter().any(|known| known.id == space.id))
-        });
+        let ids = open.iter().map(|space| space.id).collect::<Vec<_>>();
         screen.saved.current = current;
         screen.saved.open = open;
+        self.screens
+            .waiting
+            .retain(|waiting| !waiting.open.iter().any(|space| ids.contains(&space.id)));
         self.keep_scopes(window, scopes, cx);
         self.write_screens(cx);
     }
 
     pub fn keep_window_place(&mut self, window: AnyWindowHandle, place: WindowPlace) {
-        if let Some(screen) = self
-            .screens
-            .list
-            .iter_mut()
-            .find(|screen| screen.window == window)
-        {
+        if let Some(screen) = self.screens.of_mut(window) {
             screen.saved.place = Some(place);
         }
     }
@@ -224,8 +216,7 @@ impl Hub {
         scopes: Vec<Scope>,
         cx: &mut Context<Self>,
     ) {
-        let list = &mut self.screens.list;
-        if let Some(screen) = list.iter_mut().find(|screen| screen.window == window)
+        if let Some(screen) = self.screens.of_mut(window)
             && screen.scopes != scopes
         {
             screen.scopes = scopes;
