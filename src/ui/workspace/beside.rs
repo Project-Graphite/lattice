@@ -5,7 +5,7 @@ use crate::scopes::{holding, homes, lead};
 use crate::ui::windows::Screen;
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(
     lattice,
@@ -123,6 +123,23 @@ impl Workspace {
             let other = self.window_where(|other| within(other).is_some(), cx)?;
             within(other.workspace.upgrade()?.read(cx))
         })
+    }
+
+    pub(super) fn file_tab(&self, path: &Path, cx: &App) -> Option<u64> {
+        self.tabs
+            .iter()
+            .find(|tab| matches!(&tab.view, View::File(view) if view.read(cx).path == path))
+            .map(|tab| tab.id)
+    }
+
+    pub(super) fn carried_tab(&self, load: &Load, cx: &App) -> Option<u64> {
+        match load {
+            Load::Tab(id) => Some(*id),
+            Load::Open(Open::File(path) | Open::Member(Member::File { path })) => {
+                self.file_tab(path, cx)
+            }
+            Load::Open(open) => self.tab_of(open, cx),
+        }
     }
 
     pub(super) fn elsewhere(&self, open: &Open, cx: &App) -> Option<Screen> {

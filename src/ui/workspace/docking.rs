@@ -54,12 +54,17 @@ impl Render for Edge {
 
 impl Workspace {
     pub(super) fn escape_cancels_drags(cx: &mut Context<Self>) -> Subscription {
-        cx.intercept_keystrokes(|event, window, cx| {
-            if event.keystroke.key == "escape" && cx.has_active_drag() {
+        let this = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if cx.has_active_drag() {
                 crossing::stop(cx);
                 cx.stop_active_drag(window);
                 cx.stop_propagation();
             }
+            this.update(cx, Self::put_tab_back).ok();
         })
     }
 

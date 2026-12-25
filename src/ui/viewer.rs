@@ -731,12 +731,21 @@ impl FileTab {
         .detach();
     }
 
-    pub fn keep_draft_now(&self, cx: &mut Context<Self>) {
+    pub fn keep_draft_now(&self, cx: &mut Context<Self>) -> bool {
         if self.code().is_some()
             && let Err(error) = self.drafts.put_now(self.draft(cx).as_ref())
         {
             self.unkept(&error, cx);
+            return false;
         }
+        true
+    }
+
+    pub fn hand_over(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.unsaved && !self.loses_text(cx) && self.write_now(cx).is_ok() {
+            self.unsaved = false;
+        }
+        self.keep_draft_now(cx)
     }
 
     fn unkept(&self, error: &io::Error, cx: &mut Context<Self>) {

@@ -48,7 +48,7 @@ pub(super) fn lets_go(
     move |event, window, cx| let_go(event.position, &hub, &workspace, window, cx)
 }
 
-pub(super) fn stop(cx: &mut App) {
+pub fn stop(cx: &mut App) {
     if is_outside(cx) {
         cx.remove_global::<Crossing>();
         cx.refresh_windows();
@@ -76,10 +76,14 @@ fn under(
         .cloned()
         .collect::<Vec<_>>();
     others.into_iter().find_map(|screen| {
-        let inside = screen.window.update(cx, |_, window, _| {
+        let inside = screen.window.update(cx, |_, window, cx| {
             let scale = window.scale_factor();
             let at = (spot - Frame::corner_of(window)).map(|length| px(length / scale));
             (area(window).contains(&at)
+                && !screen
+                    .workspace
+                    .update(cx, |other, cx| other.is_covered(window, cx))
+                    .unwrap_or(true)
                 && Frame::of(window).is_none_or(|frame| frame.is_on_top_at(spot)))
             .then_some(at)
         });
@@ -93,6 +97,12 @@ fn pass_on(screen: &Screen, event: PlatformInput, cx: &mut App) {
         .update(cx, |_, window, cx| window.dispatch_event(event, cx))
         .ok();
     cx.propagate();
+}
+
+pub fn follow_from_the_start(window: &Window, cx: &mut App) {
+    window.defer(cx, |window, cx| {
+        window.dispatch_event(moved(window.mouse_position()), cx);
+    });
 }
 
 fn moved(position: Point<Pixels>) -> PlatformInput {
@@ -217,10 +227,7 @@ impl Workspace {
     fn stays(&self, carried: &Carried, cx: &App) -> bool {
         let tab = match carried {
             Carried::Space(space) => return !self.can_move_out(space.id),
-            Carried::Tab(dragged) => match &dragged.load {
-                Load::Tab(id) => Some(*id),
-                Load::Open(open) => self.tab_of(open, cx),
-            },
+            Carried::Tab(dragged) => self.carried_tab(&dragged.load, cx),
         };
         tab.is_some_and(|tab| {
             self.has_only(tab) || self.window_where(|other| other.has_only(tab), cx).is_some()

@@ -1,3 +1,4 @@
+use super::crossing::follow_from_the_start;
 use super::layout::Aim;
 use super::layouts::outline;
 use super::{Dragged, GoToWorkspace, NewWorkspace, Workspace};
@@ -22,6 +23,13 @@ const NARROW: f32 = 92.;
 pub(super) struct DraggedSpace {
     pub id: u64,
     pub name: SharedString,
+}
+
+impl DraggedSpace {
+    fn preview(&self, _: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        follow_from_the_start(window, cx);
+        cx.new(|_| self.clone())
+    }
 }
 
 impl Render for DraggedSpace {
@@ -190,7 +198,7 @@ impl Workspace {
                     this.show_menu(event.position, menu, window, cx);
                 }),
             )
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(dragged, DraggedSpace::preview)
             .drag_over::<DraggedSpace>(move |style, _, _, cx| {
                 style.border_color(crate::theme::ink(cx).muted)
             })
@@ -251,13 +259,13 @@ impl Workspace {
                         .flex_1()
                         .when_some(dragged.clone(), |row, dragged| {
                             let this = this.clone();
-                            row.on_drag(dragged, move |dragged, _, _, cx| {
+                            row.on_drag(dragged, move |dragged, at, window, cx| {
                                 this.update(cx, |this, cx| {
                                     this.menu = None;
                                     cx.notify();
                                 })
                                 .ok();
-                                cx.new(|_| dragged.clone())
+                                dragged.preview(at, window, cx)
                             })
                         })
                         .gap_2()

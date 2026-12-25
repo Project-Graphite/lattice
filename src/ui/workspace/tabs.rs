@@ -161,9 +161,19 @@ impl Workspace {
         {
             tabs.remove(from);
             tabs.insert(to, id);
+            self.pulled_from.get_or_insert((id, from));
             self.remember(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn put_tab_back(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, from)) = self.pulled_from
+            && let Some(pane) = self.holder(id)
+        {
+            self.reorder(pane, id, from, cx);
+        }
+        self.pulled_from = None;
     }
 
     fn tab_menu(

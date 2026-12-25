@@ -279,22 +279,35 @@ impl Frame {
     }
 }
 
+fn room_on(
+    monitor: Bounds<f32>,
+    work: Option<Bounds<f32>>,
+    [left, right, top, bottom]: [f32; 4],
+) -> Bounds<f32> {
+    let mut room = work
+        .map(|work| work.intersect(&monitor))
+        .filter(|room| {
+            room.size.width * 2. > monitor.size.width && room.size.height * 2. > monitor.size.height
+        })
+        .unwrap_or(monitor);
+    room.size.width -= left + right;
+    room.size.height -= top + bottom;
+    room
+}
+
 pub fn monitor_at(
     spot: Point<f32>,
     window: &Window,
     cx: &App,
 ) -> Option<(Rc<dyn PlatformDisplay>, Bounds<Pixels>, f32)> {
     let screen = screen()?;
-    let (area, scale) = (screen.monitor_at(spot)?, window.scale_factor());
-    let mut room = screen
-        .work_area()
-        .map_or(area, |work| work.intersect(&area));
-    if let Some([left, right, top, bottom]) =
-        Frame::of(window).and_then(|frame| screen.lengths(frame.0, "_NET_FRAME_EXTENTS"))
-    {
-        room.size.width -= left + right;
-        room.size.height -= top + bottom;
-    }
+    let scale = window.scale_factor();
+    let extents = Frame::of(window).and_then(|frame| screen.lengths(frame.0, "_NET_FRAME_EXTENTS"));
+    let room = room_on(
+        screen.monitor_at(spot)?,
+        screen.work_area(),
+        extents.unwrap_or_default(),
+    );
     Some((
         window.display(cx)?,
         room.map(|length| px(length / scale)),
@@ -311,4 +324,32 @@ pub fn screen_is_taken() -> bool {
                 window != 0 && screen.has_state(window, "_NET_WM_STATE_FULLSCREEN")
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<f32> {
+        Bounds::new(point(x, y), size(width, height))
+    }
+
+    #[test]
+    fn a_work_area_that_misses_a_monitor_leaves_all_of_it() {
+        let monitor = area(1_920., 0., 1_280., 1_024.);
+        let whole = area(1_920., 0., 1_276., 1_000.);
+        for (work, expected) in [
+            (Some(area(0., 0., 1_920., 1_040.)), whole),
+            (Some(area(0., 0., 1_950., 1_040.)), whole),
+            (Some(area(0., 1_010., 3_200., 70.)), whole),
+            (None, whole),
+            (
+                Some(area(0., 24., 3_200., 1_016.)),
+                area(1_920., 24., 1_276., 976.),
+            ),
+        ] {
+            assert_eq!(room_on(monitor, work, [2., 2., 20., 4.]), expected);
+        }
+    }
 }

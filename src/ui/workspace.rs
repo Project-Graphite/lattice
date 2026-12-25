@@ -73,7 +73,7 @@ use super::updater;
 use super::usage::UsageTab;
 use super::viewer::{self, FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
-use super::windows::{self, Contents, Screen};
+use super::windows::{self, Contents};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::TITLE;
 use crate::agents::Agent;
@@ -832,6 +832,7 @@ pub struct Workspace {
     asked: usize,
     leaving: bool,
     held: Option<u64>,
+    pulled_from: Option<(u64, usize)>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     spaces: Vec<Space>,
@@ -943,7 +944,7 @@ impl Workspace {
                 }
                 HubEvent::Restart => {
                     if this.nothing_is_lost(true, window, cx) {
-                        this.leave_all(window, cx);
+                        this.leave_all(cx);
                     }
                 }
             }),
@@ -1085,6 +1086,7 @@ impl Workspace {
             asked: 0,
             leaving: false,
             held: None,
+            pulled_from: None,
             _message: None,
             _subscriptions: subscriptions,
             spaces: Vec::new(),
@@ -2044,10 +2046,11 @@ impl Workspace {
     }
 
     fn covers(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.palette.is_some()
-            || self.menu.is_some()
-            || window.has_active_dialog(cx)
-            || cx.has_active_drag()
+        self.is_covered(window, cx) || cx.has_active_drag()
+    }
+
+    fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.palette.is_some() || self.menu.is_some() || window.has_active_dialog(cx)
     }
 
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -2445,6 +2448,9 @@ impl Workspace {
     fn keep_place(&self, window: &Window, cx: &mut Context<Self>) {
         let (place, window) = (self.place_of(window, cx), self.window);
         self.hub.update(cx, |hub, cx| {
+            if hub.screens.leaving {
+                return;
+            }
             if hub.screens.is_first(window) {
                 if hub.state.window.as_ref() != Some(&place) {
                     hub.state.window = Some(place);
@@ -2459,25 +2465,23 @@ impl Workspace {
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nothing_is_lost(false, window, cx) {
-            self.leave_all(window, cx);
+            self.leave_all(cx);
         }
     }
 
-    fn leave_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_place(window, cx);
-        let others = self.hub.update(cx, |hub, _| {
-            hub.screens.leaving = true;
+    fn leave_all(&mut self, cx: &mut Context<Self>) {
+        let screens = self.hub.update(cx, |hub, _| {
             hub.without_tab.clear();
-            let others = hub.screens.beside(self.window);
-            others.cloned().collect::<Vec<Screen>>()
+            hub.screens.all().to_vec()
         });
-        for other in others {
-            other.update(cx, |other, window, cx| {
-                other.keep_place(window, cx);
-                window.remove_window();
-            });
+        for screen in &screens {
+            screen.update(cx, |this, window, cx| this.keep_place(window, cx));
         }
-        window.remove_window();
+        let hub = self.hub.clone();
+        cx.defer(move |cx| hub.update(cx, |hub, _| hub.screens.leaving = true));
+        for screen in &screens {
+            screen.update(cx, |_, window, _| window.remove_window());
+        }
     }
 
     fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2537,10 +2541,10 @@ impl Workspace {
                 .description(reason.clone())
                 .ok_text(if restart { "Restart" } else { "Close it" })
                 .show_cancel(true)
-                .on_ok(move |_, window, cx| {
+                .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.leaving = true;
-                        this.leave_all(window, cx);
+                        this.leave_all(cx);
                     });
                     true
                 })
@@ -2601,6 +2605,7 @@ impl Workspace {
         } else if self.is_carrying_outside(cx) {
             crossing::stop(cx);
             cx.stop_active_drag(window);
+            self.put_tab_back(cx);
         }
         let handle = self.window;
         let active = cx.active_window();
@@ -3415,6 +3420,8 @@ impl Render for Workspace {
         }
         if !cx.has_active_drag() {
             self.held = None;
+            self.pulled_from = None;
+            self.aim = None;
             if self.carrying.take() == Some(docking::Carrying::Edge) {
                 cx.defer_in(window, Self::rearranged);
             }

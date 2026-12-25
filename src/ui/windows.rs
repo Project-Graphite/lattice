@@ -2,6 +2,7 @@ use super::Hub;
 use super::desk::Desk;
 use super::notifier::Notifier;
 use super::workspace::Workspace;
+use super::workspace::crossing;
 use super::workspace::packing::Packed;
 use super::workspace::saved::{SavedSpace, SavedWindow, Spaces};
 use crate::alerts::{self, alerting};
@@ -307,6 +308,7 @@ impl Hub {
         if screens.leaving {
             return;
         }
+        crossing::stop(cx);
         let Some(first) = screens.list.first().cloned() else {
             return;
         };

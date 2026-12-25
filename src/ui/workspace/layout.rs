@@ -296,10 +296,6 @@ impl Workspace {
             if let Some(at) = self.space_at(space) {
                 self.show_space(at, window, cx);
             }
-            if let (None, Load::Open(open)) = (known, &load) {
-                self.open(open.clone(), window, cx);
-                return;
-            }
         }
         let parked = known.filter(|&id| self.holder(id).is_none());
         let (pane, at) = self.spot_for(aim);

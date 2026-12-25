@@ -162,7 +162,32 @@ impl Workspace {
             .collect()
     }
 
-    fn lift(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) -> Vec<Packed> {
+    fn tabs_within(&self, ids: &[u64]) -> Vec<u64> {
+        ids.iter()
+            .filter_map(|&id| self.space_at(id))
+            .flat_map(|at| self.tabs_of(at))
+            .collect()
+    }
+
+    fn hands_over(&self, tabs: &[u64], cx: &mut Context<Self>) -> bool {
+        self.tabs
+            .iter()
+            .filter(|tab| tabs.contains(&tab.id))
+            .all(|tab| match &tab.view {
+                View::File(view) => view.update(cx, |view, cx| view.hand_over(cx)),
+                _ => true,
+            })
+    }
+
+    fn lift(
+        &mut self,
+        ids: &[u64],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Packed>> {
+        if !self.hands_over(&self.tabs_within(ids), cx) {
+            return None;
+        }
         let staying = self
             .spaces
             .iter()
@@ -181,14 +206,12 @@ impl Workspace {
             packed.push(self.pack(at, cx));
             let gone = self.tabs_of(at);
             for tab in self.tabs.iter().filter(|tab| gone.contains(&tab.id)) {
-                if let View::File(view) = &tab.view {
-                    view.update(cx, |view, cx| view.keep_draft_now(cx));
-                }
                 tab.view.show(false, window, cx);
             }
             if at == self.shown {
                 self.trade(&mut Layout::empty(fresh()));
                 self.gone = true;
+                window.remove_window();
             } else {
                 self.spaces.remove(at);
                 if at < self.shown {
@@ -201,7 +224,7 @@ impl Workspace {
             self.remember(cx);
             cx.notify();
         }
-        packed
+        Some(packed)
     }
 
     pub fn take_in(
@@ -228,11 +251,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tabs = ids
-            .iter()
-            .filter_map(|&id| self.space_at(id))
-            .flat_map(|at| self.tabs_of(at))
-            .collect();
+        let tabs = self.tabs_within(&ids);
         let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             then(this, &ids, window, cx);
         };
@@ -296,8 +315,9 @@ impl Workspace {
         self.moving(
             self.with_layouts(id),
             move |this, ids, window, cx| {
-                let spaces = this.lift(ids, window, cx);
-                this.send_away(spaces, id, place.clone(), window, cx);
+                if let Some(spaces) = this.lift(ids, window, cx) {
+                    this.send_away(spaces, id, place.clone(), window, cx);
+                }
             },
             window,
             cx,
@@ -342,10 +362,28 @@ impl Workspace {
     ) {
         self.moving(
             self.with_layouts(id),
-            move |this, ids, window, cx| this.hand_to(&target, ids, id, window, cx),
+            move |this, ids, window, cx| {
+                if ids.len() == this.spaces.len() && this.notes.read(cx).unsaved(cx) {
+                    this.say(
+                        "Save your note first: this window closes with its last workspace".into(),
+                        true,
+                        cx,
+                    );
+                } else {
+                    this.hand_to(&target, ids, id, window, cx);
+                }
+            },
             window,
             cx,
         );
+    }
+
+    fn is_there(&mut self, target: &Screen, cx: &mut Context<Self>) -> bool {
+        let there = self.hub.read(cx).screens.of(target.window).is_some();
+        if !there {
+            self.say("That window is closed, so nothing moved".into(), true, cx);
+        }
+        there
     }
 
     fn hand_to(
@@ -356,13 +394,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let packed = self.lift(ids, window, cx);
-        target.update(cx, move |other, window, cx| {
-            other.take_in(packed, current, window, cx);
-            bring_forward(window, cx);
-        });
-        if self.gone {
-            window.remove_window();
+        if self.is_there(target, cx)
+            && let Some(packed) = self.lift(ids, window, cx)
+        {
+            target.update(cx, move |other, window, cx| {
+                other.take_in(packed, current, window, cx);
+                bring_forward(window, cx);
+            });
         }
     }
 
@@ -380,17 +418,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let known = match &load {
-            Load::Tab(id) => Some(*id),
-            Load::Open(open) => self.tab_of(open, cx),
-        };
-        let id = match load {
-            Load::Open(open) if known.is_none() => {
-                self.place(open, Some(self.editor_pane()), window, cx)
+        let Some(id) = self.carried_tab(&load, cx) else {
+            if let Load::Open(open) = load
+                && let Some((space, tab)) = self.made_apart(open, window, cx)
+            {
+                self.send_tab(space, tab, place, window, cx);
             }
-            _ => known,
-        };
-        let Some(id) = id else {
             return;
         };
         if self.space_of(id).is_none() {
@@ -399,7 +432,7 @@ impl Workspace {
                     other.tear_off(Load::Tab(id), place, window, cx);
                 });
             }
-        } else if known.is_some() && self.has_only(id) {
+        } else if self.has_only(id) {
             self.say(
                 "This tab has the window to itself already".into(),
                 false,
@@ -407,20 +440,56 @@ impl Workspace {
             );
         } else {
             let space = self.layout_for(id, cx);
-            self.moving_tab(
-                id,
-                move |this, tab, window, cx| {
-                    let packed = Packed {
-                        space: space.clone(),
-                        panes: Some(Tree::Pane(tab)),
-                        bottom: PackedPane::default(),
-                    };
-                    this.send_away(vec![packed], space.id, place.clone(), window, cx);
+            self.stopping_downloads(
+                "Move this tab?",
+                vec![id],
+                move |this, window, cx| {
+                    if let Some(tab) = this.lift_tab(id, window, cx) {
+                        this.send_tab(space.clone(), tab, place.clone(), window, cx);
+                    }
                 },
                 window,
                 cx,
             );
         }
+    }
+
+    fn made_apart(
+        &mut self,
+        open: Open,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(SavedSpace, PackedPane)> {
+        let (mut aside, docks) = (Layout::empty(fresh()), self.docks.clone());
+        self.trade(&mut aside);
+        self.docks = docks;
+        let made = self
+            .place(open, Some(self.focused), window, cx)
+            .and_then(|id| {
+                let tab = self.packed_tab(id, cx);
+                let space = self.layout_for(id, cx);
+                self.retire(id, window, cx);
+                Some((space, tab?))
+            });
+        self.trade(&mut aside);
+        made
+    }
+
+    fn send_tab(
+        &self,
+        space: SavedSpace,
+        tab: PackedPane,
+        place: Option<WindowPlace>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = space.id;
+        let packed = Packed {
+            space,
+            panes: Some(Tree::Pane(tab)),
+            bottom: PackedPane::default(),
+        };
+        self.send_away(vec![packed], current, place, window, cx);
     }
 
     fn layout_for(&self, tab: u64, cx: &mut Context<Self>) -> SavedSpace {
@@ -472,35 +541,63 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.moving_tab(
-            id,
-            move |_, tab, _, cx| {
-                target.update(cx, move |other, window, cx| {
-                    other.take_tab(tab, aim, window, cx);
-                    bring_forward(window, cx);
-                });
-            },
+        self.stopping_downloads(
+            "Move this tab?",
+            vec![id],
+            move |this, window, cx| this.give_tab(id, &target, aim, window, cx),
             window,
             cx,
         );
     }
 
-    fn moving_tab(
+    fn give_tab(
         &mut self,
         id: u64,
-        then: impl Fn(&mut Self, PackedPane, &mut Window, &mut Context<Self>) + Clone + 'static,
+        target: &Screen,
+        aim: Option<Aim>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            if let Some(tab) = this.lift_tab(id, window, cx) {
-                then(this, tab, window, cx);
-                if this.gone {
-                    window.remove_window();
-                }
+        if !self.is_there(target, cx) {
+            return;
+        }
+        if let Some(View::File(view)) = self.view(id)
+            && let Some(other) = target.workspace.upgrade()
+            && let Some(twin) = other.read(cx).file_tab(&view.read(cx).path, cx)
+        {
+            if view.read(cx).unsaved {
+                self.say(
+                    "That window has this file open too, so save it here first".into(),
+                    true,
+                    cx,
+                );
+                return;
             }
+            self.let_go_of(id, window, cx);
+            target.update(cx, move |other, window, cx| {
+                if let Some(aim) = aim {
+                    other.land(Load::Tab(twin), aim, window, cx);
+                }
+                other.activate(Some(twin), window, cx);
+                bring_forward(window, cx);
+            });
+        } else if let Some(tab) = self.lift_tab(id, window, cx) {
+            target.update(cx, move |other, window, cx| {
+                other.take_tab(tab, aim, window, cx);
+                bring_forward(window, cx);
+            });
+        }
+    }
+
+    fn packed_tab(&self, id: u64, cx: &mut Context<Self>) -> Option<PackedPane> {
+        let tab = self.tabs.iter().find(|tab| tab.id == id)?;
+        let packed = PackedPane {
+            tabs: vec![tab.view.parcel(id, cx)?],
+            active: 1,
+            preview: Vec::new(),
+            pinned: tab.pinned.then_some(0).into_iter().collect(),
         };
-        self.stopping_downloads("Move this tab?", vec![id], then, window, cx);
+        self.hands_over(&[id], cx).then_some(packed)
     }
 
     fn lift_tab(
@@ -509,19 +606,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PackedPane> {
-        let at = self.space_of(id)?;
-        let tab = self.entry(id);
-        let packed = PackedPane {
-            tabs: vec![tab.view.parcel(id, cx)?],
-            active: 1,
-            preview: Vec::new(),
-            pinned: tab.pinned.then_some(0).into_iter().collect(),
+        let packed = self.packed_tab(id, cx)?;
+        self.let_go_of(id, window, cx);
+        Some(packed)
+    }
+
+    fn let_go_of(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.space_of(id) else {
+            return;
         };
-        if let View::File(view) = &tab.view {
-            view.update(cx, |view, cx| view.keep_draft_now(cx));
-        }
         self.release_pages(cx);
-        self.gone = self.has_only(id);
+        let last = self.has_only(id);
+        self.gone = last && !self.notes.read(cx).unsaved(cx);
         self.within(at, |this| {
             let pane = this.holder(id);
             this.retire(id, window, cx);
@@ -529,10 +625,18 @@ impl Workspace {
                 this.tidy(pane);
             }
         });
-        if !self.gone {
-            self.activate(self.active(), window, cx);
+        if self.gone {
+            window.remove_window();
+            return;
         }
-        Some(packed)
+        self.activate(self.active(), window, cx);
+        if last {
+            self.say(
+                "This window stays open for your unsaved note".into(),
+                false,
+                cx,
+            );
+        }
     }
 
     fn take_tab(
@@ -589,7 +693,9 @@ impl Workspace {
         for tab in &self.tabs {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
-                View::File(view) => view.update(cx, |view, cx| view.keep_draft_now(cx)),
+                View::File(view) => {
+                    view.update(cx, |view, cx| view.keep_draft_now(cx));
+                }
                 View::Web(view) | View::Strata(view) => {
                     risks.downloading |= view.read(cx).is_downloading();
                 }

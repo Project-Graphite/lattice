@@ -1,5 +1,5 @@
 use super::Open;
-use super::workspace::crossing::is_outside;
+use super::workspace::crossing::{follow_from_the_start, is_outside};
 use crate::groups::Member;
 use crate::theme::ink;
 use gpui_kit::prelude::FluentBuilder;
@@ -42,7 +42,8 @@ impl Dragged {
         Self { member, ..self }
     }
 
-    pub fn preview(&self, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub fn preview(&self, _: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        follow_from_the_start(window, cx);
         cx.new(|_| self.clone())
     }
 }
