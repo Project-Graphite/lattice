@@ -1,5 +1,6 @@
 use super::Shown;
 use super::media::Picture;
+use crate::office::ending;
 use crate::ui::Hub;
 use crate::ui::links::open_link;
 use gpui_kit::assets::IconName;
@@ -8,6 +9,7 @@ use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, T
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::*;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,7 +22,7 @@ pub enum Rich {
 
 impl Rich {
     pub fn of(path: &Path) -> Option<Self> {
-        Some(match super::extension(path).as_str() {
+        Some(match ending(path).as_str() {
             "md" | "markdown" | "mdx" => Self::Markdown,
             "svg" => Self::Drawing,
             "csv" => Self::Table(','),
@@ -46,6 +48,14 @@ impl Rich {
     }
 }
 
+fn shown(text: &str, notebook: bool) -> Cow<'_, str> {
+    if notebook {
+        readable(text).into()
+    } else {
+        text.into()
+    }
+}
+
 pub enum Preview {
     Text {
         state: Entity<TextViewState>,
@@ -67,18 +77,11 @@ impl Preview {
         cx: &mut App,
     ) -> Self {
         let value = editor.read(cx).value();
-        let text = |notebook: bool, cx: &mut App| {
-            let shown = if notebook {
-                readable(&value)
-            } else {
-                value.to_string()
-            };
-            Self::Text {
-                state: cx.new(|cx| TextViewState::markdown(&shown, cx)),
-                hub: hub.clone(),
-                folder: path.parent().map(Path::to_owned).unwrap_or_default(),
-                notebook,
-            }
+        let text = |notebook: bool, cx: &mut App| Self::Text {
+            state: cx.new(|cx| TextViewState::markdown(&shown(&value, notebook), cx)),
+            hub: hub.clone(),
+            folder: path.parent().map(Path::to_owned).unwrap_or_default(),
+            notebook,
         };
         match rich {
             Rich::Markdown => text(false, cx),
@@ -96,12 +99,7 @@ impl Preview {
             Self::Text {
                 state, notebook, ..
             } => {
-                let shown = if *notebook {
-                    readable(value)
-                } else {
-                    value.to_owned()
-                };
-                state.update(cx, |state, cx| state.set_text(&shown, cx));
+                state.update(cx, |state, cx| state.set_text(&shown(value, *notebook), cx));
             }
             Self::Drawing(picture) => {
                 picture.update(cx, |picture, cx| picture.redraw(value, cx));
@@ -201,11 +199,7 @@ fn records(text: &str, separator: char) -> Vec<Vec<SharedString>> {
 impl Sheet {
     fn read(text: &str, separator: char) -> Self {
         let mut rows = records(text, separator);
-        let names = if rows.is_empty() {
-            Vec::new()
-        } else {
-            rows.remove(0)
-        };
+        let names = rows.drain(..rows.len().min(1)).next().unwrap_or_default();
         Self {
             order: (0..rows.len()).collect(),
             names,
