@@ -1,11 +1,7 @@
-use crate::system::{answer, wide};
+use crate::system::{keep_in_registry, registry_text, removed, wide};
 use std::io;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
-};
-use windows_sys::w;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
 
 const CLASSES: &str = r"Software\Classes";
 const PLACES: [(&str, &str); 3] = [
@@ -23,57 +19,25 @@ pub fn set(program: Option<&Path>) -> io::Result<()> {
 }
 
 fn shown_in(classes: &str) -> bool {
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            wide(&format!(r"{classes}\{}\command", PLACES[0].0)).as_ptr(),
-            std::ptr::null(),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        ) == ERROR_SUCCESS
-    }
+    let command = format!(r"{classes}\{}\command", PLACES[0].0);
+    registry_text(HKEY_CURRENT_USER, &command, None).is_some()
 }
 
 fn set_in(classes: &str, program: Option<&Path>) -> io::Result<()> {
     for (place, opens) in PLACES {
         let key = format!(r"{classes}\{place}");
         let Some(program) = program else {
-            answer(
-                match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&key).as_ptr()) } {
-                    ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
-                    code => code,
-                },
-            )?;
+            removed(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&key).as_ptr()) })?;
             continue;
         };
         let program = program.display();
-        for (key, name, value) in [
-            (
-                key.clone(),
-                std::ptr::null(),
-                "Open with Lattice".to_owned(),
-            ),
-            (key.clone(), w!("Icon"), program.to_string()),
-            (
-                format!(r"{key}\command"),
-                std::ptr::null(),
-                format!("\"{program}\" \"{opens}\""),
-            ),
-        ] {
-            let value = wide(&value);
-            answer(unsafe {
-                RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
-                    wide(&key).as_ptr(),
-                    name,
-                    REG_SZ,
-                    value.as_ptr().cast(),
-                    size_of_val(value.as_slice()) as u32,
-                )
-            })?;
-        }
+        keep_in_registry(&key, "", "Open with Lattice")?;
+        keep_in_registry(&key, "Icon", &program.to_string())?;
+        keep_in_registry(
+            &format!(r"{key}\command"),
+            "",
+            &format!("\"{program}\" \"{opens}\""),
+        )?;
     }
     Ok(())
 }
@@ -81,6 +45,7 @@ fn set_in(classes: &str, program: Option<&Path>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::answer;
     use std::process::Command;
 
     #[test]
