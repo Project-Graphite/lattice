@@ -12,7 +12,7 @@ use gpui_kit::component::input::{
     EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputHitArea,
     OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, RopeExt,
 };
-use gpui_kit::component::{ActiveTheme as _, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::Arc;
@@ -130,25 +130,15 @@ impl FileTab {
             return;
         };
         let text = code.editor.read(cx).text().clone();
-        let at = |line: usize| {
-            if line >= text.lines_len() {
-                text.len()
-            } else {
-                text.line_start_offset(line)
-            }
-        };
         let (mut gutter, mut ruler) = (Vec::new(), Vec::new());
         for hunk in &hunks {
             let color = tint(hunk, ink);
-            let end = if hunk.new.is_empty() {
-                at(hunk.new.start)
+            let start = text.line_start_offset(hunk.new.start);
+            let range = if hunk.new.is_empty() {
+                start..start
             } else {
-                at(hunk.new.end - 1).max(at(hunk.new.start))
-                    + text
-                        .slice_line(hunk.new.end.min(text.lines_len()) - 1)
-                        .len()
+                start..text.line_end_offset(hunk.new.end - 1)
             };
-            let range = at(hunk.new.start)..end.min(text.len());
             gutter.push(GutterDecoration::new(range.clone()).with_color(color));
             ruler.push(
                 OverviewRulerDecoration::new(range)
@@ -305,17 +295,8 @@ impl FileTab {
         let (undone, staged) = (hunk.clone(), hunk.clone());
         let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
         Some(
-            v_flex()
-                .absolute()
-                .top(top)
-                .left(px(48.))
-                .right(px(24.))
-                .occlude()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(ink.outline_strong)
-                .bg(ink.overlay)
-                .shadow_lg()
+            text::popover(top, ink)
+                .v_flex()
                 .child(
                     h_flex()
                         .px_2()

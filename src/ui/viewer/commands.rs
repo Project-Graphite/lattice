@@ -290,21 +290,9 @@ impl FileTab {
             .iter()
             .map(|(range, _)| {
                 let start = value[..range.start].rfind('\n').map_or(0, |at| at + 1);
-                let from = if range.end > start && value[..range.end].ends_with('\n') {
-                    range.end - 1
-                } else {
-                    range.end
-                };
-                let next = value[from..]
+                let end = value[range.end..]
                     .find('\n')
-                    .map_or(value.len(), |at| from + at + 1);
-                let end = if range.end > range.start && value[..range.end].ends_with('\n') {
-                    value[range.end..]
-                        .find('\n')
-                        .map_or(value.len(), |at| range.end + at + 1)
-                } else {
-                    next
-                };
+                    .map_or(value.len(), |at| range.end + at + 1);
                 (start..end, false)
             })
             .collect();

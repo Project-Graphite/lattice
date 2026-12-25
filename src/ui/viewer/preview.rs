@@ -357,25 +357,8 @@ pub fn format_json(text: &str, unit: &str) -> Option<String> {
     serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
     let mut pretty = String::new();
     let mut depth = 0;
-    let mut chars = text.chars().filter({
-        let (mut string, mut escaped) = (false, false);
-        move |&c| {
-            let keep = string || !c.is_whitespace();
-            if string {
-                if !escaped && c == '"' {
-                    string = false;
-                }
-                escaped = !escaped && c == '\\';
-            } else {
-                string = c == '"';
-            }
-            keep
-        }
-    });
     let (mut string, mut escaped) = (false, false);
-    let mut next = chars.next();
-    while let Some(c) = next {
-        next = chars.next();
+    for c in text.chars() {
         if string {
             pretty.push(c);
             string = escaped || c != '"';
@@ -389,17 +372,17 @@ pub fn format_json(text: &str, unit: &str) -> Option<String> {
         match c {
             '{' | '[' => {
                 pretty.push(c);
-                if let Some(close @ ('}' | ']')) = next {
-                    pretty.push(close);
-                    next = chars.next();
-                } else {
-                    depth += 1;
-                    line(&mut pretty, depth);
-                }
+                depth += 1;
+                line(&mut pretty, depth);
             }
             '}' | ']' => {
                 depth -= 1;
-                line(&mut pretty, depth);
+                let filled = pretty.trim_end().len();
+                if pretty[..filled].ends_with(['{', '[']) {
+                    pretty.truncate(filled);
+                } else {
+                    line(&mut pretty, depth);
+                }
                 pretty.push(c);
             }
             ',' => {
@@ -407,6 +390,7 @@ pub fn format_json(text: &str, unit: &str) -> Option<String> {
                 line(&mut pretty, depth);
             }
             ':' => pretty.push_str(": "),
+            c if c.is_whitespace() => {}
             c => {
                 pretty.push(c);
                 string = c == '"';

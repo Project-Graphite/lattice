@@ -301,25 +301,18 @@ impl Page {
                                         let held = lock(&held);
                                         (held.office.clone(), held.looks.clone())
                                     };
-                                    let answer = office.answer(request.uri().path(), &looks);
-                                    let found = answer.is_some();
-                                    let (kind, body) = answer
-                                        .map(|answer| (answer.kind, answer.body))
-                                        .unwrap_or(("text/plain", Vec::new()));
-                                    let mut response = Response::new(body);
-                                    if !found {
-                                        *response.status_mut() = wry::http::StatusCode::NOT_FOUND;
-                                    }
-                                    for (name, value) in [
-                                        ("content-type", kind),
-                                        ("cache-control", "no-store"),
-                                        ("x-content-type-options", "nosniff"),
-                                    ] {
-                                        response.headers_mut().insert(
-                                            name,
-                                            wry::http::HeaderValue::from_static(value),
-                                        );
-                                    }
+                                    let (status, kind, body) = office
+                                        .answer(request.uri().path(), &looks)
+                                        .map_or((404, "text/plain", Vec::new()), |answer| {
+                                            (200, answer.kind, answer.body)
+                                        });
+                                    let response = Response::builder()
+                                        .status(status)
+                                        .header("content-type", kind)
+                                        .header("cache-control", "no-store")
+                                        .header("x-content-type-options", "nosniff")
+                                        .body(body)
+                                        .expect("the headers are fixed and valid");
                                     responder.respond(response);
                                 })
                                 .detach();

@@ -128,7 +128,7 @@ pub fn keep_bytes(data: &Path, path: &Path, bytes: &[u8], why: Why) -> io::Resul
     if bytes.len() as u64 > LARGEST
         || secret_name(path)
         || holds_a_key(bytes)
-        || path.starts_with(data.join("history"))
+        || path.starts_with(store(data))
         || path.starts_with(data.join("drafts"))
         || ignored(path)
     {

@@ -217,14 +217,9 @@ pub fn narrow(items: &mut Vec<(usize, CompletionItem)>, typed: &str, most: usize
         .into_iter()
         .filter_map(|(link, item)| Some((rank(&item, typed)?, link, item)))
         .collect::<Vec<_>>();
-    ranked.sort_by(|(a, _, one), (b, _, two)| {
-        let order = |item: &CompletionItem| {
-            (
-                item.sort_text.clone().unwrap_or_else(|| item.label.clone()),
-                item.label.clone(),
-            )
-        };
-        a.cmp(b).then_with(|| order(one).cmp(&order(two)))
+    ranked.sort_by_cached_key(|(rank, _, item)| {
+        let sorted = item.sort_text.as_ref().unwrap_or(&item.label);
+        (*rank, sorted.clone(), item.label.clone())
     });
     ranked.truncate(most);
     *items = ranked

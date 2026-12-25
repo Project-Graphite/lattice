@@ -136,7 +136,7 @@ impl FileTab {
         };
         let selected = editor.read(cx).selected_text().to_string();
         let seed = (!selected.is_empty() && !selected.contains('\n')).then_some(selected);
-        if !matches!(self.bar, Some(Bar::Find(_))) {
+        if !self.finding() {
             let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
             let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
             let changes = cx.subscribe_in(&query, window, |this, _, event, _, cx| match event {

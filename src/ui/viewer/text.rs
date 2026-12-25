@@ -230,6 +230,20 @@ pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorStat
     }
 }
 
+pub fn popover(top: Pixels, ink: &Ink) -> Div {
+    div()
+        .absolute()
+        .top(top)
+        .left(px(48.))
+        .right(px(24.))
+        .occlude()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(ink.outline_strong)
+        .bg(ink.overlay)
+        .shadow_lg()
+}
+
 fn menu(
     menu: NativeMenu,
     language: &str,
@@ -591,7 +605,7 @@ impl FileTab {
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
         let debugs = self.hub.read(cx).on("debug");
-        let offered = code.help.read(cx).offered(cx);
+        let help = code.help.downgrade();
         let text = div()
             .id("code")
             .key_context("FileEditor")
@@ -617,8 +631,9 @@ impl FileTab {
                     .h_full()
                     .appearance(false)
                     .text_size(px(size))
-                    .context_menu(move |empty, _, _| {
-                        menu(empty, language, in_git, debugs, offered)
+                    .context_menu(move |empty, _, cx| {
+                        let offered = help.read_with(cx, |help, cx| help.offered(cx));
+                        menu(empty, language, in_git, debugs, offered.unwrap_or_default())
                     }),
             )
             .children(self.paused_strip(code, cx))

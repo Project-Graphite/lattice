@@ -586,17 +586,13 @@ impl<'a> Word<'a> {
                 }
                 "footnoteReference" | "endnoteReference" => {
                     if let Some(id) = attr(part, "id") {
-                        let kind = if kind == "footnoteReference" {
-                            "f"
+                        let (kind, style) = if kind == "footnoteReference" {
+                            ("f", "decimal")
                         } else {
-                            "e"
+                            ("e", "lowerRoman")
                         };
                         let count = self.noted.iter().filter(|note| note.kind == kind).count() + 1;
-                        let label = if kind == "f" {
-                            count.to_string()
-                        } else {
-                            counted(count as u32, "lowerRoman")
-                        };
+                        let label = counted(count as u32, style);
                         let at = self.noted.len() + 1;
                         write!(
                             self.out,
