@@ -27,9 +27,9 @@ pub fn entry(
     })
 }
 
-fn act_on(
+pub fn act_on(
     this: &Entity<SourcePanel>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     (doing, done): (&'static str, &'static str),
     job: fn(&Path, &str) -> Result<(), String>,
     target: String,

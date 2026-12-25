@@ -2,6 +2,7 @@ mod session;
 
 pub use session::review;
 
+use super::background::{HubExt, small_button, spawn_then};
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
 use crate::git::part::{self, Patch, Place};
@@ -9,11 +10,11 @@ use crate::git::{self, Change, FileChange};
 use crate::theme::{MONO_FONT, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::diff::{
     Diff, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffMode, DiffSide, DiffState,
 };
-use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::fs;
@@ -172,7 +173,7 @@ impl ChangesTab {
         if let What::Session(id) = &what {
             return self.look_at_session(id, cx);
         }
-        let reading = cx.background_spawn(async move {
+        let reading = async move {
             if let What::File {
                 file,
                 staged: false,
@@ -206,38 +207,34 @@ impl ChangesTab {
                 _ => Patch::default(),
             };
             Ok((files, None, parts))
-        });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let read = reading.await;
-            this.update(cx, |this, cx| {
-                match read {
-                    Ok((files, conflicted, patch)) => {
-                        this.conflicted = conflicted;
-                        this.parts = files.first().map_or_else(Vec::new, |file| {
-                            patch
-                                .changes()
-                                .into_iter()
-                                .map(|(place, lines)| {
-                                    let (side, line) = match place {
-                                        Place::Old(line) => (DiffSide::Original, line),
-                                        Place::New(line) => (DiffSide::Modified, line),
-                                    };
-                                    let at = DiffLinePosition::new(file.path().clone(), side, line);
-                                    (at, lines)
-                                })
-                                .collect()
-                        });
-                        this.patch = patch;
-                        this.problem = files
-                            .is_empty()
-                            .then(|| "There is nothing to show".to_owned());
-                        this.display(files, cx);
-                    }
-                    Err(problem) => this.problem = Some(problem),
+        };
+        self._reading = Some(spawn_then(cx, reading, |this, read, cx| {
+            match read {
+                Ok((files, conflicted, patch)) => {
+                    this.conflicted = conflicted;
+                    this.parts = files.first().map_or_else(Vec::new, |file| {
+                        patch
+                            .changes()
+                            .into_iter()
+                            .map(|(place, lines)| {
+                                let (side, line) = match place {
+                                    Place::Old(line) => (DiffSide::Original, line),
+                                    Place::New(line) => (DiffSide::Modified, line),
+                                };
+                                let at = DiffLinePosition::new(file.path().clone(), side, line);
+                                (at, lines)
+                            })
+                            .collect()
+                    });
+                    this.patch = patch;
+                    this.problem = files
+                        .is_empty()
+                        .then(|| "There is nothing to show".to_owned());
+                    this.display(files, cx);
                 }
-                cx.notify();
-            })
-            .ok();
+                Err(problem) => this.problem = Some(problem),
+            }
+            cx.notify();
         }));
     }
 
@@ -322,22 +319,17 @@ impl ChangesTab {
             *staged,
             self.patch.clone(),
         );
-        let moving =
-            cx.background_spawn(async move { part::stage(&root, &path, &patch, &lines, staged) });
-        cx.spawn(async move |this, cx| {
-            let moved = moving.await;
-            this.update(cx, |this, cx| {
-                match (moved, &this.shown) {
-                    (Ok(()), Some(shown)) => {
-                        shown.update(cx, |state, cx| state.set_selected_lines(None, cx));
-                        this.hub.update(cx, |_, cx| cx.emit(HubEvent::Staged));
-                    }
-                    (Err(problem), _) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
-                    _ => {}
+        let moving = async move { part::stage(&root, &path, &patch, &lines, staged) };
+        spawn_then(cx, moving, |this, moved, cx| {
+            match (moved, &this.shown) {
+                (Ok(()), Some(shown)) => {
+                    shown.update(cx, |state, cx| state.set_selected_lines(None, cx));
+                    this.hub.update(cx, |_, cx| cx.emit(HubEvent::Staged));
                 }
-                this.refresh(cx);
-            })
-            .ok();
+                (Err(problem), _) => this.hub.fail(problem, cx),
+                _ => {}
+            }
+            this.refresh(cx);
         })
         .detach();
     }
@@ -365,7 +357,7 @@ impl ChangesTab {
             return;
         };
         let (root, file) = (self.root.clone(), file.clone());
-        let saving = cx.background_spawn(async move {
+        let saving = async move {
             let place = file.on_disk(&root);
             if fs::read_to_string(&place).ok() != Some(known) {
                 return Err("This file has changed since. Look at it again, then save".to_owned());
@@ -373,20 +365,16 @@ impl ChangesTab {
             files::write(&place, text.as_bytes())
                 .map_err(|error| format!("{}: {error}", place.display()))?;
             git::stage(&root, &[file.path])
-        });
-        cx.spawn(async move |this, cx| {
-            let saved = saving.await;
-            this.update(cx, |this, cx| {
-                this.hub.update(cx, |hub, cx| match saved {
-                    Ok(()) => {
-                        hub.say("Conflicts solved and the file is staged", cx);
-                        cx.emit(HubEvent::Staged);
-                    }
-                    Err(problem) => hub.fail(problem, cx),
-                });
-                this.refresh(cx);
-            })
-            .ok();
+        };
+        spawn_then(cx, saving, |this, saved, cx| {
+            this.hub.update(cx, |hub, cx| match saved {
+                Ok(()) => {
+                    hub.say("Conflicts solved and the file is staged", cx);
+                    cx.emit(HubEvent::Staged);
+                }
+                Err(problem) => hub.fail(problem, cx),
+            });
+            this.refresh(cx);
         })
         .detach();
     }
@@ -471,24 +459,18 @@ impl Render for ChangesTab {
                     )
                     .when_some(left, |this, left| {
                         this.child(
-                            Button::new("solve")
+                            small_button("solve", "Save and stage")
                                 .primary()
-                                .xsmall()
-                                .label("Save and stage")
                                 .disabled(left > 0)
                                 .on_click(cx.listener(|this, _, _, cx| this.solve(cx))),
                         )
                     })
                     .when(!chosen.is_empty(), |this| {
-                        this.child(
-                            Button::new("move-lines")
-                                .outline()
-                                .xsmall()
-                                .label(several)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.move_lines(chosen.clone(), cx);
-                                })),
-                        )
+                        this.child(small_button("move-lines", several).outline().on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.move_lines(chosen.clone(), cx);
+                            }),
+                        ))
                     })
                     .child(
                         tool("diff-previous", IconName::ChevronUp, "Previous change")
@@ -513,9 +495,7 @@ impl Render for ChangesTab {
                     .when_some(file, |this, file| {
                         this.child(tool("diff-open", IconName::File, "Open the file").on_click(
                             cx.listener(move |this, _, _, cx| {
-                                let file = file.clone();
-                                this.hub
-                                    .update(cx, |hub, cx| hub.open(Open::File(file), cx));
+                                this.hub.open(Open::File(file.clone()), cx);
                             }),
                         ))
                     }),

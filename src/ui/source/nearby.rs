@@ -3,10 +3,10 @@ use super::{EVERY, ROW, SourceEvent, SourcePanel};
 use crate::git::{self, Status};
 use crate::system::REVEAL;
 use crate::theme::ink;
+use crate::ui::background::{HubExt, quiet, tip};
 use crate::ui::{Open, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -167,10 +167,7 @@ impl SourcePanel {
             };
             let open = |label, open: Open| {
                 let hub = hub.clone();
-                entry(&this, label, move |_, _, cx| {
-                    let open = open.clone();
-                    hub.update(cx, |hub, cx| hub.open(open, cx));
-                })
+                entry(&this, label, move |_, _, cx| hub.open(open.clone(), cx))
             };
             let revealed = root.clone();
             menu.min_w(px(200.))
@@ -228,12 +225,7 @@ impl SourcePanel {
                         .px_3()
                         .gap_1p5()
                         .child(heading("Repositories", cx))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(ink.muted)
-                                .child(count.to_string()),
-                        ),
+                        .child(quiet(11.5, count.to_string(), cx)),
                 )
                 .child(
                     v_flex()
@@ -267,18 +259,12 @@ impl SourcePanel {
     fn repository_row(&self, at: usize, root: PathBuf, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
         let status = self.status_of(&root);
-        let aside = |text: String| {
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(ink.muted)
-                .child(text)
-        };
+        let aside = |text: String| quiet(11.5, text, cx);
         let counts = status.map(|status| {
             [("↑", status.ahead as usize), ("↓", status.behind as usize)]
                 .into_iter()
                 .filter(|(_, count)| *count > 0)
-                .map(|(arrow, count)| aside(format!("{arrow}{count}")))
+                .map(|(arrow, count)| aside(format!("{arrow}{count}")).flex_shrink_0())
                 .collect::<Vec<_>>()
         });
         let changed = status.map(changes).filter(|count| *count > 0);
@@ -288,7 +274,6 @@ impl SourcePanel {
             None if shown => "",
             None => "cannot be read",
         };
-        let told = root.display().to_string();
         let (picked, asked) = (root.clone(), root.clone());
         row(("repository", at), shown, cx)
             .h(ROW)
@@ -303,15 +288,7 @@ impl SourcePanel {
                     .truncate()
                     .child(crate::files::name(&root)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.5))
-                    .text_color(ink.muted)
-                    .child(branch.to_owned()),
-            )
+            .child(aside(branch.to_owned()).flex_1().min_w_0().truncate())
             .children(counts.into_iter().flatten())
             .children(changed.map(|count| {
                 div()
@@ -322,7 +299,7 @@ impl SourcePanel {
                     .text_size(px(11.))
                     .child(count.to_string())
             }))
-            .tooltip(move |window, cx| Tooltip::new(told.clone()).build(window, cx))
+            .tooltip(tip(root.display().to_string()))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
