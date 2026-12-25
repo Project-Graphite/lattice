@@ -434,6 +434,10 @@ impl SessionTab {
                     is_saved = true;
                     has_failed = *ending == Ending::Failed;
                     let began = self.direct.began.take();
+                    if *ending == Ending::Refused {
+                        (self.direct.over, self.direct.told) = (None, None);
+                        continue;
+                    }
                     self.direct.over = Some(Over {
                         at: Instant::now(),
                         ending: *ending,
@@ -1439,6 +1443,11 @@ mod tests {
         let refused = Event::Refused("said-1".to_owned());
         wire.say(&mut told, [refused, Event::Over(Ending::Failed)]);
         assert_eq!(wire.written(&mut told), "/tidy it");
+        wire.send(&mut told, "/theme");
+        let refused = Event::Refused("said-2".to_owned());
+        wire.say(&mut told, [refused, Event::Over(Ending::Refused)]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Idle));
+        assert_eq!(wire.written(&mut told), "/theme");
         wire.tab.read_with(told.cx, |tab, cx| {
             assert_eq!(tab.composer.read(cx).pictures()[..], message.pictures);
             assert!(tab.direct.outgoing.is_empty());

@@ -477,7 +477,9 @@ impl Antigravity {
                     && commands.is_some_and(|known| known.iter().all(|one| one.key != name)) =>
                 {
                     let problem = "does not work here. Open the terminal to use it";
-                    return self.refuse(id, format!("/{name} {problem}"), out);
+                    out.tell(Event::Problem(format!("/{name} {problem}")));
+                    out.tell(Event::Refused(id));
+                    return self.end_message(Ending::Refused, out);
                 }
                 _ => {}
             }
@@ -1690,7 +1692,7 @@ mod tests {
         let [
             Event::Problem(why),
             Event::Refused(id),
-            Event::Over(Ending::Failed),
+            Event::Over(Ending::Refused),
         ] = &events[..]
         else {
             panic!("{events:?}");

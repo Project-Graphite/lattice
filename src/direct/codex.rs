@@ -1163,7 +1163,7 @@ impl Codex {
                     "{first} works only in the terminal"
                 )));
                 out.tell(Event::Refused(id));
-                self.no_turn(Ending::Failed, out);
+                self.no_turn(Ending::Refused, out);
                 return;
             };
             input.push(json!({"type": "skill", "name": name, "path": path}));
@@ -2110,7 +2110,10 @@ mod tests {
         assert_eq!(talk.refuse("turn/start", "no")[1..], failed("m2"));
         talk.send("m3", "/compact");
         assert_eq!(talk.refuse("thread/compact/start", "no")[1..], failed("m3"));
-        assert_eq!(talk.send("m4", "/theme")[1..], failed("m4"));
+        assert_eq!(
+            talk.send("m4", "/theme")[1..],
+            [refused("m4"), Event::Over(Ending::Refused)]
+        );
         talk.send("m5", "/compact");
         assert_eq!(talk.answer("thread/compact/start", json!({}))[1..], []);
         talk.send("m6", "Look");
