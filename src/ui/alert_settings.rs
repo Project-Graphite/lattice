@@ -1,7 +1,9 @@
-use super::controls::{tick, ticks};
-use super::parts::{HubExt, button, picks, quiet, tip};
+use super::controls::ticks;
+use super::parts::{HubExt, button, quiet, tip};
 use super::preferences::{SettingsExt, wanted};
-use super::{Hub, Setting, segments, setting, settings_section};
+use super::{Hub, Setting, setting, settings_section};
+#[cfg(windows)]
+use super::{controls::tick, parts::picks, segments};
 use crate::autostart::Start;
 use crate::beacon::Source;
 use crate::settings::{AlertsFrom, PillOpens, PillPlace, PillSize, Settings, ShowPill};
