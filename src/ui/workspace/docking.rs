@@ -301,16 +301,8 @@ impl Workspace {
         }
     }
 
-    pub(super) fn show_panel(
-        &mut self,
-        panel: Option<Panel>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match panel {
-            Some(panel) => self.show_key(&panel.key().into(), window, cx),
-            None => self.close_area(Area::Left, window, cx),
-        }
+    pub(super) fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_key(&panel.key().into(), window, cx);
     }
 
     pub(super) fn close_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
@@ -1445,7 +1437,7 @@ mod tests {
         let (workspace, mut window) = open(&folder, settings, state, cx);
         workspace.update_in(&mut window, |this, window, cx| {
             assert_eq!(this.shown_panels(window, cx), ["sessions", "git", "groups"]);
-            this.show_panel(Some(Panel::Files), window, cx);
+            this.show_panel(Panel::Files, window, cx);
         });
         window.run_until_parked();
         workspace.update_in(&mut window, |this, window, cx| {

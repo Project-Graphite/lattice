@@ -66,8 +66,7 @@ impl View {
 
 impl Workspace {
     pub(super) fn about(&self, cx: &App) -> About {
-        self.active()
-            .and_then(|id| self.view(id))
+        self.active_view()
             .map(|view| view.about(cx))
             .unwrap_or_default()
     }

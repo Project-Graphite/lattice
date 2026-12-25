@@ -201,7 +201,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let base = hub.paths.home.join("Scratch");
         let open = hub
@@ -248,16 +248,10 @@ impl Workspace {
                 this.show_palette(super::Mode::Open, window, cx);
                 this.apart = this.palette.is_some();
             }))
-            .on_action(cx.listener(|this, _: &NewScratch, window, cx| {
-                this.new_scratch(window, cx);
-            }))
             .on_action(cx.listener(|this, _: &ShowEverything, _, cx| {
                 let hub = this.hub.read(cx);
                 let everything = this.desk.read(cx).sight(hub).everything();
                 this.show_everything(this.shown, !everything, cx);
-            }))
-            .on_action(cx.listener(|this, _: &QuitLattice, window, cx| {
-                this.quit(window, cx);
             }))
             .on_action(cx.listener(|this, show: &ShowWorkspace, window, cx| {
                 this.show_workspace(show.0, window, cx);

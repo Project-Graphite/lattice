@@ -1,4 +1,4 @@
-use super::layouts::{NewLayout, SwitchWorkspace};
+use super::layouts::NewLayout;
 use super::packing::Packed;
 use super::saved::{self, SavedSpace, Spaces};
 use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh};
@@ -10,7 +10,6 @@ use crate::scopes::{Scope, holding, homes};
 use crate::settings::{self, State};
 use crate::theme::ink;
 use crate::ui::Open;
-use crate::ui::palette::Mode;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
@@ -1020,20 +1019,8 @@ impl Workspace {
 
     pub(super) fn space_actions(element: Div, cx: &mut Context<Self>) -> Div {
         element
-            .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
-                this.show_palette(Mode::Open, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SwitchWorkspace, window, cx| {
-                this.show_layouts(window, cx);
-            }))
             .on_action(cx.listener(|this, new: &NewLayout, window, cx| {
                 this.new_layout(new.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextWorkspace, window, cx| {
-                this.step_space(1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousWorkspace, window, cx| {
-                this.step_space(-1, window, cx);
             }))
             .on_action(cx.listener(|this, go: &GoToWorkspace, window, cx| {
                 if let Some(&at) = this.leads().get(go.0 - 1) {

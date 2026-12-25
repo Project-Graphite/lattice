@@ -19,8 +19,12 @@ impl Workspace {
         Debugger::of(&self.hub, cx).update(cx, change);
     }
 
+    pub(super) fn debug_step(&mut self, step: &'static str, cx: &mut Context<Self>) {
+        self.debug(|debugger, cx| debugger.go(step, cx), cx);
+    }
+
     fn place_open(&self, cx: &App) -> Option<Place> {
-        let Some(View::File(view)) = self.active().and_then(|id| self.view(id)) else {
+        let Some(View::File(view)) = self.active_view() else {
             return None;
         };
         let view = view.read(cx);
@@ -41,7 +45,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.shows(Panel::Debug.key(), window, cx) {
-            self.show_panel(Some(Panel::Debug), window, cx);
+            self.show_panel(Panel::Debug, window, cx);
         }
         let place = self.place_open(cx);
         let folders = self.desk.read(cx).here();
@@ -100,7 +104,7 @@ impl Workspace {
     pub(super) fn start_or_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let going = Debugger::of(&self.hub, cx).read(cx).session.is_some();
         if going {
-            self.debug(|debugger, cx| debugger.go("continue", cx), cx);
+            self.debug_step("continue", cx);
         } else {
             self.start_debugging(Start::Usual, window, cx);
         }

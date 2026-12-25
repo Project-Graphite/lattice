@@ -151,7 +151,7 @@ impl Workspace {
             Member::Folder { path } => {
                 let path = path.clone();
                 self.desk.update(cx, |desk, cx| desk.set_folder(path, cx));
-                self.show_panel(Some(Panel::Files), window, cx);
+                self.show_panel(Panel::Files, window, cx);
                 return None;
             }
         };
@@ -246,7 +246,7 @@ impl Workspace {
         let space = self.spaces[self.shown].id;
         let made = move |id, window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
-                this.show_panel(Some(Panel::Groups), window, cx);
+                this.show_panel(Panel::Groups, window, cx);
                 let at = this.space_at(space).filter(|_| !held.is_empty());
                 if let Some(at) = at
                     && this.spaces[at].group.is_none()
@@ -284,7 +284,7 @@ impl Workspace {
                 if event.bounds.contains(&event.event.position)
                     && !this.shows(Panel::Groups.key(), window, cx)
                 {
-                    this.show_panel(Some(Panel::Groups), window, cx);
+                    this.show_panel(Panel::Groups, window, cx);
                 }
             }),
         )
