@@ -26,8 +26,9 @@ struct Cursor {
 pub struct Frame {
     origin: Point<Pixels>,
     cell: Size<Pixels>,
+    font_size: Pixels,
     blocks: Vec<Block>,
-    batches: Vec<(Point<Pixels>, ShapedLine)>,
+    stretches: Vec<Stretch>,
     cursor: Option<Cursor>,
     marked: Option<(Point<Pixels>, ShapedLine)>,
     thumb: Option<Bounds<Pixels>>,
@@ -38,7 +39,7 @@ struct Style {
     bg: Option<Hsla>,
 }
 
-struct Pending {
+struct Stretch {
     row: usize,
     column: usize,
     next: usize,
@@ -213,8 +214,8 @@ impl Element for TerminalElement {
         let content = term.renderable_content();
         let offset = content.display_offset;
         let mut blocks: Vec<Block> = Vec::new();
-        let mut batches = Vec::with_capacity(grid.lines);
-        let mut pending: Option<Pending> = None;
+        let mut stretches = Vec::new();
+        let mut pending: Option<Stretch> = None;
         let first = -(offset as i32);
         let chosen = terminal.chosen_cells(&term);
         let mut matches = terminal
@@ -226,13 +227,6 @@ impl Element for TerminalElement {
             .peekable();
         let at = |row: usize, column: usize| {
             bounds.origin + point(cell.width * column as f32, cell.height * row as f32)
-        };
-        let flush = |pending: &mut Option<Pending>, batches: &mut Vec<_>| {
-            if let Some(ready) = pending.take() {
-                let line =
-                    text.shape_line(ready.text.into(), font_size, &ready.runs, Some(cell.width));
-                batches.push((at(ready.row, ready.column), line));
-            }
         };
         for item in content.display_iter {
             let Some(place) = point_to_viewport(offset, item.point) else {
@@ -305,9 +299,9 @@ impl Element for TerminalElement {
                     .as_ref()
                     .is_some_and(|ready| ready.row == row && ready.next == column);
             if !extends {
-                flush(&mut pending, &mut batches);
+                stretches.extend(pending.take());
             }
-            let ready = pending.get_or_insert_with(|| Pending {
+            let ready = pending.get_or_insert_with(|| Stretch {
                 row,
                 column,
                 next: column,
@@ -329,10 +323,10 @@ impl Element for TerminalElement {
             ready.drawn = drawn;
             ready.next = column + width;
             if width == 2 || combining.is_some() {
-                flush(&mut pending, &mut batches);
+                stretches.extend(pending.take());
             }
         }
-        flush(&mut pending, &mut batches);
+        stretches.extend(pending.take());
 
         let shown = content.mode.contains(TermMode::SHOW_CURSOR) && terminal.exit_code.is_none();
         let place =
@@ -392,8 +386,9 @@ impl Element for TerminalElement {
         Frame {
             origin: bounds.origin,
             cell,
+            font_size,
             blocks,
-            batches,
+            stretches,
             cursor,
             marked,
             thumb,
@@ -417,15 +412,14 @@ impl Element for TerminalElement {
             ElementInputHandler::new(bounds, self.terminal.clone()),
             cx,
         );
-        let cell = frame.cell;
+        let (origin, cell) = (frame.origin, frame.cell);
+        let at = |row: usize, column: usize| {
+            origin + point(cell.width * column as f32, cell.height * row as f32)
+        };
         for block in &frame.blocks {
-            let start = point(
-                cell.width * block.columns.start as f32,
-                cell.height * block.row as f32,
-            );
             window.paint_quad(fill(
                 Bounds::new(
-                    frame.origin + start,
+                    at(block.row, block.columns.start),
                     size(cell.width * block.columns.len() as f32, cell.height),
                 ),
                 block.color,
@@ -435,8 +429,11 @@ impl Element for TerminalElement {
             let _ = line.paint_background(origin, cell.height, TextAlign::Left, None, window, cx);
             let _ = line.paint(origin, cell.height, TextAlign::Left, None, window, cx);
         };
-        for (origin, line) in &frame.batches {
-            paint(line, *origin, window, cx);
+        let text = window.text_system().clone();
+        for one in &frame.stretches {
+            let words = one.text.clone().into();
+            let line = text.shape_line(words, frame.font_size, &one.runs, Some(cell.width));
+            paint(&line, at(one.row, one.column), window, cx);
         }
         if let Some(cursor) = &frame.cursor {
             let body = match cursor.shape {

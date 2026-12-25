@@ -1,6 +1,6 @@
 const LONGEST_WAIT = 600000
 const MOST_WAITING = 5000
-const GATHERED_IN_FRONT = 16
+const GATHERED_IN_FRONT = 33
 const GATHERED_BEHIND = 250
 
 const me = String(Math.random())
