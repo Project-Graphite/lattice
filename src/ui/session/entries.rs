@@ -7,6 +7,7 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::theme::{Ink, MONO_FONT, ink};
 use crate::ui::links::open_link;
+use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
 use crate::ui::{Open, icon, motion, tool};
 use gpui_kit::assets::IconName;
@@ -20,8 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-const LINE: f32 = 20.;
-const TALLEST: f32 = 420.;
+const TALLEST: Pixels = px(420.);
 const TALLEST_PICTURE: f32 = 360.;
 const LINES_SHOWN: usize = 24;
 const LINES_RUNNING: usize = 8;
@@ -362,8 +362,8 @@ impl SessionTab {
             .line_height(relative(spacing))
     }
 
-    fn small(&self) -> Pixels {
-        px((self.look.0 - 1.).max(13.))
+    pub(super) fn small(&self) -> Pixels {
+        small(self.look.0)
     }
 
     fn steps(&self, from: usize, to: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -451,7 +451,9 @@ impl SessionTab {
         });
         let markdown = |text: String| {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
+            let code = StyleRefinement::default().text_size(self.small());
             TextView::markdown(("entry", index), text)
+                .style(TextViewStyle::default().code_block(code))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
                 .on_link_click(move |link, _, _, cx| {
@@ -744,7 +746,7 @@ impl SessionTab {
     }
 
     fn body(&mut self, index: usize, at: usize, step: &Step, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
+        let (ink, small) = (ink(cx), self.small());
         let key = self.key(index);
         let diffs = self.diffs(&key, step, cx);
 
@@ -778,7 +780,7 @@ impl SessionTab {
             .pb_2()
             .gap_2()
             .when(is_long && diffs.is_empty(), |this| {
-                this.child(written(("asked", index), &step.detail))
+                this.child(written(("asked", index), &step.detail, small))
             })
             .children(
                 diffs
@@ -791,7 +793,7 @@ impl SessionTab {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("open-{key}-{}", change.path)))
-                                    .text_size(px(13.))
+                                    .text_size(small)
                                     .font_family(MONO_FONT)
                                     .text_color(ink.muted)
                                     .cursor_pointer()
@@ -805,18 +807,21 @@ impl SessionTab {
                             .when(lines > 0, |this| {
                                 this.child(
                                     div()
-                                        .h(px((lines as f32 * LINE + 10.).min(TALLEST)))
+                                        .h((small * CODE_LINE * lines as f32 + px(10.))
+                                            .min(TALLEST))
                                         .rounded(px(8.))
                                         .overflow_hidden()
                                         .border_1()
                                         .border_color(ink.outline_strong)
-                                        .child(Diff::new(&diff).header_visible(false)),
+                                        .child(
+                                            Diff::new(&diff).header_visible(false).text_size(small),
+                                        ),
                                 )
                             })
                             .when(change.left_out > 0, |this| {
                                 this.child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(small)
                                         .text_color(ink.muted)
                                         .child(format!("{} more", counted_lines(change.left_out))),
                                 )
@@ -829,7 +834,7 @@ impl SessionTab {
                     this.child(
                         div()
                             .id(("whole", index))
-                            .text_size(px(13.))
+                            .text_size(small)
                             .text_color(ink.muted)
                             .cursor_pointer()
                             .hover(|style| style.text_color(ink.text).underline())
@@ -842,7 +847,7 @@ impl SessionTab {
                             })),
                     )
                 })
-                .child(written(("printed", index), &printed))
+                .child(written(("printed", index), &printed, small))
             })
             .when(
                 left_out == 0 && lines == 0 && !is_long && step.outcome.is_some(),
@@ -850,7 +855,7 @@ impl SessionTab {
                     this.when(step.changes.is_empty() && pictures.is_empty(), |this| {
                         this.child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(small)
                                 .text_color(ink.muted)
                                 .child("It printed nothing"),
                         )
@@ -867,17 +872,18 @@ impl SessionTab {
     }
 }
 
-fn written(id: impl Into<ElementId>, text: &str) -> Div {
+fn written(id: impl Into<ElementId>, text: &str, size: Pixels) -> Div {
     let longest = text
         .split(|letter| letter != '`')
         .map(str::len)
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
-    div()
-        .text_size(px(13.))
-        .line_height(px(LINE))
-        .child(TextView::markdown(id, format!("{fence}\n{text}\n{fence}")).selectable(true))
+    div().line_height(size * CODE_LINE).child(
+        TextView::markdown(id, format!("{fence}\n{text}\n{fence}"))
+            .style(TextViewStyle::default().code_block(StyleRefinement::default().text_size(size)))
+            .selectable(true),
+    )
 }
 
 fn shown(picture: Arc<Image>) -> Img {

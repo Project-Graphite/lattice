@@ -22,8 +22,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::time::Duration;
 
-const SMALL: Pixels = px(13.);
-
 fn note(text: impl Into<SharedString>, ink: &Ink) -> Div {
     div()
         .flex_1()
@@ -321,7 +319,7 @@ impl SessionTab {
         h_flex()
             .min_h(px(36.))
             .gap_2()
-            .text_size(SMALL)
+            .text_size(self.small())
             .child(icon(glyph, 14.).text_color(color))
             .child(div().id(id).flex_1().min_w_0().child(text))
     }
@@ -375,7 +373,7 @@ impl SessionTab {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(14.))
+                                    .text_size(px(self.look.0))
                                     .font_semibold()
                                     .child(if self.direct.plan.is_some() {
                                         format!("{agent} has a plan ready")
@@ -389,6 +387,7 @@ impl SessionTab {
                             .id("plan")
                             .max_h(px(360.))
                             .overflow_y_scroll()
+                            .text_size(px(self.look.0))
                             .child(TextView::markdown("plan-text", plan))
                     }))
                     .children(question.map(|question| {
@@ -396,13 +395,13 @@ impl SessionTab {
                             .id("question")
                             .max_h(px(280.))
                             .overflow_y_scroll()
-                            .text_size(SMALL)
+                            .text_size(self.small())
                             .child(question.text.clone())
                     }))
                     .when(takes_words, |this| {
                         this.child(
                             div()
-                                .text_size(SMALL)
+                                .text_size(self.small())
                                 .child("Write your answer in the box below and press Enter"),
                         )
                     })
@@ -475,7 +474,7 @@ impl SessionTab {
             h_flex()
                 .min_h(px(32.))
                 .gap_2()
-                .text_size(SMALL)
+                .text_size(self.small())
                 .child(icon(IconName::Clock, 13.).text_color(ink.muted))
                 .child(note(text, ink))
         };
@@ -612,10 +611,10 @@ impl SessionTab {
         let background = status.background.filter(|count| *count > 0);
         let (at_work, words) = self.doing(cx);
         h_flex()
-            .h(px(24.))
+            .min_h(px(24.))
             .px_1()
             .gap_4()
-            .text_size(SMALL)
+            .text_size(self.small())
             .text_color(ink.muted)
             .child(
                 h_flex()

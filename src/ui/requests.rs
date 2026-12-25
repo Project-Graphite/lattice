@@ -1,5 +1,5 @@
 use super::links::open_link;
-use super::request_body::{Body, facts, has_secrets};
+use super::request_body::{Body, facts, has_secrets, small};
 use super::{Hub, icon, now_ms, tool};
 use crate::agents::Agent;
 use crate::beacon::ask;
@@ -78,6 +78,10 @@ fn rule(text: &str, scope: usize) -> Option<Value> {
 
 type Answering = Rc<dyn Fn(Answer, &mut App)>;
 
+type Keys = (&'static str, &'static str);
+pub const LETTERS: Keys = ("A", "D");
+pub const WITH_ALT: Keys = ("Alt+Y", "Alt+N");
+
 struct Here {
     agent: Agent,
     why: Option<String>,
@@ -88,6 +92,7 @@ struct Here {
 pub struct RequestCard {
     hub: Entity<Hub>,
     here: Option<Here>,
+    text: f32,
     request: PendingDecision,
     questions: Vec<Question>,
     picked: Vec<Vec<String>>,
@@ -103,7 +108,7 @@ pub struct RequestCard {
     danger: Option<String>,
     armed: Option<Instant>,
     came: Instant,
-    keys: bool,
+    keys: Option<Keys>,
     _feedback: Subscription,
 }
 
@@ -138,8 +143,9 @@ impl RequestCard {
                 .flatten(),
             armed: None,
             came: Instant::now(),
-            keys: false,
+            keys: None,
             here: None,
+            text: 13.,
             hub,
             rule: cx.new(|cx| InputState::new(window, cx).default_value(rule)),
             scope,
@@ -188,7 +194,7 @@ impl RequestCard {
                 lasting: asked.lasting,
                 answer,
             }),
-            keys: true,
+            keys: Some(WITH_ALT),
             ..Self::new(hub, request, window, cx)
         }
     }
@@ -205,10 +211,11 @@ impl RequestCard {
     }
 
     fn words(&self) -> Pixels {
-        match self.here {
-            Some(_) => px(14.),
-            None => px(13.),
-        }
+        px(self.text)
+    }
+
+    fn small(&self) -> Pixels {
+        small(self.text)
     }
 
     fn settled(&self) -> bool {
@@ -383,7 +390,7 @@ impl RequestCard {
             .border_color(ink.outline_strong)
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(self.small())
                     .text_color(ink.muted)
                     .child("Always allow what matches"),
             )
@@ -403,7 +410,7 @@ impl RequestCard {
                             .rounded(px(6.))
                             .border_1()
                             .border_color(if on { ink.text } else { ink.outline_strong })
-                            .text_size(px(13.))
+                            .text_size(self.small())
                             .text_color(if on { ink.text } else { ink.muted })
                             .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
@@ -478,7 +485,7 @@ impl RequestCard {
                 .gap_2()
                 .child(if unread(&self.request) {
                     div()
-                        .text_size(px(13.))
+                        .text_size(self.small())
                         .text_color(ink.muted)
                         .child("The plan is still loading. Read it in the session")
                         .into_any_element()
@@ -509,7 +516,7 @@ impl RequestCard {
                         .into_iter()
                         .flatten()
                         .map(|allowed| {
-                            div().text_size(px(13.)).child(self.readable(&format!(
+                            div().text_size(self.small()).child(self.readable(&format!(
                                 "Also asks to allow {}: {}",
                                 allowed["tool"].as_str().unwrap_or_default(),
                                 allowed["prompt"].as_str().unwrap_or_default()
@@ -556,7 +563,7 @@ impl RequestCard {
                                             .when(!about.is_empty(), |this| {
                                                 this.child(
                                                     div()
-                                                        .text_size(px(13.))
+                                                        .text_size(self.small())
                                                         .text_color(ink.muted)
                                                         .child(about.clone()),
                                                 )
@@ -577,7 +584,7 @@ impl RequestCard {
             PermissionKind::Tool => self
                 .body
                 .as_ref()
-                .map_or_else(div, |body| body.show(cx))
+                .map_or_else(div, |body| body.show(self.small(), cx))
                 .into_any_element(),
         }
     }
@@ -587,6 +594,9 @@ impl Render for RequestCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
+        if self.here.is_some() {
+            self.text = hub.settings.conversation_text_size;
+        }
         let about = hub
             .live
             .asking(&self.request.session_id)
@@ -626,7 +636,7 @@ impl Render for RequestCard {
                                 this.child(
                                     div()
                                         .truncate()
-                                        .text_size(px(13.))
+                                        .text_size(self.small())
                                         .text_color(ink.muted)
                                         .child(about),
                                 )
@@ -653,7 +663,7 @@ impl Render for RequestCard {
             )
             .children(why.map(|why| {
                 div()
-                    .text_size(px(13.))
+                    .text_size(self.small())
                     .text_color(ink.muted)
                     .child(self.readable(&why))
             }))
@@ -661,7 +671,7 @@ impl Render for RequestCard {
             .children(self.danger.clone().map(|reason| {
                 h_flex()
                     .gap_1p5()
-                    .text_size(px(13.))
+                    .text_size(self.small())
                     .text_color(ink.danger)
                     .child(icon(IconName::TriangleAlert, 12.))
                     .child(format!("This can destroy something: {reason}"))
@@ -681,11 +691,9 @@ impl Render for RequestCard {
 impl RequestCard {
     fn buttons(&self, kind: PermissionKind, is_answered: bool, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let (allow, deny) = match &self.here {
-            Some(_) => ("Alt+Y", "Alt+N"),
-            None => ("A", "D"),
-        };
-        let hint = |key: &str| self.keys.then(|| self.hint(key.to_owned()));
+        let hint = |key: &str| self.hint(key.to_owned());
+        let allow = self.keys.map(|(allow, _)| hint(allow));
+        let deny = self.keys.map(|(_, deny)| hint(deny));
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -696,7 +704,7 @@ impl RequestCard {
                         .primary()
                         .with_size(self.size())
                         .label("Send answer")
-                        .children(hint(allow).filter(|_| self.here.is_some()))
+                        .children(allow.filter(|_| self.here.is_some()))
                         .loading(self.sending)
                         .disabled(!is_answered)
                         .on_click(cx.listener(|this, _, _, cx| this.send_answers(cx))),
@@ -717,7 +725,7 @@ impl RequestCard {
                                 _ if self.armed.is_some() => "Press again to allow",
                                 _ => "Allow",
                             })
-                            .children(hint(allow))
+                            .children(allow)
                             .loading(self.sending)
                             .disabled(unread(&self.request))
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
@@ -767,7 +775,7 @@ impl RequestCard {
                     } else {
                         "Deny"
                     })
-                    .children(hint(deny))
+                    .children(deny)
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, _, cx| this.deny(false, cx))),
             )
@@ -788,7 +796,7 @@ pub fn sync<V: 'static>(
     cards: &mut Vec<Entity<RequestCard>>,
     hub: &Entity<Hub>,
     concerns: impl Fn(&Hub, &str) -> bool,
-    keys: bool,
+    keys: Option<Keys>,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
@@ -830,7 +838,7 @@ pub fn sync<V: 'static>(
         settle(cards, cx);
     }
     for (at, card) in cards.iter().enumerate() {
-        let keys = keys && at == 0;
+        let keys = keys.filter(|_| at == 0);
         if card.read(cx).keys != keys {
             card.update(cx, |card, cx| {
                 card.keys = keys;

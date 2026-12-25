@@ -2,7 +2,7 @@ use super::cast::{self, Persona, Tones};
 use super::desk::Desk;
 use super::groups::cards;
 use super::motion::{glide, rise, settle};
-use super::requests::{RequestCard, press, sync};
+use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
 use super::{
     Hub, Open, agent_icon, ago, background, context, empty, heading, icon, now_ms, row, state_mark,
@@ -65,7 +65,7 @@ impl Home {
     fn call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let space = self.desk.read(cx).space;
         let calls = |hub: &Hub, id: &str| hub.sight(space).calls(id, hub.cwd_of(id));
-        sync(&mut self.cards, &self.hub, calls, true, window, cx);
+        sync(&mut self.cards, &self.hub, calls, Some(LETTERS), window, cx);
         cx.notify();
     }
 

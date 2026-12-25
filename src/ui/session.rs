@@ -3,7 +3,7 @@ use super::changes::review;
 use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
-use super::requests::{RequestCard, press, sync};
+use super::requests::{RequestCard, WITH_ALT, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{
@@ -27,7 +27,7 @@ use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{SelectToEnd, SelectToStart};
-use gpui_kit::component::{Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -555,9 +555,31 @@ impl SessionTab {
         }
     }
 
+    fn type_into_box(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Keystroke {
+            modifiers,
+            key_char,
+            ..
+        } = &event.keystroke;
+        let typed = key_char.as_ref().filter(|typed| {
+            !modifiers.control && !modifiers.alt && !modifiers.platform && !typed.trim().is_empty()
+        });
+        if let Some(typed) = typed
+            && self.reading
+            && (self.takes_messages(cx) || self.can_go_on(cx))
+            && !window.has_focused_input(cx)
+        {
+            cx.stop_propagation();
+            self.composer.update(cx, |composer, cx| {
+                let text = composer.text(cx) + typed;
+                composer.write(&text, window, cx);
+                composer.focus(window, cx);
+            });
+        }
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        let is_asking = !self.cards.is_empty() || !self.asks_here().is_empty();
-        if self.takes_messages(cx) && !is_asking {
+        if self.takes_messages(cx) {
             self.composer
                 .update(cx, |composer, cx| composer.focus(window, cx));
             return;
@@ -798,7 +820,7 @@ impl SessionTab {
                 &mut self.cards,
                 &self.hub.clone(),
                 |_, asking| asking == id,
-                self.reading,
+                self.reading.then_some(WITH_ALT),
                 window,
                 cx,
             );
@@ -1386,11 +1408,7 @@ impl Render for SessionTab {
                 this.key_context(CONVERSATION)
                     .on_action(cx.listener(Self::open_find))
             })
-            .on_key_down(cx.listener(|this, event, window, cx| {
-                if this.focus.is_focused(window) {
-                    press(&this.asking(), event, window, cx);
-                }
-            }))
+            .on_key_down(cx.listener(Self::type_into_box))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = match event.keystroke.key.as_str() {
                     "y" => "a",
@@ -1793,14 +1811,23 @@ pub(super) mod tests {
             assert_eq!(tab.list.item_count(), 123);
         });
 
-        told.cx
-            .update(|window, cx| tab.update(cx, |tab, cx| tab.focus(window, cx)));
+        told.cx.update(|window, cx| {
+            let conversation = tab.read(cx).focus.clone();
+            window.focus(&conversation, cx);
+        });
+        told.cx.simulate_keystrokes("ctrl-p space b o");
+        tab.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.composer.read(cx).text(cx), "bo");
+        });
         let mut typed = |keys: &str, text: &str| {
             told.cx.simulate_keystrokes(keys);
             told.cx.simulate_input(text);
             tab.read_with(told.cx, |tab, cx| tab.composer.read(cx).text(cx))
         };
-        assert_eq!(typed("a backspace", "oil the hinge"), "oil the hinge");
+        assert_eq!(
+            typed("backspace backspace", "oil the hinge"),
+            "oil the hinge"
+        );
         assert_eq!(typed("ctrl-shift-left", "post"), "oil the post");
         assert_eq!(typed("shift-enter", "and gate"), "oil the post\nand gate");
         assert_eq!(typed("ctrl-shift-up", "paint"), "paint");

@@ -8,8 +8,12 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const LINE: f32 = 20.;
-const TALLEST: f32 = 260.;
+pub const CODE_LINE: f32 = 1.6;
+const TALLEST: Pixels = px(260.);
+
+pub fn small(text: f32) -> Pixels {
+    px((text - 1.).max(13.))
+}
 const LARGEST_COMPARE: usize = 1_000_000;
 const EXPIRY_SHOWN_MS: u64 = 15 * 60_000;
 
@@ -223,19 +227,19 @@ impl Body {
         }
     }
 
-    pub fn show(&self, cx: &App) -> Div {
+    pub fn show(&self, size: Pixels, cx: &App) -> Div {
         let ink = ink(cx);
-        let mono = || div().font_family(MONO_FONT).text_size(px(13.));
+        let mono = || div().font_family(MONO_FONT).text_size(size);
         let block = |id: &'static str| {
             div()
                 .id(id)
-                .max_h(px(TALLEST))
+                .max_h(TALLEST)
                 .overflow_y_scroll()
                 .p_2()
                 .rounded(px(6.))
                 .bg(ink.raised)
         };
-        let quiet = |text: String| div().text_size(px(13.)).text_color(ink.muted).child(text);
+        let quiet = |text: String| div().text_size(size).text_color(ink.muted).child(text);
         let listed = |fields: &[(String, String)]| {
             v_flex()
                 .gap_1p5()
@@ -266,7 +270,7 @@ impl Body {
                 )
                 .children(outside.then(|| {
                     div()
-                        .text_size(px(13.))
+                        .text_size(size)
                         .text_color(ink.danger)
                         .child("Asks to run outside the sandbox")
                 })),
@@ -281,12 +285,17 @@ impl Body {
                 .children(note.clone().map(quiet))
                 .child(
                     div()
-                        .h(px(((lines + 1) as f32 * LINE + 8.).min(TALLEST)))
+                        .h((size * CODE_LINE * (lines + 1) as f32 + px(8.)).min(TALLEST))
                         .rounded(px(6.))
                         .overflow_hidden()
                         .border_1()
                         .border_color(ink.outline_strong)
-                        .child(Diff::new(diff).header_visible(false).line_number(false)),
+                        .child(
+                            Diff::new(diff)
+                                .header_visible(false)
+                                .line_number(false)
+                                .text_size(size),
+                        ),
                 ),
             Self::Fields { heading, fields } => v_flex()
                 .gap_1p5()

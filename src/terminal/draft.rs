@@ -2,7 +2,8 @@ use super::Terminal;
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::vte::ansi::Color;
 use gpui_kit::{ClipboardItem, Context, Keystroke};
 use std::ops::Range;
 
@@ -111,11 +112,12 @@ impl Draft {
         };
         let hints = grid[Line(top)][Column(INDENT)..Column(INDENT + 2)].iter();
         let waits = cursor.line.0 == top && cursor.column.0 == INDENT;
-        if waits
-            && hints
-                .into_iter()
-                .any(|cell| cell.flags.contains(Flags::DIM))
-        {
+        let written = grid[Line(top)][Column(0)].fg;
+        let is_faint = |cell: &Cell| {
+            let is_grey = matches!(cell.fg, Color::Spec(ink) if ink.r == ink.g && ink.g == ink.b);
+            cell.flags.contains(Flags::DIM) || is_grey && cell.fg != written
+        };
+        if waits && hints.into_iter().any(is_faint) {
             return Some(draft);
         }
         let mut above: Vec<Letter> = Vec::new();
@@ -458,6 +460,7 @@ mod tests {
         for hint in [
             "\x1b[2mTry \"fix the gate\"",
             "\x1b[7mT\x1b[0m\x1b[2mry \"fix the gate\"",
+            "\x1b[38;2;95;95;95mTry \"fix the gate\"",
         ] {
             let empty = format!("{RULE}\n❯ {hint}\x1b[0m\n{RULE}");
             let empty = shown(&empty, (1, 2), cx);
