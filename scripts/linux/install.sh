@@ -57,7 +57,7 @@ cat > "$entry" <<END
 [Desktop Entry]
 Type=Application
 Name=Lattice
-Comment=Agents, terminals, folders, the web and Strata in one window
+Comment=Agents, terminals, folders, Git and the web in one window
 Exec="$quoted"
 Icon=lattice
 Terminal=false

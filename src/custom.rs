@@ -162,11 +162,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Previous search result",
         &["shift-f4"],
     ),
-    shortcut("lattice::ShowSessions", "Sessions", &["ctrl-shift-s"]),
-    shortcut("lattice::ShowFiles", "Files", &["ctrl-shift-e"]),
-    shortcut("lattice::ShowGit", "Git", &["ctrl-shift-g"]),
-    shortcut("lattice::ShowScripts", "Scripts", &["ctrl-shift-r"]),
-    shortcut("lattice::ShowDebug", "Debug", &[]),
+    shortcut("lattice::ShowSessions", "Show sessions", &["ctrl-shift-s"]),
+    shortcut("lattice::ShowFiles", "Show files", &["ctrl-shift-e"]),
+    shortcut("lattice::ShowGit", "Show Git", &["ctrl-shift-g"]),
+    shortcut("lattice::ShowScripts", "Show scripts", &["ctrl-shift-r"]),
+    shortcut("lattice::ShowDebug", "Show debugging", &[]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
         "lattice::SplitRight",
@@ -178,21 +178,29 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Split down",
         &["ctrl-|", "ctrl-shift-\\"],
     ),
-    shortcut("lattice::FocusLeft", "Pane on the left", &["ctrl-alt-left"]),
+    shortcut(
+        "lattice::FocusLeft",
+        "Go to the pane on the left",
+        &["ctrl-alt-left"],
+    ),
     shortcut(
         "lattice::FocusRight",
-        "Pane on the right",
+        "Go to the pane on the right",
         &["ctrl-alt-right"],
     ),
-    shortcut("lattice::FocusUp", "Pane above", &["ctrl-alt-up"]),
-    shortcut("lattice::FocusDown", "Pane below", &["ctrl-alt-down"]),
+    shortcut("lattice::FocusUp", "Go to the pane above", &["ctrl-alt-up"]),
+    shortcut(
+        "lattice::FocusDown",
+        "Go to the pane below",
+        &["ctrl-alt-down"],
+    ),
     shortcut("lattice::MoveAcross", "Move the tab to the other side", &[]),
     shortcut("lattice::EvenPanes", "Even out the panes", &[]),
     shortcut("lattice::PinTab", "Pin or unpin the tab", &[]),
     shortcut("lattice::CloseOthers", "Close other tabs", &[]),
     shortcut("lattice::CloseRight", "Close tabs to the right", &[]),
     shortcut("lattice::CloseAll", "Close every tab in the pane", &[]),
-    shortcut("lattice::ShowGroups", "Groups", &["ctrl-shift-u"]),
+    shortcut("lattice::ShowGroups", "Show groups", &["ctrl-shift-u"]),
     shortcut("lattice::NewGroup", "New group", &[]),
     shortcut("lattice::GroupOpenTabs", "Group the open tabs", &[]),
     shortcut("lattice::ShowTable", "Round table", &[]),
@@ -229,7 +237,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::NewScratch", "New scratch workspace", &[]),
     shortcut(
         "lattice::QuitLattice",
-        "Quit, and bring every window back next time",
+        "Quit Lattice and bring every window back next time",
         &[],
     ),
     shortcut(
@@ -706,7 +714,7 @@ mod tests {
             .insert("lattice::ShowGit".to_owned(), "ctrl-k".to_owned());
         assert_eq!(
             clashes(&bound(&custom))["ctrl-k"],
-            ["Search everything", "Git"]
+            ["Search everything", "Show Git"]
         );
         custom
             .shortcuts

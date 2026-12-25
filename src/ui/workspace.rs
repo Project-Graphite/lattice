@@ -223,7 +223,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Layers, "Open Strata", Box::new(ShowStrata)),
         (
             IconName::NotebookPen,
-            "Send selection to Strata",
+            "Send the selection to Strata",
             Box::new(SendToStrata),
         ),
         (IconName::ChartColumn, "Usage", Box::new(ShowUsage)),
@@ -268,7 +268,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Bug, "Debug this file", Box::new(DebugFile)),
         (
             IconName::CirclePause,
-            "Pause the program being debugged",
+            "Pause the program",
             Box::new(DebugPause),
         ),
         (
@@ -299,7 +299,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Rows2, "Split down", Box::new(SplitDown)),
         (
             IconName::ArrowRight,
-            "Move to other side",
+            "Move the tab to the other side",
             Box::new(MoveAcross),
         ),
         (IconName::Pin, "Pin or unpin the tab", Box::new(PinTab)),
@@ -320,7 +320,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::ArrowLeft, "Go back", Box::new(GoBack)),
         (IconName::ArrowRight, "Go forward", Box::new(GoForward)),
         (IconName::Save, "Save the open file", Box::new(Save)),
-        (IconName::Columns2, "Even out panes", Box::new(EvenPanes)),
+        (
+            IconName::Columns2,
+            "Even out the panes",
+            Box::new(EvenPanes),
+        ),
         (
             IconName::ArrowLeft,
             "Go to the pane on the left",
@@ -371,7 +375,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         ),
         (
             IconName::FlaskConical,
-            "New scratch workspace, an empty folder to try things in",
+            "New scratch workspace",
             Box::new(NewScratch),
         ),
         (
@@ -421,7 +425,7 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
         (IconName::Undo2, "Reset the layout", Box::new(ResetLayout)),
         (
             IconName::Close,
-            "Quit Lattice, every window comes back next time",
+            "Quit Lattice and bring every window back next time",
             Box::new(QuitLattice),
         ),
     ]
@@ -3316,7 +3320,7 @@ impl Workspace {
                         } else if beacon::is_connected(&home) {
                             "Beacon is not running, so only Claude Code sessions show live and requests cannot be answered here"
                         } else {
-                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings, Agents, to answer its requests here"
+                            "No agent is connected yet, so only Claude Code sessions show live. Connect one in Settings > Agents to answer its requests here"
                         })
                         .build(window, cx)
                     })

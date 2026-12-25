@@ -1313,7 +1313,7 @@ impl Render for SessionsPanel {
                                 .child(icon(IconName::Bot, 13.))
                                 .tooltip(|window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(
-                                        "Include background jobs",
+                                        "Include delegated and headless runs",
                                     )
                                     .build(window, cx)
                                 })
