@@ -23,11 +23,12 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 ## What it does
 
 - **Every agent, one list.** Sessions from Claude Code, Codex and Antigravity appear together with their state, folder and branch. Search their titles and everything that was said in them, filter by agent, pin, archive, delete, read the conversation or continue it. A result shows the words, who said them and when, and opens the conversation at that message. **Delete session** in a session's menu removes it for good, with its conversation: one of Claude Code goes to the recycle bin, and Codex and Antigravity delete theirs with their own command. What it changed in your files stays. Delegated and headless runs stay hidden until you ask for them.
-- **A conversation that is easy to read.** What you said stands on a band of its own, everything the agent did on the way folds into one line, and its answer stays in full. The conversation follows a session while it works, and a message box under it sends to the session, or waits for the turn to end, so you rarely need the terminal. `Ctrl+Shift+I` switches between the two. **Settings > General** sets the size of the text and the space between lines, and can show the conversation first in every session.
+- **A terminal, and a conversation when you want one.** A session starts in its terminal. `Ctrl+Shift+I`, or the button in its header, shows the same session as a conversation, and takes you back. What you said stands on a band of its own, everything the agent did on the way folds into one line, and its answer stays in full and appears while it is written. Open a step to see the change in colour, the command with its output, or the picture the agent looked at. Requests, questions and plans wait above the message box, where you allow, deny or choose. The line below the box says whether the agent works, waits for you or has finished, with the cost and how full its context is. **Settings > General** sets the size of the text and the space between lines, and can show the conversation first in every session.
+- **A message box that knows its agent.** Type `@` for a file or `/` for a command, and paste, drop or pick pictures. Below the text you change what the agent may do without asking, its model and how long it thinks. A message sent while the agent works waits for the turn to end, and `Ctrl+Enter` sends it right away. `Esc` stops the turn and gives you back what was still waiting. Claude Code keeps running in its terminal the whole time, and saves a model or effort you pick as the usual one for new sessions, as it does when you type `/model`. Codex and Antigravity can't be in two places at once: when you send from the conversation, the session moves there from its terminal, and the button in the header moves it back.
 - **Review what a session changed.** One tab shows every change a session and its helpers made to your files, without your own edits. Keep or undo a single change, a file or everything, see only what changed since one of your messages, and put back what you undid. Open it from the session's menu or header, or with **Review what this session changed** in the search.
 - **Background sessions.** Let a Claude Code session run in the background, in its own worktree if you like: it keeps going when you close its tab or Lattice. When you close the tab of any other agent at work, it can stop or go on without a tab, and the session list opens it again. Attach to it, here or in Windows Terminal, read what it printed, stop it or remove it from the session list, or send one you already have there.
 - **How full it is.** Each session shows how much of its context window is used, and turns yellow and then red as it nears the point where the agent summarises older conversation. Its header also says how hard the model thinks, when the session started, what it would cost at list price and which pull request it opened. Its details add the lines it changed, and its menu copies the command that resumes it or opens it in Windows Terminal. **Settings > Agents** can put the model, the context and your plan limits under Claude Code's own prompt, unless you have a status line of your own.
-- **WSL.** Keep your repositories and agents in Linux and Lattice on Windows. Sessions, background sessions, folders, files, search, terminals, scripts, Git and pull requests work inside your running distributions, and each one is offered when you start something new. Lattice shows which Claude Code sessions there work, need you or finished, wherever you started them, and notifies you. It stays quiet about one whose own window you are looking at. Their permission prompts are answered in the session itself. When WSL loses its connection to drive C, Claude Code can't start there: a bar says so, and **Repair** connects the drive again while everything keeps running. Pull requests need the GitHub CLI inside the distribution. A distribution stays awake while a session runs in it and Lattice is open, and Lattice does not start a stopped one just to look.
+- **WSL.** Keep your repositories and agents in Linux and Lattice on Windows. Sessions, background sessions, folders, files, search, terminals, scripts, Git and pull requests work inside your running distributions, and each one is offered when you start something new. Lattice shows which Claude Code sessions there work, need you or finished, wherever you started them, and notifies you. It stays quiet about one whose own window you are looking at. Their permission prompts are answered in the session itself, in its terminal or its conversation. When WSL loses its connection to drive C, Claude Code can't start there: a bar says so, and **Repair** connects the drive again while everything keeps running. Pull requests need the GitHub CLI inside the distribution. A distribution stays awake while a session runs in it and Lattice is open, and Lattice does not start a stopped one just to look.
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selected lines, a diff, a web page or a terminal, say what you want, and send it to a new session of any agent or to one that is already running. Lattice adds what you were looking at, so you don't have to describe it. Type `@` to name files and folders, and pick the model and what a new session may do without asking you. The choices are the ones the agent you have installed knows, and one that skips the permission checks is marked in red and never remembered.
 - **Tabs for everything.** Sessions, terminals, files, diffs, web pages and usage share one strip of tabs, which grows a second row when the first is full and comes back when you reopen the app. `Ctrl+Shift+T` brings back what you closed, whatever kind of tab it was, and a tab's menu closes the ones beside it or copies its path. **Pin tab** in that menu keeps a tab small at the start of its row. Closing the others, closing all and the middle button leave it open, and it is still there after a restart. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward through every file and place you visited in the workspace, and open a file again if you closed it. Things you only glance at, such as files, diffs, past sessions and links, reuse one tab with an italic title until you edit or double-click it.
 - **Workspaces.** Keep each project to itself, with its own folders, tabs, layouts, split panes and side panels, and its own agents, session history, groups, recent alerts and search. While you work in one, the others stay out of sight, and so does a closed one: its sessions wait for it instead of turning up in another project. The name at the left of the status bar opens the list of workspaces, says what works or waits in each, and shows an amber dot when an agent in another one needs you. Terminals and agents keep running in the ones you are not looking at. Opening a session, or choosing a folder, of another workspace takes you there. Open a folder as a workspace from that list, search, the new tab page or the file list, move a tab to another one from its menu, and reopen a closed one with its tabs and layouts.
@@ -93,6 +94,7 @@ flowchart LR
     B[Beacon, inside Lattice or its own app] -- live state and requests --> L[Lattice]
     I --> L
     L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
+    A <-- live conversation --> L
     L -- HTTPS --> S[Strata]
     L <-- local pipe --> T[Slate, Duet]
 ```
@@ -101,6 +103,12 @@ Lattice reads the session files each agent already keeps and never writes to the
 `%LOCALAPPDATA%\Lattice` remembers what was read, so later starts only read what changed, and
 which words were said in which message, to search them. The conversations themselves stay in the agents' own
 files. On Linux that folder is `~/.local/share/lattice`.
+
+A conversation also connects to the agent itself, for what isn't in those files yet. Claude Code loads a small plugin
+that Lattice hands it for that one session: it passes on the words as they are written and brings your answer to a
+request back, over a connection that only your account can open. Codex and Antigravity run as `codex app-server` and
+`agy acp` while their session is in the conversation. All three are the programs you installed, with the sign-in they
+already have. Switch **Live conversations** off in **Settings > General** to go without it.
 
 Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Agents**.
 Only one engine runs at a time: when the Beacon app is open, Lattice uses that one and leaves the
@@ -216,7 +224,10 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 |---|---|
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
 | `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected. There, `Alt+M` picks the model and `Alt+P` the permissions |
-| `Ctrl+Shift+I` | Switch a session between the conversation and its terminal |
+| `Ctrl+Shift+I` | Switch a session between its terminal and the conversation |
+| `Alt+M`, `Alt+E`, `Alt+P` | In a conversation, pick the model, the effort and what the agent may do. `Shift+Tab` goes to the next of these modes |
+| `Ctrl+Enter`, `Esc` | In a conversation, send right away while the agent works, or stop it |
+| `Alt+Y`, `Alt+N`, `Alt+1` to `Alt+9` | In a conversation, allow or deny the request, or choose an answer |
 | `Enter`, `Shift+Enter` | In a message, send it or start a new line. `Ctrl+A` selects all of it, `Ctrl+Shift+Left` and `Right` select word by word, and `Ctrl+Shift+Up` and `Down` select to its start and end. The same keys work in the prompt of Claude Code, Codex and Antigravity in a terminal, where you can then type over it, delete, cut or copy it |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page, then the folder |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
@@ -251,7 +262,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+Shift+P` | Run a command |
 | `Ctrl+Shift+F` | Search inside files. `F4` and `Shift+F4` step through the results |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
-| `A`, `D` | Allow or deny the first request on the overview, in a session or in the pill |
+| `A`, `D` | Allow or deny the first request on the overview or in the pill |
 | `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
 
 In the Git panel, `Ctrl+Enter` commits. In a file:
@@ -333,7 +344,8 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | Path | What it is |
 |---|---|
 | `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
-| `src/terminal/` | The terminal: ConPTY, screen, keys, links, the marks beside commands and selecting in an agent's prompt |
+| `src/direct/`, `assets/claude/` | The live connection of a conversation: Claude Code's plugin, and the Codex and Antigravity protocols |
+| `src/terminal/` | The terminal: ConPTY, screen, keys, links, the marks beside commands, selecting in an agent's prompt and reading what it asks |
 | `src/ui/` | The window, panels and tabs |
 | `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
 | `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
