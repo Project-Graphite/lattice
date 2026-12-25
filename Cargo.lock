@@ -3790,7 +3790,7 @@ dependencies = [
 [[package]]
 name = "graphite-usage-limits"
 version = "0.1.0"
-source = "git+https://github.com/Project-Graphite/modules?rev=752aaa6ced7360b94022709bb02367d10038badc#752aaa6ced7360b94022709bb02367d10038badc"
+source = "git+https://github.com/Project-Graphite/modules?rev=cbfd34db6abfc1d719c1a24b58dc518ca6e5d5e1#cbfd34db6abfc1d719c1a24b58dc518ca6e5d5e1"
 dependencies = [
  "serde",
  "serde_json",
