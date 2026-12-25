@@ -109,7 +109,8 @@ impl Step {
             outcome.took_ms = outcome
                 .at_ms
                 .zip(self.at_ms)
-                .map(|(ended, started)| ended.saturating_sub(started));
+                .map(|(ended, started)| ended.saturating_sub(started))
+                .or(self.outcome.as_ref().and_then(|known| known.took_ms));
         }
         self.outcome = Some(outcome);
     }
@@ -585,7 +586,11 @@ fn path_of(item: &Value) -> String {
 
 fn argument(call: &Value, name: &str) -> Option<String> {
     let written = call["args"][name].as_str()?;
-    Some(serde_json::from_str(written).unwrap_or_else(|_| written.to_owned()))
+    Some(match serde_json::from_str(written) {
+        Ok(Value::String(text)) => text,
+        Ok(value) => value.to_string(),
+        Err(_) => written.to_owned(),
+    })
 }
 
 pub fn antigravity(call: &Value, id: u64) -> Step {
@@ -624,13 +629,18 @@ pub fn antigravity_output(line: &Value) -> Outcome {
         text::iso_ms(when.trim())
     };
     let (started, ended) = (at("Created At:"), at("Completed At:"));
+    let first = said.trim_start().lines().next().unwrap_or_default();
+    let code = line["exit_code"].as_i64().filter(|code| *code != 0);
     let (output, left_out) = output(said);
     Outcome {
         ending: match line["status"].as_str() {
-            Some("ERROR") => Ending::Failed,
+            _ if first.contains("ser denied permission") => Ending::Refused,
             Some("CANCELED") => Ending::Stopped,
+            Some("ERROR") => Ending::Failed,
+            _ if code.is_some() => Ending::Failed,
             _ => Ending::Done,
         },
+        code,
         took_ms: ended
             .zip(started)
             .map(|(ended, started)| ended.saturating_sub(started)),
@@ -759,6 +769,17 @@ mod tests {
             (told.ending, told.took_ms, told.output.as_str()),
             (Ending::Stopped, Some(2000), "Step was canceled")
         );
+        let asked = antigravity(
+            &json!({"name":"ask_question","args":{"questions":"[{\"question\":\"A \\u0026 B?\", \"options\":[\"Yes\"]}]"}}),
+            8,
+        );
+        assert!(asked.detail.contains("A & B?") && !asked.detail.contains(", "));
+        let refused =
+            json!({"status":"ERROR","content":"User denied permission to run command:\ndir"});
+        assert_eq!(antigravity_output(&refused).ending, Ending::Refused);
+        let failed = json!({"status":"DONE","exit_code":1,"content":"Command exited with code 1."});
+        let failed = antigravity_output(&failed);
+        assert_eq!((failed.ending, failed.code), (Ending::Failed, Some(1)));
     }
 
     #[test]

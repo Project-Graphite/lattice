@@ -1,11 +1,12 @@
 use super::steps::{Ending, Outcome, Step};
 use super::transcript::{Entry, Transcript, end_steps};
 use crate::direct::Event;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const CUT: &str = "The answer was cut off here";
 const IMAGE: &str = "[Image #";
 const NOT_SAVED: u64 = u64::MAX;
+const SHORTENED: &str = "<truncated ";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -27,6 +28,8 @@ pub struct Conversation {
     places: Vec<u64>,
     live: Vec<Live>,
     gone: HashSet<String>,
+    numbers: HashMap<String, String>,
+    since: usize,
 }
 
 fn words(text: &str) -> String {
@@ -39,19 +42,57 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn is_text(piece: &str, saved: &str) -> bool {
+    piece == saved
+        || saved
+            .split_once(SHORTENED)
+            .is_some_and(|(start, _)| !start.is_empty() && piece.starts_with(start.trim_end()))
+}
+
+fn is_numbered(piece: &Step, saved: &Step) -> bool {
+    saved.id.parse::<u64>().is_ok()
+        && piece.id.parse::<u64>().is_err()
+        && piece.name == saved.name
+        && (piece.detail == saved.detail || saved.detail.contains(SHORTENED))
+}
+
 fn is_same(live: &Live, piece: &Entry, saved: &Entry) -> bool {
     match (piece, saved) {
-        (Entry::Step(piece), Entry::Step(saved)) => !piece.id.is_empty() && piece.id == saved.id,
+        (Entry::Step(piece), Entry::Step(saved)) => {
+            !piece.id.is_empty() && piece.id == saved.id || is_numbered(piece, saved)
+        }
         (Entry::Thought(piece), Entry::Thought(saved)) => {
             !live.key.is_empty() || words(piece) == words(saved)
         }
-        (Entry::User(piece), Entry::User(saved)) => words(piece) == words(saved),
+        (Entry::User(piece), Entry::User(saved)) => is_text(&words(piece), &words(saved)),
         (Entry::Reply(piece) | Entry::Note(piece), Entry::Reply(saved) | Entry::Note(saved)) => {
             let (piece, saved) = (words(piece), words(saved));
-            piece == saved
+            is_text(&piece, &saved)
                 || live.state == State::Open && !piece.is_empty() && saved.starts_with(&piece)
         }
         _ => false,
+    }
+}
+
+fn join(piece: Entry, saved: &mut Entry, numbers: &mut HashMap<String, String>) {
+    match (saved, piece) {
+        (Entry::Step(saved), Entry::Step(mut piece)) if piece.id == saved.id => {
+            piece.learn(std::mem::take(saved));
+            **saved = *piece;
+        }
+        (Entry::Step(saved), Entry::Step(piece)) => {
+            let outcome = saved.outcome.take();
+            numbers.insert(piece.id.clone(), saved.id.clone());
+            saved.learn(*piece);
+            if let Some(outcome) = outcome {
+                saved.end(outcome);
+            }
+        }
+        (
+            Entry::User(saved) | Entry::Reply(saved) | Entry::Thought(saved),
+            Entry::User(piece) | Entry::Reply(piece) | Entry::Thought(piece),
+        ) if saved.contains(SHORTENED) => *saved = piece,
+        _ => {}
     }
 }
 
@@ -94,6 +135,9 @@ impl Conversation {
         } else {
             0
         };
+        if from_the_start {
+            self.since = first;
+        }
         let mut pieces = self.entries.split_off(self.saved());
         for (at, (entry, place)) in entries.into_iter().zip(places).enumerate() {
             if at < first {
@@ -141,15 +185,20 @@ impl Conversation {
         self.places.push(place);
     }
 
-    fn settle(&mut self, entry: Entry, place: u64, pieces: &mut Vec<Entry>) {
+    fn settle(&mut self, mut entry: Entry, place: u64, pieces: &mut Vec<Entry>) {
+        let since = (0..self.saved())
+            .rev()
+            .find(|&at| self.places[at] != NOT_SAVED && matches!(self.entries[at], Entry::User(_)))
+            .unwrap_or(0);
         let over = Live {
             key: String::new(),
             state: State::Over,
         };
-        let late = (self.turn()..self.saved())
+        let late = (since..self.saved())
             .find(|&at| self.places[at] == NOT_SAVED && is_same(&over, &self.entries[at], &entry));
         if let Some(at) = late {
-            self.entries[at] = entry;
+            let piece = std::mem::replace(&mut self.entries[at], entry);
+            join(piece, &mut self.entries[at], &mut self.numbers);
             self.places[at] = place;
             if self.entries.get(at + 1) == Some(&Entry::Mark(CUT.to_owned())) {
                 self.entries.remove(at + 1);
@@ -168,14 +217,9 @@ impl Conversation {
                 left += 1;
             }
         }
-        let mut entry = entry;
         if found.is_some() {
             self.gone.insert(self.live.remove(left).key);
-            if let (Entry::Step(saved), Entry::Step(mut piece)) = (&mut entry, pieces.remove(left))
-            {
-                piece.learn(std::mem::take(saved));
-                **saved = *piece;
-            }
+            join(pieces.remove(left), &mut entry, &mut self.numbers);
         }
         self.keep(entry, place);
     }
@@ -229,7 +273,25 @@ impl Conversation {
         Some((&mut self.entries[entry], &mut self.live[at]))
     }
 
+    fn number(&mut self, step: &Step) {
+        let since = self.since.min(self.saved());
+        let number = self.entries[since..self.saved()]
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Step(saved)
+                    if is_numbered(step, saved)
+                        && !self.numbers.values().any(|number| *number == saved.id) =>
+                {
+                    Some(saved.id.clone())
+                }
+                _ => None,
+            });
+        self.numbers
+            .extend(number.map(|number| (step.id.clone(), number)));
+    }
+
     fn step(&mut self, id: &str) -> Option<&mut Step> {
+        let id = self.numbers.get(id).map_or(id, String::as_str);
         self.entries.iter_mut().rev().find_map(|entry| match entry {
             Entry::Step(step) if step.id == id => Some(&mut **step),
             _ => None,
@@ -251,6 +313,11 @@ impl Conversation {
 
     pub fn hear(&mut self, event: Event) {
         match event {
+            Event::Ready => {
+                self.gone.clear();
+                self.numbers.clear();
+            }
+            Event::Began => self.since = self.saved(),
             Event::Taken(key) => {
                 if let Some((_, live)) = self.piece(&key) {
                     live.state = State::Over;
@@ -265,6 +332,9 @@ impl Conversation {
             } => self.wrote(at, text, on_the_way),
             Event::Step(step) => {
                 let is_gone = self.gone.contains(&step.id);
+                if !is_gone && self.step(&step.id).is_none() {
+                    self.number(&step);
+                }
                 match self.step(&step.id) {
                     Some(known) => known.learn(step),
                     None if is_gone => {}
@@ -360,6 +430,32 @@ mod tests {
             from_the_start,
             ..Transcript::default()
         }
+    }
+
+    fn command(id: &str, line: &str) -> Step {
+        Step::new(id, "run_command", &json!({ "CommandLine": line }))
+    }
+
+    fn ended(mut step: Step, output: &str) -> Step {
+        step.end(Outcome {
+            output: output.to_owned(),
+            ..Outcome::default()
+        });
+        step
+    }
+
+    fn outputs(talk: &Conversation) -> Vec<(&str, &str)> {
+        let steps = talk.entries.iter().filter_map(|entry| match entry {
+            Entry::Step(step) => Some(step),
+            _ => None,
+        });
+        steps
+            .map(|step| {
+                let outcome = step.outcome.as_ref();
+                let output = outcome.map_or("running", |outcome| &outcome.output);
+                (step.id.as_str(), output)
+            })
+            .collect()
     }
 
     #[test]
@@ -474,6 +570,123 @@ mod tests {
         ));
         talk.hear(Event::Over(Ending::Stopped));
         assert!(matches!(&talk.entries[1], Entry::Step(step) if step.failed()));
+    }
+
+    #[test]
+    fn the_same_command_twice_in_a_row_finds_its_two_saved_numbers() {
+        let mut talk = Conversation::default();
+        talk.take(read(vec![user("Go")], true));
+        talk.hear(Event::Step(command("call_a", "dir")));
+        talk.hear(Event::Step(ended(command("call_a", "dir"), "first")));
+        talk.hear(Event::Step(command("call_b", "dir")));
+        talk.take(read(
+            vec![
+                Entry::Step(Box::new(command("2", "dir"))),
+                Entry::Step(Box::new(command("4", "dir"))),
+            ],
+            false,
+        ));
+        assert_eq!(outputs(&talk), [("2", "first"), ("4", "running")]);
+        assert!(!talk.is_live());
+        talk.hear(Event::Step(ended(command("call_b", "dir"), "second")));
+        assert_eq!(outputs(&talk), [("2", "first"), ("4", "second")]);
+        let took = Outcome {
+            took_ms: Some(900),
+            output: "second".to_owned(),
+            ..Outcome::default()
+        };
+        talk.take(Transcript {
+            outcomes: vec![("4".to_owned(), took.clone())],
+            ..Transcript::default()
+        });
+        talk.hear(Event::Step(ended(command("call_b", "dir"), "second")));
+        assert_eq!(talk.step("4").unwrap().outcome, Some(took));
+        assert_eq!(outputs(&talk).len(), 2);
+    }
+
+    #[test]
+    fn calls_side_by_side_are_not_doubled_when_they_were_saved_before_they_ran() {
+        let mut talk = Conversation::default();
+        let old = Entry::Step(Box::new(command("1", "dir")));
+        talk.take(read(vec![user("Go"), old], true));
+        talk.say("m".to_owned(), "Again".to_owned());
+        talk.hear(Event::Began);
+        talk.hear(Event::Step(command("call_a", "dir")));
+        talk.take(read(
+            vec![
+                user("Again"),
+                Entry::Step(Box::new(command("4", "dir"))),
+                Entry::Step(Box::new(command("5", "echo"))),
+                Entry::Step(Box::new(command("6", "dir"))),
+            ],
+            false,
+        ));
+        for (id, line, output) in [
+            ("call_a", "dir", "one"),
+            ("call_b", "echo", "two"),
+            ("call_c", "dir", "three"),
+        ] {
+            talk.hear(Event::Step(command(id, line)));
+            talk.hear(Event::Step(ended(command(id, line), output)));
+        }
+        assert_eq!(
+            outputs(&talk),
+            [("1", "running"), ("4", "one"), ("5", "two"), ("6", "three")]
+        );
+        talk.hear(Event::Step(command("call_d", "dir")));
+        assert_eq!(outputs(&talk)[4], ("call_d", "running"));
+    }
+
+    #[test]
+    fn a_long_answer_is_not_doubled_by_its_shortened_copy() {
+        let long = format!("{} middle {}", "start ".repeat(40), "end ".repeat(40));
+        let short = format!("{}\n<truncated 87 bytes>\nend end", "start ".repeat(30));
+        let mut talk = Conversation::default();
+        talk.take(read(Vec::new(), true));
+        talk.say("m".to_owned(), long.clone());
+        talk.hear(Event::Taken("m".to_owned()));
+        talk.hear(text("a", &long));
+        talk.hear(wrote("a", false));
+        talk.take(read(vec![user(&short), reply(&short)], false));
+        assert_eq!(talk.entries, [user(&long), reply(&long)]);
+        assert!(!talk.is_live());
+    }
+
+    #[test]
+    fn a_message_that_is_never_saved_stays_above_its_answer() {
+        let mut talk = Conversation::default();
+        talk.take(read(vec![user("Go")], true));
+        for (key, line, answer) in [("m1", "/usage", "Half left"), ("m2", "Next", "Done")] {
+            talk.say(key.to_owned(), line.to_owned());
+            talk.hear(Event::Taken(key.to_owned()));
+            talk.hear(text(answer, answer));
+            talk.hear(wrote(answer, false));
+            talk.finish();
+        }
+        talk.take(read(vec![user("Next"), reply("Done")], false));
+        assert_eq!(
+            talk.entries,
+            [
+                user("Go"),
+                user("/usage"),
+                reply("Half left"),
+                user("Next"),
+                reply("Done")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_connection_may_use_the_names_of_the_last_one_again() {
+        let mut talk = Conversation::default();
+        for answer in ["One", "Two"] {
+            talk.hear(Event::Ready);
+            talk.hear(text("step-1", answer));
+            talk.hear(wrote("step-1", false));
+            assert!(talk.is_live());
+            talk.take(read(vec![reply(answer)], false));
+        }
+        assert_eq!(talk.entries, [reply("One"), reply("Two")]);
     }
 
     #[test]
