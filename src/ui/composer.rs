@@ -127,9 +127,9 @@ fn commands(offers: &Offers, query: &str) -> Vec<Item> {
         .collect::<Vec<_>>();
     found.sort_by_key(|(later, command)| {
         if query.is_empty() {
-            (command.opens_terminal, 0, command.key.as_str())
+            (command.opens_terminal, 0)
         } else {
-            (*later, command.key.len().min(query.len() + 12), "")
+            (*later, command.key.len().min(query.len() + 12))
         }
     });
     found

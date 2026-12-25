@@ -741,22 +741,38 @@ impl SessionTab {
         }
     }
 
+    pub(super) fn mode(&self, cx: &App) -> Option<String> {
+        self.direct.status.mode.clone().or_else(|| {
+            let record = self.hub.read(cx).session(self.id.as_ref()?)?;
+            record.tally.mode.clone()
+        })
+    }
+
     pub(super) fn next_mode(&mut self, cx: &mut Context<Self>) {
-        if self.agent == Some(Agent::Claude) {
-            self.direct.wants_mode = None;
-            return self.step_mode(cx);
-        }
-        let modes = self.direct.offers.modes.as_deref().unwrap_or_default();
-        let at = modes
-            .iter()
-            .position(|mode| Some(&mode.key) == self.direct.status.mode.as_ref());
+        let agent = match self.agent {
+            Some(Agent::Claude) => {
+                self.direct.wants_mode = None;
+                return self.step_mode(cx);
+            }
+            Some(agent) => agent,
+            None => return,
+        };
+        let modes = match &self.direct.offers.modes {
+            Some(modes) => modes.iter().map(|mode| mode.key.clone()).collect(),
+            None => options::modes(agent)
+                .iter()
+                .map(|mode| mode.key.to_owned())
+                .collect::<Vec<_>>(),
+        };
+        let now = self.mode(cx);
+        let at = modes.iter().position(|mode| Some(mode) == now.as_ref());
         let next = modes
             .iter()
             .cycle()
             .skip(at.map_or(0, |at| at + 1))
             .take(modes.len())
-            .find(|mode| mode.key != "skip");
-        if let Some(mode) = next.map(|mode| mode.key.clone()) {
+            .find(|mode| *mode != "skip");
+        if let Some(mode) = next.cloned() {
             self.pick_mode(mode, cx);
         }
     }

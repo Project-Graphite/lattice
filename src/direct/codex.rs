@@ -523,15 +523,17 @@ impl Codex {
                 }));
             }
             Asking::Skills => {
-                let skills =
-                    || list(&result["data"][0]["skills"]).filter(|skill| skill["enabled"] == true);
-                self.skills = skills()
-                    .map(|skill| (text(&skill["name"]), text(&skill["path"])))
-                    .collect();
-                let skills = skills().map(|skill| {
+                let mut skills = Vec::new();
+                self.skills.clear();
+                for skill in list(&result["data"][0]["skills"]) {
                     let name = text(&skill["name"]);
-                    offer(&name, &format!("/{name}"), &text(&skill["description"]))
-                });
+                    let is_known = self.skills.iter().any(|(known, _)| *known == name);
+                    if skill["enabled"] == true && !is_known {
+                        let about = text(&skill["description"]);
+                        skills.push(offer(&name, &format!("/{name}"), &about));
+                        self.skills.push((name, text(&skill["path"])));
+                    }
+                }
                 out.tell(Event::Offers(Offers {
                     commands: Some(commands().chain(skills).collect()),
                     ..Offers::default()
@@ -1128,7 +1130,12 @@ impl Codex {
             && !name.is_empty()
             && !name.contains('/')
         {
-            let Some((name, path)) = self.skills.iter().find(|(skill, _)| skill == name) else {
+            let is_called = |skill: &str| {
+                let rest = line[1..].strip_prefix(skill);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            };
+            let called = self.skills.iter().filter(|(skill, _)| is_called(skill));
+            let Some((name, path)) = called.max_by_key(|(skill, _)| skill.len()) else {
                 out.tell(Event::Problem(format!(
                     "{first} works only in the terminal"
                 )));
@@ -1435,10 +1442,11 @@ mod tests {
             "skills/list",
             json!({"data": [{"skills": [
                 {"name": "tidy", "description": "Tidies up", "path": "/s/SKILL.md", "enabled": true},
+                {"name": "tidy", "description": "Another", "path": "/a/SKILL.md", "enabled": true},
                 {"name": "off", "description": "", "path": "/o/SKILL.md", "enabled": false}]}]}),
         );
         assert!(matches!(&events[..], [Event::Offers(offers)]
-            if offers.commands.as_ref().unwrap().last() == Some(&offer("tidy", "/tidy", "Tidies up"))));
+            if offers.commands.as_ref().unwrap()[COMMANDS.len()..] == [offer("tidy", "/tidy", "Tidies up")]));
     }
 
     #[test]
@@ -1960,7 +1968,9 @@ mod tests {
     #[test]
     fn commands_of_the_terminal_become_requests_or_are_refused() {
         let mut talk = Talk::open();
-        talk.codex.skills = vec![("tidy".to_owned(), "/s/SKILL.md".to_owned())];
+        talk.codex.skills = [("tidy", "/s/SKILL.md"), ("tidy up", "/u/SKILL.md")]
+            .map(|(name, path)| (name.to_owned(), path.to_owned()))
+            .to_vec();
         for (text, method, params) in [
             (
                 "/compact",
@@ -2006,6 +2016,11 @@ mod tests {
             talk.last()["params"]["input"],
             json!([{"type": "text", "text": "/tidy the tests"},
                 {"type": "skill", "name": "tidy", "path": "/s/SKILL.md"}])
+        );
+        talk.send("m2", "/tidy up the tests");
+        assert_eq!(
+            talk.last()["params"]["input"][1],
+            json!({"type": "skill", "name": "tidy up", "path": "/u/SKILL.md"})
         );
         assert_eq!(
             talk.send("m3", "/theme")[0],

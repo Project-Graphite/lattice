@@ -28,6 +28,7 @@ pub struct Tally {
     pub cost: Option<f64>,
     pub pull_request: Option<(u64, String)>,
     pub effort: Option<String>,
+    pub mode: Option<String>,
     pub started_ms: Option<u64>,
 }
 

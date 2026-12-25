@@ -298,7 +298,7 @@ impl SessionTab {
                 .effort
                 .clone()
                 .or_else(|| record.and_then(|record| record.tally.effort.clone())),
-            mode: status.mode.clone(),
+            mode: self.mode(cx),
             size: self.look.0,
         })
     }

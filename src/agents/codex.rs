@@ -62,6 +62,26 @@ struct Payload {
     info: Option<Info>,
     model_context_window: Option<u64>,
     effort: Option<String>,
+    approval_policy: Option<Value>,
+    #[serde(default)]
+    sandbox_policy: Value,
+    #[serde(default)]
+    approvals_reviewer: Value,
+}
+
+impl Payload {
+    fn mode(&self) -> Option<String> {
+        let asks = self.approval_policy.as_ref()?;
+        let is_reviewed = self.approvals_reviewer == "auto_review";
+        let mode = match self.sandbox_policy["type"].as_str()? {
+            "read-only" if asks == "on-request" && !is_reviewed => "read-only",
+            "workspace-write" if asks == "on-request" && is_reviewed => "approve-for-me",
+            "workspace-write" if asks == "on-request" => "workspace-write",
+            "danger-full-access" if asks == "never" => "skip",
+            _ => "custom",
+        };
+        Some(mode.to_owned())
+    }
 }
 
 #[derive(Deserialize)]
@@ -99,6 +119,7 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     let at_ms = text::iso_ms(&line.timestamp)?;
     tally.started_ms.get_or_insert(at_ms);
     if !usage {
+        tally.mode = line.payload.mode().or(tally.mode.take());
         tally.effort = line.payload.effort.or(tally.effort.take());
         let info = line.payload.info;
         tally.window = info
@@ -171,6 +192,29 @@ mod tests {
             &mut tally,
         );
         assert_eq!((tally.tokens, tally.window), (Some(1200), Some(258_400)));
+    }
+
+    #[test]
+    fn codex_says_what_it_may_do_without_asking() {
+        let mut tally = Tally::default();
+        for (sandbox, asks, reviewer, mode) in [
+            ("read-only", "on-request", "user", "read-only"),
+            ("workspace-write", "on-request", "user", "workspace-write"),
+            (
+                "workspace-write",
+                "on-request",
+                "auto_review",
+                "approve-for-me",
+            ),
+            ("danger-full-access", "never", "user", "skip"),
+            ("workspace-write", "never", "user", "custom"),
+        ] {
+            let line = format!(
+                r#"{{"timestamp":"1970-01-03T00:00:00Z","type":"turn_context","payload":{{"approval_policy":"{asks}","sandbox_policy":{{"type":"{sandbox}"}},"approvals_reviewer":"{reviewer}"}}}}"#
+            );
+            read_line(&line, &mut None, &mut tally);
+            assert_eq!(tally.mode.as_deref(), Some(mode));
+        }
     }
 
     #[test]
