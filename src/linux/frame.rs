@@ -89,13 +89,15 @@ impl Screen {
         Some(found.child).filter(|&child| child != 0)
     }
 
+    fn lengths(&self, window: u32, name: &str) -> Option<[f32; 4]> {
+        let known = self.property(window, name, AtomEnum::CARDINAL)?;
+        let lengths = known.as_chunks::<4>().0.first_chunk::<4>()?;
+        Some(lengths.map(|length| u32::from_ne_bytes(length) as f32))
+    }
+
     fn work_area(&self) -> Option<Bounds<f32>> {
-        let sides = self.property(self.root, "_NET_WORKAREA", AtomEnum::CARDINAL)?;
-        let side = |at: usize| Some(u32::from_ne_bytes(*sides.as_chunks::<4>().0.get(at)?) as f32);
-        Some(Bounds::new(
-            point(side(0)?, side(1)?),
-            size(side(2)?, side(3)?),
-        ))
+        let [x, y, width, height] = self.lengths(self.root, "_NET_WORKAREA")?;
+        Some(Bounds::new(point(x, y), size(width, height)))
     }
 
     fn monitor_at(&self, spot: Point<f32>) -> Option<Bounds<f32>> {
@@ -284,11 +286,20 @@ pub fn monitor_at(
 ) -> Option<(Rc<dyn PlatformDisplay>, Bounds<Pixels>, f32)> {
     let screen = screen()?;
     let (area, scale) = (screen.monitor_at(spot)?, window.scale_factor());
-    let room = screen
+    let mut room = screen
         .work_area()
-        .map_or(area, |work| work.intersect(&area))
-        .map(|length| px(length / scale));
-    Some((window.display(cx)?, room, scale))
+        .map_or(area, |work| work.intersect(&area));
+    if let Some([left, right, top, bottom]) =
+        Frame::of(window).and_then(|frame| screen.lengths(frame.0, "_NET_FRAME_EXTENTS"))
+    {
+        room.size.width -= left + right;
+        room.size.height -= top + bottom;
+    }
+    Some((
+        window.display(cx)?,
+        room.map(|length| px(length / scale)),
+        scale,
+    ))
 }
 
 pub fn screen_is_taken() -> bool {
