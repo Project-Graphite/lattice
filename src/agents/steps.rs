@@ -227,6 +227,7 @@ pub fn detail(input: &Value) -> String {
     ]
     .iter()
     .find_map(|key| input[key].as_str())
+    .or(input["questions"][0]["question"].as_str())
     .or(input.as_str())
     .map_or_else(
         || match input {

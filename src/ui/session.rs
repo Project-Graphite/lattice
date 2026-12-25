@@ -1370,11 +1370,15 @@ impl Render for SessionTab {
                 let key = match event.keystroke.key.as_str() {
                     "y" => "a",
                     "n" => "d",
+                    digit if digit.parse::<u8>().is_ok() => digit,
                     _ => return,
                 };
                 if this.reading && event.keystroke.modifiers == Modifiers::alt() {
                     let pressed = KeyDownEvent {
-                        keystroke: Keystroke::parse(key).unwrap_or_default(),
+                        keystroke: Keystroke {
+                            key: key.to_owned(),
+                            ..Keystroke::default()
+                        },
                         ..event.clone()
                     };
                     press(&this.asking(), &pressed, window, cx);

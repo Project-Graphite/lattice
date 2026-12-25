@@ -158,7 +158,7 @@ export function register(on) {
     if (!isAsked || verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
     if (allowed.has(e.tool) || allowed.has(exactly(e))) return { decision: 'allow' }
     if (!isInFront) return verdict
-    const answer = await ask($, { tool: e.tool, input: e.input, why: verdict.reason }).catch(() => undefined)
+    const answer = await ask($, { tool: e.tool, input: e.input, why: verdict.reason, agent: e.agentId }).catch(() => undefined)
     if (answer?.lasting === 'tool') allowed.add(e.tool)
     if (answer?.lasting === 'same') allowed.add(exactly(e))
     if (answer?.stop && running) void $.turn.abort({ turnId: running }).catch(() => {})
@@ -167,7 +167,7 @@ export function register(on) {
 
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     if (!isInFront) return next(e)
-    const answer = await ask($, { tool: 'AskUserQuestion', input: { questions: e.questions } }).catch(() => undefined)
+    const answer = await ask($, { tool: 'AskUserQuestion', input: { questions: e.questions }, agent: e.agentId }).catch(() => undefined)
     if (answer?.answers) return { result: { questions: e.questions, answers: answer.answers } }
     return answer?.decision === 'deny' ? { deny: answer.reason } : next(e)
   })

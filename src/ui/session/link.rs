@@ -1044,6 +1044,28 @@ mod tests {
         wire.tab
             .read_with(told.cx, |tab, _| assert!(tab.asks_here().is_empty()));
 
+        let options = [json!({"label": "Green"}), json!({"label": "Red"})];
+        let question = Asked {
+            key: "8".to_owned(),
+            kind: PermissionKind::Question,
+            tool: "AskUserQuestion".to_owned(),
+            input: json!({"questions": [{"question": "Which paint?", "options": options}]}),
+            why: None,
+            plan: None,
+            lasting: Vec::new(),
+        };
+        wire.say(&mut told, [Event::Asks(question)]);
+        std::thread::sleep(Duration::from_millis(450));
+        told.cx.simulate_keystrokes("alt-y alt-1 alt-2 alt-y");
+        told.cx.run_until_parked();
+        let given = json!({"Which paint?": "Red"}).as_object().cloned();
+        let answered = Command::Answer {
+            key: "8".to_owned(),
+            answer: Answer::Answers(given.unwrap()),
+        };
+        assert_eq!(wire.commands.borrow()[2..], [answered]);
+        wire.say(&mut told, [Event::Settled("8".to_owned())]);
+
         wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
         wire.tab.read_with(told.cx, |tab, cx| {
             assert!(!tab.is_linked() && tab.is_running(cx));

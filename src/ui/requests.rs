@@ -15,7 +15,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Disableable, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -318,9 +318,44 @@ impl RequestCard {
             return;
         }
         match key {
+            "a" if self.request.kind == PermissionKind::Question => self.send_answers(cx),
             "a" => self.allow(cx),
             "d" => self.deny(false, cx),
+            _ if self.request.kind == PermissionKind::Question => {
+                let at = self.asks_now();
+                let option = key.parse::<usize>().ok().and_then(|number| {
+                    let (label, _) = self.questions[at].options.get(number.checked_sub(1)?)?;
+                    Some(label.clone())
+                });
+                if let Some(label) = option {
+                    self.pick(at, label, cx);
+                }
+            }
             _ => window.focus(&self.feedback.focus_handle(cx), cx),
+        }
+    }
+
+    fn asks_now(&self) -> usize {
+        let open = self.picked.iter().position(Vec::is_empty);
+        open.unwrap_or(self.picked.len().saturating_sub(1))
+    }
+
+    fn pick(&mut self, at: usize, label: String, cx: &mut Context<Self>) {
+        let picked = &mut self.picked[at];
+        if picked.contains(&label) {
+            picked.retain(|other| *other != label);
+        } else {
+            if !self.questions[at].several {
+                picked.clear();
+            }
+            picked.push(label);
+        }
+        cx.notify();
+    }
+
+    fn send_answers(&mut self, cx: &mut Context<Self>) {
+        if let Some(answers) = answers(&self.questions, &self.all_picked(cx)) {
+            self.decide(Decision::Answer { answers }, cx);
         }
     }
 
@@ -413,6 +448,14 @@ impl RequestCard {
             )
     }
 
+    fn hint(&self, key: String) -> Div {
+        div()
+            .font_family(MONO_FONT)
+            .text_size(px(if self.here.is_some() { 13. } else { 12. }))
+            .opacity(0.8)
+            .child(key)
+    }
+
     fn all_picked(&self, cx: &App) -> Vec<Vec<String>> {
         self.picked
             .iter()
@@ -487,7 +530,8 @@ impl RequestCard {
                         .children(question.options.iter().enumerate().map(
                             |(index, (label, about))| {
                                 let chosen = self.picked[at].contains(label);
-                                let (label, several) = (label.clone(), question.several);
+                                let label = label.clone();
+                                let has_key = self.here.is_some() && at == self.asks_now();
                                 h_flex()
                                     .id(at * 100 + index)
                                     .items_start()
@@ -519,17 +563,11 @@ impl RequestCard {
                                             }),
                                     )
                                     .when(chosen, |this| this.child(icon(IconName::Check, 13.)))
+                                    .when(has_key && index < 9, |this| {
+                                        this.child(self.hint(format!("Alt+{}", index + 1)))
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let picked = &mut this.picked[at];
-                                        if picked.contains(&label) {
-                                            picked.retain(|other| *other != label);
-                                        } else {
-                                            if !several {
-                                                picked.clear();
-                                            }
-                                            picked.push(label.clone());
-                                        }
-                                        cx.notify();
+                                        this.pick(at, label.clone(), cx);
                                     }))
                             },
                         ))
@@ -566,7 +604,7 @@ impl Render for RequestCard {
             PermissionKind::Plan => format!("{agent} has a plan ready"),
         };
         let why = self.here.as_ref().and_then(|here| here.why.clone());
-        let reply = answers(&self.questions, &self.all_picked(cx));
+        let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
         v_flex()
             .gap_3()
             .p_4()
@@ -635,32 +673,19 @@ impl Render for RequestCard {
                 this.when(kind != PermissionKind::Question, |this| {
                     this.child(Input::new(&self.feedback).with_size(self.size()))
                 })
-                .child(self.buttons(kind, reply, cx))
+                .child(self.buttons(kind, is_answered, cx))
             })
     }
 }
 
 impl RequestCard {
-    fn buttons(
-        &self,
-        kind: PermissionKind,
-        reply: Option<Map<String, Value>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn buttons(&self, kind: PermissionKind, is_answered: bool, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let (allow, deny) = match &self.here {
             Some(_) => ("Alt+Y", "Alt+N"),
             None => ("A", "D"),
         };
-        let hint = |key: &'static str| {
-            self.keys.then(|| {
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .opacity(0.8)
-                    .child(key)
-            })
-        };
+        let hint = |key: &str| self.keys.then(|| self.hint(key.to_owned()));
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -671,13 +696,10 @@ impl RequestCard {
                         .primary()
                         .with_size(self.size())
                         .label("Send answer")
+                        .children(hint(allow).filter(|_| self.here.is_some()))
                         .loading(self.sending)
-                        .disabled(reply.is_none())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(answers) = reply.clone() {
-                                this.decide(Decision::Answer { answers }, cx);
-                            }
-                        })),
+                        .disabled(!is_answered)
+                        .on_click(cx.listener(|this, _, _, cx| this.send_answers(cx))),
                 ),
                 _ => this
                     .child(
@@ -838,10 +860,14 @@ pub fn press(
 ) {
     let key = event.keystroke.key.as_str();
     let first = cards.first().filter(|card| {
-        card.read(cx).request.kind != PermissionKind::Question
-            && !event.is_held
-            && !event.keystroke.modifiers.modified()
-            && matches!(key, "a" | "d" | "m")
+        let card = card.read(cx);
+        let is_known = match card.request.kind {
+            PermissionKind::Question => {
+                card.here.is_some() && (matches!(key, "a" | "d") || key.parse::<u8>().is_ok())
+            }
+            _ => matches!(key, "a" | "d" | "m"),
+        };
+        is_known && !event.is_held && !event.keystroke.modifiers.modified()
     });
     if let Some(card) = first {
         cx.stop_propagation();

@@ -16,6 +16,11 @@ use std::time::{Duration, Instant};
 pub const ARG: &str = "--bridge";
 const CONNECTS_WITHIN: Duration = Duration::from_secs(3);
 
+struct Asking {
+    is_of_turn: bool,
+    answers: Sender<Answer>,
+}
+
 struct Shared {
     address: String,
     told: Mailbox<Event>,
@@ -23,7 +28,7 @@ struct Shared {
     is_closed: AtomicBool,
     in_front: AtomicBool,
     hears: Mutex<Option<Pipe>>,
-    asked: Mutex<HashMap<String, Sender<Answer>>>,
+    asked: Mutex<HashMap<String, Asking>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,6 +82,9 @@ impl Shared {
                 for line in lines.lines().map_while(Result::ok) {
                     if let Ok(said) = serde_json::from_str(&line) {
                         for event in told.hear(&said) {
+                            if matches!(event, Event::Over(_)) {
+                                locked(&self.asked).retain(|_, asking| !asking.is_of_turn);
+                            }
                             self.told.send(event);
                         }
                     }
@@ -110,7 +118,13 @@ impl Shared {
             if !self.in_front.load(Ordering::SeqCst) {
                 return json!({});
             }
-            waiting.insert(key.clone(), answers);
+            waiting.insert(
+                key.clone(),
+                Asking {
+                    is_of_turn: first["agent"].is_null(),
+                    answers,
+                },
+            );
         }
         self.told.send(Event::Asks(asked));
         let answer = answer.recv().map_or(json!({}), reply);
@@ -137,8 +151,8 @@ impl Shared {
             }
             Command::Stop => self.say(&json!({"k": "stop"})),
             Command::Answer { key, answer } => {
-                if let Some(waiting) = locked(&self.asked).remove(&key) {
-                    let _ = waiting.send(answer);
+                if let Some(asking) = locked(&self.asked).remove(&key) {
+                    let _ = asking.answers.send(answer);
                 }
             }
             Command::End => {
