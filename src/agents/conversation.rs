@@ -4,6 +4,7 @@ use crate::direct::Event;
 use std::collections::HashSet;
 
 const CUT: &str = "The answer was cut off here";
+const IMAGE: &str = "[Image #";
 const NOT_SAVED: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,20 +29,26 @@ pub struct Conversation {
 }
 
 fn words(text: &str) -> String {
+    let mut text = text.to_owned();
+    while let Some(at) = text.find(IMAGE)
+        && let Some(end) = text[at..].find(']')
+    {
+        text.replace_range(at..=at + end, " ");
+    }
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn is_same(live: &Live, piece: &Entry, saved: &Entry) -> bool {
     match (piece, saved) {
         (Entry::Step(piece), Entry::Step(saved)) => !piece.id.is_empty() && piece.id == saved.id,
-        (Entry::Thought(_), Entry::Thought(_)) => true,
-        (Entry::User(piece), Entry::User(saved)) => {
-            let (piece, saved) = (words(piece), words(saved));
-            piece == saved || !piece.is_empty() && saved.contains(&piece)
+        (Entry::Thought(piece), Entry::Thought(saved)) => {
+            !live.key.is_empty() || words(piece) == words(saved)
         }
+        (Entry::User(piece), Entry::User(saved)) => words(piece) == words(saved),
         (Entry::Reply(piece) | Entry::Note(piece), Entry::Reply(saved) | Entry::Note(saved)) => {
             let (piece, saved) = (words(piece), words(saved));
-            piece == saved || live.state == State::Open && saved.starts_with(&piece)
+            piece == saved
+                || live.state == State::Open && !piece.is_empty() && saved.starts_with(&piece)
         }
         _ => false,
     }
@@ -74,8 +81,7 @@ impl Conversation {
             ..
         } = transcript;
         if from_the_start {
-            self.entries.drain(..self.places.len());
-            self.places.clear();
+            self.start_over();
         }
         let first = if from_the_start {
             entries
@@ -97,26 +103,47 @@ impl Conversation {
         end_steps(&mut self.entries, outcomes);
     }
 
+    fn turn(&self) -> usize {
+        self.entries[..self.saved()]
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::User(_)))
+            .unwrap_or(0)
+    }
+
+    fn start_over(&mut self) {
+        let (turn, saved) = (self.turn(), self.saved());
+        let unsaved = (turn..saved)
+            .filter(|&at| self.places[at] == NOT_SAVED)
+            .map(|at| self.entries[at].clone())
+            .collect::<Vec<_>>();
+        let over = |_: &Entry| Live {
+            key: String::new(),
+            state: State::Over,
+        };
+        self.live.splice(..0, unsaved.iter().map(over));
+        self.entries.splice(..saved, unsaved);
+        self.places.clear();
+    }
+
     fn keep(&mut self, entry: Entry, place: u64) {
         self.entries.push(entry);
         self.places.push(place);
     }
 
     fn settle(&mut self, entry: Entry, place: u64, pieces: &mut Vec<Entry>) {
-        let since = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, Entry::User(_)))
-            .unwrap_or(0);
         let over = Live {
             key: String::new(),
             state: State::Over,
         };
-        let late = (since..self.saved())
+        let late = (self.turn()..self.saved())
             .find(|&at| self.places[at] == NOT_SAVED && is_same(&over, &self.entries[at], &entry));
         if let Some(at) = late {
             self.entries[at] = entry;
             self.places[at] = place;
+            if self.entries.get(at + 1) == Some(&Entry::Mark(CUT.to_owned())) {
+                self.entries.remove(at + 1);
+                self.places.remove(at + 1);
+            }
             return;
         }
         let found = (0..pieces.len()).find(|&at| is_same(&self.live[at], &pieces[at], &entry));
@@ -144,21 +171,22 @@ impl Conversation {
 
     pub fn finish(&mut self) {
         let pieces = self.entries.split_off(self.saved());
+        let (mut unsent, mut waiting) = (Vec::new(), Vec::new());
         for (piece, live) in pieces.into_iter().zip(std::mem::take(&mut self.live)) {
-            if matches!(piece, Entry::User(_)) {
-                self.entries.push(piece);
-                self.live.push(live);
+            if live.state == State::Sending {
+                unsent.push(piece);
+                waiting.push(live);
                 continue;
             }
             let is_cut = live.state == State::Open && matches!(piece, Entry::Reply(_));
-            let piece = [Some(piece), is_cut.then(|| Entry::Mark(CUT.to_owned()))];
-            let users = self.entries.split_off(self.saved());
-            for piece in piece.into_iter().flatten() {
-                self.keep(piece, NOT_SAVED);
+            self.keep(piece, NOT_SAVED);
+            if is_cut {
+                self.keep(Entry::Mark(CUT.to_owned()), NOT_SAVED);
             }
-            self.entries.extend(users);
             self.gone.insert(live.key);
         }
+        self.entries.append(&mut unsent);
+        self.live = waiting;
     }
 
     pub fn say(&mut self, key: String, text: String) {
@@ -267,8 +295,8 @@ impl Conversation {
     }
 
     fn over(&mut self, ending: Ending) {
-        let saved = self.saved();
-        for entry in &mut self.entries[saved..] {
+        let turn = self.turn();
+        for entry in &mut self.entries[turn..] {
             if let Entry::Step(step) = entry
                 && step.outcome.is_none()
                 && ending != Ending::Done
@@ -401,6 +429,40 @@ mod tests {
         assert_eq!(talk.place(1), Some(NOT_SAVED));
         talk.take(read(vec![reply("All of it")], false));
         assert_eq!((talk.entries.len(), talk.place(1)), (2, Some(1)));
+        let mut talk = Conversation::default();
+        talk.take(read(vec![user("Go")], true));
+        talk.hear(text("a", "Half an"));
+        talk.finish();
+        assert_eq!(talk.entries.len(), 3);
+        talk.take(read(vec![user("Go")], true));
+        talk.finish();
+        assert_eq!(talk.entries[1], reply("Half an"));
+        talk.take(read(vec![reply("Half an")], false));
+        assert_eq!(talk.entries, [user("Go"), reply("Half an")]);
+    }
+
+    #[test]
+    fn an_answer_stays_below_its_question_when_nothing_was_saved_yet() {
+        let mut talk = Conversation::default();
+        talk.say("m1".to_owned(), "Go".to_owned());
+        talk.hear(Event::Taken("m1".to_owned()));
+        talk.hear(text("a", "Gone"));
+        talk.hear(wrote("a", false));
+        talk.finish();
+        assert_eq!(talk.entries, [user("Go"), reply("Gone")]);
+        talk.take(read(vec![user("Go"), reply("Gone")], false));
+        assert_eq!(talk.entries, [user("Go"), reply("Gone")]);
+    }
+
+    #[test]
+    fn a_stopped_turn_leaves_no_step_running() {
+        let mut talk = Conversation::default();
+        talk.take(read(
+            vec![user("Go"), Entry::Step(Box::new(step("s1")))],
+            true,
+        ));
+        talk.hear(Event::Over(Ending::Stopped));
+        assert!(matches!(&talk.entries[1], Entry::Step(step) if step.failed()));
     }
 
     #[test]
@@ -409,8 +471,9 @@ mod tests {
         talk.say("m1".to_owned(), "One".to_owned());
         talk.say("m2".to_owned(), "Two".to_owned());
         talk.hear(Event::Taken("m1".to_owned()));
+        talk.take(read(vec![user("Hello Two")], false));
         talk.finish();
         assert_eq!(talk.unsent(), ["Two"]);
-        assert_eq!(talk.entries, [user("One")]);
+        assert_eq!(talk.entries, [user("Hello Two"), user("One")]);
     }
 }

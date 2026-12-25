@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub mod bridge;
 pub mod claude;
 pub mod codex;
 pub mod rpc;
@@ -12,6 +13,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Ready,
+    Session(String),
+    Saved,
     Began,
     Taken(String),
     Text {

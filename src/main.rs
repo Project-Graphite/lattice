@@ -217,6 +217,15 @@ fn main() {
         }
         return;
     }
+    if first == Some(direct::bridge::ARG) {
+        std::process::exit(match direct::bridge::help() {
+            Ok(()) => 0,
+            Err(problem) => {
+                eprintln!("{problem}");
+                1
+            }
+        });
+    }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()
             .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))
