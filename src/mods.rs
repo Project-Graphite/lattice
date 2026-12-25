@@ -1,3 +1,4 @@
+use crate::agents::Agent;
 use crate::custom;
 use crate::system::{self, Quietly};
 use serde_json::{Map, Value};
@@ -87,6 +88,13 @@ pub struct Panel {
     pub icon: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    pub title: String,
+    pub run: Run,
+    pub every: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Place {
     pub title: String,
@@ -112,6 +120,7 @@ pub struct Manifest {
     pub pages: Vec<Page>,
     pub commands: Vec<ModCommand>,
     pub panels: Vec<Panel>,
+    pub tables: Vec<Table>,
     pub places: Vec<Place>,
     pub look: Look,
 }
@@ -296,7 +305,8 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         &value,
         String::new(),
         &[
-            "name", "about", "icon", "only_in", "pages", "commands", "panels", "places", "look",
+            "name", "about", "icon", "only_in", "pages", "commands", "panels", "tables", "places",
+            "look",
         ],
     )
     .map_err(|problem| problem.trim_start_matches(": ").to_owned())?;
@@ -386,6 +396,13 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 })
             },
         )?,
+        tables: top.list("tables", &["title", "run", "every"], |table| {
+            Ok(Table {
+                title: table.text("title")?,
+                run: table.run()?,
+                every: table.number("every", SHORTEST_INTERVAL, 86_400)?,
+            })
+        })?,
         places: top.list("places", &["title", "path"], |place| {
             Ok(Place {
                 title: place.text("title")?,
@@ -456,9 +473,10 @@ fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
     let several = manifest.pages.len()
         + manifest.commands.len()
         + manifest.panels.len()
+        + manifest.tables.len()
         + manifest.places.len()
         > 1;
-    let runs = serde_json::json!({
+    let mut runs = serde_json::json!({
         "pages": manifest.pages.iter()
             .map(|page| (several.then_some(&page.title), &page.url))
             .collect::<Vec<_>>(),
@@ -483,6 +501,19 @@ fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
             .collect::<Vec<_>>(),
         "files": scripts,
     });
+    if !manifest.tables.is_empty() {
+        runs["tables"] = manifest
+            .tables
+            .iter()
+            .map(|table| {
+                serde_json::json!([
+                    several.then_some(&table.title),
+                    run(&table.run),
+                    table.every
+                ])
+            })
+            .collect();
+    }
     sha256(runs.to_string().as_bytes())
 }
 
@@ -598,6 +629,19 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
             ));
         }
     }
+    for table in &manifest.tables {
+        let again = table
+            .every
+            .map(|every| format!(" and every {every} seconds while an agent works"))
+            .unwrap_or_default();
+        lines.push((
+            format!(
+                "Runs when you open the round table{again}, to seat \"{}\"",
+                table.title
+            ),
+            words(&table.run),
+        ));
+    }
     for page in &manifest.pages {
         lines.push((
             format!("Opens the page \"{}\"", page.title),
@@ -654,18 +698,21 @@ pub struct Row {
     pub actions: Vec<(String, RowAct)>,
 }
 
-pub fn rows(output: &str, panel: &Panel) -> Result<Vec<Row>, String> {
+fn printed(output: &str, field: &str) -> Result<Value, String> {
     let value = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}').trim())
         .map_err(|error| format!("The command did not print JSON: {error}"))?;
-    let wrapped = match value {
-        Value::Array(rows) => Value::Object(
-            [("rows".to_owned(), Value::Array(rows))]
+    Ok(match value {
+        Value::Array(items) => Value::Object(
+            [(field.to_owned(), Value::Array(items))]
                 .into_iter()
                 .collect(),
         ),
         other => other,
-    };
-    Reader::new(&wrapped, String::new(), &["rows"])?.list(
+    })
+}
+
+pub fn rows(output: &str, panel: &Panel) -> Result<Vec<Row>, String> {
+    Reader::new(&printed(output, "rows")?, String::new(), &["rows"])?.list(
         "rows",
         &["title", "detail", "state", "icon", "actions"],
         |row| {
@@ -714,6 +761,79 @@ pub fn rows(output: &str, panel: &Panel) -> Result<Vec<Row>, String> {
                         Ok((action.text("label")?, act))
                     },
                 )?,
+            })
+        },
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sitter {
+    pub session: Option<String>,
+    pub agent: Option<Agent>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+    pub account: Option<String>,
+    pub folder: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gathering {
+    pub title: String,
+    pub head: Option<Sitter>,
+    pub guests: Vec<Sitter>,
+    pub over: bool,
+}
+
+impl Gathering {
+    pub fn sitters(&self) -> impl Iterator<Item = &Sitter> {
+        self.head.iter().chain(&self.guests)
+    }
+}
+
+const SITTER: [&str; 6] = ["session", "agent", "model", "title", "account", "folder"];
+
+fn sitter(seat: Reader) -> Result<Sitter, String> {
+    let sitter = Sitter {
+        session: seat.optional("session")?,
+        agent: seat
+            .optional("agent")?
+            .map(|agent| {
+                Agent::from_key(&agent)
+                    .ok_or_else(|| seat.wrong("agent", "is claude, codex or antigravity"))
+            })
+            .transpose()?,
+        model: seat.optional("model")?,
+        title: seat.optional("title")?,
+        account: seat.optional("account")?,
+        folder: seat.optional("folder")?.map(PathBuf::from),
+    };
+    if sitter.session.is_none() && sitter.agent.is_none() {
+        return Err(seat.wrong("session", "or an agent is needed"));
+    }
+    Ok(sitter)
+}
+
+pub fn gatherings(output: &str, table: &Table) -> Result<Vec<Gathering>, String> {
+    Reader::new(&printed(output, "tables")?, String::new(), &["tables"])?.list(
+        "tables",
+        &["title", "head", "guests", "over"],
+        |one| {
+            Ok(Gathering {
+                title: one
+                    .optional("title")?
+                    .unwrap_or_else(|| table.title.clone()),
+                head: one
+                    .object
+                    .get("head")
+                    .filter(|head| !head.is_null())
+                    .map(|head| sitter(Reader::new(head, one.path("head"), &SITTER)?))
+                    .transpose()?,
+                guests: one.list("guests", &SITTER, sitter)?,
+                over: match one.object.get("over") {
+                    None => false,
+                    Some(Value::Bool(over)) => *over,
+                    Some(_) => return Err(one.wrong("over", "is true or false")),
+                },
             })
         },
     )
@@ -842,6 +962,7 @@ mod tests {
         "pages": [{"title": "Docs", "url": "https://example.com", "icon": "book"}],
         "commands": [{"title": "Fetch", "run": ["git", "fetch"], "folder": "current", "in": "quietly", "keys": "ctrl-shift-u"}],
         "panels": [{"title": "Things", "run": ["pwsh", "-File", "list.ps1"], "every": 60, "allows": ["gh"]}],
+        "tables": [{"title": "Reviews", "run": ["pwsh", "-File", "seats.ps1"], "every": 10}],
         "places": [{"title": "Notes", "path": "~/notes"}],
         "look": {"dark": {"background": "#000000"}, "size": 110, "density": "compact", "radius": 0, "hide": ["status-bar"]}
     }"##;
@@ -863,6 +984,7 @@ mod tests {
                 "git fetch",
                 "pwsh -File list.ps1",
                 "gh",
+                "pwsh -File seats.ps1",
                 "https://example.com",
                 "~/notes",
                 "list.ps1"
@@ -888,6 +1010,10 @@ mod tests {
             (
                 r#"{"name": "x", "panels": [{"title": "a", "run": ["a"], "every": 1}]}"#,
                 "panels[0].every",
+            ),
+            (
+                r#"{"name": "x", "tables": [{"title": "a", "run": ["a"], "every": 1}]}"#,
+                "tables[0].every",
             ),
             (
                 r#"{"name": "x", "pages": [{"title": "a", "url": "file:///c"}]}"#,
@@ -956,6 +1082,55 @@ mod tests {
                 .contains("/mod.json: is not valid JSON")
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_table_that_is_added_or_runs_something_else_asks_again() {
+        let print = |text: &str| fingerprint(&parse(text).unwrap(), &[]);
+        let without = print(r#"{"name": "a"}"#);
+        let table = |run: &str| {
+            print(&format!(
+                r#"{{"name": "a", "tables": [{{"title": "t", "run": ["{run}"]}}]}}"#
+            ))
+        };
+        assert_ne!(without, table("x"));
+        assert_ne!(table("x"), table("y"));
+    }
+
+    #[test]
+    fn who_sits_together_is_read_from_what_the_command_prints() {
+        let table = Table {
+            title: "Reviews".to_owned(),
+            run: Run::default(),
+            every: None,
+        };
+        let found = gatherings(
+            r#"[
+                {"head": {"session": "lead"}, "guests": [{"agent": "codex", "title": "Read it"}]},
+                {"title": "Earlier", "guests": [{"session": "gone"}], "over": true}
+            ]"#,
+            &table,
+        )
+        .unwrap();
+        assert_eq!(found[0].title, "Reviews");
+        assert_eq!(found[0].guests[0].agent, Some(Agent::Codex));
+        assert_eq!(found[0].sitters().count(), 2);
+        assert!(!found[0].over && found[1].over && found[1].head.is_none());
+        for (text, told) in [
+            ("nothing", "The command did not print JSON"),
+            (
+                r#"[{"guests": [{"title": "x"}]}]"#,
+                "tables[0].guests[0].session",
+            ),
+            (
+                r#"[{"head": {"agent": "cat"}}]"#,
+                "tables[0].head.agent: is claude",
+            ),
+            (r#"[{"over": 1}]"#, "tables[0].over"),
+        ] {
+            let problem = gatherings(text, &table).unwrap_err();
+            assert!(problem.starts_with(told), "{problem}");
+        }
     }
 
     #[test]
