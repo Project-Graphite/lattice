@@ -1,4 +1,4 @@
-use super::background;
+use super::background::{self, HubExt, chevron, choice_button, entry, one_line, quiet, tip};
 use super::changes::review;
 use super::deleting;
 use super::desk::{Desk, elsewhere};
@@ -111,7 +111,51 @@ impl Hub {
     }
 }
 
-type HubAct = Box<dyn Fn(&mut Hub, &mut Context<Hub>)>;
+fn place(cwd: Option<&Path>) -> Option<String> {
+    let cwd = cwd?;
+    let distro = wsl::split(cwd).map(|(distro, _)| distro);
+    Some(detail([Some(files::name(cwd)), distro]))
+}
+
+fn detail<const N: usize>(parts: [Option<String>; N]) -> String {
+    let parts = parts.into_iter().flatten().collect::<Vec<_>>();
+    parts.join(" · ")
+}
+
+fn tell(
+    hub: &Entity<Hub>,
+    label: impl Into<SharedString>,
+    glyph: IconName,
+    request: Request,
+) -> PopupMenuItem {
+    entry(hub, label, glyph, move |hub, _, cx| {
+        hub.tell_beacon(request.clone(), cx);
+    })
+}
+
+fn alert_again(
+    hub: &Entity<Hub>,
+    label: impl Into<SharedString>,
+    session_id: Option<String>,
+) -> PopupMenuItem {
+    tell(hub, label, IconName::Bell, Request::Unsnooze { session_id })
+}
+
+fn keep_quiet<const N: usize>(
+    menu: PopupMenu,
+    hub: &Entity<Hub>,
+    choices: [(&'static str, u64); N],
+    session_id: Option<String>,
+) -> PopupMenu {
+    choices.into_iter().fold(menu, |menu, (label, minutes)| {
+        let session_id = session_id.clone();
+        let request = Request::Snooze {
+            session_id,
+            minutes,
+        };
+        menu.item(tell(hub, label, IconName::BellOff, request))
+    })
+}
 
 #[derive(Clone, PartialEq)]
 enum Line {
@@ -225,9 +269,9 @@ impl SessionsPanel {
             this.update(cx, |this, cx| {
                 match found {
                     Ok(found) => this.found = found,
-                    Err(error) => this.hub.update(cx, |hub, cx| {
-                        hub.fail(format!("Could not search the messages: {error}"), cx);
-                    }),
+                    Err(error) => this
+                        .hub
+                        .fail(format!("Could not search the messages: {error}"), cx),
                 }
                 this.changed(cx);
             })
@@ -395,25 +439,11 @@ impl SessionsPanel {
                 .pt_1()
                 .gap_2()
                 .child(heading(name, cx))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(ink(cx).muted)
-                        .child(count.to_string()),
-                )
+                .child(quiet(11.5, count.to_string(), cx))
                 .when(FOLDED.contains(&name), |this| {
+                    let open = self.unfolded.contains(name);
                     this.cursor_pointer()
-                        .child(
-                            icon(
-                                if self.unfolded.contains(name) {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                },
-                                12.,
-                            )
-                            .text_color(ink(cx).muted),
-                        )
+                        .child(chevron(open, 12.).text_color(ink(cx).muted))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.unfolded.remove(name) {
                                 this.unfolded.insert(name);
@@ -435,21 +465,12 @@ impl SessionsPanel {
                     .beacon
                     .as_ref()
                     .and_then(|beacon| beacon.snoozed_until_ms);
-                let detail = [
+                let detail = detail([
                     hub.job(&session.id).map(|_| "Background".to_owned()),
                     snoozed.map(|until_ms| format!("Quiet for {}", until(until_ms))),
-                    session.cwd.as_deref().map(files::name),
-                    session
-                        .cwd
-                        .as_deref()
-                        .and_then(wsl::split)
-                        .map(|(distro, _)| distro),
+                    place(session.cwd.as_deref()),
                     session.doing.clone(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
+                ]);
                 self.session_row(
                     session.id.clone(),
                     state_mark(session.activity, cx),
@@ -486,19 +507,7 @@ impl SessionsPanel {
                 let Some(session) = hub.index.sessions.get(at) else {
                     return div().into_any_element();
                 };
-                let detail = [
-                    session.cwd.as_deref().map(files::name),
-                    session
-                        .cwd
-                        .as_deref()
-                        .and_then(wsl::split)
-                        .map(|(distro, _)| distro),
-                    session.branch.clone(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
+                let detail = detail([place(session.cwd.as_deref()), session.branch.clone()]);
                 self.session_row(
                     session.id.clone(),
                     div().into_any_element(),
@@ -509,6 +518,17 @@ impl SessionsPanel {
                     cx,
                 )
             }
+        }
+    }
+
+    fn opens(open: Open) -> impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) {
+        move |this, event, _, cx| {
+            let open = if event.modifiers().control || event.click_count() > 1 {
+                Open::Kept(Box::new(open.clone()))
+            } else {
+                open.clone()
+            };
+            this.hub.open(open, cx);
         }
     }
 
@@ -570,7 +590,7 @@ impl SessionsPanel {
                         .text_size(px(11.5))
                         .text_color(ink.muted)
                         .child(agent_icon(Some(session.agent), 12.))
-                        .child(div().flex_1().min_w_0().truncate().child(if hit.times > 1 {
+                        .child(one_line(if hit.times > 1 {
                             format!("{who} · {} messages", hit.times)
                         } else {
                             who.to_owned()
@@ -578,14 +598,7 @@ impl SessionsPanel {
                         .children(hit.at_ms.map(ago)),
                 ),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            let open = if event.modifiers().control || event.click_count() > 1 {
-                Open::Kept(Box::new(open.clone()))
-            } else {
-                open.clone()
-            };
-            this.hub.update(cx, |hub, cx| hub.open(open, cx));
-        }))
+        .on_click(cx.listener(Self::opens(open)))
         .into_any_element()
     }
 
@@ -661,14 +674,7 @@ impl SessionsPanel {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .child(title),
-                            )
+                            .child(one_line(title).text_size(px(13.)))
                             .child(mark),
                     )
                     .child(
@@ -677,25 +683,17 @@ impl SessionsPanel {
                             .text_size(px(11.5))
                             .text_color(ink.muted)
                             .child(agent_icon(agent, 12.))
-                            .child(div().flex_1().min_w_0().truncate().child(detail))
+                            .child(one_line(detail))
                             .children(fill.map(|fill| context::mark(fill, "row-context", cx)))
                             .child(when),
                     ),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                let open = Open::Session(opened.clone());
-                let open = if event.modifiers().control || event.click_count() > 1 {
-                    Open::Kept(Box::new(open))
-                } else {
-                    open
-                };
-                this.hub.update(cx, |hub, cx| hub.open(open, cx));
-            }))
+            .on_click(cx.listener(Self::opens(Open::Session(opened))))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, _, cx| {
                     let open = Open::Kept(Box::new(Open::Session(kept.clone())));
-                    this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                    this.hub.open(open, cx);
                 }),
             )
             .on_drag(dragged, Dragged::preview)
@@ -725,101 +723,105 @@ impl SessionsPanel {
         let member = hub.read(cx).session_member(&id);
         let job = hub.read(cx).job(&id).cloned();
         let idle = job.is_none() && live.is_none();
-        let desk = self.desk.clone();
+        let (this, desk) = (cx.entity(), self.desk.clone());
         PopupMenu::build(window, cx, move |menu, window, cx| {
-            let item = |label: &str, name, act: HubAct| {
-                let hub = hub.clone();
-                PopupMenuItem::new(label.to_owned())
-                    .icon(icon(name, 14.))
-                    .on_click(move |_, _, cx| hub.update(cx, |hub, cx| act(hub, cx)))
-            };
             let mut menu = menu.min_w(px(190.));
             if job.is_some() || record.as_ref().is_some_and(can_resume) {
                 let id = id.clone();
-                menu = menu.item(item(
+                menu = menu.item(entry(
+                    &hub,
                     if job.is_some() {
                         "Attach"
                     } else {
                         "Continue session"
                     },
                     IconName::Play,
-                    Box::new(move |hub, cx| hub.open(Open::Resume(id.clone()), cx)),
+                    move |hub, _, cx| hub.open(Open::Resume(id.clone()), cx),
                 ));
             }
             if record.is_some() {
                 let id = id.clone();
-                menu = menu.item(item(
+                menu = menu.item(entry(
+                    &hub,
                     "Review its changes",
                     IconName::GitCompare,
-                    Box::new(move |hub, cx| hub.open(review(hub, &id), cx)),
+                    move |hub, _, cx| hub.open(review(hub, &id), cx),
                 ));
             }
             if let Some(record) = record.clone().filter(|record| idle && can_resume(record))
                 && let Some(wt) = windows_terminal()
             {
-                menu = menu.item(item(
+                menu = menu.item(entry(
+                    &hub,
                     "Open in Windows Terminal",
                     IconName::SquareTerminal,
-                    Box::new(move |hub, cx| {
+                    move |hub, _, cx| {
                         let launch = launch::resume(&record, &hub.settings, &hub.paths.home);
                         let launch = launch.map(|mut launch| {
                             hub.leave_deleted_folder(&mut launch, record.agent, cx);
                             launch
                         });
                         hub.open_in_windows_terminal(&wt, launch, cx);
-                    }),
+                    },
                 ));
             }
             if let Some(job) = job.clone() {
                 if let Some(wt) = windows_terminal() {
                     let job = job.clone();
-                    menu = menu.item(item(
+                    menu = menu.item(entry(
+                        &hub,
                         "Attach in Windows Terminal",
                         IconName::SquareTerminal,
-                        Box::new(move |hub, cx| {
+                        move |hub, _, cx| {
                             let launch = attach(&hub.paths.home, &job);
                             hub.open_in_windows_terminal(&wt, launch, cx);
-                        }),
+                        },
                     ));
                 }
-                menu = menu.item(item(
+                menu = menu.item(entry(
+                    &hub,
                     "Show its output",
                     IconName::ScrollText,
-                    Box::new(move |hub, cx| match logs(&hub.paths.home, &job) {
+                    move |hub, _, cx| match logs(&hub.paths.home, &job) {
                         Ok(launch) => {
                             let title = format!("Output of {}", job.name);
                             hub.open(Open::Run { title, launch }, cx);
                         }
                         Err(problem) => hub.fail(problem, cx),
-                    }),
+                    },
                 ));
             }
             if let Some(record) = record
                 .clone()
                 .filter(|record| idle && record.agent == Agent::Claude)
             {
-                menu = menu.item(item("Continue in the background", IconName::Layers, {
-                    let desk = desk.clone();
-                    Box::new(move |hub, cx| hub.continue_in_background(&record, desk.clone(), cx))
-                }));
+                menu = menu.item(entry(
+                    &hub,
+                    "Continue in the background",
+                    IconName::Layers,
+                    move |hub, _, cx| {
+                        hub.continue_in_background(&record, desk.clone(), cx);
+                    },
+                ));
             }
             if let Some(job) = job.clone() {
                 if job.running {
                     let job = job.clone();
-                    menu = menu.item(item(
+                    menu = menu.item(entry(
+                        &hub,
                         "Stop it",
                         IconName::CircleStop,
-                        Box::new(move |hub, cx| hub.stop_job(job.clone(), cx)),
+                        move |hub, _, cx| hub.stop_job(job.clone(), cx),
                     ));
                 }
-                let hub = hub.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("Remove from background sessions")
-                        .icon(icon(IconName::Trash, 14.))
-                        .on_click(move |_, window, cx| {
-                            background::confirm_removal(&hub, job.clone(), window, cx);
-                        }),
-                );
+                menu = menu.item(entry(
+                    &this,
+                    "Remove from background sessions",
+                    IconName::Trash,
+                    move |this, window, cx| {
+                        background::confirm_removal(&this.hub, job.clone(), window, cx);
+                    },
+                ));
             }
             if let Some(cwd) = record
                 .as_ref()
@@ -828,92 +830,64 @@ impl SessionsPanel {
             {
                 let shell = cwd.clone();
                 menu = menu
-                    .item(item(
+                    .item(entry(
+                        &hub,
                         "Open its folder",
                         IconName::FolderTree,
-                        Box::new(move |hub, cx| {
+                        move |hub, _, cx| {
                             hub.set_folder(
                                 crate::git::root(&cwd).unwrap_or_else(|| cwd.clone()),
                                 cx,
                             );
-                        }),
+                        },
                     ))
-                    .item(item(
+                    .item(entry(
+                        &hub,
                         "Terminal here",
                         IconName::SquareTerminal,
-                        Box::new(move |hub, cx| hub.open(Open::Shell(Some(shell.clone())), cx)),
+                        move |hub, _, cx| hub.open(Open::Shell(Some(shell.clone())), cx),
                     ));
             }
             if let Some(beacon) = beacon {
-                menu = menu.separator().item(item(
+                let (key, session_id) = (beacon.key.clone(), beacon.key);
+                menu = menu.separator().item(entry(
+                    &hub,
                     "Show its window",
                     IconName::AppWindow,
-                    Box::new({
-                        let key = beacon.key.clone();
-                        move |hub, cx| hub.show_window(key.clone(), cx)
-                    }),
+                    move |hub, _, cx| hub.show_window(key.clone(), cx),
                 ));
-                let session = beacon.key;
-                let choices = if beacon.snoozed_until_ms.is_some() {
-                    vec![(
-                        "Alert me again",
-                        IconName::Bell,
-                        Request::Unsnooze {
-                            session_id: Some(session.clone()),
-                        },
-                    )]
+                if finished {
+                    let seen = Request::Acknowledge {
+                        session_id: session_id.clone(),
+                    };
+                    menu = menu.item(tell(&hub, "Mark as seen", IconName::Check, seen));
+                }
+                let session = Some(session_id.clone());
+                menu = if beacon.snoozed_until_ms.is_some() {
+                    menu.item(alert_again(&hub, "Alert me again", session))
                 } else {
-                    [("Quiet for 15 minutes", 15), ("Quiet for an hour", 60)]
-                        .map(|(label, minutes)| {
-                            (
-                                label,
-                                IconName::BellOff,
-                                Request::Snooze {
-                                    session_id: Some(session.clone()),
-                                    minutes,
-                                },
-                            )
-                        })
-                        .to_vec()
+                    let choices = [("Quiet for 15 minutes", 15), ("Quiet for an hour", 60)];
+                    keep_quiet(menu, &hub, choices, session)
                 };
-                let seen = finished.then_some((
-                    "Mark as seen",
-                    IconName::Check,
-                    Request::Acknowledge {
-                        session_id: session.clone(),
-                    },
-                ));
-                let hide = if hidden {
-                    Some((
-                        "Show it again",
-                        IconName::Eye,
-                        Request::Undismiss {
-                            session_id: session,
-                        },
-                    ))
-                } else {
-                    (!waits).then_some((
-                        "Hide until it moves again",
-                        IconName::EyeOff,
-                        Request::Dismiss {
-                            session_id: session,
-                        },
-                    ))
-                };
-                for (label, name, request) in seen.into_iter().chain(choices).chain(hide) {
-                    menu = menu.item(item(
-                        label,
-                        name,
-                        Box::new(move |hub, cx| hub.tell_beacon(request.clone(), cx)),
-                    ));
+                if hidden {
+                    let shown = Request::Undismiss { session_id };
+                    menu = menu.item(tell(&hub, "Show it again", IconName::Eye, shown));
+                } else if !waits {
+                    let hide = Request::Dismiss { session_id };
+                    let label = "Hide until it moves again";
+                    menu = menu.item(tell(&hub, label, IconName::EyeOff, hide));
                 }
             }
             if let Some(member) = member {
                 menu = add_menu(menu.separator(), &hub, member, window, cx);
             }
             let opens_it = format!("lattice {SESSION}{id}");
-            let (pin, archive, copied) = (id.clone(), id.clone(), id);
-            let delete = record.clone().map(|record| (hub.clone(), record));
+            let (pin, archive) = (id.clone(), id.clone());
+            let copy = |label: &'static str, text: String| {
+                entry(&hub, label, IconName::Copy, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                })
+            };
             let command = match &job {
                 Some(job) if job.running => job
                     .account
@@ -924,61 +898,38 @@ impl SessionsPanel {
                     .filter(|record| can_resume(record))
                     .map(|record| ("Copy resume command", resume_command(record))),
             };
+            let (pins, pin_glyph) = if pinned {
+                ("Unpin", IconName::PinOff)
+            } else {
+                ("Pin", IconName::Pin)
+            };
+            let (archives, archive_glyph) = if archived {
+                ("Move out of archive", IconName::ArchiveRestore)
+            } else {
+                ("Archive", IconName::Archive)
+            };
             menu.separator()
-                .item(item(
-                    if pinned { "Unpin" } else { "Pin" },
-                    if pinned {
-                        IconName::PinOff
-                    } else {
-                        IconName::Pin
-                    },
-                    Box::new(move |hub, cx| hub.toggle_pinned(&pin, cx)),
-                ))
-                .item(item(
-                    if archived {
-                        "Move out of archive"
-                    } else {
-                        "Archive"
-                    },
-                    if archived {
-                        IconName::ArchiveRestore
-                    } else {
-                        IconName::Archive
-                    },
-                    Box::new(move |hub, cx| hub.toggle_archived(&archive, cx)),
-                ))
-                .item(item(
-                    "Copy session ID",
-                    IconName::Copy,
-                    Box::new(move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                    }),
-                ))
-                .item(item(
-                    "Copy the command that opens it here",
-                    IconName::Copy,
-                    Box::new(move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(opens_it.clone()));
-                    }),
-                ))
+                .item(entry(&hub, pins, pin_glyph, move |hub, _, cx| {
+                    hub.toggle_pinned(&pin, cx);
+                }))
+                .item(entry(&hub, archives, archive_glyph, move |hub, _, cx| {
+                    hub.toggle_archived(&archive, cx);
+                }))
+                .item(copy("Copy session ID", id))
+                .item(copy("Copy the command that opens it here", opens_it))
                 .when_some(command, |menu, (label, command)| {
-                    menu.item(item(
-                        label,
-                        IconName::Copy,
-                        Box::new(move |_, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                        }),
-                    ))
+                    menu.item(copy(label, command))
                 })
-                .when_some(delete, |menu, (hub, record)| {
-                    menu.separator().item(
-                        PopupMenuItem::new("Delete session…")
-                            .icon(icon(IconName::Trash, 14.))
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                deleting::confirm(&hub, record.clone(), window, cx);
-                            }),
-                    )
+                .when_some(record, |menu, record| {
+                    let delete = entry(
+                        &this,
+                        "Delete session…",
+                        IconName::Trash,
+                        move |this, window, cx| {
+                            deleting::confirm(&this.hub, record.clone(), window, cx);
+                        },
+                    );
+                    menu.separator().item(delete.danger())
                 })
         })
     }
@@ -999,66 +950,38 @@ impl SessionsPanel {
             .collect::<Vec<_>>();
         let (panel, alerts_open) = (cx.entity(), self.alerts_open);
         PopupMenu::build(window, cx, move |menu, _, _| {
-            let tell = |label: String, name, request: Request| {
-                let hub = hub.clone();
-                PopupMenuItem::new(label)
-                    .icon(icon(name, 14.))
-                    .on_click(move |_, _, cx| {
-                        hub.update(cx, |hub, cx| hub.tell_beacon(request.clone(), cx));
-                    })
-            };
             let mut menu = menu.min_w(px(220.));
             if let Some(until_ms) = quiet {
-                menu = menu.item(tell(
-                    format!("Alert me again, quiet for {}", until(until_ms)),
-                    IconName::Bell,
-                    Request::Unsnooze { session_id: None },
-                ));
+                let label = format!("Alert me again, quiet for {}", until(until_ms));
+                menu = menu.item(alert_again(&hub, label, None));
             }
-            for (label, minutes) in [
+            let choices = [
                 ("Keep everything quiet for 5 minutes", 5),
                 ("Keep everything quiet for 15 minutes", 15),
                 ("Keep everything quiet for an hour", 60),
-            ] {
-                menu = menu.item(tell(
-                    label.to_owned(),
-                    IconName::BellOff,
-                    Request::Snooze {
-                        session_id: None,
-                        minutes,
+            ];
+            menu = keep_quiet(menu, &hub, choices, None).separator();
+            if !finished.is_empty() {
+                menu = menu.item(entry(
+                    &hub,
+                    "Mark all finished as seen",
+                    IconName::Check,
+                    move |hub, _, cx| {
+                        for id in &finished {
+                            hub.saw(id, cx);
+                        }
                     },
                 ));
             }
-            menu = menu.separator();
-            if !finished.is_empty() {
-                let (hub, finished) = (hub.clone(), finished.clone());
-                menu = menu.item(
-                    PopupMenuItem::new("Mark all finished as seen")
-                        .icon(icon(IconName::Check, 14.))
-                        .on_click(move |_, _, cx| {
-                            hub.update(cx, |hub, cx| {
-                                for id in &finished {
-                                    hub.saw(id, cx);
-                                }
-                            });
-                        }),
-                );
-            }
-            let panel = panel.clone();
-            menu.item(
-                PopupMenuItem::new(if alerts_open {
-                    "Back to the sessions"
-                } else {
-                    "Recent alerts"
-                })
-                .icon(icon(IconName::Clock, 14.))
-                .on_click(move |_, _, cx| {
-                    panel.update(cx, |panel, cx| {
-                        panel.alerts_open = !panel.alerts_open;
-                        cx.notify();
-                    });
-                }),
-            )
+            let label = if alerts_open {
+                "Back to the sessions"
+            } else {
+                "Recent alerts"
+            };
+            menu.item(entry(&panel, label, IconName::Clock, |panel, _, cx| {
+                panel.alerts_open = !panel.alerts_open;
+                cx.notify();
+            }))
         })
     }
 
@@ -1082,42 +1005,24 @@ impl SessionsPanel {
                                 h_flex()
                                     .gap_2()
                                     .text_size(px(13.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(entry.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(11.5))
-                                            .text_color(ink.muted)
-                                            .child(ago(entry.at_ms)),
-                                    ),
+                                    .child(one_line(entry.title.clone()))
+                                    .child(quiet(11.5, ago(entry.at_ms), cx).flex_shrink_0()),
                             )
                             .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(ink.muted)
-                                    .child(
-                                        [&entry.what, &entry.detail]
-                                            .into_iter()
-                                            .filter(|text| !text.is_empty())
-                                            .cloned()
-                                            .collect::<Vec<_>>()
-                                            .join(" · "),
-                                    ),
+                                quiet(
+                                    11.5,
+                                    detail([&entry.what, &entry.detail].map(|text| {
+                                        Some(text.clone()).filter(|text| !text.is_empty())
+                                    })),
+                                    cx,
+                                )
+                                .truncate(),
                             ),
                     )
                     .when_some(session, |this, id| {
                         this.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let id = id.clone();
-                                this.hub
-                                    .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
+                                this.hub.open(Open::Session(id.clone()), cx);
                             }))
                     })
             })
@@ -1197,18 +1102,19 @@ impl Render for SessionsPanel {
             .into_iter()
             .filter(|agent| hub.on(agent.key()))
             .collect::<Vec<_>>();
-        let filter = |id: &'static str, on: bool| {
-            h_flex()
-                .id(id)
+        let filter = |id: &'static str, on: bool, cx: &App| {
+            choice_button(id, on, cx)
                 .h(px(24.))
                 .px_2()
                 .gap_1()
-                .rounded(px(6.))
-                .cursor_pointer()
                 .text_size(px(12.))
-                .text_color(if on { ink.text } else { ink.muted })
-                .when(on, |this| this.bg(ink.overlay))
-                .hover(|style| style.text_color(ink.text))
+        };
+        let note = |text: String, cx: &App| {
+            quiet(11.5, text, cx)
+                .px_3()
+                .py_1p5()
+                .border_t_1()
+                .border_color(ink.outline)
         };
         v_flex()
             .size_full()
@@ -1262,12 +1168,9 @@ impl Render for SessionsPanel {
                         .border_b_1()
                         .border_color(ink.outline)
                         .children(agents.into_iter().map(|agent| {
-                            filter(agent.key(), self.agent == Some(agent))
+                            filter(agent.key(), self.agent == Some(agent), cx)
                                 .child(icon(agent.icon(), 13.))
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(agent.name())
-                                        .build(window, cx)
-                                })
+                                .tooltip(tip(agent.name()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.agent = (this.agent != Some(agent)).then_some(agent);
                                     this.changed(cx);
@@ -1275,15 +1178,12 @@ impl Render for SessionsPanel {
                         }))
                         .child(div().flex_1())
                         .when_some(own, |this, own| {
-                            let tip = format!("Only the sessions of {own}");
+                            let only = tip(format!("Only the sessions of {own}"));
                             this.child(
-                                filter("here", !everything)
+                                filter("here", !everything, cx)
                                     .max_w(px(120.))
                                     .child(div().truncate().child(own))
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                            .build(window, cx)
-                                    })
+                                    .tooltip(only)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.desk.update(cx, |desk, cx| {
                                             desk.show_everything(!everything, cx);
@@ -1292,14 +1192,9 @@ impl Render for SessionsPanel {
                             )
                         })
                         .child(
-                            filter("own-order", own_order)
+                            filter("own-order", own_order, cx)
                                 .child(icon(IconName::ListOrdered, 13.))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "My own order, drag sessions to arrange them",
-                                    )
-                                    .build(window, cx)
-                                })
+                                .tooltip(tip("My own order, drag sessions to arrange them"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.hub.update(cx, |hub, cx| {
                                         hub.state.own_order = !hub.state.own_order;
@@ -1309,14 +1204,9 @@ impl Render for SessionsPanel {
                                 })),
                         )
                         .child(
-                            filter("headless", self.headless)
+                            filter("headless", self.headless, cx)
                                 .child(icon(IconName::Bot, 13.))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Include delegated and headless runs",
-                                    )
-                                    .build(window, cx)
-                                })
+                                .tooltip(tip("Include delegated and headless runs"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.headless = !this.headless;
                                     this.changed(cx);
@@ -1324,22 +1214,18 @@ impl Render for SessionsPanel {
                         ),
                 )
                 .child(if self.lines.is_empty() {
-                    empty(
-                        IconName::MessageSquareText,
-                        if reading.is_some() {
-                            "Reading your sessions"
-                        } else {
-                            "No sessions here"
-                        },
-                        if reading.is_some() {
-                            "This happens once. After that only new messages are read."
-                        } else {
-                            "Change the filters above, or start a new session."
-                        },
-                        None,
-                        cx,
-                    )
-                    .into_any_element()
+                    let (title, text) = if reading.is_some() {
+                        (
+                            "Reading your sessions",
+                            "This happens once. After that only new messages are read.",
+                        )
+                    } else {
+                        (
+                            "No sessions here",
+                            "Change the filters above, or start a new session.",
+                        )
+                    };
+                    empty(IconName::MessageSquareText, title, text, None, cx).into_any_element()
                 } else {
                     v_virtual_list(
                         cx.entity(),
@@ -1358,32 +1244,18 @@ impl Render for SessionsPanel {
                 this.children(elsewhere(self.away, &self.desk, cx))
             })
             .when_some(reading, |this, (done, total)| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .border_t_1()
-                        .border_color(ink.outline)
-                        .text_size(px(11.5))
-                        .text_color(ink.muted)
-                        .child(format!("Reading history, {done} of {total} files")),
-                )
+                this.child(note(
+                    format!("Reading history, {done} of {total} files"),
+                    cx,
+                ))
             })
             .when(searching && unread > 0, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .border_t_1()
-                        .border_color(ink.outline)
-                        .text_size(px(11.5))
-                        .text_color(ink.muted)
-                        .child(if unread == 1 {
-                            "One conversation is still being read".to_owned()
-                        } else {
-                            format!("{unread} conversations are still being read")
-                        }),
-                )
+                let told = if unread == 1 {
+                    "One conversation is still being read".to_owned()
+                } else {
+                    format!("{unread} conversations are still being read")
+                };
+                this.child(note(told, cx))
             })
     }
 }
