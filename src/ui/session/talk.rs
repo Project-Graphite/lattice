@@ -240,6 +240,11 @@ impl SessionTab {
             return self.go_on(message, window, cx);
         }
         if self.takes_messages(cx) {
+            if !self.direct.picked.is_empty() && !message.takes_over && !self.has_taken_over() {
+                self.direct.picked.clear();
+                self.direct.failed = Some("Live conversations is off, so what you picked does not go with this message. Send it again to use the settings of the terminal".to_owned());
+                return cx.notify();
+            }
             if self.look_before(message.takes_over, window, cx) {
                 self.tell(message, now, window, cx);
             }

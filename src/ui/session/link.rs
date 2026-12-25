@@ -75,7 +75,7 @@ pub struct Direct {
     pub is_returning: bool,
     pub is_stale: bool,
     returns_with: Option<Status>,
-    picked: Vec<(u64, Status)>,
+    pub picked: Vec<(u64, Status)>,
     taking: Option<Message>,
     outgoing: Vec<(String, Message)>,
     had_terminal: bool,
@@ -283,8 +283,9 @@ impl SessionTab {
         }
         let is_live = hub.settings.live_view;
         let equipped = terminal_state::equip(launch, &paths.data, &paths.home, is_live);
-        self.direct.is_alone =
-            is_live && equipped.is_some() && launch.args.iter().all(|arg| arg != "--server");
+        self.direct.is_alone = is_live
+            && equipped.is_some()
+            && !launch.args.iter().any(|arg| arg.starts_with("--server"));
         equipped.flatten()
     }
 
@@ -516,6 +517,14 @@ impl SessionTab {
                     self.direct.asks_in_terminal = *asks;
                     self.direct.plan = self.direct.plan.take().filter(|_| *asks);
                 }
+                Event::Applied(is_applied) => {
+                    if !self.direct.picked.is_empty() {
+                        self.direct.picked.remove(0);
+                    }
+                    if !is_applied {
+                        self.unqueue(window, cx);
+                    }
+                }
                 Event::Problem(problem) => self.direct.failed = Some(problem.clone()),
                 Event::Gone(problem) => self.lost(problem.clone(), window, cx),
                 _ => {}
@@ -561,7 +570,7 @@ impl SessionTab {
         }
         if !self.direct.picked.is_empty() {
             let picked = self.direct.with_picks(Status::default());
-            self.direct.picked.clear();
+            self.direct.picked = vec![(now_ms(), picked.clone())];
             self.tell_agent(Command::Set(picked));
         }
         let message = self.direct.taking.take();
@@ -860,21 +869,28 @@ impl SessionTab {
             match typed {
                 Ok(()) => self.show_said(&message.text),
                 Err(problem) => {
-                    self.put_in_box(vec![message], window, cx);
+                    self.take_back(message, window, cx);
                     self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
                 }
             }
-        } else if self.is_clear(true, window, cx) || self.direct.notice == message.accepts {
+        } else if self.is_clear(true, cx) || self.direct.notice == message.accepts {
+            self.take_draft(window, cx);
             self.take_over(message, window, cx);
         } else {
-            self.put_in_box(vec![message], window, cx);
+            self.take_back(message, window, cx);
         }
     }
 
     fn usual_mode(&self, cx: &App) -> Option<String> {
         let agent = self.agent.filter(|agent| *agent == Agent::Antigravity)?;
         let usual = self.hub.read(cx).settings.agent_args.get(agent.key())?;
-        options::mode_of(agent, usual).filter(|_| self.terminal.is_none())
+        options::mode_of(agent, usual)
+            .filter(|_| self.terminal.is_none() && !self.direct.had_terminal)
+    }
+
+    fn take_back(&self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.take_held(cx);
+        self.put_in_box([message].into_iter().chain(held).collect(), window, cx);
     }
 
     fn serve(&self, cx: &App) -> Result<(Launch, Status), String> {
@@ -1095,10 +1111,9 @@ impl SessionTab {
 
     fn pick(&mut self, picked: Status) {
         if self.has_taken_over() && self.is_linked() {
-            self.tell_agent(Command::Set(picked));
-        } else {
-            self.direct.picked.push((now_ms(), picked));
+            self.tell_agent(Command::Set(picked.clone()));
         }
+        self.direct.picked.push((now_ms(), picked));
     }
 
     fn keep_settings(&mut self, cx: &App) {
@@ -1249,15 +1264,20 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> bool {
         let is_typing = |id: &String| self.hub.read(cx).is_typing(id, cx);
-        self.id.as_ref().is_some_and(is_typing) || self.is_clear(takes_over, window, cx)
+        if self.id.as_ref().is_some_and(is_typing) {
+            return true;
+        }
+        let is_clear = self.is_clear(takes_over, cx);
+        if !takes_over {
+            self.take_draft(window, cx);
+        }
+        is_clear
     }
 
-    fn is_clear(&mut self, takes_over: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(terminal) = self.terminal.clone() else {
-            return true;
-        };
-        let unsent = terminal.read(cx).unsent();
-        let left = terminal.update(cx, |terminal, cx| terminal.take_unsent(cx));
+    fn take_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal = self.terminal.as_ref();
+        let left = terminal
+            .and_then(|terminal| terminal.update(cx, |terminal, cx| terminal.take_unsent(cx)));
         if let Some(left) = left {
             cx.defer_in(window, move |this, window, cx| {
                 this.composer.update(cx, |composer, cx| {
@@ -1265,6 +1285,13 @@ impl SessionTab {
                 });
             });
         }
+    }
+
+    fn is_clear(&mut self, takes_over: bool, cx: &mut Context<Self>) -> bool {
+        let Some(terminal) = self.terminal.clone() else {
+            return true;
+        };
+        let unsent = terminal.read(cx).unsent();
         self.direct.notice = if unsent.is_some_and(|unsent| !unsent.is_plain) {
             Some(if takes_over {
                 Notice::Lost
@@ -1389,8 +1416,21 @@ mod tests {
         wire.say(&mut told, [Event::Began, taken]);
         assert_eq!(wire.activity(&mut told), Some(Activity::Working));
 
+        wire.tab
+            .update(told.cx, |tab, cx| tab.pick_mode("read-only".to_owned(), cx));
         wire.send(&mut told, "Paint the post");
         assert_eq!(wire.sent().len(), 1);
+        wire.say(&mut told, [Event::Applied(false)]);
+        assert_eq!(wire.written(&mut told), "Paint the post");
+        wire.tab.update(told.cx, |tab, cx| {
+            assert_eq!(tab.direct.now().mode, None);
+            tab.pick_mode("read-only".to_owned(), cx);
+            assert_eq!(tab.direct.now().mode.as_deref(), Some("read-only"));
+        });
+        wire.send(&mut told, "Paint the post");
+        wire.say(&mut told, [Event::Applied(true)]);
+        wire.tab
+            .read_with(told.cx, |tab, _| assert!(tab.direct.picked.is_empty()));
         wire.say(&mut told, [Event::Over(Ending::Done)]);
         assert_eq!(wire.sent(), ["Oil the hinge", "Paint the post"]);
 
@@ -1848,8 +1888,76 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_you_left_in_the_terminal_comes_along_once(cx: &mut TestAppContext) {
+        let mut told = Told::new("left", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            let mut launch = echoing();
+            let script = launch.args.last_mut().unwrap();
+            *script = if cfg!(windows) {
+                format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write([char]0x203a + ' My own words'); {script}")
+            } else {
+                format!("printf '\\342\\200\\272 My own words'; {script}")
+            };
+            Terminal::open(launch, &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.index.sessions[0].agent = Agent::Codex;
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wait_for(&mut told, &terminal, "My own words");
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.agent = Some(Agent::Codex);
+                tab.reading = true;
+                assert!(tab.look_before(true, window, cx));
+                let message = Message::new("Oil the hinge".to_owned(), Vec::new());
+                tab.receive(message, window, cx);
+                tab.direct._taking = None;
+            });
+        });
+        told.cx.run_until_parked();
+        let written = wire.written(&mut told);
+        assert_eq!(written.matches("My own words").count(), 1, "{written}");
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_the_terminal_cannot_take_stops_the_message(cx: &mut TestAppContext) {
+        let mut told = Told::new("switched-off", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wait_for(&mut told, &terminal, "");
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.settings.live_view = false;
+        });
+        wire.tab.update(told.cx, |tab, cx| {
+            tab.agent = Some(Agent::Codex);
+            tab.reading = true;
+            tab.pick_mode("read-only".to_owned(), cx);
+        });
+        wire.send(&mut told, "Oil the hinge");
+        assert_eq!(wire.written(&mut told), "Oil the hinge");
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.direct.picked.is_empty() && tab.direct.failed.is_some());
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
     fn skipping_all_checks_is_decided_when_antigravity_starts(cx: &mut TestAppContext) {
         let mut told = Told::new("unchecked", cx);
+        let unchecked = "--dangerously-skip-permissions".to_owned();
+        told.hub.clone().update(told.cx, |hub, _| {
+            let args = &mut hub.settings.agent_args;
+            args.insert("antigravity".to_owned(), vec![unchecked.clone()]);
+        });
         let wire = Wire::new(&mut told, None);
         wire.tab.update(told.cx, |tab, cx| {
             tab.agent = Some(Agent::Antigravity);
@@ -1868,14 +1976,15 @@ mod tests {
             });
             assert_eq!(tab.known(cx).effort, None);
             tab.direct.is_unchecked = false;
+            tab.direct.status.mode = None;
+            assert_eq!(tab.mode(cx).as_deref(), Some("skip"));
+            tab.direct.had_terminal = true;
+            assert_eq!(tab.mode(cx), None);
             tab.direct.status.mode = Some("default".to_owned());
             tab.keep_settings(cx);
-            let unchecked = "--dangerously-skip-permissions".to_owned();
-            let mut settings = Settings::default();
-            settings
-                .agent_args
-                .insert("antigravity".to_owned(), vec![unchecked.clone()]);
-            let settings = tab.direct.settings(Agent::Antigravity, &settings);
+            let settings = tab
+                .direct
+                .settings(Agent::Antigravity, &tab.hub.read(cx).settings);
             assert!(!settings.agent_args["antigravity"].contains(&unchecked));
 
             let mut launch = echoing();

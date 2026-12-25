@@ -1,5 +1,5 @@
 use super::rpc::{Out, Protocol};
-use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused};
+use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused, unnamed};
 use crate::agents::steps::{self, Ending, Outcome, Step};
 use crate::base64;
 use beacon_core::PermissionKind;
@@ -45,6 +45,7 @@ pub struct Antigravity {
     options: HashMap<String, String>,
     variants: Vec<String>,
     usual_mode: String,
+    applied: Option<bool>,
     is_ready: bool,
     waits: Option<(u64, Waits)>,
     settings: VecDeque<Setting>,
@@ -82,14 +83,6 @@ fn wrote(open: Option<String>, out: &mut Out) {
             text: None,
             on_the_way: false,
         });
-    }
-}
-
-fn unnamed(text: String) -> Command {
-    Command::Send {
-        id: String::new(),
-        text,
-        pictures: Vec::new(),
     }
 }
 
@@ -230,6 +223,7 @@ impl Antigravity {
             folder,
             known,
             usual_mode: "default".to_owned(),
+            applied: None,
             ..Self::default()
         }
     }
@@ -357,6 +351,8 @@ impl Antigravity {
                 out.tell(Event::Ready);
                 out.tell(Event::Status(self.status.clone()));
                 out.tell(Event::Offers(self.offers.clone()));
+            } else if let Some(is_applied) = self.applied.take() {
+                out.tell(Event::Applied(is_applied));
             } else if let Some(command) = self.later.pop_front() {
                 self.obey(command, out);
             } else {
@@ -384,6 +380,7 @@ impl Antigravity {
                 return out.tell(Event::Gone(Some(problem)));
             }
             if setting.message.is_empty() {
+                self.applied = self.applied.map(|_| false);
                 out.tell(Event::Problem(problem));
             } else {
                 self.refuse(setting.message, problem, out);
@@ -922,6 +919,12 @@ impl Protocol for Antigravity {
             Command::Send { .. } | Command::Set(_) if self.waits.is_some() => {
                 self.later.push_back(command);
             }
+            Command::Answer { ref key, .. }
+                if self.waits.is_some()
+                    && self.plan.as_ref().is_some_and(|(plan, _)| plan == key) =>
+            {
+                self.later.push_back(command);
+            }
             Command::Send { id, text, pictures } => self.send(id, &text, &pictures, out),
             Command::Set(Status {
                 model,
@@ -929,6 +932,7 @@ impl Protocol for Antigravity {
                 mode,
                 ..
             }) => {
+                self.applied = Some(true);
                 self.choose(model.as_deref(), effort, String::new());
                 if let Some(value) = mode.filter(|mode| mode != UNCHECKED) {
                     self.settings.push_back(Setting {
@@ -1251,7 +1255,9 @@ mod tests {
         let not_sent = |ending| [Event::Refused("m1".to_owned()), Event::Over(ending)];
         let mut talk = waits();
         let refused = json!({"id": 3, "error": {"code": -32602, "message": "Unknown mode"}});
-        assert_eq!(talk.hear(refused)[1..], not_sent(Ending::Failed));
+        let events = talk.hear(refused);
+        assert_eq!(events[1..3], not_sent(Ending::Failed));
+        assert_eq!(events[3..], [Event::Applied(false)]);
         assert!(talk.lines().is_empty());
         let mut talk = waits();
         assert_eq!(talk.obey(Command::Stop), not_sent(Ending::Stopped));
@@ -1663,6 +1669,22 @@ mod tests {
             ]
         );
         assert_eq!(talk.lines()[0]["params"]["prompt"][0]["text"], GO_AHEAD);
+
+        talk.ends(8, "end_turn");
+        talk.obey(Command::Set(mode("plan")));
+        let options = configured("gemini-4-neon", "high", "plan");
+        let events = talk.hear(json!({"id": 9, "result": {"configOptions": options}}));
+        assert_eq!(events.last(), Some(&Event::Applied(true)));
+        talk.obey(message("m3", "Plan the rest"));
+        plan(&mut talk, 10);
+        talk.obey(Command::Set(mode("default")));
+        talk.lines();
+        assert_eq!(talk.obey(answer("call_1", Answer::Allow)), []);
+        let options = configured("gemini-4-neon", "high", "default");
+        talk.hear(json!({"id": 11, "result": {"configOptions": options}}));
+        let lines = talk.lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["params"]["prompt"][0]["text"], GO_AHEAD);
     }
 
     #[test]
@@ -1677,18 +1699,17 @@ mod tests {
         let options = configured("gemini-pro-orchestrator", "", "default");
         assert_eq!(
             talk.hear(json!({"id": 3, "result": {"configOptions": options}})),
-            [Event::Status(status(
-                "gemini-pro-orchestrator",
-                "",
-                "default"
-            ))]
+            [
+                Event::Status(status("gemini-pro-orchestrator", "", "default")),
+                Event::Applied(true)
+            ]
         );
         assert_eq!(talk.lines()[0]["params"]["configId"], "mode");
         let planned = Event::Status(status("gemini-pro-orchestrator", "", "plan"));
         let options = configured("gemini-pro-orchestrator", "", "plan");
         assert_eq!(
             talk.hear(json!({"id": 4, "result": {"configOptions": options.clone()}})),
-            [planned]
+            [planned, Event::Applied(true)]
         );
         for repeated in [
             json!({"sessionUpdate": "config_option_update", "configOptions": options}),
@@ -1707,7 +1728,8 @@ mod tests {
             Event::Status(status("gemini-4-neon", "high", "skip"))
         );
         talk.lines();
-        assert_eq!(talk.obey(Command::Set(mode("skip"))), []);
+        let events = talk.obey(Command::Set(mode("skip")));
+        assert_eq!(events, [Event::Applied(true)]);
         assert!(talk.lines().is_empty());
     }
 

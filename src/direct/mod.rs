@@ -42,6 +42,7 @@ pub enum Event {
     Plan(String),
     AsksInTerminal(bool),
     Status(Status),
+    Applied(bool),
     Offers(Offers),
     Over(Ending),
     Problem(String),
@@ -128,6 +129,14 @@ pub enum Command {
     Set(Status),
     Front(bool),
     End,
+}
+
+fn unnamed(text: String) -> Command {
+    Command::Send {
+        id: String::new(),
+        text,
+        pictures: Vec::new(),
+    }
 }
 
 fn refused(later: &mut VecDeque<Command>) -> Vec<Event> {

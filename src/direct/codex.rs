@@ -1,5 +1,5 @@
 use super::rpc::{Out, Protocol};
-use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused};
+use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused, unnamed};
 use crate::agents::edits::Kind;
 use crate::agents::steps::{self, Ending};
 use crate::agents::{Agent, options};
@@ -454,6 +454,15 @@ impl Codex {
         params
     }
 
+    fn has(&self, mode: &str) -> bool {
+        let now = self.now.mode.as_deref();
+        if mode == "default" {
+            now != Some(PLAN)
+        } else {
+            now == Some(mode)
+        }
+    }
+
     fn learn(&mut self, said: &Value) {
         self.now = settings(said);
         if self.now.effort.is_none() {
@@ -608,6 +617,7 @@ impl Codex {
                 {
                     self.give_back(Ending::Failed, out);
                 }
+                out.tell(Event::Applied(false));
                 self.go_on(out);
             }
             Asking::Skills => {
@@ -745,12 +755,14 @@ impl Codex {
                 self.learn(&params["threadSettings"]);
                 out.tell(Event::Status(self.now.clone()));
                 if let Some(wanted) = self.wants.take() {
-                    if wanted.mode.is_some() && wanted.mode != self.now.mode {
+                    let is_applied = wanted.mode.is_none_or(|mode| self.has(&mode));
+                    if !is_applied {
                         out.tell(Event::Problem(
                             "The permissions could not be changed".to_owned(),
                         ));
                         self.give_back(Ending::Failed, out);
                     }
+                    out.tell(Event::Applied(is_applied));
                     self.go_on(out);
                 }
             }
@@ -1062,12 +1074,14 @@ impl Codex {
                 note = Some(answers.collect::<Vec<_>>().join("\n\n"));
             }
             (Reply::Plan, Answer::Allow) => {
-                let wanted = self.change(&Status {
-                    mode: Some("default".to_owned()),
-                    ..Status::default()
-                });
-                self.ask(Asking::Change, "thread/settings/update", wanted, out);
-                note = Some("Implement the plan.".to_owned());
+                self.obey(
+                    Command::Set(Status {
+                        mode: Some("default".to_owned()),
+                        ..Status::default()
+                    }),
+                    out,
+                );
+                self.obey(unnamed("Implement the plan.".to_owned()), out);
             }
             (Reply::Later(_) | Reply::Plan, _) => {}
         }
@@ -1178,7 +1192,7 @@ impl Codex {
             };
             input.push(json!({"type": "skill", "name": name, "path": path}));
         }
-        self.say(Some(id), input, out);
+        self.say(Some(id).filter(|id| !id.is_empty()), input, out);
     }
 }
 
@@ -1227,15 +1241,15 @@ impl Protocol for Codex {
                 wanted.model = wanted
                     .model
                     .filter(|model| self.now.model.as_ref() != Some(model));
-                wanted.mode = wanted
-                    .mode
-                    .filter(|mode| self.now.mode.as_ref() != Some(mode));
+                wanted.mode = wanted.mode.filter(|mode| !self.has(mode));
                 if let Some(model) = &wanted.model {
                     wanted.effort = wanted.effort.or_else(|| self.effort_with(model));
                 } else if wanted.effort == self.now.effort {
                     wanted.effort = None;
                 }
-                if wanted != Status::default() {
+                if wanted == Status::default() {
+                    out.tell(Event::Applied(true));
+                } else {
                     let params = self.change(&wanted);
                     self.wants = Some(wanted);
                     self.ask(Asking::Change, "thread/settings/update", params, out);
@@ -1540,7 +1554,11 @@ mod tests {
             assert_eq!(talk.send("m1", "Go on"), []);
             talk
         };
-        let not_sent = [Event::Refused("m1".to_owned()), Event::Over(Ending::Failed)];
+        let not_sent = [
+            Event::Refused("m1".to_owned()),
+            Event::Over(Ending::Failed),
+            Event::Applied(false),
+        ];
         let mut talk = open();
         assert_eq!(talk.answer("thread/settings/update", json!({})), []);
         assert_eq!(talk.last()["method"], "thread/settings/update");
@@ -2016,15 +2034,33 @@ mod tests {
             (PermissionKind::Plan, Some("# The plan\n"))
         );
         talk.say(PLAN, Answer::Allow);
-        let [.., leave, go] = &talk.sent[..] else {
-            panic!("{:?}", talk.sent);
-        };
-        assert_eq!(leave["params"]["collaborationMode"]["mode"], "default");
-        assert_eq!(leave["params"]["permissions"], Value::Null);
-        assert_eq!(go["params"]["input"][0]["text"], "Implement the plan.");
+        let leave = &talk.last()["params"];
+        assert_eq!(leave["collaborationMode"]["mode"], "default");
+        assert_eq!(leave["permissions"], Value::Null);
+        let events = talk.hear(&[updated("default", "workspaceWrite", "user")]);
+        assert_eq!(events[1..], [Event::Applied(true)]);
+        let go = &talk.last()["params"];
+        assert_eq!(go["input"][0]["text"], "Implement the plan.");
+        assert_eq!(go["clientUserMessageId"], Value::Null);
         talk.answer("turn/start", json!({"turn": {"id": "b"}}));
         let events = talk.hear(&[began("b"), plan, done("b", "interrupted")]);
         assert_eq!(events.last(), Some(&Event::Over(Ending::Stopped)));
+    }
+
+    #[test]
+    fn a_plan_starts_in_the_mode_you_chose_for_it() {
+        let mut talk = Talk::open();
+        let plan = completed(json!({"type": "plan", "id": "p", "text": "# The plan"}));
+        talk.hear(&[updated("plan", "workspaceWrite", "user"), began("a")]);
+        talk.hear(&[plan, done("a", "completed")]);
+        talk.obey(Command::Set(mode("read-only")));
+        let sent = talk.sent.len();
+        talk.say(PLAN, Answer::Allow);
+        assert_eq!(talk.sent.len(), sent);
+        talk.hear(&[updated("default", "readOnly", "user")]);
+        assert_eq!(talk.sent.len(), sent + 1);
+        let go = &talk.last()["params"];
+        assert_eq!(go["input"][0]["text"], "Implement the plan.");
     }
 
     #[test]
@@ -2211,7 +2247,10 @@ mod tests {
                 {"model": "gpt-b", "reasoning_effort": "medium", "developer_instructions": null}}})
         );
         let events = talk.hear(&[updated("plan", "workspaceWrite", "user")]);
-        assert!(matches!(&events[..], [Event::Status(now)] if now.mode.as_deref() == Some("plan")));
+        assert!(
+            matches!(&events[..], [Event::Status(now), Event::Applied(true)]
+            if now.mode.as_deref() == Some("plan"))
+        );
         talk.sent.clear();
         talk.obey(Command::Set(Status {
             model: Some("gpt-a".to_owned()),
