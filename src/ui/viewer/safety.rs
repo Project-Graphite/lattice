@@ -39,18 +39,25 @@ pub struct Draft {
     pub text: String,
     encoding: String,
     windows_lines: bool,
+    #[serde(default)]
+    pub chosen: bool,
     stamp: Stamp,
 }
 
 impl Draft {
-    pub fn new(path: &Path, text: String, shape: Shape, stamp: Stamp) -> Self {
+    pub fn new(path: &Path, text: String, shape: Shape, chosen: bool, stamp: Stamp) -> Self {
         Self {
             path: path.to_owned(),
             text,
             encoding: shape.encoding.name().to_owned(),
             windows_lines: shape.windows_lines,
+            chosen,
             stamp,
         }
+    }
+
+    pub fn differs_from(&self, other: &Self) -> bool {
+        self.text != other.text || self.shape() != other.shape() || self.chosen != other.chosen
     }
 
     pub fn shape(&self) -> Shape {

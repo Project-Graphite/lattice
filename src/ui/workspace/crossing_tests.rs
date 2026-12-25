@@ -720,13 +720,45 @@ fn a_file_open_in_two_layouts_moves_with_its_unsaved_text(cx: &mut TestAppContex
     other.update_in(&mut beside, |this, _, cx| {
         assert_eq!(names(this), ["two", "one", "one 2"]);
         assert_eq!(files(this, 2, cx), ["d.txt"]);
-        let moved = this.tabs_of(1)[2];
-        assert!(is_unsaved(this, moved, cx));
+        let (moved, twin) = (this.tabs_of(1)[2], this.tabs_of(2)[0]);
+        assert!(is_unsaved(this, moved, cx) && file(this, twin).read(cx).is_saved());
         file(this, moved).update(cx, |view, cx| view.save(cx));
     });
     beside.run_until_parked();
     assert_eq!(std::fs::read_to_string(path).unwrap(), "mine");
     close(rig, vec![(other, beside)]);
+}
+
+#[gpui_kit::test]
+fn an_unsaved_file_stays_when_it_can_no_longer_be_opened_as_text(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-grown", cx);
+    let ((workspace, mut window), (other, beside)) = two_windows(&rig, cx);
+    let path = rig.at("one/d.txt");
+    let tab = types_into(&workspace, path.clone(), "mine", &mut window);
+    let target = screens(&workspace, cx)[1].clone();
+    for length in [1, 17 * 1024 * 1024] {
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.hand_tab(tab, target.clone(), None, window, cx);
+            this.move_into(this.spaces[0].id, target.clone(), window, cx);
+            assert!(told(this).starts_with("d.txt can no longer be opened"));
+            assert!(is_unsaved(this, tab, cx));
+        });
+    }
+    std::fs::write(&path, "").unwrap();
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.hand_tab(tab, target, None, window, cx);
+        assert_eq!(files(this, 0, cx), ["a.md", "b.md"]);
+    });
+    beside.run_until_parked();
+    other.read_with(cx, |this, cx| {
+        assert_eq!(files(this, 0, cx), ["c.md", "d.txt"]);
+        assert!(is_unsaved(this, this.active().unwrap(), cx));
+    });
+    close(rig, vec![(workspace, window), (other, beside)]);
 }
 
 #[gpui_kit::test]

@@ -1143,6 +1143,7 @@ impl Workspace {
                 }
                 Parcel::Saved(tab) => self.make(tab.into(), window, cx),
                 Parcel::Open(open) => self.make(open, window, cx),
+                Parcel::File { path, drafted } => self.file_view(path, drafted, window, cx),
                 Parcel::Session(tab, view) => {
                     known = Some(tab);
                     view.update(cx, |view, cx| view.settle_in(window, cx));
@@ -1195,7 +1196,7 @@ impl Workspace {
             }
             Open::File(path) | Open::FileAt { path, .. } => match pdf(&path) {
                 Some(url) => self.web_view(url, false, false, window, cx),
-                None => self.file_view(path, window, cx),
+                None => self.file_view(path, true, window, cx),
             },
             Open::Web(url) => self.web_view(url, false, false, window, cx),
             Open::Tab { url, private } => self.web_view(url, false, private, window, cx),
@@ -1318,11 +1319,12 @@ impl Workspace {
     fn file_view(
         &mut self,
         path: PathBuf,
+        drafted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (View, Option<Subscription>) {
         let desk = self.desk.clone();
-        let view = cx.new(|cx| FileTab::new(desk, path, window, cx));
+        let view = cx.new(|cx| FileTab::new(desk, path, drafted, window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
                 FileEvent::Changed => {

@@ -15,10 +15,12 @@ use crate::ui::{Open, web};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, WindowExt, h_flex};
 use gpui_kit::*;
+use std::path::PathBuf;
 
 pub enum Parcel {
     Saved(SavedTab),
     Open(Open),
+    File { path: PathBuf, drafted: bool },
     Session(u64, Entity<SessionTab>),
 }
 
@@ -71,7 +73,13 @@ impl View {
     fn parcel(&self, tab: u64, cx: &App) -> Option<Parcel> {
         Some(match self {
             Self::Session(view) => Parcel::Session(tab, view.clone()),
-            Self::File(view) => Parcel::Open(view.read(cx).place(cx)),
+            Self::File(view) => {
+                let view = view.read(cx);
+                Parcel::File {
+                    path: view.path.clone(),
+                    drafted: !view.is_saved(),
+                }
+            }
             Self::Web(view) if view.read(cx).private => Parcel::Open(Open::Tab {
                 url: view.read(cx).url.clone(),
                 private: true,
@@ -114,11 +122,12 @@ impl View {
     pub(super) fn reopens(&self, tab: u64, cx: &App) -> Option<Open> {
         match self {
             Self::Session(_) => Some(self.saved(cx)?.into()),
+            Self::File(view) => Some(view.read(cx).place(cx)),
             Self::Web(view) if view.read(cx).private => None,
             view => Some(match view.parcel(tab, cx)? {
                 Parcel::Open(open) => open,
                 Parcel::Saved(saved) => saved.into(),
-                Parcel::Session(..) => unreachable!(),
+                Parcel::File { .. } | Parcel::Session(..) => unreachable!(),
             }),
         }
     }
@@ -180,22 +189,24 @@ impl Workspace {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let clash = files.iter().find(|view| {
+        let refusal = files.iter().find_map(|view| {
+            let file = view.read(cx);
             let clashes = |this: &Self| {
                 this.tabs.iter().any(|tab| {
-                    matches!(&tab.view, View::File(twin) if view.read(cx).clashes_with(twin.read(cx), cx))
+                    matches!(&tab.view, View::File(twin) if file.clashes_with(twin.read(cx), cx))
                 })
             };
-            clashes(self) || self.window_where(clashes, cx).is_some()
+            let reason = if clashes(self) || self.window_where(clashes, cx).is_some() {
+                "is open twice with different unsaved changes, so save one first"
+            } else if !file.comes_back(cx) {
+                "can no longer be opened for editing, so save or undo your changes first"
+            } else {
+                return None;
+            };
+            Some(format!("{} {reason}", files::name(&file.path)))
         });
-        if let Some(view) = clash {
-            let name = files::name(&view.read(cx).path);
-            self.say(
-                format!("{name} is open twice with different unsaved text, so save one first")
-                    .into(),
-                true,
-                cx,
-            );
+        if let Some(refusal) = refusal {
+            self.say(refusal.into(), true, cx);
             return false;
         }
         files.sort_by_key(|view| view.read(cx).unsaved);

@@ -42,6 +42,7 @@ pub struct Code {
     pub grown: Vec<Selections>,
     pub disk: super::safety::Disk,
     pub converted: bool,
+    pub chosen: bool,
     pub tidied: Option<String>,
     pub drafting: Option<Task<()>>,
     pub comparing: Option<Entity<DiffState>>,
@@ -293,12 +294,13 @@ impl FileTab {
         let language = language(&self.path, &text);
         let saved = Rope::from(text.as_str());
         let mut conflict = None;
-        let mut converted = false;
+        let (mut converted, mut chosen) = (false, false);
         let value = match draft {
             Some(draft) if draft.text != text || draft.shape() != shape => {
                 let theirs = shape;
                 shape = draft.shape();
                 converted = shape != theirs;
+                chosen = draft.chosen;
                 if draft.stamp() != stamp {
                     let name = crate::files::name(&self.path);
                     let patch = super::lines::patch(&name, &text, &draft.text);
@@ -365,6 +367,7 @@ impl FileTab {
             grown: Vec::new(),
             disk: Default::default(),
             converted,
+            chosen,
             tidied: None,
             drafting: None,
             comparing: None,
