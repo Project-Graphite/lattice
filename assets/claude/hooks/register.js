@@ -1,6 +1,7 @@
 const ANSWER_WITHIN = 600000
 const MOST_WAITING = 5000
 
+
 let program = ''
 let address = ''
 let isConnected = false
@@ -8,6 +9,7 @@ let waiting = []
 let wake = () => {}
 let isInFront = false
 let running = ''
+let mode = ''
 
 function tell(said, agent) {
   if (!isConnected) return
@@ -33,7 +35,8 @@ async function measure($) {
 }
 
 async function introduce($) {
-  tell({ k: 'session', id: await $.session.id(), model: await $.session.model() })
+  mode = (await $.state.get({ plugin: 'engine', key: 'mode' })).value
+  tell({ k: 'session', id: await $.session.id(), model: await $.session.model(), mode })
   tell({ k: 'commands', list: (await $.command.list()).map(({ name, description }) => ({ name, description })) })
   await measure($)
 }
@@ -64,6 +67,10 @@ async function read($, token) {
 }
 
 async function connect($) {
+  address = (await $.env.get('LATTICE_BRIDGE')) ?? ''
+  program = (await $.env.get('LATTICE_PROGRAM')) ?? ''
+  const isInside = await $.env.get('CLAUDECODE')
+  if (!address || !program || isInside) return
   try {
     const { token } = await $.process.open({ argv: [program, '--bridge'] })
     isConnected = true
@@ -88,14 +95,7 @@ async function ask($, asked) {
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    if (isConnected) {
-      void introduce($).catch(() => {})
-      return started
-    }
-    address = (await $.env.get('LATTICE_BRIDGE')) ?? ''
-    program = (await $.env.get('LATTICE_PROGRAM')) ?? ''
-    const isInside = await $.env.get('CLAUDECODE')
-    if (address && program && !isInside) void connect($)
+    void (isConnected ? introduce($) : connect($)).catch(() => {})
     return started
   })
 
@@ -136,6 +136,12 @@ export function register(on) {
     })
   }
 
+  on('state.set', { plugin: 'engine', key: 'mode' }, ($, e, next) => {
+    mode = e.value
+    tell({ k: 'step', mode })
+    return next(e)
+  })
+
   on('config.set', async ($, e, next) => {
     const set = await next(e)
     if (e.key === 'model') tell({ k: 'step', model: await $.session.model() })
@@ -144,8 +150,8 @@ export function register(on) {
 
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
-    const isMine = isInFront && verdict.decision === 'ask' && e.approver === 'person' && !e.op && e.tool !== 'ExitPlanMode'
-    if (!isMine) return verdict
+    const isDecidedHere = isInFront && ['default', 'acceptEdits'].includes(mode) && e.tool !== 'ExitPlanMode'
+    if (!isDecidedHere || verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
     const answer = await ask($, { tool: e.tool, input: e.input, why: verdict.reason }).catch(() => undefined)
     if (answer?.stop && running) void $.turn.abort({ turnId: running }).catch(() => {})
     return answer?.decision ? { decision: answer.decision, reason: answer.reason } : verdict

@@ -179,6 +179,7 @@ fn status(said: &Value) -> Status {
             Value::Number(effort) => Some(effort.to_string()),
             _ => None,
         },
+        mode: said["mode"].as_str().map(str::to_owned),
         ..Status::default()
     }
 }
