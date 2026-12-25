@@ -211,10 +211,13 @@ fn command(params: &Value) -> Request {
             )
         } else if words.is_array() {
             let words = list(words).filter_map(Value::as_str).collect::<Vec<_>>();
-            let words = words.join(" ");
             (
                 "always",
-                format!("Always allow commands that start with {words}"),
+                if words.len() > 1 && words.last() == Some(&shown) {
+                    "Always allow exactly this command".to_owned()
+                } else {
+                    format!("Always allow commands that start with {}", words.join(" "))
+                },
             )
         } else if network["action"] == "allow" {
             let host = text(&network["host"]);
@@ -1686,6 +1689,13 @@ mod tests {
             talk.ask(8, approval, params.clone());
             assert_eq!(talk.say("8", answer), json!({"decision": sent}));
         }
+        let mut whole = params.clone();
+        whole["availableDecisions"][1]["acceptWithExecpolicyAmendment"]["execpolicy_amendment"] =
+            json!(["C:\\pwsh.exe", "-Command", "git push --force"]);
+        assert_eq!(
+            talk.ask(8, approval, whole).lasting[0].1,
+            "Always allow exactly this command"
+        );
         let several = json!({"command": "/bin/bash -lc 'cat a.rs; git push --force'",
             "commandActions": [{"type": "read", "command": "cat a.rs"}, {"type": "unknown", "command": "git push"}]});
         let asked = talk.ask(8, approval, several);

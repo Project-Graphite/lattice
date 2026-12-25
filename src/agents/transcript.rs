@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const TAIL_BYTES: u64 = 6 * 1024 * 1024;
-const STOPPED: &str = "You stopped this turn";
+pub(super) const STOPPED: &str = "You stopped this turn";
 const SUMMARISED: &str = "What was said before is summarised from here on";
 
 #[derive(Clone, Debug, PartialEq)]

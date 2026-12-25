@@ -730,8 +730,10 @@ impl RequestCard {
                             .map(|(key, label)| {
                                 let lasting = key.clone();
                                 Button::new(SharedString::from(format!("lasting-{key}")))
+                                    .max_w_full()
                                     .with_size(self.size())
                                     .label(label.clone())
+                                    .tooltip(label.clone())
                                     .disabled(self.sending)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.allow_from_now_on(lasting.clone(), cx);

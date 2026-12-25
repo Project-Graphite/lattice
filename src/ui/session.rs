@@ -79,6 +79,7 @@ pub struct SessionTab {
     pub terminal: Option<Entity<Terminal>>,
     reading: bool,
     awaits: Option<u64>,
+    seemed: Option<Activity>,
     conversation: Conversation,
     part: Option<Conversation>,
     direct: Direct,
@@ -160,6 +161,7 @@ impl SessionTab {
             terminal: None,
             reading: false,
             awaits: None,
+            seemed: None,
             conversation: Conversation::default(),
             part: None,
             direct: Direct::default(),
@@ -667,6 +669,7 @@ impl SessionTab {
                 }
                 self.note_run(window, cx);
                 self.offer(cx);
+                self.keep_up(cx);
             }
             Err(problem) => self.problem = Some(problem),
         }
@@ -820,9 +823,25 @@ impl SessionTab {
             })
     }
 
+    fn is_unnamed(&self) -> bool {
+        self.id.is_none() && self.agent.is_some() && self.program.is_none() && !self.has_meant()
+    }
+
+    fn look_for_its_name(&mut self, cx: &App) {
+        if let Some((agent, terminal)) = self.agent.zip(self.terminal.as_ref()) {
+            let terminal = terminal.read(cx);
+            let seems = terminal.seems(agent).filter(|_| terminal.typed);
+            if seems == Some(Activity::Working) || seems != self.seemed {
+                self.hub.read(cx).indexer.refresh();
+            }
+            self.seemed = seems;
+        }
+    }
+
     fn keep_up(&mut self, cx: &mut Context<Self>) {
         let here = self.is_running(cx) || self.activity(cx).is_some();
-        if !self.shown || !here || !self.reading && self.awaits.is_none() {
+        let is_quiet = !self.reading && self.awaits.is_none() && !self.is_unnamed();
+        if !self.shown || !here || is_quiet {
             self._keeping_up = None;
         } else if self._keeping_up.is_none() {
             self._keeping_up = Some(cx.spawn(async move |this, cx| {
@@ -838,6 +857,9 @@ impl SessionTab {
 
     fn look_again(&mut self, cx: &mut Context<Self>) {
         self.learn_from_terminal(cx);
+        if self.is_unnamed() {
+            self.look_for_its_name(cx);
+        }
         let unknown = self.awaits.is_some() || self.transcript(cx).is_none();
         if unknown && self.turn_state(cx) == Some(Activity::Working) {
             self.hub.read(cx).indexer.refresh();

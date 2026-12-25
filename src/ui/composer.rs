@@ -125,12 +125,22 @@ fn commands(offers: &Offers, query: &str) -> Vec<Item> {
             (starts || name.contains(&query)).then_some((!starts, command))
         })
         .collect::<Vec<_>>();
-    found.sort_by_key(|(later, command)| (*later, command.key.len().min(query.len() + 12)));
+    found.sort_by_key(|(later, command)| {
+        if query.is_empty() {
+            (command.opens_terminal, 0, command.key.as_str())
+        } else {
+            (*later, command.key.len().min(query.len() + 12), "")
+        }
+    });
     found
         .into_iter()
         .take(MOST_COMMANDS)
         .map(|(_, command)| Item {
-            glyph: IconName::Slash,
+            glyph: if command.opens_terminal {
+                IconName::SquareTerminal
+            } else {
+                IconName::Slash
+            },
             text: format!("/{}", command.key),
             detail: command.about.lines().next().unwrap_or_default().to_owned(),
             unchecked: false,

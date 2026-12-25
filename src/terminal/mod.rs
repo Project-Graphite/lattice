@@ -573,6 +573,9 @@ impl Terminal {
         if let Some(activity) = self.told().and_then(|told| told.activity) {
             return Some(activity);
         }
+        if self.exit_code.is_some() {
+            return None;
+        }
         let title = self.title().unwrap_or_default();
         let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);
         match agent {

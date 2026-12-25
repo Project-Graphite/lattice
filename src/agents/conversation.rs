@@ -1,5 +1,5 @@
 use super::steps::{Ending, Outcome, Step};
-use super::transcript::{Entry, Transcript, end_steps};
+use super::transcript::{Entry, STOPPED, Transcript, end_steps};
 use crate::direct::Event;
 use std::collections::{HashMap, HashSet};
 
@@ -217,6 +217,9 @@ impl Conversation {
             known.learn(std::mem::take(step));
             return;
         }
+        if entry == Entry::Mark(STOPPED.to_owned()) {
+            self.keep_the_stopped(pieces);
+        }
         let found = (0..pieces.len()).find(|&at| is_same(&self.live[at], &pieces[at], &entry));
         let mut left = 0;
         for _ in 0..found.unwrap_or(0) {
@@ -233,6 +236,19 @@ impl Conversation {
             join(pieces.remove(left), &mut entry, &mut self.numbers);
         }
         self.keep(entry, place);
+    }
+
+    fn keep_the_stopped(&mut self, pieces: &mut Vec<Entry>) {
+        let is_said = |piece: &Entry| matches!(piece, Entry::User(_));
+        let of_the_turn = pieces.iter().position(is_said).unwrap_or(pieces.len());
+        for piece in pieces.drain(..of_the_turn) {
+            self.gone.insert(self.live.remove(0).key);
+            self.keep(piece, NOT_SAVED);
+        }
+        if self.entries.last() == Some(&Entry::Mark(CUT.to_owned())) {
+            self.entries.pop();
+            self.places.pop();
+        }
     }
 
     pub fn finish(&mut self) {
@@ -525,6 +541,27 @@ mod tests {
         );
         talk.take(read(vec![reply("Done")], false));
         assert_eq!((talk.entries.len(), talk.is_live()), (4, false));
+    }
+
+    #[test]
+    fn what_a_stopped_turn_wrote_stays_above_the_mark() {
+        let mark = Entry::Mark(STOPPED.to_owned());
+        for is_finished in [false, true] {
+            let mut talk = Conversation::default();
+            talk.take(read(vec![user("Go")], true));
+            talk.hear(text("a", "Half an"));
+            talk.hear(Event::Over(Ending::Stopped));
+            if is_finished {
+                talk.finish();
+            }
+            talk.say("m2".to_owned(), "Next".to_owned());
+            talk.take(read(vec![mark.clone()], false));
+            let kept = [user("Go"), reply("Half an"), mark.clone(), user("Next")];
+            assert_eq!(talk.entries, kept);
+            assert_eq!(talk.state(3), Some(State::Sending));
+            talk.take(read(vec![user("Go"), mark.clone()], true));
+            assert_eq!(talk.entries, kept);
+        }
     }
 
     #[test]
