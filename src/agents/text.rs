@@ -1,7 +1,23 @@
 pub use graphite_usage_limits::iso_ms;
+use serde_json::Value;
 use std::path::PathBuf;
 
 const TITLE_CHARS: usize = 120;
+
+pub fn of(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+pub fn each(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+pub fn at_ms(line: &Value) -> Option<u64> {
+    ["timestamp", "created_at"]
+        .iter()
+        .find_map(|key| line[key].as_str())
+        .and_then(iso_ms)
+}
 
 pub fn title(text: &str) -> Option<String> {
     let line = spoken(text)?
@@ -13,6 +29,13 @@ pub fn title(text: &str) -> Option<String> {
         title.push('…');
     }
     Some(title)
+}
+
+pub fn titled(texts: [&str; 2]) -> String {
+    texts
+        .into_iter()
+        .find_map(title)
+        .unwrap_or_else(|| "Untitled session".to_owned())
 }
 
 pub fn spoken(text: &str) -> Option<&str> {

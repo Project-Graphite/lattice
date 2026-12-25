@@ -1,8 +1,6 @@
 use super::index::{Usage, UsageEntry};
 use super::limits::Limits;
-use super::{Agent, Origin, SessionRecord, Tally, text};
-use crate::wsl;
-use rusqlite::{Connection, OpenFlags};
+use super::{Agent, Origin, SessionRecord, Tally, read_only, text};
 use serde::Deserialize;
 use serde_json::Value;
 use std::fs::File;
@@ -16,8 +14,7 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
     if !database.is_file() {
         return Ok(Vec::new());
     }
-    let connection =
-        Connection::open_with_flags(wsl::readable(&database), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = read_only(&database)?;
     let mut statement = connection.prepare(
         "SELECT id, rollout_path, updated_at, source, cwd, title, git_branch, archived, model, \
          first_user_message FROM threads",
@@ -34,9 +31,7 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             Ok(SessionRecord {
                 id: row.get(0)?,
                 agent: Agent::Codex,
-                title: text::title(&title)
-                    .or_else(|| text::title(&first))
-                    .unwrap_or_else(|| "Untitled session".to_owned()),
+                title: text::titled([&title, &first]),
                 cwd: Some(path(4)?),
                 branch: row.get(6)?,
                 model: row.get(8)?,
@@ -181,14 +176,7 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
             .or(tally.tokens);
         let windows = graphite_usage_limits::codex(&line.payload.rate_limits?);
         if !windows.is_empty() && limits.as_ref().is_none_or(|known| known.at_ms <= at_ms) {
-            *limits = Some(Limits {
-                account: None,
-                owner: None,
-                agent: Agent::Codex,
-                at_ms,
-                windows,
-                spend: None,
-            });
+            *limits = Some(Limits::of(Agent::Codex, at_ms, windows));
         }
         return None;
     }
@@ -225,6 +213,7 @@ pub fn set_ms(transcript: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
 
     #[test]
     fn a_long_path_is_the_same_file_as_a_short_one() {

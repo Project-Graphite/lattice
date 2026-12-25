@@ -1,6 +1,6 @@
 use super::transcript::{self, Entry};
 use super::{Agent, text};
-use crate::wsl;
+use crate::{files, wsl};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -59,7 +59,7 @@ fn helpers(transcript: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![transcript.with_extension("").join("subagents")];
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        for entry in files::entries(&folder) {
             let path = entry.path();
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 folders.push(path);
@@ -112,11 +112,7 @@ impl Record {
     }
 
     fn take(&mut self, agent: Agent, line: &Value, own: bool, distro: Option<&str>) {
-        let at_ms = ["timestamp", "created_at"]
-            .iter()
-            .find_map(|key| line[key].as_str())
-            .and_then(text::iso_ms)
-            .unwrap_or_default();
+        let at_ms = text::at_ms(line).unwrap_or_default();
         let did = match agent {
             Agent::Claude => claude(line).into_iter().collect(),
             Agent::Codex => codex(line),
@@ -190,13 +186,7 @@ fn claude(line: &Value) -> Option<(String, Did)> {
 pub fn part(part: &Value) -> Part {
     Part {
         at: part["newStart"].as_u64().unwrap_or(1).max(1) as usize - 1,
-        lines: lines(
-            part["lines"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str),
-        ),
+        lines: lines(text::each(&part["lines"]).filter_map(Value::as_str)),
     }
 }
 
@@ -240,8 +230,7 @@ fn codex(line: &Value) -> Vec<(String, Did)> {
 }
 
 fn antigravity(line: &Value) -> Vec<(String, Did)> {
-    let calls = line["tool_calls"].as_array().into_iter().flatten();
-    calls
+    text::each(&line["tool_calls"])
         .filter(|call| call["name"] == "write_file")
         .filter_map(|call| {
             let path = call["args"]["Path"].as_str()?;

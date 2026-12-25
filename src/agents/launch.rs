@@ -1,15 +1,15 @@
 use super::background::Job;
 use super::{Agent, Origin, SessionRecord};
+use crate::files;
 use crate::settings::Settings;
 use crate::status_line;
-use crate::system;
+use crate::system::{self, Quietly};
 use crate::terminal::Launch;
 use crate::wsl::{self, drive};
-use std::collections::HashMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 const EXTENSIONS: &str = ".vscode/extensions";
 
@@ -45,9 +45,7 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 fn codex_from_editor(home: &Path) -> Option<PathBuf> {
-    fs::read_dir(home.join(EXTENSIONS))
-        .ok()?
-        .flatten()
+    files::entries(&home.join(EXTENSIONS))
         .filter(|entry| {
             entry
                 .file_name()
@@ -85,13 +83,12 @@ fn image_paste(agent: Agent) -> &'static [u8] {
     }
 }
 
-fn in_wsl(args: Vec<String>, image_paste: &'static [u8]) -> Launch {
+pub fn in_wsl(args: Vec<String>, image_paste: &'static [u8]) -> Launch {
     Launch {
         program: "wsl.exe".to_owned(),
         args,
-        cwd: None,
-        env: HashMap::new(),
         image_paste,
+        ..Launch::default()
     }
 }
 
@@ -103,13 +100,13 @@ fn launch(
     settings: &Settings,
     home: &Path,
 ) -> Result<Launch, String> {
-    let bundled = cwd.as_deref().and_then(wsl::split).is_none()
+    let inside = cwd.as_deref().and_then(wsl::split);
+    let bundled = inside.is_none()
         && binary(agent, home).is_some_and(|program| program.starts_with(home.join(EXTENSIONS)));
     let given = settings.agent_args.get(agent.key()).map(Vec::as_slice);
     let given = given.unwrap_or_default();
     let status_line = (agent == Agent::Claude && settings.status_line)
         .then(|| {
-            let inside = cwd.as_deref().and_then(wsl::split);
             let own = match inside {
                 Some((distro, _)) => wsl::home_of(&distro)?.1.join(".claude"),
                 None => account.map_or_else(|| home.join(".claude"), Path::to_owned),
@@ -126,15 +123,10 @@ fn launch(
         .chain(given.iter().cloned())
         .collect();
     let mut launch = call(agent, args, cwd, home)?;
-    launch.env = account
-        .map(|folder| {
-            (
-                "CLAUDE_CONFIG_DIR".to_owned(),
-                folder.to_string_lossy().into_owned(),
-            )
-        })
-        .into_iter()
-        .collect();
+    if let Some(folder) = account {
+        let folder = folder.to_string_lossy().into_owned();
+        launch.env.insert("CLAUDE_CONFIG_DIR".to_owned(), folder);
+    }
     Ok(launch)
 }
 
@@ -175,9 +167,26 @@ pub fn call(
         program,
         args,
         cwd,
-        env: HashMap::new(),
         image_paste: image_paste(agent),
+        ..Launch::default()
     })
+}
+
+pub fn run(
+    agent: Agent,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    home: &Path,
+) -> Result<(ExitStatus, String), String> {
+    let launch = call(agent, args, cwd, home)?;
+    let output = Command::new(launch.program)
+        .args(launch.args)
+        .current_dir(home)
+        .quietly()
+        .output()
+        .map_err(|error| format!("{} could not start: {error}", agent.name()))?;
+    let said = [output.stdout, output.stderr].concat();
+    Ok((output.status, String::from_utf8_lossy(&said).into_owned()))
 }
 
 pub fn start(
@@ -359,20 +368,17 @@ pub fn shell(cwd: Option<PathBuf>, settings: &Settings) -> Launch {
         .is_some_and(|name| name == "pwsh" || name == "powershell");
     Launch {
         program,
-        args: if powershell {
-            vec!["-NoLogo".to_owned()]
-        } else {
-            Vec::new()
-        },
+        args: Vec::from_iter(powershell.then(|| "-NoLogo".to_owned())),
         cwd,
-        env: HashMap::new(),
         image_paste: b"\x16",
+        ..Launch::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn session(agent: Agent, origin: Origin) -> SessionRecord {
         SessionRecord {

@@ -36,10 +36,12 @@ pub struct Tally {
     pub started_ms: Option<u64>,
 }
 
+use crate::wsl;
 use beacon_core::Provider;
 use gpui_kit::assets::IconName;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -90,6 +92,10 @@ impl Agent {
             Provider::Copilot | Provider::External => None,
         }
     }
+}
+
+fn read_only(database: &Path) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(wsl::readable(database), OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 #[derive(Clone, Default)]

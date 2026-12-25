@@ -2,7 +2,7 @@ use super::limits::{self, Limits};
 use super::said::{Listener, Progress};
 use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
-use crate::wsl;
+use crate::{files, wsl};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -161,9 +161,8 @@ struct Found {
 }
 
 struct Scanned {
-    found: Found,
-    offset: u64,
-    head: claude::Head,
+    path: PathBuf,
+    file: FileState,
     entries: HashMap<String, UsageEntry>,
     limits: Option<Limits>,
 }
@@ -238,14 +237,8 @@ impl Library {
             })
             .optional()?
             .and_then(|(at_ms, windows)| {
-                Some(Limits {
-                    agent: Agent::Codex,
-                    account: None,
-                    owner: None,
-                    spend: None,
-                    at_ms,
-                    windows: serde_json::from_str(&windows).ok()?,
-                })
+                let windows = serde_json::from_str(&windows).ok()?;
+                Some(Limits::of(Agent::Codex, at_ms, windows))
             });
         let listener = Listener::open(&connection)?;
         Ok(Self {
@@ -379,16 +372,18 @@ impl Library {
         self.index(None)
     }
 
-    fn shared(&self, distro: &str, home: &Path) -> Vec<SessionRecord> {
+    fn listed(
+        &self,
+        home: &Path,
+    ) -> impl Iterator<Item = rusqlite::Result<Vec<SessionRecord>>> + use<> {
         let codex = (!self.left.out(Agent::Codex)).then(|| codex::sessions(&home.join(".codex")));
         let antigravity = (!self.left.out(Agent::Antigravity))
             .then(|| antigravity::sessions(&home.join(".gemini")));
-        let mut sessions = [codex, antigravity]
-            .into_iter()
-            .flatten()
-            .flatten()
-            .flatten()
-            .collect::<Vec<_>>();
+        codex.into_iter().chain(antigravity)
+    }
+
+    fn shared(&self, distro: &str, home: &Path) -> Vec<SessionRecord> {
+        let mut sessions = self.listed(home).flatten().flatten().collect::<Vec<_>>();
         for session in &mut sessions {
             if wsl::split(&session.transcript).is_none() {
                 session.transcript = wsl::unc(distro, &session.transcript.to_string_lossy());
@@ -422,11 +417,7 @@ impl Library {
             &["antigravity", "antigravity-cli"]
         };
         for &folder in brains {
-            for entry in fs::read_dir(gemini.join(folder).join("brain"))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
+            for entry in files::entries(&gemini.join(folder).join("brain")) {
                 if let Some(id) = entry.file_name().to_str() {
                     let path = antigravity::transcript(&gemini, folder, id);
                     if let Ok(metadata) = fs::metadata(&path) {
@@ -472,7 +463,7 @@ impl Library {
                     remember.execute(params![id, entry.usage.output])?;
                     count.execute(params![
                         entry.at_ms / 3_600_000,
-                        scanned.found.agent.key(),
+                        scanned.file.agent.key(),
                         entry.model,
                         usage.input,
                         usage.output,
@@ -481,14 +472,15 @@ impl Library {
                     ])?;
                 }
                 save.execute(params![
-                    scanned.found.path.to_string_lossy(),
-                    scanned.found.agent.key(),
-                    scanned.found.modified,
-                    scanned.offset,
-                    serde_json::to_string(&scanned.head).expect("a session head is plain data")
+                    scanned.path.to_string_lossy(),
+                    scanned.file.agent.key(),
+                    scanned.file.modified,
+                    scanned.file.offset,
+                    serde_json::to_string(&scanned.file.head)
+                        .expect("a session head is plain data")
                 ])?;
                 if let Some(limits) = scanned.limits
-                    && wsl::split(&scanned.found.path).is_none()
+                    && wsl::split(&scanned.path).is_none()
                     && self
                         .codex_limits
                         .as_ref()
@@ -504,15 +496,7 @@ impl Library {
                     )?;
                     self.codex_limits = Some(limits);
                 }
-                self.files.insert(
-                    scanned.found.path,
-                    FileState {
-                        agent: scanned.found.agent,
-                        modified: scanned.found.modified,
-                        offset: scanned.offset,
-                        head: scanned.head,
-                    },
-                );
+                self.files.insert(scanned.path, scanned.file);
             }
         }
         transaction.commit()
@@ -533,11 +517,7 @@ impl Library {
             .filter_map(|(path, file)| claude::record(path, file.modified, &file.head))
             .collect::<Vec<_>>();
         let mut problem = None;
-        let codex =
-            (!self.left.out(Agent::Codex)).then(|| codex::sessions(&self.home.join(".codex")));
-        let antigravity = (!self.left.out(Agent::Antigravity))
-            .then(|| antigravity::sessions(&self.home.join(".gemini")));
-        for others in [codex, antigravity].into_iter().flatten() {
+        for others in self.listed(&self.home) {
             match others {
                 Ok(others) => sessions.extend(others),
                 Err(error) => problem = Some(error.to_string()),
@@ -549,10 +529,8 @@ impl Library {
                 .filter(|session| !self.left.out(session.agent))
                 .cloned(),
         );
-        let claude_settings = fs::read(self.home.join(".claude").join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let claude_settings =
+            files::json(&self.home.join(".claude").join("settings.json")).unwrap_or_default();
         for session in &mut sessions {
             if let Some((distro, _)) = wsl::split(&session.transcript)
                 && let Some(cwd) = &session.cwd
@@ -594,11 +572,11 @@ impl Library {
                     },
                 })
             })?
-            .collect::<rusqlite::Result<Vec<UsageRow>>>()?;
-        let usage = usage
-            .into_iter()
-            .filter(|row| !self.left.out(row.agent))
-            .collect();
+            .filter(|row| {
+                row.as_ref()
+                    .map_or(true, |row| !self.left.out(row.agent))
+            })
+            .collect::<rusqlite::Result<_>>()?;
         let mut limits = if self.left.out(Agent::Claude) {
             Vec::new()
         } else {
@@ -658,7 +636,7 @@ fn folders(sessions: &[SessionRecord], home: &Path) -> Vec<PathBuf> {
 }
 
 fn walk(folder: &Path, agent: Agent, found: &mut HashMap<PathBuf, Found>) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+    for entry in files::entries(folder) {
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -737,12 +715,13 @@ fn scan(file: &Found, start: u64, mut head: claude::Head) -> io::Result<Scanned>
         head.tally.window = Some(window);
     }
     Ok(Scanned {
-        found: Found {
-            path: file.path.clone(),
-            ..*file
+        path: file.path.clone(),
+        file: FileState {
+            agent: file.agent,
+            modified: file.modified,
+            offset,
+            head,
         },
-        offset,
-        head,
         entries,
         limits,
     })
