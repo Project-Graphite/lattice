@@ -14,8 +14,8 @@ use super::{
 };
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
-use crate::autostart::{self, Start};
-use crate::settings::{Autosave, EditorSettings, Settings, Shared, TopStrip};
+use crate::autostart::Start;
+use crate::settings::{Autosave, Companions, EditorSettings, Settings, Shared, TopStrip};
 use crate::system;
 use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
 use beacon_core::Request;
@@ -100,7 +100,6 @@ pub struct Preferences {
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
-    start: Start,
     #[cfg(windows)]
     in_explorer: bool,
     _subscriptions: Vec<Subscription>,
@@ -169,7 +168,6 @@ impl Preferences {
             alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
             browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
             sample: cx.new(|cx| Sample::new(hub.clone(), window, cx)),
-            start: autostart::now(&hub.read(cx).paths.beacon),
             hub,
             notes,
             shell,
@@ -459,12 +457,26 @@ impl Preferences {
         v_flex()
             .gap_8()
             .child(
-                settings_section("Look", cx).child(setting("Zoom").child(self.sizes(
-                    "zoom",
-                    format!("{}%", settings.zoom),
-                    Settings::zoom_by,
-                    cx,
-                ))),
+                settings_section("Look", cx)
+                    .child(setting("Zoom").child(self.sizes(
+                        "zoom",
+                        format!("{}%", settings.zoom),
+                        Settings::zoom_by,
+                        cx,
+                    )))
+                    .child(setting("Company").child(segments(
+                        &Companions::CHOICES,
+                        settings.companions,
+                        cx,
+                        {
+                            let hub = self.hub.clone();
+                            move |companions, cx| {
+                                hub.update(cx, |hub, cx| {
+                                    hub.change_settings(|now| now.companions = companions, cx);
+                                });
+                            }
+                        },
+                    ))),
             )
             .child(
                 settings_section("Terminal", cx)
@@ -543,47 +555,33 @@ impl Preferences {
     }
 
     fn starting(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
-        let this = cx.weak_entity();
-        let section = settings_section("Starting and closing", cx).when(
-            self.hub.read(cx).on("beacon"),
-            |section| {
-                section
-                    .child(setting("Start Lattice").child(segments(
-                        &[
-                            ("When I open it", Start::ByHand),
-                            (system::AT_SIGN_IN, Start::AtSignIn),
-                            ("With an agent's session", Start::WithSession),
-                        ],
-                        self.start,
+        let hub = self.hub.clone();
+        let (on, start) = (hub.read(cx).on("beacon"), hub.read(cx).starts);
+        let section = settings_section("Starting and closing", cx).when(on, |section| {
+            section
+                .child(setting("Start Lattice").child(segments(
+                    &[
+                        ("When I open it", Start::ByHand),
+                        (system::AT_SIGN_IN, Start::AtSignIn),
+                        ("With an agent's session", Start::WithSession),
+                    ],
+                    start,
+                    cx,
+                    move |start, cx| hub.update(cx, |hub, cx| hub.choose_start(start, cx)),
+                )))
+                .child(
+                    self.switch(
+                        "When I close Lattice",
+                        settings.keep_running,
+                        |now, on| now.keep_running = on,
                         cx,
-                        move |start, cx| {
-                            this.update(cx, |this, cx| this.choose_start(start, cx))
-                                .ok();
-                        },
-                    )))
-                    .child(
-                        self.switch(
-                            "When I close Lattice",
-                            settings.keep_running,
-                            |now, on| now.keep_running = on,
-                            cx,
-                        )
-                        .child("Keep it running in the tray"),
                     )
-            },
-        );
+                    .child("Keep it running in the tray"),
+                )
+        });
         #[cfg(windows)]
         let section = section.child(self.explorer(cx));
         section
-    }
-
-    fn choose_start(&mut self, start: Start, cx: &mut Context<Self>) {
-        let home = self.hub.read(cx).paths.beacon.clone();
-        if let Err(problem) = autostart::set(&home, start) {
-            self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
-        }
-        self.start = autostart::now(&home);
-        cx.notify();
     }
 
     fn file(&self, cx: &mut Context<Self>) -> Div {
@@ -690,14 +688,45 @@ impl Preferences {
                         )
                 }),
         );
+        let settings = hub.settings.clone();
+        let claude = hub.on(Agent::Claude.key());
+        let sessions = settings_section("Sessions", cx)
+            .children(claude.then(|| {
+                self.switch(
+                    "Status line",
+                    settings.status_line,
+                    |now, on| now.status_line = on,
+                    cx,
+                )
+                .child("Claude Code shows the model, context and limits under its prompt")
+            }))
+            .child(
+                self.switch(
+                    "Started elsewhere",
+                    settings.open_started,
+                    |now, on| now.open_started = on,
+                    cx,
+                )
+                .child("Open a session as a tab when it starts outside Lattice"),
+            )
+            .child(
+                self.switch(
+                    "Closing its tab",
+                    settings.keep_closed,
+                    |now, on| now.keep_closed = on,
+                    cx,
+                )
+                .child("Keep an agent at work running, without asking"),
+            );
         if !beacon {
-            return arguments;
+            return v_flex().gap_8().child(sessions).child(arguments);
         }
         v_flex().gap_8().child(self.beacon.clone()).child(fold(
             "More for agents",
-            "Extra arguments, sessions without a window",
+            "Status line, sessions started elsewhere, closing tabs, extra arguments, sessions without a window",
             v_flex()
                 .gap_8()
+                .child(sessions)
                 .child(arguments)
                 .children(config.map(|config| {
                     settings_section("Without a window", cx)

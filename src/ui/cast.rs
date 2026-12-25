@@ -273,7 +273,7 @@ pub fn draw(
     signs(&mut pen, mood, time, tones);
 }
 
-fn blinking(time: f32) -> bool {
+pub fn blinking(time: f32) -> bool {
     time.rem_euclid(4.3) > 4.16
 }
 
@@ -704,7 +704,7 @@ fn antigravity(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, tones: To
     props(pen, mood, time, tones, tones.body, floating(mood, time));
 }
 
-fn signs(pen: &mut Pen, mood: Mood, time: f32, tones: Tones) {
+pub fn signs(pen: &mut Pen, mood: Mood, time: f32, tones: Tones) {
     match mood {
         Mood::Dozing => {
             for letter in 0..3 {

@@ -178,6 +178,7 @@ impl SessionDetails {
             rows.push(("Lines added", added.to_string()));
             rows.push(("Lines removed", removed.to_string()));
         }
+        rows.extend(tally.cost.map(|cost| ("Cost at list price", dollars(cost))));
         if rows.is_empty() && tally.pull_request.is_none() {
             return None;
         }

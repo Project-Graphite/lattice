@@ -1,21 +1,31 @@
+pub mod drive;
+
+use crate::agents::background::{self, Job};
+use crate::live::{self, Activity, LiveSession};
 use crate::mailbox::Mailbox;
 use crate::system::Quietly;
+use drive::Drive;
+use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOOK: Duration = Duration::from_secs(15);
 const LOOK_FOR_A_FIRST: Duration = Duration::from_secs(60);
 const LOOK_WHILE_AWAY: Duration = Duration::from_secs(120);
+const FOLLOW: Duration = Duration::from_secs(2);
+const START: Duration = Duration::from_secs(20);
 const READ: Duration = Duration::from_secs(45);
+const READ_AT_WORK: Duration = Duration::from_secs(5);
 const READ_ON_FOCUS: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(10);
+const STARTED: usize = 19;
 const SHARES: [&str; 2] = ["wsl.localhost", "wsl$"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +34,97 @@ pub struct Distro {
     pub running: bool,
     pub home: Option<String>,
     pub generation: u64,
+    pub drive: Drive,
+    windows_programs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Agents {
+    pub sessions: Vec<LiveSession>,
+    pub jobs: Vec<Job>,
+}
+
+#[derive(Default)]
+struct Followed {
+    agents: Agents,
+    company: Option<Child>,
+    moved_on: Option<Instant>,
+}
+
+impl Followed {
+    fn read(&mut self, distro: &str, home: &Path) -> bool {
+        let mut agents = Agents {
+            sessions: live::in_wsl(distro, home),
+            jobs: background::read_in_wsl(distro, home),
+        };
+        for session in &mut agents.sessions {
+            let old = self.agents.sessions.iter().find(|old| old.id == session.id);
+            session.doing = match old {
+                _ if session.activity == Activity::Working => None,
+                Some(old) if old.since_ms == session.since_ms => old.doing.clone(),
+                _ => live::last_words(home, &session.id, session.activity),
+            };
+        }
+        let turns = |agents: &Agents| {
+            let sessions = agents.sessions.iter();
+            sessions
+                .map(|session| (session.id.clone(), session.activity == Activity::Working))
+                .collect::<Vec<_>>()
+        };
+        let turned = turns(&agents) != turns(&self.agents);
+        self.agents = agents;
+        turned
+    }
+
+    fn has_changed_files(&mut self) -> bool {
+        let mut sessions = self.agents.sessions.iter();
+        let due = sessions.any(|session| session.activity == Activity::Working)
+            && self.moved_on.is_none_or(|at| at.elapsed() >= READ_AT_WORK);
+        if due {
+            self.moved_on = Some(Instant::now());
+        }
+        due
+    }
+
+    fn runs_something(&self) -> bool {
+        !self.agents.sessions.is_empty() || self.agents.jobs.iter().any(|job| job.running)
+    }
+
+    fn keep_company(&mut self, distro: &str) {
+        if !self.runs_something() {
+            self.company = None;
+        } else if !self.is_awake() {
+            let mut waiting = command(distro, "/");
+            waiting
+                .arg("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            self.company = waiting.spawn().ok();
+        }
+    }
+
+    fn is_awake(&mut self) -> bool {
+        let company = self.company.as_mut().map(Child::try_wait);
+        matches!(company, Some(Ok(None)))
+    }
+
+    fn was_left_alone(&mut self) -> bool {
+        self.company.is_some() && !self.is_awake()
+    }
+
+    fn fall_asleep(&mut self) {
+        self.company = None;
+        self.agents.sessions.clear();
+        for job in &mut self.agents.jobs {
+            job.end();
+        }
+    }
+}
+
+pub struct Watched {
+    pub changes: Mailbox<()>,
+    pub agents: Mailbox<Agents>,
 }
 
 static DISTROS: RwLock<Vec<Distro>> = RwLock::new(Vec::new());
@@ -31,6 +132,7 @@ static WATCHER: OnceLock<Thread> = OnceLock::new();
 static COPIES: OnceLock<PathBuf> = OnceLock::new();
 static NUDGED: AtomicBool = AtomicBool::new(false);
 static AWAY: AtomicBool = AtomicBool::new(false);
+static EXPECTED: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn distros() -> Vec<Distro> {
     DISTROS
@@ -114,6 +216,25 @@ pub fn inside(path: &Path) -> String {
     }
 }
 
+pub fn home_of(name: &str) -> Option<(String, PathBuf)> {
+    let distro = find(name)?;
+    let home = unc(&distro.name, &distro.home?);
+    Some((distro.name, home))
+}
+
+pub fn is_running(distro: &str, pid: u32, started: Option<&str>) -> bool {
+    let stat = fs::read_to_string(unc(distro, &format!("/proc/{pid}/stat")));
+    stat.is_ok_and(|stat| is_the_one(&stat, started))
+}
+
+fn is_the_one(stat: &str, started: Option<&str>) -> bool {
+    let Some((_, fields)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    !fields.starts_with(['Z', 'X'])
+        && started.is_none_or(|started| fields.split(' ').nth(STARTED) == Some(started))
+}
+
 pub fn is_dir(path: &Path) -> bool {
     split(path).is_some() || path.is_dir()
 }
@@ -191,7 +312,11 @@ pub fn readable(database: &Path) -> PathBuf {
     copy
 }
 
-fn said(mut command: Command) -> std::io::Result<Option<String>> {
+fn said(command: Command) -> std::io::Result<Option<String>> {
+    Ok(answer(command)?.and_then(|(well, said)| well.then_some(said)))
+}
+
+fn answer(mut command: Command) -> std::io::Result<Option<(bool, String)>> {
     let mut child = command
         .env("WSL_UTF8", "1")
         .stdin(Stdio::null())
@@ -206,7 +331,7 @@ fn said(mut command: Command) -> std::io::Result<Option<String>> {
             if let Some(mut out) = child.stdout.take() {
                 out.read_to_end(&mut bytes)?;
             }
-            return Ok(status.success().then(|| decode(&bytes)));
+            return Ok(Some((status.success(), decode(&bytes))));
         }
         if asked.elapsed() > ANSWER {
             child.kill()?;
@@ -265,9 +390,9 @@ fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Ve
             let old = find(&name);
             let running = running.contains(&name);
             let last = read.iter().position(|(known, _)| *known == name);
-            let due = running
-                && (!old.as_ref().is_some_and(|old| old.running)
-                    || last.is_none_or(|at| read[at].1.elapsed() >= wait));
+            let was_running = old.as_ref().is_some_and(|old| old.running);
+            let due =
+                running && (!was_running || last.is_none_or(|at| read[at].1.elapsed() >= wait));
             if due {
                 if let Some(at) = last {
                     read.swap_remove(at);
@@ -275,8 +400,23 @@ fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Ve
                 read.push((name.clone(), Instant::now()));
             }
             let known = old.as_ref().and_then(|old| old.home.clone());
+            let home = known.or_else(|| running.then(|| home(&name)).flatten());
+            let (mut drive, mut windows_programs) = old
+                .as_ref()
+                .filter(|old| old.running && running)
+                .map(|old| (old.drive.clone(), old.windows_programs.clone()))
+                .unwrap_or_default();
+            let has_claude = |home: &String| unc(&name, home).join(".claude").is_dir();
+            if due && home.as_ref().is_some_and(has_claude) {
+                drive = drive::look(&name, drive);
+            }
+            if due && (!was_running || !windows_programs.is_empty()) {
+                windows_programs = drive::windows_programs(&name);
+            }
             Distro {
-                home: known.or_else(|| running.then(|| home(&name)).flatten()),
+                home,
+                drive,
+                windows_programs,
                 generation: old.map_or(0, |old| old.generation) + u64::from(due),
                 running,
                 name,
@@ -285,40 +425,103 @@ fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Ve
         .collect())
 }
 
-pub fn watch(copies: PathBuf) -> Mailbox<()> {
-    let _ = COPIES.set(copies);
-    let changes = Mailbox::new();
-    if cfg!(any(test, unix)) {
-        return changes;
+fn moved_on(name: &str) {
+    if let Ok(mut known) = DISTROS.write()
+        && let Some(distro) = known.iter_mut().find(|distro| distro.name == name)
+    {
+        distro.generation += 1;
     }
-    let outbox = changes.clone();
+}
+
+fn follow(followed: &mut BTreeMap<String, Followed>, looked: bool) -> (Agents, bool) {
+    let known = distros();
+    followed.retain(|name, _| known.iter().any(|distro| distro.name == *name));
+    let mut any_turned = false;
+    for distro in known {
+        let inside = followed.entry(distro.name.clone()).or_default();
+        let awake = if looked {
+            distro.running
+        } else {
+            inside.is_awake()
+        };
+        match home_of(&distro.name).filter(|_| awake) {
+            Some((name, home)) => {
+                let turned = inside.read(&name, &home);
+                any_turned |= turned;
+                if turned || inside.has_changed_files() && !AWAY.load(Ordering::Relaxed) {
+                    moved_on(&name);
+                }
+                inside.keep_company(&name);
+            }
+            None if looked => inside.fall_asleep(),
+            None => {}
+        }
+    }
+    let mut agents = Agents::default();
+    for Followed { agents: inside, .. } in followed.values() {
+        agents.sessions.extend(inside.sessions.iter().cloned());
+        agents.jobs.extend(inside.jobs.iter().cloned());
+    }
+    (agents, any_turned)
+}
+
+pub fn watch(copies: PathBuf) -> Watched {
+    let _ = COPIES.set(copies);
+    let watched = Watched {
+        changes: Mailbox::new(),
+        agents: Mailbox::new(),
+    };
+    if cfg!(any(test, unix)) {
+        return watched;
+    }
+    let (changes, outbox) = (watched.changes.clone(), watched.agents.clone());
     let watching = thread::Builder::new()
         .name("wsl".to_owned())
         .spawn(move || {
             let mut read = Vec::new();
+            let mut followed = BTreeMap::<String, Followed>::new();
+            let mut told = None;
+            let mut looked_at = None::<Instant>;
             loop {
-                let wait = if NUDGED.swap(false, Ordering::Relaxed) {
-                    READ_ON_FOCUS
-                } else {
-                    READ
-                };
-                let Ok(found) = look(&mut read, wait) else {
-                    return;
-                };
-                let none = found.is_empty();
-                if found != distros() {
-                    if let Ok(mut known) = DISTROS.write() {
-                        *known = found;
-                    }
-                    outbox.replace(());
-                }
-                thread::park_timeout(if AWAY.load(Ordering::Relaxed) {
+                let nudged = NUDGED.swap(false, Ordering::Relaxed);
+                let every = if AWAY.load(Ordering::Relaxed) {
                     LOOK_WHILE_AWAY
-                } else if none {
+                } else if distros().is_empty() {
                     LOOK_FOR_A_FIRST
                 } else {
                     LOOK
-                });
+                };
+                let expecting = EXPECTED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some_and(|since| since.elapsed() < START);
+                let looks = nudged
+                    || expecting
+                    || looked_at.is_none_or(|at| at.elapsed() >= every)
+                    || followed.values_mut().any(Followed::was_left_alone);
+                if looks {
+                    let wait = if nudged { READ_ON_FOCUS } else { READ };
+                    let Ok(found) = look(&mut read, wait) else {
+                        return outbox.replace(Agents::default());
+                    };
+                    looked_at = Some(Instant::now());
+                    if found != distros() {
+                        if let Ok(mut known) = DISTROS.write() {
+                            *known = found;
+                        }
+                        changes.replace(());
+                    }
+                }
+                let (agents, turned) = follow(&mut followed, looks);
+                if turned {
+                    changes.replace(());
+                }
+                if told.as_ref() != Some(&agents) {
+                    outbox.replace(agents.clone());
+                    told = Some(agents);
+                }
+                let follows = expecting || followed.values().any(Followed::runs_something);
+                thread::park_timeout(if follows { FOLLOW } else { every });
             }
         });
     match watching {
@@ -327,11 +530,16 @@ pub fn watch(copies: PathBuf) -> Mailbox<()> {
         }
         Err(error) => eprintln!("WSL is not watched: {error}"),
     }
-    changes
+    watched
 }
 
 pub fn set_away(away: bool) {
     AWAY.store(away, Ordering::Relaxed);
+}
+
+pub fn expect_a_session() {
+    *EXPECTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    nudge();
 }
 
 pub fn nudge() {
@@ -380,6 +588,16 @@ mod tests {
         assert_eq!(labelled("Ubuntu", "/home/me", home), "Ubuntu: ~");
         assert_eq!(labelled("Ubuntu", "/home/meg", home), "Ubuntu: /home/meg");
         assert_eq!(labelled("Ubuntu", "/", None), "Ubuntu");
+    }
+
+    #[test]
+    fn a_process_that_took_an_old_number_is_another_one() {
+        let stat = "524 (my (odd) name) S 1 524 524 0 -1 4194560 566 0 0 0 0 0 0 0 20 0 1 0 48720 18075648 1990";
+        assert!(is_the_one(stat, Some("48720")));
+        assert!(is_the_one(stat, None));
+        assert!(!is_the_one(stat, Some("99")));
+        assert!(!is_the_one("524 (claude) Z 1 524", None));
+        assert!(!is_the_one("", None));
     }
 
     #[test]

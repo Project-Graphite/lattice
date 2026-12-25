@@ -9,7 +9,11 @@ pub struct Handed {
     pub path: PathBuf,
     pub folder: bool,
     pub position: Option<(u32, u32)>,
+    #[serde(default)]
+    pub session: Option<String>,
 }
+
+pub const SESSION: &str = "--session=";
 
 pub fn folder(data: &Path) -> PathBuf {
     data.join("handed")
@@ -35,19 +39,30 @@ fn spelled(path: &Path) -> PathBuf {
 
 pub fn named(args: &[OsString], folder: &Path) -> Vec<Handed> {
     args.iter()
-        .filter(|arg| !arg.to_string_lossy().starts_with("--"))
-        .map(|arg| {
-            let whole = folder.join(arg);
+        .filter_map(|arg| {
             let typed = arg.to_string_lossy();
+            if let Some(id) = typed.strip_prefix(SESSION) {
+                return Some(Handed {
+                    path: PathBuf::new(),
+                    folder: false,
+                    position: None,
+                    session: Some(id.to_owned()),
+                });
+            }
+            if typed.starts_with("--") {
+                return None;
+            }
+            let whole = folder.join(arg);
             let (path, position) = match split_position(&typed) {
                 (name, position @ Some(_)) if !whole.exists() => (folder.join(name), position),
                 _ => (whole, None),
             };
-            Handed {
+            Some(Handed {
                 folder: path.is_dir(),
                 path: spelled(&path),
                 position,
-            }
+                session: None,
+            })
         })
         .collect()
 }
@@ -104,6 +119,7 @@ mod tests {
             path: root.join("Src").join("Main.rs"),
             folder: false,
             position,
+            session: None,
         };
         assert_eq!(
             named(&["--plain", "Src/Main.rs:12:4", "Src/../Src/Main.rs", "."]),
@@ -114,12 +130,14 @@ mod tests {
                     path: root.clone(),
                     folder: true,
                     position: None,
+                    session: None,
                 },
             ]
         );
         #[cfg(windows)]
         assert_eq!(named(&["SRC/MAIN.RS:7"]), [main(Some((7, 1)))]);
         assert_eq!(named(&["new.md"])[0].path, root.join("new.md"));
+        assert_eq!(named(&["--session=abc"])[0].session.as_deref(), Some("abc"));
 
         leave(&named(&["Src/Main.rs:3"]), &data).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));

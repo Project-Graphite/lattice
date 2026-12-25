@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const EVERY: Duration = Duration::from_secs(60);
 const SIGNED_OUT: i32 = 4;
+const NOT_IN_WSL: i32 = 127;
 const LOG_LINES: usize = 150;
 const LOG_BYTES: usize = 12 * 1024;
 const OPEN_LISTED: &str = "30";
@@ -68,17 +69,31 @@ pub fn program() -> PathBuf {
 }
 
 fn output(program: &Path, root: &Path, args: &[&str], input: &str) -> std::io::Result<Output> {
-    if wsl::split(root).is_some() {
-        return Err(std::io::ErrorKind::Unsupported.into());
-    }
-    let mut child = Command::new(program)
+    let share = wsl::split(root);
+    let mut command = match &share {
+        Some((distro, inside)) => {
+            let mut command = wsl::command(distro, inside);
+            command
+                .args(["bash", "-lc", r#"exec "$@""#, "bash"])
+                .arg(program)
+                .env(
+                    "WSLENV",
+                    "GH_PROMPT_DISABLED:GH_NO_UPDATE_NOTIFIER:NO_COLOR:GIT_TERMINAL_PROMPT",
+                );
+            command
+        }
+        None => {
+            let mut command = Command::new(program);
+            command.current_dir(root).quietly();
+            command
+        }
+    };
+    let mut child = command
         .args(args)
-        .current_dir(root)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .quietly()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -86,7 +101,11 @@ fn output(program: &Path, root: &Path, args: &[&str], input: &str) -> std::io::R
     if let Some(mut pipe) = child.stdin.take() {
         pipe.write_all(input.as_bytes()).ok();
     }
-    child.wait_with_output()
+    let output = child.wait_with_output()?;
+    if share.is_some() && output.status.code() == Some(NOT_IN_WSL) {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(output)
 }
 
 fn said(output: &Output) -> String {
@@ -310,7 +329,7 @@ pub fn worktree(
         return Ok(there.path);
     }
     let folder = manage::worktree_folder(main, &branch);
-    let place = folder.to_string_lossy();
+    let place = manage::told(&folder)?;
     git::run(root, &["worktree", "add", "-q", "--detach", &place])?;
     let number = pull.number.to_string();
     let mut args = vec!["pr", "checkout", &number];

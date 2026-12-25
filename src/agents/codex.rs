@@ -61,6 +61,7 @@ struct Payload {
     rate_limits: Option<Value>,
     info: Option<Info>,
     model_context_window: Option<u64>,
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +88,8 @@ struct Tokens {
 pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> Option<UsageEntry> {
     let usage = line.contains(r#""type":"token_usage_record""#);
     if !usage
+        && tally.started_ms.is_some()
+        && !line.contains(r#""type":"turn_context""#)
         && !line.contains(r#""rate_limits":{"#)
         && !line.contains(r#""model_context_window":"#)
     {
@@ -94,7 +97,9 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     }
     let line: Line = serde_json::from_str(line).ok()?;
     let at_ms = text::iso_ms(&line.timestamp)?;
+    tally.started_ms.get_or_insert(at_ms);
     if !usage {
+        tally.effort = line.payload.effort.or(tally.effort.take());
         let info = line.payload.info;
         tally.window = info
             .as_ref()
@@ -109,9 +114,11 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
         if !windows.is_empty() && limits.as_ref().is_none_or(|known| known.at_ms <= at_ms) {
             *limits = Some(Limits {
                 account: None,
+                owner: None,
                 agent: Agent::Codex,
                 at_ms,
                 windows,
+                spend: None,
             });
         }
         return None;
@@ -164,6 +171,20 @@ mod tests {
             &mut tally,
         );
         assert_eq!((tally.tokens, tally.window), (Some(1200), Some(258_400)));
+    }
+
+    #[test]
+    fn codex_says_when_it_started_and_how_hard_it_thinks() {
+        let mut tally = Tally::default();
+        for line in [
+            r#"{"timestamp":"1970-01-02T00:00:00Z","type":"session_meta","payload":{"id":"a"}}"#,
+            r#"{"timestamp":"1970-01-03T00:00:00Z","type":"turn_context","payload":{"effort":"medium"}}"#,
+            r#"{"timestamp":"1970-01-03T00:00:00Z","type":"event_msg","payload":{"type":"agent_message"}}"#,
+        ] {
+            assert_eq!(read_line(line, &mut None, &mut tally), None);
+        }
+        assert_eq!(tally.started_ms, Some(86_400_000));
+        assert_eq!(tally.effort.as_deref(), Some("medium"));
     }
 
     #[test]

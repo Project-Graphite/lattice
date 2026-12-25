@@ -121,7 +121,7 @@ pub fn worktrees(root: &Path) -> Result<Vec<Worktree>, String> {
     Ok(found)
 }
 
-fn told(folder: &Path) -> Result<String, String> {
+pub fn told(folder: &Path) -> Result<String, String> {
     match wsl::split(folder) {
         Some((_, inside)) => Ok(inside),
         None => folder

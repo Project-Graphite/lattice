@@ -3,7 +3,7 @@ use super::motion::glide;
 use super::palette::{Act, PaletteEvent};
 use super::{Hub, Open, icon};
 use crate::agents::background::Start;
-use crate::agents::{Agent, limits};
+use crate::agents::{Agent, launch, limits};
 use crate::files;
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
@@ -77,6 +77,7 @@ pub struct Launcher {
     tiles: Vec<What>,
     accounts: Vec<limits::Account>,
     account: usize,
+    windows_terminal: Option<PathBuf>,
     scroll: ScrollHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -128,6 +129,7 @@ impl Launcher {
             tile,
             tiles,
             account: 0,
+            windows_terminal: launch::windows_terminal(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -188,6 +190,26 @@ impl Launcher {
             return;
         };
         let cwd = self.folders[at].clone();
+        if let Some(wt) = self.outside(cx) {
+            self.hub.update(cx, |hub, cx| {
+                let (settings, home) = (&hub.settings, &hub.paths.home);
+                let name = hub.naming.take();
+                let launch = match what {
+                    What::Agent(agent) => {
+                        let account = self.account_config().filter(|_| agent == Agent::Claude);
+                        launch::start(agent, cwd, account.as_deref(), settings, home)
+                    }
+                    _ => Ok(launch::shell(Some(cwd), settings)),
+                };
+                let launch = launch.map(|mut launch| {
+                    let named = name.map(|name| ["--name".to_owned(), name]);
+                    launch.args.extend(named.into_iter().flatten());
+                    launch
+                });
+                hub.open_in_windows_terminal(&wt, launch, cx);
+            });
+            return cx.emit(PaletteEvent::Closed);
+        }
         cx.emit(PaletteEvent::Chosen(Act::Open(match what {
             What::Agent(agent) => Open::NewSession {
                 agent,
@@ -196,6 +218,12 @@ impl Launcher {
             },
             _ => Open::Shell(Some(cwd)),
         })));
+    }
+
+    fn outside(&self, cx: &App) -> Option<PathBuf> {
+        self.windows_terminal
+            .clone()
+            .filter(|_| self.hub.read(cx).state.in_windows_terminal)
     }
 
     fn account_config(&self) -> Option<PathBuf> {
@@ -483,6 +511,38 @@ impl Render for Launcher {
                                         cx.emit(PaletteEvent::Chosen(Act::ChooseFolder));
                                     })),
                             )
+                            .when(self.windows_terminal.is_some(), |this| {
+                                let on = self.outside(cx).is_some();
+                                this.child(
+                                    h_flex()
+                                        .id("in-windows-terminal")
+                                        .h(px(ROW))
+                                        .px_3()
+                                        .gap_2p5()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .text_size(px(13.))
+                                        .text_color(if on { ink.text } else { ink.muted })
+                                        .when(on, |this| this.bg(ink.overlay))
+                                        .hover(|style| style.bg(ink.raised).text_color(ink.text))
+                                        .child(icon(
+                                            if on {
+                                                IconName::Check
+                                            } else {
+                                                IconName::SquareTerminal
+                                            },
+                                            14.,
+                                        ))
+                                        .child("In Windows Terminal")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.hub.update(cx, |hub, cx| {
+                                                hub.state.in_windows_terminal ^= true;
+                                                hub.save_state(cx);
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .child(
                                 h_flex()
                                     .id("as-workspace")

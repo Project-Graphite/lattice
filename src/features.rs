@@ -164,6 +164,7 @@ pub const FEATURES: &[Feature] = &[
             "lattice::ShowGroups",
             "lattice::NewGroup",
             "lattice::GroupOpenTabs",
+            "lattice::ImportGroups",
         ],
     },
     Feature {

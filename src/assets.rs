@@ -21,6 +21,7 @@ icon_assets!(
         Code,
         Columns2,
         Diamond,
+        FolderInput,
         FolderPlus,
         FolderTree,
         GitBranch,

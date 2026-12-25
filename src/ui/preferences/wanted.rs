@@ -16,6 +16,7 @@ impl Known {
             (ALERTS, "They show" | "They stay at least") if !cfg!(windows) => return false,
             ("Beacon" | "Without a window" | ALERTS, _)
             | (_, "Start Lattice" | "When I close Lattice") => "beacon",
+            (_, "Status line") => "claude",
             ("Browser" | "Web tabs", _) => "web",
             ("Strata", _) => "strata",
             _ => return true,
@@ -238,6 +239,30 @@ const KNOWN: &[Known] = &[
         "references uses count language server",
     ),
     known(
+        Page::General,
+        "Look",
+        "Company",
+        "companions pets bears dogs cats characters walking animals strip fun",
+    ),
+    known(
+        Page::Agents,
+        "Sessions",
+        "Status line",
+        "claude terminal model context limits percent",
+    ),
+    known(
+        Page::Agents,
+        "Sessions",
+        "Started elsewhere",
+        "open tab automatically session vs code terminal",
+    ),
+    known(
+        Page::Agents,
+        "Sessions",
+        "Closing its tab",
+        "close tab keep running stop agent ask",
+    ),
+    known(
         Page::Agents,
         ARGUMENTS,
         "Claude Code",
@@ -326,6 +351,12 @@ const KNOWN: &[Known] = &[
         ALERTS,
         "From other workspaces",
         "notifications pill needs me all none",
+    ),
+    known(
+        Page::Alerts,
+        ALERTS,
+        "With Lattice closed",
+        "notifications background tray start by itself sign in",
     ),
     known(Page::Alerts, ALERTS, "Show the pill", "opens size overlay"),
     known(Page::Alerts, ALERTS, "It opens", "pill click hover point"),

@@ -31,7 +31,8 @@ use windows_sys::Win32::System::Time::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MB_ICONASTERISK, MB_ICONERROR, MB_ICONEXCLAMATION, MB_OK, MessageBoxW,
+    GetForegroundWindow, GetWindowTextW, MB_ICONASTERISK, MB_ICONERROR, MB_ICONEXCLAMATION, MB_OK,
+    MessageBoxW,
 };
 use windows_sys::core::PCWSTR;
 use windows_sys::w;
@@ -359,6 +360,18 @@ pub fn tell(problem: &str) {
             MB_OK | MB_ICONERROR,
         )
     };
+}
+
+pub fn front_title() -> String {
+    let mut title = [0; 512];
+    let length = unsafe {
+        GetWindowTextW(
+            GetForegroundWindow(),
+            title.as_mut_ptr(),
+            title.len() as i32,
+        )
+    };
+    String::from_utf16_lossy(&title[..length.max(0) as usize])
 }
 
 pub fn shift_is_held() -> bool {

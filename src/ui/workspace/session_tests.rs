@@ -126,6 +126,169 @@ fn a_deleted_session_leaves_every_list_tab_and_group(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_session_started_elsewhere_opens_behind_only_when_asked_for(cx: &mut TestAppContext) {
+    let rig = Rig::new("started", cx);
+    let state = State {
+        panes: pane(vec![rig.file("one/a.md")], 1),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    let meet = |id: &str, started_ms: u64, window: &mut VisualTestContext| {
+        hub.update(window, |hub, cx| {
+            let mut started = record(id);
+            started.cwd = Some(rig.at("one"));
+            started.tally.started_ms = Some(started_ms);
+            hub.index.sessions.push(started);
+            hub.live.sessions.push(live_session(id, None));
+            hub.meet_started(cx);
+        });
+        window.run_until_parked();
+    };
+    let shown = |window: &VisualTestContext| {
+        workspace.read_with(window, |this, cx| {
+            let front = this.active().and_then(|id| this.view(id));
+            (files(this, 0, cx), front.map(|view| view.title(cx)))
+        })
+    };
+    let later = crate::ui::now_ms() + 60_000;
+    let front = Some("a.md".to_owned());
+    meet("quiet", later, &mut window);
+    assert_eq!(shown(&window), (vec!["a.md".to_owned()], front.clone()));
+
+    hub.update(&mut window, |hub, _| hub.settings.open_started = true);
+    meet("old", 1, &mut window);
+    meet("new", later, &mut window);
+    let (tabs, still) = shown(&window);
+    assert_eq!((tabs.len(), still), (2, front));
+    assert!(tabs.contains(&"Work on new".to_owned()));
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn the_title_counts_the_sessions_that_need_you(cx: &mut TestAppContext) {
+    let rig = Rig::new("title", cx);
+    let state = State {
+        panes: pane(
+            vec![SavedTab::Session {
+                id: "two".to_owned(),
+            }],
+            1,
+        ),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let title = |window: &VisualTestContext| {
+        workspace.read_with(window, |this, cx| {
+            let space = this.spaces[0].name();
+            this.window_title(cx).replace(&space, "SPACE")
+        })
+    };
+    assert!(!title(&window).starts_with('('));
+    workspace.update(&mut window, |this, cx| {
+        this.hub.update(cx, |hub, _| {
+            let mut two = record("two");
+            two.cwd = Some(rig.at("one"));
+            hub.index.sessions = vec![two];
+            hub.live.sessions = vec![LiveSession {
+                activity: Activity::NeedsYou,
+                cwd: Some(rig.at("one")),
+                ..live_session("two", None)
+            }];
+        });
+    });
+    assert_eq!(title(&window), "(1) Work on two - SPACE - Lattice");
+    drop(workspace);
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn an_agent_at_work_goes_on_without_its_tab_and_comes_back(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let rig = Rig::new("without-tab", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, _| {
+        hub.settings.keep_closed = true;
+        hub.index.sessions = vec![record("one")];
+    });
+    let agent = workspace.update_in(&mut window, |this, window, cx| {
+        let run = Open::Run {
+            title: "Agent".to_owned(),
+            launch: crate::terminal::tests::waiting(&rig.at("one")),
+        };
+        this.open(run, window, cx);
+        let tab = this.active().unwrap();
+        let Some(View::Session(view)) = this.view(tab) else {
+            panic!("a program opens in a terminal");
+        };
+        view.update(cx, |view, _| view.id = Some("one".to_owned()));
+        this.close(tab, window, cx);
+        assert!(this.tabs.is_empty());
+        assert!(view.read(cx).is_running(cx));
+        assert!(!this.nothing_is_lost(false, window, cx));
+        view
+    });
+    window.run_until_parked();
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.open(Open::Session("one".to_owned()), window, cx);
+        let back = this.active().and_then(|tab| this.view(tab));
+        assert!(matches!(back, Some(View::Session(view)) if view == agent));
+        assert!(this.hub.read(cx).without_tab.is_empty());
+        this.drop_tab(this.active().unwrap(), window, cx);
+    });
+    drop((agent, workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn groups_from_vs_code_come_in_once(cx: &mut TestAppContext) {
+    let rig = Rig::new("vscode-groups", cx);
+    let store = crate::system::editor(&rig.paths.home).join("globalStorage");
+    std::fs::create_dir_all(&store).unwrap();
+    let database = rusqlite::Connection::open(store.join("state.vscdb")).unwrap();
+    database
+        .execute_batch(
+            r#"CREATE TABLE ItemTable (key TEXT, value BLOB);
+            INSERT INTO ItemTable VALUES ('Anthropic.claude-code',
+            '{"sessionGroups:/one":[{"name":"Login","sessionIds":["one","two","gone"]},{"name":"Empty","sessionIds":["gone"]}]}');"#,
+        )
+        .unwrap();
+    drop(database);
+    let mut state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    state.groups.create("Login", vec![member("two")]);
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, _| {
+        hub.index.sessions = vec![record("one"), record("two")];
+    });
+    for _ in 0..2 {
+        hub.update(&mut window, |hub, cx| hub.import_groups(cx));
+        window.run_until_parked();
+        hub.read_with(&window, |hub, _| {
+            let groups = hub.state.groups.all();
+            assert_eq!((groups.len(), groups[0].members.len()), (1, 2));
+        });
+    }
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
 fn a_finished_session_counts_as_seen_once_its_tab_is_in_front(cx: &mut TestAppContext) {
     let rig = Rig::new("seen", cx);
     let tab = |id: &str| SavedTab::Session { id: id.to_owned() };

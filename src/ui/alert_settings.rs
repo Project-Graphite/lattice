@@ -1,12 +1,14 @@
 use super::controls::{tick, ticks};
 use super::preferences::wanted;
 use super::{Hub, Setting, segments, setting, settings_section};
+use crate::autostart::Start;
 use crate::beacon::Source;
 use crate::settings::{AlertsFrom, PillOpens, PillPlace, PillSize, Settings, ShowPill};
 use crate::shortcut;
 use crate::theme::ink;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -311,7 +313,7 @@ impl AlertSettings {
         let hub = self.hub.read(cx);
         let about = match &hub.shortcut_problem {
             Some(problem) => problem.clone(),
-            None if hub.live.source == Source::Files => {
+            None if hub.live.source == Source::Files && !hub.live.alerts() => {
                 "Works once an agent is connected".to_owned()
             }
             None if hub.live.app_open => "The Beacon app has it while it is open".to_owned(),
@@ -371,7 +373,9 @@ impl AlertSettings {
 
 impl Render for AlertSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.hub.read(cx).settings.clone();
+        let hub = self.hub.read(cx);
+        let settings = hub.settings.clone();
+        let when_closed = settings.keep_running && hub.starts != Start::ByHand;
         settings_section("Alerts and the pill", cx)
             .child(setting("Notify me").child(ticks([
                 self.tick(
@@ -394,6 +398,25 @@ impl Render for AlertSettings {
                 ),
             ])))
             .children(self.cards(cx))
+            .child(
+                setting("With Lattice closed").child(
+                    Switch::new("when-closed")
+                        .small()
+                        .label("Keep telling me, from the tray and after signing in")
+                        .checked(when_closed)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            let on = *on;
+                            this.hub.update(cx, |hub, cx| {
+                                hub.change_settings(|now| now.keep_running = on, cx);
+                                match (on, hub.starts) {
+                                    (true, Start::ByHand) => hub.choose_start(Start::AtSignIn, cx),
+                                    (false, _) => hub.choose_start(Start::ByHand, cx),
+                                    _ => {}
+                                }
+                            });
+                        })),
+                ),
+            )
             .when(
                 settings.workspaces.keep_apart || wanted::searching(cx),
                 |section| {

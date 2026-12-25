@@ -104,6 +104,29 @@ pub enum PillOpens {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Companions {
+    #[default]
+    Nobody,
+    Characters,
+    Bears,
+    Pups,
+    Cats,
+    Mixed,
+}
+
+impl Companions {
+    pub const CHOICES: [(&str, Self); 6] = [
+        ("Nobody", Self::Nobody),
+        ("The agents", Self::Characters),
+        ("Bears", Self::Bears),
+        ("Pups", Self::Pups),
+        ("Cats", Self::Cats),
+        ("All pets", Self::Mixed),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AlertsFrom {
     #[default]
     NeedsYou,
@@ -314,6 +337,10 @@ pub struct Settings {
     pub home_page: String,
     pub strata_url: String,
     pub agent_args: BTreeMap<String, Vec<String>>,
+    pub status_line: bool,
+    pub open_started: bool,
+    pub keep_closed: bool,
+    pub companions: Companions,
     pub beacon_inside: bool,
     pub notify_needs_you: bool,
     pub notify_finished: bool,
@@ -385,6 +412,10 @@ impl Default for Settings {
             home_page: "https://www.google.com".to_owned(),
             strata_url: "https://strata.project-graphite.com".to_owned(),
             agent_args: BTreeMap::new(),
+            status_line: false,
+            open_started: false,
+            keep_closed: false,
+            companions: Companions::Nobody,
             beacon_inside: true,
             notify_needs_you: true,
             notify_finished: false,
@@ -511,6 +542,7 @@ pub struct State {
     pub folders_used: Vec<PathBuf>,
     pub unfolded: Vec<PathBuf>,
     pub last_started: Option<String>,
+    pub in_windows_terminal: bool,
     pub groups: Groups,
     pub source: Option<PathBuf>,
     pub update_put_off: Option<String>,

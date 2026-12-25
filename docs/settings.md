@@ -60,6 +60,10 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `language.inlay_hints` | `false` | Shows types and parameter names in the code |
 | `language.code_lens` | `false` | Shows how often something is used |
 | `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |
+| `status_line` | `false` | Claude Code sessions you start in Lattice show the model, context and plan limits under the prompt. A status line of your own, in Claude Code's or the project's settings, stays |
+| `open_started` | `false` | A Claude Code or Codex session that starts outside Lattice opens as a tab behind the one you are in |
+| `keep_closed` | `false` | Closing the tab of an agent at work keeps it running without asking, until you close Lattice |
+| `companions` | `"nobody"` | Who walks along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the agents of the round table, `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
 | `notify_needs_you` | `true` | A notification when a session needs you |
 | `notify_finished` | `false` | A notification when a session finishes |
 | `sounds` | `false` | Notifications make a sound |

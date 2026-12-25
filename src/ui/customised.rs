@@ -129,6 +129,9 @@ impl Hub {
             live.requests.clear();
             for session in &mut live.sessions {
                 session.beacon = None;
+                if let Some(inside) = &mut session.wsl {
+                    inside.needs = None;
+                }
             }
         }
         live.requests
@@ -150,6 +153,9 @@ impl Hub {
         let mut live = std::mem::take(&mut self.live);
         self.keep_what_is_on(&mut live);
         self.live = live;
+        if let Some(inside) = self.in_wsl.clone() {
+            self.hear_from_wsl(inside, cx);
+        }
         if agents_changed {
             self.index
                 .sessions
@@ -256,7 +262,9 @@ impl Hub {
                 let data = data.clone();
                 let taking = cx.background_spawn(async move { handed::take(&data) });
                 for handed in taking.await {
-                    let open = if handed.folder {
+                    let open = if let Some(id) = handed.session {
+                        Open::Session(id)
+                    } else if handed.folder {
                         Open::Workspace(handed.path)
                     } else {
                         Open::Handed(handed)

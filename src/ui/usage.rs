@@ -2,9 +2,7 @@ use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
-use crate::beacon;
 use crate::theme::{DISPLAY_FONT, Ink, MONO_FONT, ink};
-use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
@@ -30,7 +28,6 @@ pub struct UsageTab {
     days: i64,
     agent: Option<Agent>,
     running: usize,
-    refreshing: bool,
     _observation: Subscription,
 }
 
@@ -115,38 +112,22 @@ impl UsageTab {
             hub,
             days: 30,
             agent: None,
-            refreshing: false,
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.refreshing = true;
-        cx.notify();
-        let home = self.hub.read(cx).paths.beacon.clone();
-        let asking = cx.background_spawn(async move { beacon::ask(&home, &Request::RefreshUsage) });
-        cx.spawn(async move |this, cx| {
-            let asked = asking.await;
-            this.update(cx, |this, cx| {
-                this.refreshing = false;
-                if let Err(problem) = asked {
-                    this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn refresher(&self, cx: &mut Context<Self>) -> Option<Button> {
-        self.hub.read(cx).live.config.map(|_| {
+        let hub = self.hub.read(cx);
+        let asking = hub.is_asking_claude();
+        hub.on(Agent::Claude.key()).then(|| {
             tool(
                 "refresh-limits",
                 IconName::RotateCcw,
-                "Ask Claude for the limits now. It costs one very small message",
+                "Ask Claude Code for the limits now. It uses none of them",
             )
-            .loading(self.refreshing)
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+            .loading(asking)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.hub.update(cx, |hub, cx| hub.ask_claude(0, cx));
+            }))
         })
     }
 
@@ -318,6 +299,27 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
         .into_iter()
         .map(|limits| {
             let scoped = limits.windows.iter().any(|window| window.scope.is_some());
+            let label = |name: String| {
+                div()
+                    .w(px(if scoped { 142. } else { 76. }))
+                    .flex_shrink_0()
+                    .text_color(ink.muted)
+                    .child(name)
+            };
+            let percent = |used: f64| {
+                div()
+                    .w(px(36.))
+                    .text_right()
+                    .font_family(MONO_FONT)
+                    .child(format!("{used:.0}%"))
+            };
+            let note = || {
+                div()
+                    .w(px(112.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_color(ink.muted)
+            };
             v_flex()
                 .id(SharedString::from(format!(
                     "{} {}",
@@ -348,34 +350,26 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
                         .id(SharedString::from(window.label()))
                         .gap_3()
                         .text_size(px(12.))
-                        .child(
-                            div()
-                                .w(px(if scoped { 142. } else { 62. }))
-                                .flex_shrink_0()
-                                .text_color(ink.muted)
-                                .child(window.label()),
-                        )
+                        .child(label(window.label()))
                         .child(meter(used, cx).flex_1())
+                        .child(percent(used))
                         .child(
-                            div()
-                                .w(px(36.))
-                                .text_right()
-                                .font_family(MONO_FONT)
-                                .child(format!("{used:.0}%")),
+                            note().children(
+                                window
+                                    .resets_ms
+                                    .filter(|resets| *resets > now)
+                                    .map(|resets| format!("resets in {}", until(resets))),
+                            ),
                         )
-                        .child(
-                            div()
-                                .w(px(104.))
-                                .flex_shrink_0()
-                                .text_right()
-                                .text_color(ink.muted)
-                                .children(
-                                    window
-                                        .resets_ms
-                                        .filter(|resets| *resets > now)
-                                        .map(|resets| format!("resets in {}", until(resets))),
-                                ),
-                        )
+                }))
+                .children(limits.spend.map(|spend| {
+                    h_flex()
+                        .gap_3()
+                        .text_size(px(12.))
+                        .child(label("Extra usage".to_owned()))
+                        .child(meter(spend.used_percent, cx).flex_1())
+                        .child(percent(spend.used_percent))
+                        .child(note().child(spend.said()))
                 }))
         })
         .collect()

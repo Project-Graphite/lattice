@@ -328,6 +328,7 @@ mod tests {
             tasks: (0, 0),
             headless: false,
             beacon: None,
+            wsl: None,
         }
     }
 

@@ -21,7 +21,11 @@ pub struct Tally {
     pub tokens: Option<u64>,
     pub window: Option<u64>,
     pub lines: Option<(u64, u64)>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cost: Option<f64>,
     pub pull_request: Option<(u64, String)>,
+    pub effort: Option<String>,
+    pub started_ms: Option<u64>,
 }
 
 use beacon_core::Provider;

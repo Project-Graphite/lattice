@@ -1,8 +1,10 @@
+use super::background::Job;
 use super::{Agent, Origin, SessionRecord};
 use crate::settings::Settings;
+use crate::status_line;
 use crate::system;
 use crate::terminal::Launch;
-use crate::wsl;
+use crate::wsl::{self, drive};
 use std::collections::HashMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
@@ -68,7 +70,7 @@ fn codex_from_editor(home: &Path) -> Option<PathBuf> {
         .map(|(_, binary)| binary)
 }
 
-fn command_name(agent: Agent) -> &'static str {
+pub fn command_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude",
         Agent::Codex => "codex",
@@ -103,19 +105,25 @@ fn launch(
 ) -> Result<Launch, String> {
     let bundled = cwd.as_deref().and_then(wsl::split).is_none()
         && binary(agent, home).is_some_and(|program| program.starts_with(home.join(EXTENSIONS)));
+    let given = settings.agent_args.get(agent.key()).map(Vec::as_slice);
+    let given = given.unwrap_or_default();
+    let status_line = (agent == Agent::Claude && settings.status_line)
+        .then(|| {
+            let inside = cwd.as_deref().and_then(wsl::split);
+            let own = match inside {
+                Some((distro, _)) => wsl::home_of(&distro)?.1.join(".claude"),
+                None => account.map_or_else(|| home.join(".claude"), Path::to_owned),
+            };
+            status_line::args(cwd.as_deref(), &own, given)
+        })
+        .flatten();
     let args = first
         .iter()
         .copied()
         .chain(bundled.then_some("--no-daemon"))
         .map(str::to_owned)
-        .chain(
-            settings
-                .agent_args
-                .get(agent.key())
-                .into_iter()
-                .flatten()
-                .cloned(),
-        )
+        .chain(status_line.into_iter().flatten())
+        .chain(given.iter().cloned())
         .collect();
     let mut launch = call(agent, args, cwd, home)?;
     launch.env = account
@@ -137,6 +145,9 @@ pub fn call(
     home: &Path,
 ) -> Result<Launch, String> {
     if let Some((distro, inside)) = cwd.as_deref().and_then(wsl::split) {
+        if let Some(trouble) = drive::trouble(&distro, agent) {
+            return Err(trouble);
+        }
         let shell = ["--exec", "bash", "-lic", r#"exec "$@""#, "bash"];
         let args = wsl::args(&distro, &inside)
             .into_iter()
@@ -219,12 +230,22 @@ pub fn powershell_quoted(text: &str) -> String {
 
 pub fn resume_command(session: &SessionRecord) -> String {
     let program = command_name(session.agent);
-    let command = format!("{program} {}", resume_args(session).join(" "));
-    if let Some((distro, inside)) = session.cwd.as_deref().and_then(wsl::split) {
+    typed_in(
+        session.cwd.as_deref(),
+        format!("{program} {}", resume_args(session).join(" ")),
+    )
+}
+
+pub fn attach_command(job: &Job) -> String {
+    typed_in(Some(&job.cwd), format!("claude attach {}", job.id))
+}
+
+fn typed_in(cwd: Option<&Path>, command: String) -> String {
+    if let Some((distro, inside)) = cwd.and_then(wsl::split) {
         let inside = powershell_quoted(&inside);
         return format!("wsl -d {distro} --cd {inside} -- bash -lic '{command}'");
     }
-    match &session.cwd {
+    match cwd {
         Some(cwd) => format!("cd {}; {command}", system::quoted(&cwd.to_string_lossy())),
         None => command,
     }
@@ -404,6 +425,17 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn an_attach_command_goes_to_the_jobs_folder_first() {
+        let typed = |cwd: &str| typed_in(Some(Path::new(cwd)), "claude attach a1".to_owned());
+        assert_eq!(typed(r"C:\work"), r"cd 'C:\work'; claude attach a1");
+        assert_eq!(
+            typed(r"\\wsl.localhost\Ubuntu\home\me\app"),
+            "wsl -d Ubuntu --cd '/home/me/app' -- bash -lic 'claude attach a1'"
+        );
+    }
+
     #[test]
     fn windows_terminal_does_not_split_on_a_semicolon() {
         let launch = Launch {
@@ -477,6 +509,15 @@ mod tests {
         assert_eq!(args(Agent::Claude), ["--resume", "abc", "--verbose"]);
         assert_eq!(args(Agent::Codex), ["resume", "abc"]);
         assert_eq!(args(Agent::Antigravity), ["--conversation", "abc"]);
+        let lined = Settings {
+            status_line: true,
+            ..Settings::default()
+        };
+        let shows = |agent| {
+            let launch = resume(&session(agent, Origin::Terminal), &lined, &home).unwrap();
+            launch.args.contains(&"--settings".to_owned())
+        };
+        assert!(shows(Agent::Claude) && !shows(Agent::Codex));
         let told = |agent| {
             resume_with(&session(agent, Origin::Terminal), "Go on", &settings, &home)
                 .unwrap()

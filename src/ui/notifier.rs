@@ -1,7 +1,7 @@
 use super::pill::{Pill, PillEvent, area_of, bounds, measure, needs_you, place_in, shown, spot};
 use super::{Hub, now_ms};
-use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_current};
-use crate::autostart::{self, Start};
+use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_current, is_ours};
+use crate::autostart::Start;
 use crate::away::{self, Gate};
 use crate::beacon::Source;
 use crate::cards::{self, Cards, Heard};
@@ -71,7 +71,7 @@ impl Notifier {
         });
         let (background, starts) = {
             let hub = hub.read(cx);
-            (hub.background, autostart::now(&hub.paths.beacon))
+            (hub.background, hub.starts)
         };
         let mut this = Self {
             _hub: cx.observe(&hub, |this, _, cx| this.look(cx)),
@@ -129,11 +129,16 @@ impl Notifier {
         let hub = self.hub.read(cx);
         let settings = &hub.settings;
         let raised = self.alerts.observe(&hub.live);
-        if !raised.is_empty() && !hub.live.app_open && hub.on("beacon") {
+        let ours = raised
+            .iter()
+            .filter(|raised| is_ours(raised, &hub.live))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !ours.is_empty() && hub.on("beacon") {
             if settings.sounds && !self.in_front {
                 let live = hub.in_use();
-                let mut heard = raised.iter().filter(|raised| is_current(raised, &live));
-                let waiting = raised.iter().any(|raised| raised.needs != FINISHED);
+                let mut heard = ours.iter().filter(|raised| is_current(raised, &live));
+                let waiting = ours.iter().any(|raised| raised.needs != FINISHED);
                 if waiting || settings.notify_finished && heard.next().is_some() {
                     beep(waiting);
                 }
@@ -144,7 +149,7 @@ impl Notifier {
                     this.update(cx, |this, cx| this.notify(cx)).ok();
                 }));
             }
-            self.gate.add(&raised);
+            self.gate.add(&ours);
             if self.gate.is_waiting() && self._away.is_none() {
                 self._away = Some(self.watch_away(cx));
             }
@@ -237,7 +242,10 @@ impl Notifier {
     fn listen(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let wanted = hub.settings.shortcut.clone().filter(|_| {
-            !hub.shortcut_paused && !hub.live.app_open && hub.live.source != Source::Files
+            !hub.shortcut_paused
+                && !hub.live.app_open
+                && hub.on("beacon")
+                && (hub.live.source != Source::Files || hub.live.alerts())
         });
         if wanted == self.shortcut {
             return;
@@ -295,7 +303,7 @@ impl Notifier {
             hub.settings.notify_needs_you,
             hub.settings.notify_finished,
         );
-        let Some(mut notice) = notice.filter(|_| !self.in_front && !hub.live.app_open) else {
+        let Some(mut notice) = notice.filter(|_| !self.in_front) else {
             return;
         };
         if self.notice.as_ref().is_some_and(|older| {
@@ -381,7 +389,7 @@ impl Notifier {
     fn wants_pill(&self, live: &Live, wanted: ShowPill) -> bool {
         !self.in_front
             && !live.app_open
-            && live.config.is_some()
+            && live.alerts()
             && match wanted {
                 ShowPill::WhileWorking => !shown(live).is_empty(),
                 ShowPill::WhenNeeded => needs_you(live),
@@ -393,7 +401,7 @@ impl Notifier {
 
     fn show_pill(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let wanted = self.wants_pill(&hub.in_use(), hub.settings.pill);
+        let wanted = hub.on("beacon") && self.wants_pill(&hub.in_use(), hub.settings.pill);
         match &self.pill {
             None if wanted && self._opening.is_none() => self.open_pill(cx),
             Some((_, pill, _)) if !wanted && !pill.read(cx).open => {

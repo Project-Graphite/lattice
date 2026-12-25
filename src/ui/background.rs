@@ -4,6 +4,7 @@ use crate::agents::SessionRecord;
 use crate::agents::background::{self, Job, Removal, Start};
 use crate::live::Activity;
 use crate::theme::ink;
+use crate::wsl;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogButtonProps;
@@ -25,24 +26,32 @@ impl Hub {
         }
     }
 
+    pub(super) fn use_jobs(&mut self, mut next: Vec<Job>) {
+        next.extend(self.in_wsl.iter().flat_map(|inside| inside.jobs.clone()));
+        if self.left.out(crate::agents::Agent::Claude) {
+            next.clear();
+        }
+        background::sort(&mut next);
+        if !background::same_states(&self.jobs, &next) {
+            self.indexer.refresh();
+        }
+        self.jobs = next;
+        let all_read = self.in_wsl.is_some() && wsl::distros().iter().all(|distro| distro.running);
+        if all_read || cfg!(unix) {
+            let jobs = &self.jobs;
+            self.state
+                .seen_jobs
+                .retain(|id, _| jobs.iter().any(|job| job.session_id == *id));
+        }
+    }
+
     pub(super) fn follow_jobs(&mut self, cx: &mut Context<Self>) {
         let watched = background::watch(self.paths.home.clone());
         cx.spawn(async move |this, cx| {
             loop {
                 let update = watched.receive().await.pop_back();
                 let applied = this.update(cx, |this, cx| {
-                    let mut next = update.unwrap_or_default();
-                    if this.left.out(crate::agents::Agent::Claude) {
-                        next.clear();
-                    }
-                    if !background::same_states(&this.jobs, &next) {
-                        this.indexer.refresh();
-                    }
-                    this.jobs = next;
-                    let jobs = &this.jobs;
-                    this.state
-                        .seen_jobs
-                        .retain(|id, _| jobs.iter().any(|job| job.session_id == *id));
+                    this.use_jobs(update.unwrap_or_default());
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -67,10 +76,14 @@ impl Hub {
         cx.spawn(async move |this, cx| {
             let started = starting.await;
             this.update(cx, |this, cx| match started {
-                Ok(session) => {
+                Ok(job) => {
                     this.indexer.refresh();
-                    this.jobs = background::read(&this.paths.home);
-                    if this.job(&session).is_some() {
+                    wsl::nudge();
+                    if let Some(job) = job {
+                        let session = job.session_id.clone();
+                        if this.job(&session).is_none() {
+                            this.jobs.insert(0, job);
+                        }
                         desk.update(cx, |_, cx| cx.emit(DeskEvent::Started(space, session)));
                     }
                 }

@@ -6,6 +6,7 @@ mod browser_links;
 mod browser_settings;
 pub mod cast;
 mod changes;
+mod companions;
 mod context;
 mod controls;
 mod customise;
@@ -16,6 +17,7 @@ mod deleting;
 mod desk;
 mod dialogs;
 mod drag;
+mod drives;
 mod explorer;
 mod file_history;
 mod groups;
@@ -63,18 +65,20 @@ use crate::agents::options::Picks;
 use crate::agents::review::Kept;
 use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
+use crate::autostart::{self, Start};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
 use crate::discord::Discord;
 use crate::git::FileChange;
 use crate::groups::Member;
 use crate::handed::Handed;
-use crate::live::{Activity, InBeacon, Live, LiveSession, Watcher};
+use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
 use crate::scopes::{Scope, Sight};
 use crate::scripts::Script;
 use crate::settings::{self, Settings, Shared, State};
+use crate::system;
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, ink};
 use beacon_core::Request;
@@ -222,6 +226,7 @@ impl Open {
 pub enum HubEvent {
     Open(Open),
     OpenQuietly(Open),
+    Started(String),
     Raise,
     Said(SharedString, bool),
     Folder(PathBuf),
@@ -244,6 +249,7 @@ pub struct Hub {
     pub index: Index,
     pub live: Live,
     pub jobs: Vec<Job>,
+    in_wsl: Option<wsl::Agents>,
     pub naming: Option<String>,
     pub indexer: Indexer,
     pub watcher: Watcher,
@@ -255,12 +261,19 @@ pub struct Hub {
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
+    pub without_tab: HashMap<String, Entity<session::SessionTab>>,
     held: HashMap<String, saying::Queue>,
     pub first_words: HashMap<String, String>,
     pub background: bool,
     pub log: Log,
     pub history: Vec<HistoryEntry>,
     asked_for_limits_ms: u64,
+    asked_claude_ms: u64,
+    claude_limits: Vec<Limits>,
+    _asking_claude: Option<Task<()>>,
+    repairing: Option<Task<()>>,
+    met: HashSet<String>,
+    pub starts: Start,
     pub shortcut_paused: bool,
     pub shortcut_problem: Option<String>,
     pub grouping: groups::Grouping,
@@ -319,6 +332,12 @@ impl Hub {
             runs: HashMap::new(),
             history: Vec::new(),
             asked_for_limits_ms: 0,
+            asked_claude_ms: 0,
+            claude_limits: Vec::new(),
+            _asking_claude: None,
+            repairing: None,
+            met: HashSet::new(),
+            starts: autostart::now(&paths.beacon),
             background,
             shortcut_paused: false,
             shortcut_problem: None,
@@ -331,6 +350,7 @@ impl Hub {
             index: Index::default(),
             live: Live::default(),
             jobs: Vec::new(),
+            in_wsl: None,
             naming: None,
             indexer,
             watcher,
@@ -356,6 +376,7 @@ impl Hub {
             host,
             claimed: HashSet::new(),
             terminals: HashMap::new(),
+            without_tab: HashMap::new(),
             held: HashMap::new(),
             first_words: HashMap::new(),
             screens: Default::default(),
@@ -377,6 +398,7 @@ impl Hub {
                             this.publish(cx);
                             this.show_on_discord(cx);
                             cx.notify();
+                            this.meet_started(cx);
                         });
                         if applied.is_err() {
                             break;
@@ -388,21 +410,10 @@ impl Hub {
                         let update = watched.receive().await.pop_back();
                         let applied = this.update(cx, |this, cx| {
                             let mut next = update.unwrap_or_default();
-                            this.keep_what_is_on(&mut next);
-                            let turns = |live: &Live| {
-                                live.sessions
-                                    .iter()
-                                    .map(|s| (s.id.clone(), s.activity == Activity::Working))
-                                    .collect::<std::collections::BTreeSet<_>>()
-                            };
-                            if turns(&next) != turns(&this.live) {
-                                this.indexer.refresh();
-                            }
-                            this.live = next;
-                            this.type_held(cx);
-                            this.publish(cx);
-                            this.show_on_discord(cx);
-                            cx.notify();
+                            let inside = this.live.sessions.iter();
+                            let inside = inside.filter(|session| session.wsl.is_some());
+                            next.sessions.extend(inside.cloned());
+                            this.hear(next, cx);
                         });
                         if applied.is_err() {
                             break;
@@ -420,8 +431,101 @@ impl Hub {
         this
     }
 
+    fn hear(&mut self, mut next: Live, cx: &mut Context<Self>) {
+        self.keep_what_is_on(&mut next);
+        let mut inside = next.sessions.iter_mut().filter(|s| s.wsl.is_some());
+        if let Some(first) = inside.next() {
+            let front = system::front_title();
+            for session in std::iter::once(first).chain(inside) {
+                session.show_in(&front, next.quiet_until_ms.is_some());
+            }
+        }
+        live::sort(&mut next.sessions);
+        let turns = |live: &Live| {
+            live.sessions
+                .iter()
+                .map(|s| (s.id.clone(), s.activity == Activity::Working))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        if turns(&next) != turns(&self.live) {
+            self.indexer.refresh();
+        }
+        self.live = next;
+        self.without_tab
+            .retain(|_, view| view.read(cx).is_running(cx));
+        self.type_held(cx);
+        self.publish(cx);
+        self.show_on_discord(cx);
+        cx.notify();
+    }
+
+    fn meet_started(&mut self, cx: &mut Context<Self>) {
+        let hub = cx.entity();
+        cx.defer(move |cx| {
+            hub.update(cx, |this, cx| {
+                let started = this
+                    .live
+                    .sessions
+                    .iter()
+                    .filter(|session| !session.headless && !this.met.contains(&session.id))
+                    .filter_map(|session| this.session(&session.id))
+                    .filter(|record| record.tally.started_ms > Some(this.opened_ms))
+                    .map(|record| record.id.clone())
+                    .collect::<Vec<_>>();
+                for id in started {
+                    let known = this.claimed.contains(&id) || this.job(&id).is_some();
+                    if this.settings.open_started && !known {
+                        cx.emit(HubEvent::Started(id.clone()));
+                    }
+                    this.met.insert(id);
+                }
+            });
+        });
+    }
+
+    pub fn choose_start(&mut self, start: Start, cx: &mut Context<Self>) {
+        if let Err(problem) = autostart::set(&self.paths.beacon, start) {
+            self.fail(problem, cx);
+        }
+        self.starts = autostart::now(&self.paths.beacon);
+        cx.notify();
+    }
+
+    fn hear_from_wsl(&mut self, agents: wsl::Agents, cx: &mut Context<Self>) {
+        let baseline = self.in_wsl.is_none();
+        let mut inside = live::follow_in_wsl(&self.live.sessions, &agents.sessions, baseline);
+        for session in &mut inside {
+            if let Some(record) = self.session(&session.id) {
+                session.title.clone_from(&record.title);
+            }
+        }
+        let mut next = self.live.clone();
+        next.sessions.retain(|session| session.wsl.is_none());
+        next.sessions.extend(inside);
+        self.in_wsl = Some(agents);
+        let outside = |job: &Job| wsl::split(&job.cwd).is_none();
+        self.use_jobs(
+            self.jobs
+                .iter()
+                .filter(|job| outside(job))
+                .cloned()
+                .collect(),
+        );
+        self.hear(next, cx);
+    }
+
     fn follow_wsl(&mut self, cx: &mut Context<Self>) {
-        let changes = wsl::watch(self.paths.data.join("wsl"));
+        let wsl::Watched { changes, agents } = wsl::watch(self.paths.data.join("wsl"));
+        cx.spawn(async move |this, cx| {
+            loop {
+                let agents = agents.receive().await.pop_back().unwrap_or_default();
+                let applied = this.update(cx, |this, cx| this.hear_from_wsl(agents, cx));
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 changes.receive().await;
@@ -552,16 +656,93 @@ impl Hub {
         let Some(session) = session.filter(|session| session.activity == Activity::Finished) else {
             return;
         };
-        let Some(beacon) = &session.beacon else {
+        let beacon = session.beacon.as_ref().map(|beacon| beacon.key.clone());
+        if beacon.is_none() && session.wsl.is_none() {
             return;
-        };
-        let session_id = beacon.key.clone();
+        }
         session.activity = Activity::Idle;
-        self.tell_beacon(Request::Acknowledge { session_id }, cx);
+        if let Some(inside) = &mut session.wsl {
+            inside.needs = None;
+        }
+        if let Some(session_id) = beacon {
+            self.tell_beacon(Request::Acknowledge { session_id }, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn is_asking_claude(&self) -> bool {
+        self._asking_claude.is_some()
+    }
+
+    pub fn ask_claude(&mut self, older_than_ms: u64, cx: &mut Context<Self>) {
+        let now = now_ms();
+        if cfg!(test)
+            || self.is_asking_claude()
+            || now.saturating_sub(self.asked_claude_ms) < older_than_ms
+            || !self.on("usage")
+            || !self.on(Agent::Claude.key())
+        {
+            return;
+        }
+        let known = self.index.limits.iter().chain(&self.claude_limits);
+        let known = known.chain(&self.live.limits).collect::<Vec<_>>();
+        let places = [None]
+            .into_iter()
+            .chain(
+                wsl::distros()
+                    .into_iter()
+                    .filter(|distro| distro.running)
+                    .map(|distro| Some(distro.name)),
+            )
+            .filter(|place| {
+                self.index.sessions.iter().any(|session| {
+                    let inside = wsl::split(&session.transcript).map(|(name, _)| name);
+                    session.agent == Agent::Claude && inside == *place
+                })
+            })
+            .filter(|place| {
+                !known.iter().any(|limits| {
+                    limits.agent == Agent::Claude
+                        && limits.account == *place
+                        && now.saturating_sub(limits.at_ms) < older_than_ms
+                })
+            })
+            .collect::<Vec<_>>();
+        if places.is_empty() {
+            return;
+        }
+        self.asked_claude_ms = now;
+        let home = self.paths.home.clone();
+        let asking = cx.background_spawn(async move {
+            std::thread::scope(|scope| {
+                places
+                    .into_iter()
+                    .map(|place| scope.spawn(|| limits::ask_claude(place, &home, now_ms())))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .filter_map(|asked| asked.join().ok()?)
+                    .collect::<Vec<_>>()
+            })
+        });
+        self._asking_claude = Some(cx.spawn(async move |this, cx| {
+            let answers = asking.await;
+            this.update(cx, |this, cx| {
+                this._asking_claude = None;
+                if answers.is_empty() && older_than_ms == 0 {
+                    this.fail("Claude Code did not say what is left of your plan", cx);
+                }
+                this.claude_limits
+                    .retain(|old| answers.iter().all(|new| new.account != old.account));
+                this.claude_limits.extend(answers);
+                cx.notify();
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
     pub fn ask_for_limits(&mut self, older_than_ms: u64, cx: &mut Context<Self>) {
+        self.ask_claude(older_than_ms, cx);
         let now = now_ms();
         let known = self.state.antigravity_limits.as_ref();
         let last = known.map_or(0, |(at, _)| *at).max(self.asked_for_limits_ms);
@@ -810,7 +991,9 @@ impl Hub {
         if !self.on("usage") {
             return Vec::new();
         }
-        let mut limits = self.index.limits.clone();
+        let asked = self.claude_limits.iter();
+        let asked = asked.filter(|_| self.on(Agent::Claude.key()));
+        let mut limits = limits::one_for_each_plan(self.index.limits.iter().chain(asked).cloned());
         if let Some(fresh) = &self.live.limits {
             match limits
                 .iter_mut()
@@ -824,7 +1007,12 @@ impl Hub {
                         .filter(|window| window.scope.is_some())
                         .cloned()
                         .collect::<Vec<_>>();
-                    *known = fresh.clone();
+                    let (owner, spend) = (known.owner.take(), known.spend.take());
+                    *known = Limits {
+                        owner,
+                        spend,
+                        ..fresh.clone()
+                    };
                     known.windows.extend(of_one_model);
                 }
                 None => limits.insert(0, fresh.clone()),
@@ -836,8 +1024,10 @@ impl Hub {
             limits.push(Limits {
                 agent: Agent::Antigravity,
                 account: None,
+                owner: None,
                 at_ms: *at_ms,
                 windows: windows.clone(),
+                spend: None,
             });
         }
         limits

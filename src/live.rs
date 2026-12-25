@@ -1,8 +1,11 @@
 use crate::agents::limits::{self, Limits};
+use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, Left};
+use crate::alerts::FINISHED;
 use crate::beacon::{Host, Source};
 use crate::mailbox::Mailbox;
 use crate::system::{self, is_running};
+use crate::wsl;
 use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
 use beacon_core::session::display_title;
 use beacon_core::{
@@ -20,6 +23,9 @@ use std::time::Duration;
 
 const RETRY: Duration = Duration::from_secs(5);
 const HAND_OVER: Duration = Duration::from_millis(300);
+const LAST_BYTES: u64 = 256 * 1024;
+const LAST_CHARS: usize = 200;
+const TELLING: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Activity {
@@ -60,9 +66,26 @@ pub struct LiveSession {
     pub tasks: (u32, u32),
     pub headless: bool,
     pub beacon: Option<InBeacon>,
+    pub wsl: Option<InWsl>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InWsl {
+    pub needs: Option<&'static str>,
+    pub quiet: bool,
 }
 
 impl LiveSession {
+    pub fn show_in(&mut self, front: &str, quiet: bool) {
+        let shown = self.title.chars().count() >= TELLING && front.contains(&self.title);
+        if shown && self.activity == Activity::Finished {
+            self.activity = Activity::Idle;
+        }
+        if let Some(inside) = &mut self.wsl {
+            inside.quiet = quiet || shown;
+        }
+    }
+
     pub fn turn(&self) -> Activity {
         if self.beacon.as_ref().is_some_and(|beacon| beacon.starting) {
             Activity::Idle
@@ -101,6 +124,10 @@ pub struct Live {
 }
 
 impl Live {
+    pub fn alerts(&self) -> bool {
+        self.config.is_some() || self.sessions.iter().any(|session| session.wsl.is_some())
+    }
+
     pub fn asking(&self, key: &str) -> Option<&LiveSession> {
         self.sessions.iter().chain(&self.hidden).find(|session| {
             session
@@ -310,6 +337,7 @@ fn live_session(session: &Session) -> LiveSession {
                 .clone()
                 .filter(|usage| usage.status == UsageStatus::Ok),
         }),
+        wsl: None,
     }
 }
 
@@ -326,7 +354,7 @@ fn needs(state: SessionState) -> Option<&'static str> {
     }
 }
 
-fn sort(sessions: &mut [LiveSession]) {
+pub fn sort(sessions: &mut [LiveSession]) {
     sessions.sort_by(|a, b| {
         a.activity
             .cmp(&b.activity)
@@ -339,6 +367,7 @@ fn sort(sessions: &mut [LiveSession]) {
 #[serde(rename_all = "camelCase")]
 struct Running {
     pid: u32,
+    proc_start: Option<String>,
     session_id: String,
     cwd: Option<String>,
     entrypoint: Option<String>,
@@ -349,32 +378,7 @@ struct Running {
 }
 
 fn without_beacon(home: &Path, problem: Option<String>) -> Live {
-    let mut sessions = running(home)
-        .map(|running| LiveSession {
-            activity: match running.status.as_deref() {
-                Some("busy") => Activity::Working,
-                Some("waiting") => Activity::NeedsYou,
-                _ => Activity::Idle,
-            },
-            agent: Some(Agent::Claude),
-            title: running
-                .name
-                .unwrap_or_else(|| running.session_id.chars().take(8).collect()),
-            id: running.session_id,
-            cwd: running.cwd.map(PathBuf::from),
-            branch: None,
-            doing: None,
-            model: None,
-            account: None,
-            since_ms: running.status_updated_at,
-            context_tokens: None,
-            tasks: (0, 0),
-            headless: running
-                .entrypoint
-                .is_some_and(|entry| entry.starts_with("sdk")),
-            beacon: None,
-        })
-        .collect::<Vec<_>>();
+    let mut sessions = running(home).map(from_its_file).collect::<Vec<_>>();
     sort(&mut sessions);
     Live {
         problem,
@@ -383,11 +387,122 @@ fn without_beacon(home: &Path, problem: Option<String>) -> Live {
     }
 }
 
+fn from_its_file(running: Running) -> LiveSession {
+    LiveSession {
+        activity: match running.status.as_deref() {
+            Some("busy") => Activity::Working,
+            Some("waiting") => Activity::NeedsYou,
+            _ => Activity::Idle,
+        },
+        agent: Some(Agent::Claude),
+        title: running
+            .name
+            .unwrap_or_else(|| running.session_id.chars().take(8).collect()),
+        id: running.session_id,
+        cwd: running.cwd.map(PathBuf::from),
+        branch: None,
+        doing: None,
+        model: None,
+        account: None,
+        since_ms: running.status_updated_at,
+        context_tokens: None,
+        tasks: (0, 0),
+        headless: running
+            .entrypoint
+            .is_some_and(|entry| entry.starts_with("sdk")),
+        beacon: None,
+        wsl: None,
+    }
+}
+
+pub fn in_wsl(distro: &str, home: &Path) -> Vec<LiveSession> {
+    let mut sessions = recorded(home)
+        .filter(|running| wsl::is_running(distro, running.pid, running.proc_start.as_deref()))
+        .map(|running| {
+            let session = from_its_file(running);
+            LiveSession {
+                cwd: session
+                    .cwd
+                    .map(|cwd| wsl::unc(distro, &cwd.to_string_lossy())),
+                wsl: Some(InWsl::default()),
+                ..session
+            }
+        })
+        .collect::<Vec<_>>();
+    sort(&mut sessions);
+    sessions
+}
+
+pub fn last_words(home: &Path, id: &str, activity: Activity) -> Option<String> {
+    let name = format!("{id}.jsonl");
+    let path = fs::read_dir(home.join(".claude").join("projects"))
+        .ok()?
+        .flatten()
+        .map(|folder| folder.path().join(&name))
+        .find(|path| path.is_file())?;
+    let from = fs::metadata(&path).ok()?.len().saturating_sub(LAST_BYTES);
+    let told = transcript::read(Agent::Claude, &path, from.max(1)).ok()?;
+    last_of(told.entries, activity)
+}
+
+fn last_of(entries: Vec<Entry>, activity: Activity) -> Option<String> {
+    let asks = activity == Activity::NeedsYou;
+    let last = entries.into_iter().rev().find_map(|entry| match entry {
+        Entry::Tool { name, detail } if asks => Some(if detail.starts_with('{') {
+            name
+        } else {
+            format!("{name}: {detail}")
+        }),
+        Entry::Reply(text) | Entry::Note(text) if !asks => {
+            Some(text.replace("**", "").replace('`', ""))
+        }
+        _ => None,
+    })?;
+    let words = last.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(words.chars().take(LAST_CHARS).collect())
+}
+
+pub fn follow_in_wsl(
+    before: &[LiveSession],
+    now: &[LiveSession],
+    baseline: bool,
+) -> Vec<LiveSession> {
+    now.iter()
+        .cloned()
+        .map(|mut session| {
+            let old = before.iter().find(|old| old.id == session.id);
+            let finished = session.activity == Activity::Idle
+                && old.is_some_and(|old| match old.activity {
+                    Activity::Working => true,
+                    Activity::Finished => old.since_ms == session.since_ms,
+                    _ => false,
+                });
+            if finished {
+                session.activity = Activity::Finished;
+            }
+            let needs = match session.activity {
+                Activity::NeedsYou => Some("needs you"),
+                Activity::Finished => Some(FINISHED),
+                _ => None,
+            };
+            session.wsl = Some(InWsl {
+                needs: needs.filter(|_| !baseline),
+                quiet: false,
+            });
+            session
+        })
+        .collect()
+}
+
 pub fn claude_pids(home: &Path) -> Vec<u32> {
     running(home).map(|running| running.pid).collect()
 }
 
 fn running(home: &Path) -> impl Iterator<Item = Running> {
+    recorded(home).filter(|running| is_running(running.pid))
+}
+
+fn recorded(home: &Path) -> impl Iterator<Item = Running> {
     fs::read_dir(home.join(".claude").join("sessions"))
         .into_iter()
         .flatten()
@@ -395,7 +510,6 @@ fn running(home: &Path) -> impl Iterator<Item = Running> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|end| end == "json"))
         .filter_map(|path| serde_json::from_slice::<Running>(&fs::read(path).ok()?).ok())
-        .filter(|running| is_running(running.pid))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -460,7 +574,76 @@ mod tests {
             tasks: (0, 0),
             headless: false,
             beacon: None,
+            wsl: None,
         }
+    }
+
+    #[test]
+    fn a_session_in_wsl_finishes_once_and_only_after_it_worked() {
+        let at = |activity, since_ms| vec![session("a", activity, since_ms)];
+        let told = |sessions: &[LiveSession]| {
+            let session = &sessions[0];
+            (session.activity, session.wsl.as_ref().unwrap().needs)
+        };
+        let first = follow_in_wsl(&[], &at(Activity::NeedsYou, 1), true);
+        assert_eq!(told(&first), (Activity::NeedsYou, None));
+        let asks = follow_in_wsl(&[], &at(Activity::NeedsYou, 1), false);
+        assert_eq!(told(&asks), (Activity::NeedsYou, Some("needs you")));
+        let refused = follow_in_wsl(&asks, &at(Activity::Idle, 2), false);
+        assert_eq!(told(&refused), (Activity::Idle, None));
+
+        let works = follow_in_wsl(&refused, &at(Activity::Working, 3), false);
+        let mut done = follow_in_wsl(&works, &at(Activity::Idle, 4), false);
+        assert_eq!(told(&done), (Activity::Finished, Some(FINISHED)));
+        done = follow_in_wsl(&done, &at(Activity::Idle, 4), false);
+        assert_eq!(told(&done), (Activity::Finished, Some(FINISHED)));
+        done[0].activity = Activity::Idle;
+        let seen = follow_in_wsl(&done, &at(Activity::Idle, 4), false);
+        assert_eq!(told(&seen), (Activity::Idle, None));
+    }
+
+    #[test]
+    fn a_session_on_screen_in_its_own_window_is_seen_and_stays_quiet() {
+        let shown = |title: &str, front: &str, activity| {
+            let mut session = LiveSession {
+                title: title.to_owned(),
+                wsl: Some(InWsl::default()),
+                ..session("a", activity, 1)
+            };
+            session.show_in(front, false);
+            (session.activity, session.wsl.unwrap().quiet)
+        };
+        let front = "✳ Repair login";
+        assert_eq!(
+            shown("Repair login", front, Activity::Finished),
+            (Activity::Idle, true)
+        );
+        assert_eq!(
+            shown("Repair login", front, Activity::NeedsYou),
+            (Activity::NeedsYou, true)
+        );
+        assert_eq!(
+            shown("Other work", front, Activity::Finished),
+            (Activity::Finished, false)
+        );
+        assert_eq!(
+            shown("log", front, Activity::Finished),
+            (Activity::Finished, false)
+        );
+    }
+
+    #[test]
+    fn the_last_words_are_the_reply_or_what_is_asked_for() {
+        let entries = vec![
+            Entry::Reply("**Done.**\nThe `gate` opens again.".to_owned()),
+            Entry::Tool {
+                name: "Bash".to_owned(),
+                detail: "npm test".to_owned(),
+            },
+        ];
+        let last = |activity| last_of(entries.clone(), activity).unwrap();
+        assert_eq!(last(Activity::Idle), "Done. The gate opens again.");
+        assert_eq!(last(Activity::NeedsYou), "Bash: npm test");
     }
 
     #[test]

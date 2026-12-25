@@ -85,6 +85,10 @@ pub fn beacon_is_installed() -> bool {
     false
 }
 
+pub fn front_title() -> String {
+    String::new()
+}
+
 pub fn shift_is_held() -> bool {
     x11rb::connect(None)
         .ok()

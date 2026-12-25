@@ -8,11 +8,13 @@ use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
     until,
 };
-use crate::agents::launch::{self, can_resume, resume_command, windows_terminal};
+use crate::agents::background::{attach, logs};
+use crate::agents::launch::{self, attach_command, can_resume, resume_command, windows_terminal};
 use crate::agents::said::{self, Found, Hit, Within};
 use crate::agents::{Agent, Origin, SessionRecord};
 use crate::custom;
 use crate::files;
+use crate::handed::SESSION;
 use crate::live::{Activity, LiveSession};
 use crate::settings::State;
 use crate::terminal::Launch;
@@ -69,19 +71,15 @@ impl Hub {
         }
     }
 
-    fn open_in_windows_terminal(
+    pub(super) fn open_in_windows_terminal(
         &mut self,
         wt: &Path,
-        record: &SessionRecord,
+        launch: Result<Launch, String>,
         cx: &mut Context<Self>,
     ) {
-        let opened =
-            launch::resume(record, &self.settings, &self.paths.home).and_then(|mut launch| {
-                self.leave_deleted_folder(&mut launch, record.agent, cx);
-                launch::open_in_windows_terminal(wt, launch)
-            });
-        if let Err(problem) = opened {
-            self.fail(problem, cx);
+        match launch.and_then(|launch| launch::open_in_windows_terminal(wt, launch)) {
+            Ok(()) => wsl::expect_a_session(),
+            Err(problem) => self.fail(problem, cx),
         }
     }
 
@@ -441,6 +439,11 @@ impl SessionsPanel {
                     hub.job(&session.id).map(|_| "Background".to_owned()),
                     snoozed.map(|until_ms| format!("Quiet for {}", until(until_ms))),
                     session.cwd.as_deref().map(files::name),
+                    session
+                        .cwd
+                        .as_deref()
+                        .and_then(wsl::split)
+                        .map(|(distro, _)| distro),
                     session.doing.clone(),
                 ]
                 .into_iter()
@@ -757,13 +760,44 @@ impl SessionsPanel {
                 menu = menu.item(item(
                     "Open in Windows Terminal",
                     IconName::SquareTerminal,
-                    Box::new(move |hub, cx| hub.open_in_windows_terminal(&wt, &record, cx)),
+                    Box::new(move |hub, cx| {
+                        let launch = launch::resume(&record, &hub.settings, &hub.paths.home);
+                        let launch = launch.map(|mut launch| {
+                            hub.leave_deleted_folder(&mut launch, record.agent, cx);
+                            launch
+                        });
+                        hub.open_in_windows_terminal(&wt, launch, cx);
+                    }),
                 ));
             }
-            if let Some(record) = record.clone().filter(|record| {
-                idle && record.agent == Agent::Claude
-                    && record.cwd.as_deref().and_then(wsl::split).is_none()
-            }) {
+            if let Some(job) = job.clone() {
+                if let Some(wt) = windows_terminal() {
+                    let job = job.clone();
+                    menu = menu.item(item(
+                        "Attach in Windows Terminal",
+                        IconName::SquareTerminal,
+                        Box::new(move |hub, cx| {
+                            let launch = attach(&hub.paths.home, &job);
+                            hub.open_in_windows_terminal(&wt, launch, cx);
+                        }),
+                    ));
+                }
+                menu = menu.item(item(
+                    "Show its output",
+                    IconName::ScrollText,
+                    Box::new(move |hub, cx| match logs(&hub.paths.home, &job) {
+                        Ok(launch) => {
+                            let title = format!("Output of {}", job.name);
+                            hub.open(Open::Run { title, launch }, cx);
+                        }
+                        Err(problem) => hub.fail(problem, cx),
+                    }),
+                ));
+            }
+            if let Some(record) = record
+                .clone()
+                .filter(|record| idle && record.agent == Agent::Claude)
+            {
                 menu = menu.item(item("Continue in the background", IconName::Layers, {
                     let desk = desk.clone();
                     Box::new(move |hub, cx| hub.continue_in_background(&record, desk.clone(), cx))
@@ -877,12 +911,19 @@ impl SessionsPanel {
             if let Some(member) = member {
                 menu = add_menu(menu.separator(), &hub, member, window, cx);
             }
+            let opens_it = format!("lattice {SESSION}{id}");
             let (pin, archive, copied) = (id.clone(), id.clone(), id);
             let delete = record.clone().map(|record| (hub.clone(), record));
-            let command = record
-                .as_ref()
-                .filter(|record| can_resume(record) && !job.as_ref().is_some_and(|job| job.running))
-                .map(resume_command);
+            let command = match &job {
+                Some(job) if job.running => job
+                    .account
+                    .is_none()
+                    .then(|| ("Copy attach command", attach_command(job))),
+                _ => record
+                    .as_ref()
+                    .filter(|record| can_resume(record))
+                    .map(|record| ("Copy resume command", resume_command(record))),
+            };
             menu.separator()
                 .item(item(
                     if pinned { "Unpin" } else { "Pin" },
@@ -913,9 +954,16 @@ impl SessionsPanel {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     }),
                 ))
-                .when_some(command, |menu, command| {
+                .item(item(
+                    "Copy the command that opens it here",
+                    IconName::Copy,
+                    Box::new(move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(opens_it.clone()));
+                    }),
+                ))
+                .when_some(command, |menu, (label, command)| {
                     menu.item(item(
-                        "Copy resume command",
+                        label,
                         IconName::Copy,
                         Box::new(move |_, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
@@ -946,7 +994,8 @@ impl SessionsPanel {
         let finished = sessions
             .filter(|session| session.activity == Activity::Finished)
             .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
-            .filter_map(|session| Some(session.beacon.as_ref()?.key.clone()))
+            .filter(|session| session.beacon.is_some() || session.wsl.is_some())
+            .map(|session| session.id.clone())
             .collect::<Vec<_>>();
         let (panel, alerts_open) = (cx.entity(), self.alerts_open);
         PopupMenu::build(window, cx, move |menu, _, _| {
@@ -987,11 +1036,11 @@ impl SessionsPanel {
                     PopupMenuItem::new("Mark all finished as seen")
                         .icon(icon(IconName::Check, 14.))
                         .on_click(move |_, _, cx| {
-                            for session_id in finished.clone() {
-                                hub.update(cx, |hub, cx| {
-                                    hub.tell_beacon(Request::Acknowledge { session_id }, cx);
-                                });
-                            }
+                            hub.update(cx, |hub, cx| {
+                                for id in &finished {
+                                    hub.saw(id, cx);
+                                }
+                            });
                         }),
                 );
             }

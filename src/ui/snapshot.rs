@@ -105,7 +105,11 @@ impl Hub {
                     "name": window.label(),
                     "used": window.used_at(now),
                     "resets": window.resets_ms,
-                })).collect::<Vec<_>>(),
+                })).chain(limits.spend.iter().map(|spend| json!({
+                    "name": "Extra usage",
+                    "used": spend.used_percent,
+                    "resets": null,
+                }))).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
     }

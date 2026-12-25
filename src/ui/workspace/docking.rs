@@ -684,30 +684,38 @@ impl Workspace {
 
     pub(super) fn badge(&self, key: &str, cx: &App) -> Option<Div> {
         let ink = ink(cx);
-        let hub = self.hub.read(cx);
-        let color = match key {
-            "sessions" => {
-                let sight = self.desk.read(cx).sight(hub);
-                hub.live
-                    .sessions
-                    .iter()
-                    .any(|session| {
-                        session.activity == Activity::NeedsYou
-                            && sight.calls(&session.id, session.cwd.as_deref())
-                    })
-                    .then_some(ink.warning)
-            }
+        match key {
+            "sessions" => match self.calling(cx) {
+                0 => None,
+                calling => Some(
+                    div()
+                        .absolute()
+                        .rounded_full()
+                        .flex()
+                        .justify_center()
+                        .min_w(px(13.))
+                        .px(px(3.))
+                        .bg(ink.warning)
+                        .text_size(px(9.))
+                        .line_height(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink.background)
+                        .child(calling.to_string()),
+                ),
+            },
             _ => None,
-        }?;
-        Some(
-            div()
-                .absolute()
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(ink.surface)
-                .bg(color),
-        )
+        }
+    }
+
+    pub(super) fn calling(&self, cx: &App) -> usize {
+        let hub = self.hub.read(cx);
+        let sight = self.desk.read(cx).sight(hub);
+        let live = hub.live.sessions.iter();
+        live.filter(|session| {
+            session.activity == Activity::NeedsYou
+                && sight.calls(&session.id, session.cwd.as_deref())
+        })
+        .count()
     }
 
     fn headings(&mut self, area: Area, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -22,6 +22,7 @@ Lattice goes on the internet only for the things listed below.
 | Anthropic or OpenAI, through Claude Code or Codex | Only when you press the button that lets an agent write a commit message or a pull request | For a commit message, the staged changes, or every change with the contents of new files when nothing is staged. For a pull request, the changes on its branch. Also the names of the changed files, recent commit messages, the repository's pull request template and what you typed. Lattice starts the agent's own program with the sign-in it already has, and doesn't see that sign-in. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
+| Anthropic, through Claude Code's own program | Every 15 minutes while you use Lattice, every 5 while a session works, and when you press the button in Usage, only if you have Claude Code sessions. Switch **Usage** or **Claude Code** off in **Customise** to stop it. | Lattice runs `claude` with a question about your plan limits and what you spent. It uses the sign-in Claude Code already has and no tokens. Lattice doesn't see that sign-in. |
 | OpenAI or Google, through Codex's or Antigravity's own program | When you open the list of models for that agent while asking it something | Lattice runs `codex debug models` or `agy models`, which ask for the models your account can use. Lattice doesn't see the sign-in. |
 | The service you choose for alerts on your phone | Only if you turn this on in **Settings > Agents** | The session's title and project, what it waits for and the start of the request |
 | Discord, through its app on this PC | Only with the **Discord** mod on in **Customise** | That you use Lattice, its version, since when, how many agents are working or waiting for an answer, and which ones. Only if you switch them on under the mod: their models, how many tokens you used today, the name of your open folder, the branch of a session in it and the title of a session. You can switch any of it off there. Discord shows it on your profile to the people who can see your activity, and gets the pictures on it from GitHub. |
@@ -44,8 +45,11 @@ not add to it.
 - The session files that Claude Code, Codex and Antigravity keep on your PC, and what Claude Code
   notes about its background sessions, to list and show them.
 - The folders you open.
-- In VS Code's own folder, your snippets.
-- In a running WSL distribution, the sessions of the same agents, if you use WSL.
+- In VS Code's own folder, your snippets. Also the session groups of its Claude Code panel, only when
+  you bring them in.
+- In a running WSL distribution, the sessions of the same agents, if you use WSL. While Claude Code runs
+  there, Lattice reads its notes about running and background sessions every 2 seconds, and the end of a
+  conversation to put it in the notification.
 - The bookmarks and history of your other browsers, only if you turn on their suggestions. They are
   used on the PC and are not sent anywhere.
 

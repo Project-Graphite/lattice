@@ -4,7 +4,7 @@ use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
 use crate::wsl;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -156,11 +156,12 @@ struct Scanned {
 struct Share {
     generation: u64,
     sessions: Vec<SessionRecord>,
+    limits: Option<Limits>,
 }
 
 struct Library {
     home: PathBuf,
-    shares: HashMap<String, Share>,
+    shares: BTreeMap<String, Share>,
     connection: Connection,
     files: HashMap<PathBuf, FileState>,
     codex_limits: Option<Limits>,
@@ -220,6 +221,8 @@ impl Library {
                 Some(Limits {
                     agent: Agent::Codex,
                     account: None,
+                    owner: None,
+                    spend: None,
                     at_ms,
                     windows: serde_json::from_str(&windows).ok()?,
                 })
@@ -227,7 +230,7 @@ impl Library {
         let listener = Listener::open(&connection)?;
         Ok(Self {
             home,
-            shares: HashMap::new(),
+            shares: BTreeMap::new(),
             connection,
             files,
             codex_limits,
@@ -287,14 +290,12 @@ impl Library {
                 })
         });
         for (name, home, generation) in due {
-            let sessions = self.shared(&name, &home);
-            self.shares.insert(
-                name,
-                Share {
-                    generation,
-                    sessions,
-                },
-            );
+            let share = Share {
+                generation,
+                sessions: self.shared(&name, &home),
+                limits: limits::claude_in_wsl(&name, &home),
+            };
+            self.shares.insert(name, share);
         }
         let mut changed = found
             .into_values()
@@ -581,7 +582,11 @@ impl Library {
         let mut limits = if self.left.out(Agent::Claude) {
             Vec::new()
         } else {
+            let shares = self.shares.iter().filter(|(name, _)| !wsl::gone(name));
             limits::claude(&self.home)
+                .into_iter()
+                .chain(shares.filter_map(|(_, share)| share.limits.clone()))
+                .collect()
         };
         limits.extend(
             self.codex_limits

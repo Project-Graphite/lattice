@@ -1,7 +1,7 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
 use super::session::SessionTab;
-use super::workspace::{GroupOpenTabs, NewGroup};
+use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
 use crate::agents::Agent;
 use crate::files;
@@ -10,6 +10,7 @@ use crate::live::{Activity, InBeacon};
 use crate::scopes::{Sight, homes, lead};
 use crate::settings::Shared;
 use crate::theme::ink;
+use crate::vscode_groups::{self, Found};
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -165,6 +166,51 @@ impl Hub {
         );
         self.say(format!("Made {name}"), cx);
         id
+    }
+
+    pub fn import_groups(&mut self, cx: &mut Context<Self>) {
+        let home = self.paths.home.clone();
+        let reading = cx.background_spawn(async move { vscode_groups::read(&home) });
+        cx.spawn(async move |this, cx| {
+            let found = reading.await;
+            this.update(cx, |this, cx| match found {
+                Ok(found) => this.take_in(found, cx),
+                Err(problem) => this.fail(problem, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn take_in(&mut self, found: Vec<Found>, cx: &mut Context<Self>) {
+        let mut brought = 0;
+        for Found { name, session_ids } in found {
+            let mut groups = self.state.groups.all().iter();
+            let known = groups.find(|group| group.name == name);
+            let members = session_ids
+                .iter()
+                .filter_map(|id| self.session_member(id))
+                .filter(|member| known.is_none_or(|group| group.place_of(member).is_none()))
+                .collect::<Vec<_>>();
+            if members.is_empty() {
+                continue;
+            }
+            brought += members.len();
+            match known.map(|group| group.id) {
+                Some(id) => self.add_to_group(id, members, None, cx),
+                None => {
+                    self.create_group(&name, members, cx);
+                }
+            }
+        }
+        match brought {
+            0 => self.say("There is nothing new in VS Code's session groups", cx),
+            1 => self.say("Brought 1 session from VS Code's groups", cx),
+            brought => self.say(
+                format!("Brought {brought} sessions from VS Code's groups"),
+                cx,
+            ),
+        }
     }
 
     pub fn add_to_group(
@@ -1300,6 +1346,16 @@ impl Render for GroupsPanel {
             .child(panel_header(
                 "Groups",
                 h_flex()
+                    .child(
+                        tool(
+                            "import-groups",
+                            IconName::FolderInput,
+                            "Bring in VS Code's session groups",
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ImportGroups), cx);
+                        }),
+                    )
                     .child(
                         tool("group-tabs", IconName::ListPlus, "Group the open tabs").on_click(
                             |_, window, cx| {

@@ -54,6 +54,7 @@ mod settings;
 #[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
 mod snippets;
+mod status_line;
 mod strata;
 #[cfg_attr(target_os = "linux", path = "linux/system.rs")]
 mod system;
@@ -64,6 +65,7 @@ mod tray;
 mod ui;
 mod updates;
 mod versions;
+mod vscode_groups;
 #[cfg_attr(target_os = "linux", path = "linux/watch.rs")]
 mod watch;
 mod worktime;
@@ -71,7 +73,7 @@ mod wsl;
 
 use gpui_kit::*;
 use settings::{Settings, State};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -203,6 +205,15 @@ fn main() {
                 2
             }
         });
+    }
+    if first == Some(status_line::ARG) {
+        let mut told = String::new();
+        if std::io::stdin().read_to_string(&mut told).is_ok()
+            && let Some(line) = status_line::line(&told)
+        {
+            println!("{line}");
+        }
+        return;
     }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()

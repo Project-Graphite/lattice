@@ -73,6 +73,15 @@ pub struct Job {
     pub account: Option<PathBuf>,
 }
 
+impl Job {
+    pub fn end(&mut self) {
+        self.running = false;
+        if self.state == State::Working {
+            self.state = State::Stopped;
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
@@ -93,8 +102,10 @@ struct Roster {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Worker {
     pid: u32,
+    proc_start: Option<String>,
 }
 
 fn folders(home: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
@@ -113,43 +124,66 @@ fn folders(home: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
 pub fn read(home: &Path) -> Vec<Job> {
     let mut jobs = Vec::<Job>::new();
     for (folder, account) in folders(home) {
-        let roster = fs::read(folder.join("daemon").join("roster.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Roster>(&bytes).ok())
-            .unwrap_or_default();
-        for entry in fs::read_dir(folder.join("jobs"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Ok(id) = entry.file_name().into_string() else {
-                continue;
-            };
-            if jobs.iter().any(|job| job.id == id) {
-                continue;
-            }
-            let running = roster
-                .workers
-                .get(&id)
-                .is_some_and(|worker| is_running(worker.pid));
-            if let Some(job) = fs::read(entry.path().join("state.json"))
-                .ok()
-                .and_then(|bytes| job(id, &bytes, running, account.clone()))
-            {
+        let found = read_folder(&folder, account.as_ref(), None);
+        for job in found {
+            if jobs.iter().all(|known| known.id != job.id) {
                 jobs.push(job);
             }
         }
     }
+    sort(&mut jobs);
+    jobs
+}
+
+pub fn read_in_wsl(distro: &str, home: &Path) -> Vec<Job> {
+    let mut jobs = read_folder(&home.join(".claude"), None, Some(distro));
+    sort(&mut jobs);
+    jobs
+}
+
+pub fn sort(jobs: &mut [Job]) {
     jobs.sort_by(|a, b| {
         b.updated_ms
             .cmp(&a.updated_ms)
             .then_with(|| a.id.cmp(&b.id))
     });
-    jobs
 }
 
-fn job(id: String, bytes: &[u8], running: bool, account: Option<PathBuf>) -> Option<Job> {
-    let saved = serde_json::from_slice::<Saved>(bytes).ok()?;
+fn read_folder(folder: &Path, account: Option<&PathBuf>, distro: Option<&str>) -> Vec<Job> {
+    let roster = fs::read(folder.join("daemon").join("roster.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Roster>(&bytes).ok())
+        .unwrap_or_default();
+    fs::read_dir(folder.join("jobs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().into_string().ok()?;
+            let running = roster.workers.get(&id).is_some_and(|worker| match distro {
+                Some(distro) => wsl::is_running(distro, worker.pid, worker.proc_start.as_deref()),
+                None => is_running(worker.pid),
+            });
+            let bytes = fs::read(entry.path().join("state.json")).ok()?;
+            job(id, &bytes, running, account.cloned(), distro)
+        })
+        .collect()
+}
+
+fn job(
+    id: String,
+    bytes: &[u8],
+    running: bool,
+    account: Option<PathBuf>,
+    distro: Option<&str>,
+) -> Option<Job> {
+    let mut saved = serde_json::from_slice::<Saved>(bytes).ok()?;
+    if let Some(distro) = distro {
+        saved.cwd = wsl::unc(distro, &saved.cwd.to_string_lossy());
+        saved.link_scan_path = saved
+            .link_scan_path
+            .map(|path| wsl::unc(distro, &path.to_string_lossy()));
+    }
     let state = State::read(&saved.state, running);
     let written_ms = saved
         .link_scan_path
@@ -254,13 +288,22 @@ fn environment(account: Option<&Path>) -> HashMap<String, String> {
 }
 
 fn run(home: &Path, cwd: &Path, account: Option<&Path>, args: &[String]) -> Result<String, String> {
-    let program = launch::binary(Agent::Claude, home)
-        .ok_or("Claude Code is not installed where Lattice looks for it")?;
-    let cwd = if cwd.is_dir() { cwd } else { home };
-    let output = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .envs(environment(account))
+    let mut command = if wsl::split(cwd).is_some() {
+        let launch = launch::call(Agent::Claude, args.to_vec(), Some(cwd.to_owned()), home)?;
+        let mut command = Command::new(launch.program);
+        command.args(launch.args);
+        command
+    } else {
+        let program = launch::binary(Agent::Claude, home)
+            .ok_or("Claude Code is not installed where Lattice looks for it")?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(if cwd.is_dir() { cwd } else { home })
+            .envs(environment(account));
+        command
+    };
+    let output = command
         .quietly()
         .output()
         .map_err(|error| format!("Claude Code could not start: {error}"))?;
@@ -296,10 +339,7 @@ fn started(said: &str) -> Option<&str> {
         .find(|word| word.len() >= 8 && word.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-pub fn start(home: &Path, start: &Start, settings: &Settings) -> Result<String, String> {
-    if wsl::split(&start.cwd).is_some() {
-        return Err("Background sessions cannot be started inside WSL yet".to_owned());
-    }
+pub fn start(home: &Path, start: &Start, settings: &Settings) -> Result<Option<Job>, String> {
     let mut args = start.args();
     let own = settings.agent_args.get(Agent::Claude.key());
     args.extend(
@@ -309,10 +349,11 @@ pub fn start(home: &Path, start: &Start, settings: &Settings) -> Result<String, 
     );
     let said = run(home, &start.cwd, start.account.as_deref(), &args)?;
     let id = started(&said).ok_or_else(|| said.clone())?;
-    Ok(read(home)
-        .into_iter()
-        .find(|job| job.id == id)
-        .map_or_else(|| id.to_owned(), |job| job.session_id))
+    let jobs = match wsl::split(&start.cwd).and_then(|(distro, _)| wsl::home_of(&distro)) {
+        Some((distro, home)) => read_in_wsl(&distro, &home),
+        None => read(home),
+    };
+    Ok(jobs.into_iter().find(|job| job.id == id))
 }
 
 pub fn stop(home: &Path, job: &Job) -> Result<(), String> {
@@ -351,24 +392,22 @@ fn removal(said: String) -> Removal {
 }
 
 pub fn attach(home: &Path, job: &Job) -> Result<Launch, String> {
-    let program = launch::binary(Agent::Claude, home)
-        .ok_or("Claude Code is not installed where Lattice looks for it")?;
-    let script = program.extension().is_some_and(|end| end == "cmd");
-    let program = program.to_string_lossy().into_owned();
-    let mut args = vec!["attach".to_owned(), job.id.clone()];
-    let program = if script {
-        args.splice(0..0, ["/c".to_owned(), program]);
-        "cmd.exe".to_owned()
-    } else {
-        program
-    };
-    Ok(Launch {
-        program,
-        args,
-        cwd: Some(job.cwd.clone()).filter(|cwd| cwd.is_dir()),
-        env: environment(job.account.as_deref()),
-        image_paste: b"\x1bv",
-    })
+    called("attach", home, job)
+}
+
+pub fn logs(home: &Path, job: &Job) -> Result<Launch, String> {
+    called("logs", home, job)
+}
+
+fn called(what: &str, home: &Path, job: &Job) -> Result<Launch, String> {
+    let mut launch = launch::call(
+        Agent::Claude,
+        vec![what.to_owned(), job.id.clone()],
+        Some(job.cwd.clone()).filter(|cwd| wsl::is_dir(cwd)),
+        home,
+    )?;
+    launch.env = environment(job.account.as_deref());
+    Ok(launch)
 }
 
 #[cfg(test)]
@@ -388,6 +427,7 @@ mod tests {
                 saved(state).as_bytes(),
                 running,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -400,7 +440,45 @@ mod tests {
         assert_eq!(read("working", false).state, State::Stopped);
         assert_eq!(read("blocked", false).state.activity(), Activity::NeedsYou);
         assert_eq!(read("done", true).state.label(), "Done");
-        assert!(job("x".to_owned(), b"{}", true, None).is_none());
+        assert!(job("x".to_owned(), b"{}", true, None, None).is_none());
+    }
+
+    #[test]
+    fn a_job_ends_with_the_system_it_ran_in() {
+        let ended = |state: &str| {
+            let saved = format!(r#"{{"state":"{state}","sessionId":"a","cwd":"/work"}}"#);
+            let mut job = job("a".to_owned(), saved.as_bytes(), true, None, None).unwrap();
+            job.end();
+            (job.state, job.running)
+        };
+        assert_eq!(ended("working"), (State::Stopped, false));
+        assert_eq!(ended("done"), (State::Done, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_job_inside_wsl_is_found_through_its_share_and_opened_there() {
+        let saved = br#"{"state":"working","sessionId":"0a1b2c3d-1","cwd":"/home/me/my app","linkScanPath":"/home/me/.claude/projects/p/a.jsonl"}"#;
+        let job = job("0a1b2c3d".to_owned(), saved, false, None, Some("Ubuntu")).unwrap();
+        assert_eq!(job.cwd, Path::new(r"\\wsl.localhost\Ubuntu\home\me\my app"));
+        assert_eq!(
+            job.transcript.as_deref(),
+            Some(Path::new(
+                r"\\wsl.localhost\Ubuntu\home\me\.claude\projects\p\a.jsonl"
+            ))
+        );
+        let launch = attach(Path::new(r"C:\Users\me"), &job).unwrap();
+        assert_eq!(launch.program, "wsl.exe");
+        assert_eq!(
+            launch.args[..4],
+            ["-d", "Ubuntu", "--cd", "/home/me/my app"]
+        );
+        assert!(
+            launch
+                .args
+                .ends_with(&["claude", "attach", "0a1b2c3d"].map(str::to_owned))
+        );
+        assert_eq!(launch.cwd, None);
     }
 
     #[test]

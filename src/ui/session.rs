@@ -6,17 +6,21 @@ use super::requests::{RequestCard, press, sync};
 use super::saying::type_into;
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
-use super::{Hub, Open, agent_icon, background, context, empty, icon, now_ms, state_mark, tool};
+use super::{
+    Hub, Open, agent_icon, ago, background, context, empty, icon, now_ms, state_mark, tool,
+};
 use crate::agents::background::{self as jobs, Job};
 use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Entry, Transcript};
-use crate::agents::{Agent, launch, said};
+use crate::agents::{Agent, Origin, launch, said};
 use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::terminal::{Launch, Terminal, TerminalEvent, tagged};
 use crate::theme::{MONO_FONT, ink};
+use crate::worktime::dollars;
+use crate::wsl;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -652,6 +656,9 @@ impl SessionTab {
         });
         match opened {
             Ok(terminal) => {
+                if self.agent.is_some() && self.cwd.as_deref().and_then(wsl::split).is_some() {
+                    wsl::expect_a_session();
+                }
                 self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
                 self.terminal = Some(terminal);
                 self.heading = None;
@@ -879,7 +886,8 @@ impl SessionTab {
         let Some((agent, path, updated_ms)) = self.transcript(cx) else {
             return;
         };
-        if self.part || self.read_ms == Some(updated_ms) {
+        let stopped = self.read_to.is_some() && wsl::asleep(&path);
+        if self.part || stopped || self.read_ms == Some(updated_ms) {
             return;
         }
         self.read_ms = Some(updated_ms);
@@ -1288,13 +1296,24 @@ impl SessionTab {
         let live = self.id.as_ref().and_then(|id| hub.live_session(id));
         let job = self.job(cx).cloned();
         let elsewhere = live.is_some() && job.is_none() && self.terminal.is_none();
+        let tally = record.map(|record| &record.tally);
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),
             live.and_then(|live| live.branch.clone())
                 .or_else(|| record.and_then(|record| record.branch.clone())),
             live.and_then(|live| live.model.clone())
                 .or_else(|| record.and_then(|record| record.model.clone())),
+            tally
+                .and_then(|tally| tally.effort.as_ref())
+                .map(|effort| format!("{effort} effort")),
             live.and_then(|live| live.account.clone()),
+            tally
+                .and_then(|tally| tally.started_ms)
+                .map(|at| match ago(at).as_str() {
+                    "now" => "just started".to_owned(),
+                    ago => format!("started {ago} ago"),
+                }),
+            tally.and_then(|tally| tally.cost).map(dollars),
         ]
         .into_iter()
         .flatten()
@@ -1303,6 +1322,12 @@ impl SessionTab {
         let can_continue =
             self.terminal.is_none() && (job.is_some() || record.is_some_and(launch::can_resume));
         let fill = self.id.as_ref().and_then(|id| hub.fill(id));
+        let request = tally.and_then(|tally| tally.pull_request.clone());
+        let open_in = elsewhere.then(|| match record.map(|record| record.origin) {
+            Some(Origin::Editor) => "Open in VS Code",
+            Some(Origin::App) => "Open in its app",
+            _ => "Open in another terminal",
+        });
         h_flex()
             .h(px(38.))
             .flex_shrink_0()
@@ -1329,6 +1354,7 @@ impl SessionTab {
             .when(job.is_some(), |this| {
                 this.child(background::chip("Background", cx))
             })
+            .children(open_in.map(|place| background::chip(place, cx)))
             .child(
                 div()
                     .flex_1()
@@ -1337,6 +1363,18 @@ impl SessionTab {
                     .text_color(ink.muted)
                     .child(facts),
             )
+            .children(request.map(|(number, url)| {
+                Button::new("pull-request")
+                    .ghost()
+                    .xsmall()
+                    .icon(icon(IconName::GitPullRequest, 13.))
+                    .label(format!("#{number}"))
+                    .tooltip("Open its pull request")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let open = Open::Web(url.clone());
+                        this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                    }))
+            }))
             .children(fill.map(|fill| context::mark(fill, "context", cx)))
             .when(self.turns(), |this| {
                 this.child(

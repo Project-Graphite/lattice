@@ -2,6 +2,7 @@
 mod apart_tests;
 mod asking;
 pub mod beside;
+mod closed;
 mod custom;
 #[cfg(test)]
 mod debug_tests;
@@ -36,12 +37,14 @@ pub use spaces::{
 };
 
 use super::changes::{ChangesTab, What, review};
+use super::companions::Company;
 use super::customise::Customise;
 use super::customised::ModPart;
 use super::debug_panel::{DebugPanel, Start};
 use super::debugger::Debugger;
 use super::desk::{Desk, DeskEvent};
 use super::drag::{Dragged, Load};
+use super::drives;
 use super::explorer::{Explorer, ExplorerEvent};
 use super::file_history::HistoryTab;
 use super::groups::{GroupsEvent, GroupsPanel};
@@ -103,6 +106,7 @@ const RAIL_EDGE: f32 = 8.;
 const BOTTOM: u64 = 0;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 const LIMITS_EVERY_MS: u64 = 15 * 60_000;
+const LIMITS_AT_WORK_MS: u64 = 5 * 60_000;
 
 actions!(
     lattice,
@@ -163,6 +167,7 @@ actions!(
         ShowGroups,
         NewGroup,
         GroupOpenTabs,
+        ImportGroups,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -389,6 +394,11 @@ fn commands() -> Vec<(IconName, &'static str, Box<dyn Action>)> {
             IconName::ListPlus,
             "Group the open tabs",
             Box::new(GroupOpenTabs),
+        ),
+        (
+            IconName::FolderInput,
+            "Bring in VS Code's session groups",
+            Box::new(ImportGroups),
         ),
         (IconName::ZoomIn, "Zoom in", Box::new(ZoomIn)),
         (IconName::ZoomOut, "Zoom out", Box::new(ZoomOut)),
@@ -779,6 +789,7 @@ pub struct Workspace {
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
     zoomed: u32,
     notifier: Entity<Notifier>,
+    company: Entity<Company>,
     groups: Entity<GroupsPanel>,
     tabs: Vec<Tab>,
     panes: Tree<Pane>,
@@ -883,6 +894,7 @@ impl Workspace {
         let debugging = cx.new(|cx| DebugPanel::new(desk.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
         let home = cx.new(|cx| Home::new(desk.clone(), window, cx));
+        let company = cx.new(|cx| Company::new(desk.clone(), window, cx));
         let groups = cx.new(|cx| GroupsPanel::new(desk.clone(), cx));
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -900,6 +912,7 @@ impl Workspace {
                 _ if !this.is_front(cx) => {}
                 HubEvent::Open(open) => this.open(open.clone(), window, cx),
                 HubEvent::OpenQuietly(open) => this.open_quietly(open.clone(), window, cx),
+                HubEvent::Started(id) => this.open_behind(id.clone(), window, cx),
                 HubEvent::Raise => bring_forward(window, cx),
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::Folder(folder) => {
@@ -1029,6 +1042,7 @@ impl Workspace {
             mod_panels: BTreeMap::new(),
             zoomed: 100,
             notifier,
+            company,
             groups,
             tabs: Vec::new(),
             panes: Tree::Pane(Pane::new(pane)),
@@ -1138,7 +1152,14 @@ impl Workspace {
         let (hub, desk) = (self.hub.clone(), self.desk.clone());
         match open {
             Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
-                let view = cx.new(|cx| SessionTab::past(hub, id, window, cx));
+                let kept = hub.update(cx, |hub, _| hub.without_tab.remove(&id));
+                let view = match kept.filter(|view| view.read(cx).is_running(cx)) {
+                    Some(view) => {
+                        view.update(cx, |view, cx| view.settle_in(window, cx));
+                        view
+                    }
+                    None => cx.new(|cx| SessionTab::past(hub, id, window, cx)),
+                };
                 self.session_view(view, window, cx)
             }
             Open::NewSession {
@@ -2110,15 +2131,20 @@ impl Workspace {
         if self.holder(id).is_none() {
             return;
         }
-        match self.at_risk(id, cx) {
-            Some(reason) => self.confirm(
+        let risk = self.at_risk(id, cx);
+        match (risk, self.session_in(id, cx)) {
+            (Some(_), Some(session)) if self.hub.read(cx).settings.keep_closed => {
+                self.close_and_keep(id, session, window, cx);
+            }
+            (Some(_), Some(session)) => self.ask_to_keep(id, session, window, cx),
+            (Some(reason), None) => self.confirm(
                 ("Close this tab?", "Close it"),
                 reason.to_owned(),
                 move |this, window, cx| this.drop_tab(id, window, cx),
                 window,
                 cx,
             ),
-            None => {
+            (None, _) => {
                 if let View::Session(view) = &self.entry(id).view
                     && let Some(said) = view.read(cx).stays(cx)
                 {
@@ -2420,6 +2446,7 @@ impl Workspace {
         self.keep_place(window, cx);
         let others = self.hub.update(cx, |hub, _| {
             hub.screens.leaving = true;
+            hub.without_tab.clear();
             let others = hub.screens.beside(self.window);
             others.cloned().collect::<Vec<Screen>>()
         });
@@ -2457,7 +2484,10 @@ impl Workspace {
         let hub = self.hub.read(cx);
         let updating = hub.update.is_installing();
         let others = hub.screens.beside(self.window).cloned().collect::<Vec<_>>();
+        let alone = hub.without_tab.values();
+        let alone = alone.filter(|view| view.read(cx).is_busy(cx)).count();
         let mut risks = self.risks(cx);
+        risks.busy += alone;
         for other in others {
             if let Some(other) = other.workspace.upgrade() {
                 risks = risks.and(other.update(cx, |other, cx| other.risks(cx)));
@@ -2531,8 +2561,13 @@ impl Workspace {
             self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
         }
         if window.is_window_active() {
-            self.hub
-                .update(cx, |hub, cx| hub.ask_for_limits(LIMITS_EVERY_MS, cx));
+            self.hub.update(cx, |hub, cx| {
+                hub.ask_for_limits(LIMITS_EVERY_MS, cx);
+                let mut live = hub.live.sessions.iter();
+                if live.any(|session| session.activity == Activity::Working) {
+                    hub.ask_claude(LIMITS_AT_WORK_MS, cx);
+                }
+            });
         }
         cx.notify();
     }
@@ -3064,6 +3099,36 @@ impl Workspace {
         }
     }
 
+    fn window_title(&self, cx: &App) -> String {
+        let space = self.spaces[self.shown].name();
+        let calling = match self.calling(cx) {
+            0 => String::new(),
+            calling => format!("({calling}) "),
+        };
+        match self.active().and_then(|id| self.view(id)) {
+            Some(view @ View::Session(_)) => {
+                format!("{calling}{} - {space} - {TITLE}", view.title(cx))
+            }
+            _ => format!("{calling}{space} - {TITLE}"),
+        }
+    }
+
+    fn open_behind(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let here = self.desk.read(cx).sight(hub).has(&id, hub.cwd_of(&id));
+        let open = Open::Kept(Box::new(Open::Session(id)));
+        match self.elsewhere(&open, cx) {
+            Some(screen) => screen.update(cx, move |other, window, cx| {
+                other.place(open, None, window, cx);
+            }),
+            None if here => {
+                self.place(open, None, window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let undo = self.undo_button(cx);
@@ -3102,11 +3167,11 @@ impl Workspace {
         let tightest = Agent::ALL.map(|agent| {
             limits
                 .iter()
-                .filter(|limits| limits.agent == agent && limits.account.is_none())
-                .flat_map(|limits| &limits.windows)
-                .map(|window| (window.used_at(now), window.label()))
-                .max_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(used, label)| (agent, used, label))
+                .find(|limits| limits.agent == agent)?
+                .used_at(now)
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(label, used)| (agent, used, label))
         });
         let beacon = hub.live.source != Source::Files;
         h_flex()
@@ -3314,7 +3379,7 @@ impl Render for Workspace {
         if !cx.has_active_drag() && self.carrying.take() == Some(docking::Carrying::Edge) {
             cx.defer_in(window, Self::rearranged);
         }
-        let title = format!("{} - {TITLE}", self.spaces[self.shown].name());
+        let title = self.window_title(cx);
         if self.titled != title {
             window.set_window_title(&title);
             self.titled = title;
@@ -3555,6 +3620,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GroupOpenTabs, window, cx| {
                 this.group_open_tabs(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ImportGroups, _, cx| {
+                this.hub.update(cx, |hub, cx| hub.import_groups(cx));
+            }))
             .on_action(cx.listener(|this, open: &OpenGroup, window, cx| {
                 this.open_group_at(open.0, window, cx);
             }))
@@ -3565,6 +3633,10 @@ impl Render for Workspace {
             }))
             .children(switcher)
             .child(body)
+            .when(self.company.read(cx).is_out(cx), |this| {
+                this.child(self.company.clone())
+            })
+            .children(drives::bars(&self.hub, cx))
             .children(updater::bar(&self.hub, cx))
             .when(!self.hub.read(cx).hides("status-bar"), |this| {
                 this.child(self.status_bar(cx))

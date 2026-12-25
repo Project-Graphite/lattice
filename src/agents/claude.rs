@@ -25,11 +25,14 @@ struct Line {
     cwd: Option<String>,
     git_branch: Option<String>,
     entrypoint: Option<String>,
+    effort: Option<String>,
     is_meta: Option<bool>,
     is_sidechain: Option<bool>,
     compact_metadata: Option<Compacted>,
     total_lines_added: Option<u64>,
     total_lines_removed: Option<u64>,
+    #[serde(rename = "totalCostUSD")]
+    total_cost: Option<f64>,
     pr_number: Option<u64>,
     pr_url: Option<String>,
     ai_title: Option<String>,
@@ -76,6 +79,9 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         return None;
     }
     let line: Line = serde_json::from_str(line).ok()?;
+    if head.tally.started_ms.is_none() {
+        head.tally.started_ms = line.timestamp.as_deref().and_then(text::iso_ms);
+    }
     match line.kind.as_str() {
         "ai-title" if !head.named => head.title = line.ai_title.or(head.title.take()),
         "custom-title" => {
@@ -84,6 +90,7 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         }
         "cost-state" => {
             head.tally.lines = line.total_lines_added.zip(line.total_lines_removed);
+            head.tally.cost = line.total_cost;
         }
         "pr-link" => {
             head.tally.pull_request = line.pr_number.zip(line.pr_url);
@@ -92,6 +99,9 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
             head.cwd = line.cwd.or(head.cwd.take());
             head.branch = line.git_branch.or(head.branch.take());
             head.entrypoint = line.entrypoint.or(head.entrypoint.take());
+            if line.is_sidechain != Some(true) {
+                head.tally.effort = line.effort.or(head.tally.effort.take());
+            }
         }
         "system" => {
             head.tally.tokens = line
@@ -276,16 +286,31 @@ mod tests {
         let mut head = Head::default();
         for line in [
             r#"{"type":"cost-state","totalLinesAdded":3,"totalLinesRemoved":1}"#,
-            r#"{"type":"cost-state","totalLinesAdded":12,"totalLinesRemoved":4}"#,
+            r#"{"type":"cost-state","totalLinesAdded":12,"totalLinesRemoved":4,"totalCostUSD":0.42}"#,
             r#"{"type":"pr-link","prNumber":7,"prUrl":"https://example.com/pull/7"}"#,
         ] {
             read_line(line, &mut head);
         }
         assert_eq!(head.tally.lines, Some((12, 4)));
+        assert_eq!(head.tally.cost, Some(0.42));
         assert_eq!(
             head.tally.pull_request,
             Some((7, "https://example.com/pull/7".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_session_knows_when_it_started_and_how_hard_it_thinks() {
+        let mut head = Head::default();
+        for line in [
+            r#"{"type":"user","timestamp":"1970-01-02T00:00:00Z","message":{"role":"user","content":"Go"}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-03T00:00:00Z","effort":"high","message":{"id":"a","model":"claude-opus-5-6"}}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"1970-01-03T00:00:00Z","effort":"low","message":{"id":"b","model":"claude-opus-5-6"}}"#,
+        ] {
+            read_line(line, &mut head);
+        }
+        assert_eq!(head.tally.started_ms, Some(86_400_000));
+        assert_eq!(head.tally.effort.as_deref(), Some("high"));
     }
 
     #[test]

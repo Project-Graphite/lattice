@@ -75,13 +75,19 @@ pub struct Notice {
 
 #[derive(Default)]
 pub struct Alerts {
-    seen: Option<HashMap<String, &'static str>>,
+    seen: HashMap<String, &'static str>,
+    connected: bool,
     batch: Vec<Raised>,
 }
 
 pub fn alerting(session: &LiveSession) -> Option<(&str, &'static str)> {
-    let beacon = session.beacon.as_ref()?;
-    Some((&beacon.key, beacon.needs.filter(|_| beacon.alerting)?))
+    match &session.beacon {
+        Some(beacon) => Some((&beacon.key, beacon.needs.filter(|_| beacon.alerting)?)),
+        None => {
+            let inside = session.wsl.as_ref()?;
+            Some((&session.id, inside.needs.filter(|_| !inside.quiet)?))
+        }
+    }
 }
 
 pub fn is_current(raised: &Raised, live: &Live) -> bool {
@@ -90,25 +96,28 @@ pub fn is_current(raised: &Raised, live: &Live) -> bool {
         .any(|session| alerting(session) == Some((&raised.key, raised.needs)))
 }
 
+pub fn is_ours(raised: &Raised, live: &Live) -> bool {
+    let from_beacon = |session: &LiveSession| {
+        let beacon = session.beacon.as_ref();
+        beacon.is_some_and(|beacon| beacon.key == raised.key)
+    };
+    !live.app_open || !live.sessions.iter().any(from_beacon)
+}
+
 impl Alerts {
     pub fn observe(&mut self, live: &Live) -> Vec<Raised> {
-        if live.config.is_none() {
-            self.seen = None;
-            self.batch.clear();
-            return Vec::new();
-        }
         let current = live
             .sessions
             .iter()
             .filter_map(alerting)
             .map(|(key, needs)| (key.to_owned(), needs))
             .collect();
-        let Some(seen) = self.seen.replace(current) else {
-            return Vec::new();
-        };
+        let seen = std::mem::replace(&mut self.seen, current);
+        let connected = std::mem::replace(&mut self.connected, live.config.is_some());
         let raised = live
             .sessions
             .iter()
+            .filter(|session| connected || session.beacon.is_none())
             .filter(|session| {
                 alerting(session).is_some_and(|(key, needs)| seen.get(key) != Some(&needs))
             })
@@ -124,6 +133,7 @@ impl Alerts {
         let mut batch = std::mem::take(&mut self.batch);
         batch.retain(|raised| {
             is_current(raised, live)
+                && is_ours(raised, live)
                 && if raised.needs == FINISHED {
                     finished
                 } else {
@@ -236,13 +246,12 @@ impl LimitWatch {
     pub fn observe(&mut self, limits: &[Limits], now: u64) -> Vec<(String, String)> {
         let mut crossed = Vec::new();
         for limits in limits {
-            for window in &limits.windows {
-                let used = window.used_at(now);
+            for (what, used) in limits.used_at(now) {
                 let level = CLOSE_PERCENT.iter().filter(|line| used >= **line).count();
                 let name = [
                     Some(limits.agent.name().to_owned()),
                     limits.account.clone(),
-                    Some(window.label()),
+                    Some(what),
                 ]
                 .into_iter()
                 .flatten()
@@ -336,7 +345,7 @@ fn allowable(request: &PendingDecision) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::live::{Activity, InBeacon};
+    use crate::live::{Activity, InBeacon, InWsl};
     use beacon_core::LiveConfig;
     use serde_json::{Value, json};
 
@@ -367,6 +376,18 @@ pub mod tests {
                 asks: None,
                 usage: None,
             }),
+            wsl: None,
+        }
+    }
+
+    fn in_wsl(id: &str, needs: Option<&'static str>) -> LiveSession {
+        LiveSession {
+            beacon: None,
+            wsl: Some(InWsl {
+                needs,
+                quiet: false,
+            }),
+            ..session(id, None)
         }
     }
 
@@ -408,6 +429,37 @@ pub mod tests {
         assert_eq!(alerts.flush(&waiting, true, true), None);
         alerts.observe(&Live::default());
         assert!(alerts.observe(&waiting).is_empty());
+    }
+
+    #[test]
+    fn a_session_in_wsl_alerts_without_beacon_and_beside_its_app() {
+        let without = |sessions| Live {
+            config: None,
+            ..live(sessions)
+        };
+        let mut alerts = Alerts::default();
+        alerts.observe(&without(vec![in_wsl("a", None)]));
+        let waiting = without(vec![in_wsl("a", Some("needs you"))]);
+        assert_eq!(alerts.observe(&waiting).len(), 1);
+        let notice = alerts.flush(&waiting, true, true).unwrap();
+        assert_eq!(notice.title, "Work on a needs you");
+
+        let mut hushed = waiting.clone();
+        hushed.sessions[0].wsl.as_mut().unwrap().quiet = true;
+        assert!(alerts.observe(&hushed).is_empty());
+        assert_eq!(alerts.observe(&waiting).len(), 1);
+
+        let mut open = live(vec![in_wsl("a", None), session("b", None)]);
+        open.app_open = true;
+        alerts.observe(&open);
+        let mut both = live(vec![
+            in_wsl("a", Some("needs you")),
+            session("b", Some("has a question")),
+        ]);
+        both.app_open = true;
+        assert_eq!(alerts.observe(&both).len(), 2);
+        let notice = alerts.flush(&both, true, true).unwrap();
+        assert_eq!(notice.session.as_deref(), Some("a"));
     }
 
     #[test]
