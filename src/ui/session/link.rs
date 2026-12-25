@@ -24,7 +24,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const TOGETHER: Duration = Duration::from_millis(30);
-
 const LOOKS_AGAIN: Duration = Duration::from_millis(50);
 const ENDS_WITHIN: Duration = Duration::from_secs(8);
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
