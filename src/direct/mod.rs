@@ -7,7 +7,7 @@ pub mod rpc;
 use crate::agents::steps::{Ending, Step};
 use crate::mailbox::Mailbox;
 use beacon_core::PermissionKind;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -60,6 +60,20 @@ pub struct Asked {
     pub lasting: Vec<(String, String)>,
 }
 
+impl Asked {
+    fn new(key: &str, kind: PermissionKind, tool: &str, input: Value) -> Self {
+        Self {
+            key: key.to_owned(),
+            kind,
+            tool: tool.to_owned(),
+            input,
+            why: None,
+            plan: None,
+            lasting: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Allow,
@@ -98,6 +112,14 @@ pub struct Offers {
     pub commands: Option<Vec<Offer>>,
 }
 
+impl Offers {
+    pub fn take(&mut self, new: Self) {
+        self.models = new.models.or(self.models.take());
+        self.modes = new.modes.or(self.modes.take());
+        self.commands = new.commands.or(self.commands.take());
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub key: String,
@@ -129,6 +151,34 @@ pub enum Command {
     Set(Status),
     Front(bool),
     End,
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn offer(key: &str, name: &str, about: &str) -> Offer {
+    Offer {
+        key: key.to_owned(),
+        name: name.to_owned(),
+        about: about.to_owned(),
+        opens_terminal: false,
+    }
+}
+
+fn questions(asked: impl Iterator<Item = (String, String, bool, Vec<(String, String)>)>) -> Value {
+    let questions = asked.map(|(question, header, several, options)| {
+        let options = options
+            .iter()
+            .map(|(label, about)| json!({"label": label, "description": about}))
+            .collect::<Vec<_>>();
+        json!({"question": question, "header": header, "multiSelect": several, "options": options})
+    });
+    json!({"questions": questions.collect::<Vec<_>>()})
 }
 
 fn unnamed(text: String) -> Command {

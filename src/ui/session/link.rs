@@ -92,12 +92,6 @@ pub struct Direct {
     _taking: Option<Task<()>>,
 }
 
-fn joined(known: &mut Offers, new: Offers) {
-    known.models = new.models.or(known.models.take());
-    known.modes = new.modes.or(known.modes.take());
-    known.commands = new.commands.or(known.commands.take());
-}
-
 impl Direct {
     pub fn is_moving(&self) -> bool {
         self.taking.is_some() || self.link.as_ref().is_some_and(|link| link.is_leaving)
@@ -497,7 +491,7 @@ impl SessionTab {
                     }
                 }
                 Event::Offers(offers) => {
-                    joined(&mut self.direct.offers, offers.clone());
+                    self.direct.offers.take(offers.clone());
                     self.show_offers(cx);
                 }
                 Event::Asks(asked) => {
