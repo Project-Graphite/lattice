@@ -75,7 +75,7 @@ fn talk<P: Protocol>(
     mut input: ChildStdin,
     heard: &Receiver<Heard>,
     told: &Mailbox<Event>,
-) -> Option<String> {
+) -> Result<Option<String>, &'static str> {
     let (mut out, started) = (Out::default(), Instant::now());
     let mut is_ready = false;
     protocol.begin(&mut out);
@@ -83,12 +83,12 @@ fn talk<P: Protocol>(
         for event in out.events.drain(..) {
             is_ready |= event == Event::Ready;
             if let Event::Gone(problem) = event {
-                return problem;
+                return Ok(problem);
             }
             told.send(event);
         }
         if write::<P>(&mut input, std::mem::take(&mut out.lines)).is_err() {
-            return Some("It ended unexpectedly".to_owned());
+            return Err("It ended unexpectedly");
         }
         let next = if is_ready {
             heard.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -97,10 +97,12 @@ fn talk<P: Protocol>(
         };
         match next {
             Ok(Heard::Message(message)) => protocol.hear(message, &mut out),
-            Ok(Heard::Command(Command::End)) | Err(RecvTimeoutError::Disconnected) => return None,
+            Ok(Heard::Command(Command::End)) | Err(RecvTimeoutError::Disconnected) => {
+                return Ok(None);
+            }
             Ok(Heard::Command(command)) => protocol.obey(command, &mut out),
-            Ok(Heard::Closed) => return Some("It ended unexpectedly".to_owned()),
-            Err(RecvTimeoutError::Timeout) => return Some("It did not answer".to_owned()),
+            Ok(Heard::Closed) => return Err("It ended unexpectedly"),
+            Err(RecvTimeoutError::Timeout) => return Err("It did not answer"),
         }
     }
 }
@@ -146,20 +148,20 @@ pub fn connect<P: Protocol>(launch: Launch, protocol: P) -> io::Result<Connectio
     let told = Mailbox::new();
     let (tells, holds) = (told.clone(), running.clone());
     thread::spawn(move || {
-        let problem = talk(protocol, input, &heard, &tells);
+        let ending = talk(protocol, input, &heard, &tells);
         let since = Instant::now();
         while !reader.is_finished() && since.elapsed() < ENDS_WITHIN {
             thread::sleep(Duration::from_millis(20));
         }
         end(&holds);
-        tells.send(Event::Gone(problem.map(|problem| {
+        tells.send(Event::Gone(ending.unwrap_or_else(|problem| {
             let said = complaints.lock().unwrap_or_else(PoisonError::into_inner);
             let said = said.chars().take(LONGEST_COMPLAINT).collect::<String>();
-            if said.is_empty() {
-                problem
+            Some(if said.is_empty() {
+                problem.to_owned()
             } else {
                 format!("{problem}: {said}")
-            }
+            })
         })));
     });
     Ok(Connection::new(told, move |command| {

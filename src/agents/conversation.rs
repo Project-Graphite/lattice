@@ -102,7 +102,7 @@ impl Conversation {
         self.places.push(place);
     }
 
-    fn settle(&mut self, entry: Entry, place: u64, pieces: &mut Vec<Entry>) {
+    fn settle(&mut self, mut entry: Entry, place: u64, pieces: &mut Vec<Entry>) {
         let since = self
             .entries
             .iter()
@@ -119,6 +119,14 @@ impl Conversation {
             self.places[at] = place;
             return;
         }
+        if let Entry::Step(step) = &mut entry
+            && step.outcome.is_some()
+            && !step.id.is_empty()
+            && let Some(known) = self.step(&step.id)
+        {
+            known.learn(std::mem::take(step));
+            return;
+        }
         let found = (0..pieces.len()).find(|&at| is_same(&self.live[at], &pieces[at], &entry));
         let mut left = 0;
         for _ in 0..found.unwrap_or(0) {
@@ -130,13 +138,16 @@ impl Conversation {
                 left += 1;
             }
         }
-        let mut entry = entry;
         if found.is_some() {
             self.gone.insert(self.live.remove(left).key);
             if let (Entry::Step(saved), Entry::Step(mut piece)) = (&mut entry, pieces.remove(left))
             {
-                piece.learn(std::mem::take(saved));
-                **saved = *piece;
+                if saved.outcome.is_some() {
+                    piece.learn(std::mem::take(saved));
+                    **saved = *piece;
+                } else {
+                    saved.learn(*piece);
+                }
             }
         }
         self.keep(entry, place);
