@@ -30,7 +30,7 @@ CloseApplications=no
 Source: "{#Ready}\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Lattice"; Filename: "{app}\lattice.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "Agents, terminals, folders, the web and Strata in one window"
+Name: "{autoprograms}\Lattice"; Filename: "{app}\lattice.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "Agents, terminals, folders, Git and the web in one window"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Lattice"; Flags: dontcreatekey uninsdeletevalue

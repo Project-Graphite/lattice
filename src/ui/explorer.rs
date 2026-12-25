@@ -1525,7 +1525,7 @@ impl Render for Explorer {
                 (None, _) => this.child(empty(
                     IconName::FolderOpen,
                     "No folder yet",
-                    "Choose a folder to see its files and its .agents and .archive hubs.",
+                    "Choose a folder to see its files.",
                     None,
                     cx,
                 )),

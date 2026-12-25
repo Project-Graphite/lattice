@@ -10,7 +10,7 @@ Copy-Item (Join-Path $ready '*') $folder -Force
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Lattice.lnk'))
 $shortcut.TargetPath = $program
 $shortcut.WorkingDirectory = $env:USERPROFILE
-$shortcut.Description = 'Agents, terminals, folders, the web and Strata in one window'
+$shortcut.Description = 'Agents, terminals, folders, Git and the web in one window'
 $shortcut.Save()
 "Installed $program"
 if ($running) { 'Lattice is open. Close it and open it again to use the new version.' }
