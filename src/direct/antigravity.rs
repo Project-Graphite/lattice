@@ -386,6 +386,13 @@ impl Antigravity {
                 self.refuse(setting.message, problem, out);
             }
             if what == "mode" {
+                self.later.retain(|command| match command {
+                    Command::Answer { key, .. } => {
+                        out.tell(Event::Settled(key.clone()));
+                        false
+                    }
+                    _ => true,
+                });
                 self.give_back(Ending::Failed, out);
             }
         }
@@ -1685,6 +1692,20 @@ mod tests {
         let lines = talk.lines();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["params"]["prompt"][0]["text"], GO_AHEAD);
+
+        talk.ends(12, "end_turn");
+        talk.obey(Command::Set(mode("plan")));
+        let options = configured("gemini-4-neon", "high", "plan");
+        talk.hear(json!({"id": 13, "result": {"configOptions": options}}));
+        talk.obey(message("m4", "Plan once more"));
+        plan(&mut talk, 14);
+        talk.obey(Command::Set(mode("default")));
+        talk.obey(answer("call_1", Answer::Allow));
+        talk.lines();
+        let refused = json!({"id": 15, "error": {"code": -32602, "message": "Not now"}});
+        let events = talk.hear(refused);
+        assert_eq!(events[1..], [settled("call_1"), Event::Applied(false)]);
+        assert!(talk.lines().is_empty());
     }
 
     #[test]

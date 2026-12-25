@@ -160,6 +160,11 @@ impl SessionTab {
     fn tell(&mut self, message: Message, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let is_command = message.text.starts_with('/');
         let is_owned = self.has_taken_over();
+        if !self.direct.picked.is_empty() && !message.takes_over && !is_owned {
+            self.direct.picked.clear();
+            self.direct.failed = Some("Live conversations is off, so what you picked does not go with this message. Send it again to use the settings of the terminal".to_owned());
+            return cx.notify();
+        }
         let told = match (&self.id, self.terminal.clone()) {
             _ if now && is_owned => {
                 self.deliver(message.clone(), cx);
@@ -240,11 +245,6 @@ impl SessionTab {
             return self.go_on(message, window, cx);
         }
         if self.takes_messages(cx) {
-            if !self.direct.picked.is_empty() && !message.takes_over && !self.has_taken_over() {
-                self.direct.picked.clear();
-                self.direct.failed = Some("Live conversations is off, so what you picked does not go with this message. Send it again to use the settings of the terminal".to_owned());
-                return cx.notify();
-            }
             if self.look_before(message.takes_over, window, cx) {
                 self.tell(message, now, window, cx);
             }

@@ -610,14 +610,12 @@ impl Codex {
             Asking::Change => {
                 out.tell(Event::Problem(format!("Nothing was changed: {problem}")));
                 out.tell(Event::Status(self.now.clone()));
-                if self
-                    .wants
-                    .take()
-                    .is_some_and(|wanted| wanted.mode.is_some())
-                {
-                    self.give_back(Ending::Failed, out);
+                if let Some(wanted) = self.wants.take() {
+                    if wanted.mode.is_some() {
+                        self.give_back(Ending::Failed, out);
+                    }
+                    applied(&wanted, false, out);
                 }
-                out.tell(Event::Applied(false));
                 self.go_on(out);
             }
             Asking::Skills => {
@@ -755,14 +753,14 @@ impl Codex {
                 self.learn(&params["threadSettings"]);
                 out.tell(Event::Status(self.now.clone()));
                 if let Some(wanted) = self.wants.take() {
-                    let is_applied = wanted.mode.is_none_or(|mode| self.has(&mode));
+                    let is_applied = wanted.mode.as_ref().is_none_or(|mode| self.has(mode));
                     if !is_applied {
                         out.tell(Event::Problem(
                             "The permissions could not be changed".to_owned(),
                         ));
                         self.give_back(Ending::Failed, out);
                     }
-                    out.tell(Event::Applied(is_applied));
+                    applied(&wanted, is_applied, out);
                     self.go_on(out);
                 }
             }
@@ -1196,6 +1194,12 @@ impl Codex {
     }
 }
 
+fn applied(wanted: &Status, is_applied: bool, out: &mut Out) {
+    if wanted.mode.as_deref() != Some("default") {
+        out.tell(Event::Applied(is_applied));
+    }
+}
+
 fn commands() -> impl Iterator<Item = Offer> {
     let commands = COMMANDS.iter();
     commands.map(|(name, about)| offer(name, &format!("/{name}"), about))
@@ -1238,6 +1242,7 @@ impl Protocol for Codex {
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.reply(&key, answer, out),
             Command::Set(mut wanted) => {
+                let asked = wanted.clone();
                 wanted.model = wanted
                     .model
                     .filter(|model| self.now.model.as_ref() != Some(model));
@@ -1248,7 +1253,7 @@ impl Protocol for Codex {
                     wanted.effort = None;
                 }
                 if wanted == Status::default() {
-                    out.tell(Event::Applied(true));
+                    applied(&asked, true, out);
                 } else {
                     let params = self.change(&wanted);
                     self.wants = Some(wanted);
@@ -2038,7 +2043,7 @@ mod tests {
         assert_eq!(leave["collaborationMode"]["mode"], "default");
         assert_eq!(leave["permissions"], Value::Null);
         let events = talk.hear(&[updated("default", "workspaceWrite", "user")]);
-        assert_eq!(events[1..], [Event::Applied(true)]);
+        assert!(matches!(&events[..], [Event::Status(_)]));
         let go = &talk.last()["params"];
         assert_eq!(go["input"][0]["text"], "Implement the plan.");
         assert_eq!(go["clientUserMessageId"], Value::Null);
@@ -2057,7 +2062,8 @@ mod tests {
         let sent = talk.sent.len();
         talk.say(PLAN, Answer::Allow);
         assert_eq!(talk.sent.len(), sent);
-        talk.hear(&[updated("default", "readOnly", "user")]);
+        let events = talk.hear(&[updated("default", "readOnly", "user")]);
+        assert_eq!(events[1..], [Event::Applied(true)]);
         assert_eq!(talk.sent.len(), sent + 1);
         let go = &talk.last()["params"];
         assert_eq!(go["input"][0]["text"], "Implement the plan.");
