@@ -805,6 +805,7 @@ impl SessionTab {
                 self.cwd = Some(job.cwd.clone());
             }
         }
+        self.learn_from_terminal(cx);
         if self.awaits.is_some_and(|since| self.has_begun(since, cx)) {
             self.awaits = None;
             self.reading = true;
@@ -887,12 +888,22 @@ impl SessionTab {
         }
     }
 
+    fn look_at_saved(&self, cx: &App) {
+        let saved = self.transcript(cx).map(|(_, path, _)| path);
+        if let Some(path) = saved.filter(|path| wsl::split(path).is_none()) {
+            self.hub.read(cx).indexer.refresh_open(path);
+        }
+    }
+
     fn look_again(&mut self, cx: &mut Context<Self>) {
         self.learn_from_terminal(cx);
         let was_working = self.is_working;
         self.look_at_terminal(cx);
         if was_working || self.is_working {
             cx.notify();
+        }
+        if was_working && !self.is_working {
+            self.look_at_saved(cx);
         }
         if self.is_unnamed() {
             self.look_for_its_name(cx);
@@ -1108,6 +1119,9 @@ impl SessionTab {
             return self.go_back(cx);
         }
         self.reading = !self.reading;
+        if self.reading {
+            self.look_at_saved(cx);
+        }
         self.follow(window, cx);
         self.focus(window, cx);
         cx.notify();

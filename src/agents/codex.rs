@@ -27,14 +27,17 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             let source: String = row.get(3)?;
             let title: String = row.get(5)?;
             let first: String = row.get(9)?;
-            let cwd: String = row.get(4)?;
+            let path = |at: usize| -> rusqlite::Result<PathBuf> {
+                let path: String = row.get(at)?;
+                Ok(path.trim_start_matches(r"\\?\").into())
+            };
             Ok(SessionRecord {
                 id: row.get(0)?,
                 agent: Agent::Codex,
                 title: text::title(&title)
                     .or_else(|| text::title(&first))
                     .unwrap_or_else(|| "Untitled session".to_owned()),
-                cwd: Some(PathBuf::from(cwd.trim_start_matches(r"\\?\"))),
+                cwd: Some(path(4)?),
                 branch: row.get(6)?,
                 model: row.get(8)?,
                 updated_ms: row.get::<_, u64>(2)? * 1_000,
@@ -44,7 +47,7 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
                     _ => Origin::Headless,
                 },
                 archived: row.get(7)?,
-                transcript: PathBuf::from(row.get::<_, String>(1)?),
+                transcript: path(1)?,
                 tally: Tally::default(),
             })
         })?
@@ -222,6 +225,26 @@ pub fn set_ms(transcript: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_path_is_the_same_file_as_a_short_one() {
+        let home = std::env::temp_dir().join(format!("lattice-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let database = Connection::open(home.join("state_5.sqlite")).unwrap();
+        database
+            .execute_batch(
+                r"CREATE TABLE threads (id, rollout_path, updated_at, source, cwd, title,
+                      git_branch, archived, model, first_user_message);
+                  INSERT INTO threads VALUES ('a', '\\?\C:\orchard\a.jsonl', 1, 'cli',
+                      '\\?\C:\orchard', 'Mend the gate', NULL, 0, NULL, 'Mend the gate');",
+            )
+            .unwrap();
+        drop(database);
+        let sessions = sessions(&home).unwrap();
+        assert_eq!(sessions[0].transcript, Path::new(r"C:\orchard\a.jsonl"));
+        assert_eq!(sessions[0].cwd.as_deref(), Some(Path::new(r"C:\orchard")));
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn cached_tokens_are_not_counted_twice() {

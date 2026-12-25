@@ -72,7 +72,7 @@ pub struct Index {
 }
 
 pub struct Indexer {
-    requests: Sender<()>,
+    requests: Sender<Option<PathBuf>>,
 }
 
 impl Indexer {
@@ -88,11 +88,21 @@ impl Indexer {
     }
 
     pub fn refresh(&self) {
-        let _ = self.requests.send(());
+        let _ = self.requests.send(None);
+    }
+
+    pub fn refresh_open(&self, transcript: PathBuf) {
+        let _ = self.requests.send(Some(transcript));
     }
 }
 
-fn run(home: &Path, database: &Path, left: Left, inbox: &Receiver<()>, outbox: &Mailbox<Index>) {
+fn run(
+    home: &Path,
+    database: &Path,
+    left: Left,
+    inbox: &Receiver<Option<PathBuf>>,
+    outbox: &Mailbox<Index>,
+) {
     let mut library = match Library::open(home.to_owned(), database, left) {
         Ok(library) => library,
         Err(error) => {
@@ -113,7 +123,13 @@ fn run(home: &Path, database: &Path, left: Left, inbox: &Receiver<()>, outbox: &
         if asked == Err(TryRecvError::Disconnected) {
             break;
         }
-        while inbox.try_recv().is_ok() {}
+        let more = std::iter::from_fn(|| inbox.try_recv().ok());
+        asked
+            .iter()
+            .cloned()
+            .chain(more)
+            .flatten()
+            .for_each(bring_up_to_date);
         let mut next = if asked.is_ok() {
             library.refresh(outbox).unwrap_or_else(|error| Index {
                 problem: Some(error.to_string()),
@@ -167,6 +183,10 @@ struct Library {
     codex_limits: Option<Limits>,
     listener: Listener,
     left: Left,
+}
+
+fn bring_up_to_date(listed: PathBuf) {
+    drop(File::open(listed));
 }
 
 impl Library {
@@ -300,9 +320,9 @@ impl Library {
         let mut changed = found
             .into_values()
             .filter(|file| {
-                self.files
-                    .get(&file.path)
-                    .is_none_or(|known| known.modified != file.modified || file.size < known.offset)
+                self.files.get(&file.path).is_none_or(|known| {
+                    known.modified != file.modified || file.size != known.offset
+                })
             })
             .collect::<Vec<_>>();
         if changed.is_empty() {
@@ -783,7 +803,15 @@ mod tests {
         assert!(index.sessions.is_empty() && index.usage.is_empty());
         assert!(left.set(|_| false));
         assert_eq!(library.refresh(&outbox).unwrap().usage[0].usage.output, 55);
-        drop(library);
+
+        let mut held = File::options().append(true).open(&session).unwrap();
+        let frozen = held.metadata().unwrap().modified().unwrap();
+        writeln!(held).unwrap();
+        writeln!(held, "{}", reply("d", 3)).unwrap();
+        held.set_modified(frozen).unwrap();
+        bring_up_to_date(session);
+        assert_eq!(library.refresh(&outbox).unwrap().usage[0].usage.output, 58);
+        drop((held, library));
         fs::remove_dir_all(home).unwrap();
     }
 }
