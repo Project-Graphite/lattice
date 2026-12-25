@@ -45,7 +45,7 @@ impl Hub {
                     "state": live.activity.label(),
                     "doing": live.doing.as_ref().map(|doing| doing.chars().take(240).collect::<String>()),
                     "at": live.since_ms,
-                    "terminal": self.terminal_of(&live.id, cx).is_some(),
+                    "terminal": self.runs_here(&live.id, cx),
                 })
             })
             .chain(past.into_iter().map(|session| {

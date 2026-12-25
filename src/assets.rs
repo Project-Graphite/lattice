@@ -109,7 +109,15 @@ icon_assets!(
         Bug,
         RedoDot,
         ArrowDownToDot,
-        ArrowUpFromDot
+        ArrowUpFromDot,
+        Brain,
+        FilePen,
+        Image,
+        ListTodo,
+        Paperclip,
+        Plug,
+        Slash,
+        Wrench
     ]
 );
 

@@ -6,6 +6,7 @@ mod ask;
 mod assets;
 mod autostart;
 mod away;
+mod base64;
 mod beacon;
 mod browsers;
 mod build_output;
@@ -14,6 +15,7 @@ mod cards;
 mod credentials;
 mod custom;
 mod debug;
+mod direct;
 mod discord;
 mod docks;
 #[cfg_attr(target_os = "linux", path = "linux/engine.rs")]
@@ -92,6 +94,8 @@ fn paths() -> Result<Paths, String> {
         .or_else(|| system::data(TITLE))
         .ok_or_else(missing)?;
     std::fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700)).ok();
     Ok(Paths {
         home: system::home().ok_or_else(missing)?,
         beacon: beacon_core::home_dir().ok_or_else(missing)?,
@@ -214,6 +218,22 @@ fn main() {
             println!("{line}");
         }
         return;
+    }
+    if first == Some(agents::terminal_state::ARG) {
+        let mut told = String::new();
+        if std::io::stdin().read_to_string(&mut told).is_ok() {
+            agents::terminal_state::keep(&told);
+        }
+        return;
+    }
+    if first == Some(direct::bridge::ARG) {
+        std::process::exit(match direct::bridge::help() {
+            Ok(()) => 0,
+            Err(problem) => {
+                eprintln!("{problem}");
+                1
+            }
+        });
     }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()

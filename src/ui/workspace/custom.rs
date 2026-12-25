@@ -28,6 +28,7 @@ const IN_FILE: &str = "FileTab";
 const IN_EDITOR: &str = "FileEditor > Input";
 const IN_TERMINAL: &str = "Terminal";
 const IN_DEBUG: &str = "Debug";
+const IN_CONVERSATION: [&str; 2] = ["Conversation", "Conversation > Input"];
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -90,6 +91,10 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
         .iter()
         .map(|shortcut| (shortcut, IN_TERMINAL))
         .collect::<Vec<(&Shortcut, &str)>>();
+    let find = TERMINAL_SHORTCUTS
+        .iter()
+        .filter(|shortcut| shortcut.action == "terminal::Find");
+    inside.extend(find.flat_map(|shortcut| IN_CONVERSATION.map(|context| (shortcut, context))));
     if custom.on("files") {
         let file = FILE_SHORTCUTS
             .iter()

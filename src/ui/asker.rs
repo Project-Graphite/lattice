@@ -1,15 +1,16 @@
 use super::desk::Desk;
-use super::kinds::file_icon;
+
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
+use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
 use super::session::PROMPT;
 use super::{Hub, Open, icon};
 use crate::agents::Agent;
 use crate::agents::background::Start;
-use crate::agents::options::{self, Choice, Picks, What};
+use crate::agents::options::{Choice, Picks, What};
 use crate::ask;
 use crate::files;
-use crate::finder;
+
 use crate::live::InBeacon;
 use crate::theme::{DISPLAY_FONT, ink};
 use crate::wsl;
@@ -25,15 +26,13 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 const WIDTH: f32 = 620.;
-const ROW: f32 = 32.;
-const MOST_ROWS: usize = 7;
+
 pub const LINES_SENT: usize = 120;
 const PROBLEMS_SENT: usize = 40;
-const LISTED: usize = 50;
+
 const READY: [(&str, &str); 4] = [
     ("Explain", "Explain this."),
     ("Fix", "Fix this."),
@@ -151,125 +150,10 @@ pub struct Target {
     pub cwd: Option<PathBuf>,
 }
 
-#[derive(Default)]
-struct Offered(HashMap<(Agent, What, Option<String>), Vec<Choice>>);
-
-impl Global for Offered {}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Listing {
     Files,
     Options(What),
-}
-
-#[derive(Debug, PartialEq)]
-struct Item {
-    glyph: IconName,
-    text: String,
-    detail: String,
-    unchecked: bool,
-    value: String,
-}
-
-struct List {
-    of: Listing,
-    items: Vec<Item>,
-    at: usize,
-    note: String,
-    scroll: ScrollHandle,
-    _finding: Option<Task<()>>,
-}
-
-impl List {
-    fn new(of: Listing, note: String) -> Self {
-        Self {
-            of,
-            items: Vec::new(),
-            at: 0,
-            note,
-            scroll: ScrollHandle::new(),
-            _finding: None,
-        }
-    }
-}
-
-struct Tree {
-    root: PathBuf,
-    files: Vec<String>,
-    folders: Vec<String>,
-}
-
-impl Tree {
-    fn read(root: PathBuf) -> Self {
-        let files = finder::files(&root);
-        Self {
-            folders: finder::folders(&files),
-            files,
-            root,
-        }
-    }
-}
-
-fn mention(text: &str, cursor: usize) -> Option<Range<usize>> {
-    let start = text[..cursor]
-        .rfind(char::is_whitespace)
-        .map_or(0, |at| text.ceil_char_boundary(at + 1));
-    text[start..cursor]
-        .starts_with('@')
-        .then_some(start..cursor)
-}
-
-fn named(path: &str) -> String {
-    if path.contains(char::is_whitespace) {
-        format!("@\"{path}\" ")
-    } else {
-        format!("@{path} ")
-    }
-}
-
-fn found(trees: &[Tree], query: &str, recent: &[PathBuf]) -> Vec<Item> {
-    let lists = trees
-        .iter()
-        .flat_map(|tree| [tree.files.as_slice(), tree.folders.as_slice()])
-        .collect::<Vec<_>>();
-    let recent = recent
-        .iter()
-        .filter_map(|path| {
-            trees
-                .iter()
-                .enumerate()
-                .find_map(|(at, tree)| Some((at * 2, finder::relative(&tree.root, path)?)))
-        })
-        .collect::<Vec<_>>();
-    finder::rank(&lists, query, &recent, LISTED)
-        .into_iter()
-        .map(|found| {
-            let (tree, folder) = (&trees[found.root / 2], found.root % 2 == 1);
-            let (above, name) = found.path.rsplit_once('/').unwrap_or(("", found.path));
-            let here = found.root < 2;
-            let path = if here {
-                found.path.to_owned()
-            } else {
-                wsl::shown(&tree.root.join(found.path.replace('/', MAIN_SEPARATOR_STR)))
-            };
-            let end = if folder { "/" } else { "" };
-            Item {
-                glyph: if folder {
-                    IconName::Folder
-                } else {
-                    file_icon(name)
-                },
-                text: name.to_owned(),
-                detail: if here {
-                    above.to_owned()
-                } else {
-                    format!("{}  {above}", files::name(&tree.root))
-                },
-                unchecked: false,
-                value: named(&format!("{path}{end}")),
-            }
-        })
-        .collect()
 }
 
 pub struct Asker {
@@ -283,11 +167,10 @@ pub struct Asker {
     worktree: bool,
     account: Option<PathBuf>,
     name: Entity<InputState>,
-    list: Option<List>,
-    trees: Option<Arc<Vec<Tree>>>,
+    list: Option<List<Listing>>,
+    files: Entity<Files>,
     picks: HashMap<Agent, Picks>,
-    _reading: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<PaletteEvent> for Asker {}
@@ -319,6 +202,13 @@ impl Asker {
             InputEvent::PressEnter { .. } => this.enter(window, cx),
             InputEvent::Blur => this.left(window, cx),
             _ => {}
+        });
+        let files = cx.new(|_| Files::default());
+        let finding = cx.subscribe(&files, |this, _, Found(items), cx| {
+            if let Some(list) = this.list.as_mut().filter(|list| list.of == Listing::Files) {
+                list.fill(items.clone(), NO_FILE, 0);
+                cx.notify();
+            }
         });
         let hub = desk.read(cx).hub.clone();
         let known = hub.read(cx);
@@ -354,10 +244,9 @@ impl Asker {
             account: None,
             name,
             list: None,
-            trees: None,
+            files,
             picks,
-            _reading: None,
-            _subscriptions: [subscription, naming],
+            _subscriptions: [subscription, naming, finding],
         }
     }
 
@@ -426,48 +315,16 @@ impl Asker {
         {
             self.list = Some(List::new(Listing::Files, "Reading the files".to_owned()));
         }
-        let Some(trees) = self.trees.clone() else {
-            if self._reading.is_none() {
-                let others = self.desk.read(cx).here();
-                let reading = cx.background_spawn(async move {
-                    let others = others.into_iter().filter(|other| *other != folder);
-                    let mut roots = others.collect::<Vec<_>>();
-                    roots.insert(0, folder);
-                    roots.into_iter().map(Tree::read).collect::<Vec<_>>()
-                });
-                self._reading = Some(cx.spawn(async move |this, cx| {
-                    let trees = reading.await;
-                    this.update(cx, |this, cx| {
-                        this.trees = Some(Arc::new(trees));
-                        this.typed(cx);
-                    })
-                    .ok();
-                }));
-            }
-            return;
-        };
         let recent = hub.state.recent_files.clone();
-        let finding = cx.background_spawn(async move { found(&trees, &query, &recent) });
-        let finding = cx.spawn(async move |this, cx| {
-            let items = finding.await;
-            this.update(cx, |this, cx| {
-                this.fill(items, "No file or folder has that name", 0, cx);
-            })
-            .ok();
+        let desk = self.desk.clone();
+        let others = desk.read(cx).here();
+        self.files.update(cx, |files, cx| {
+            let roots = || {
+                let others = others.into_iter().filter(|other| *other != folder);
+                std::iter::once(folder.clone()).chain(others).collect()
+            };
+            files.find(query, roots, recent, cx);
         });
-        if let Some(list) = &mut self.list {
-            list._finding = Some(finding);
-        }
-    }
-
-    fn fill(&mut self, items: Vec<Item>, note: &str, at: usize, cx: &mut Context<Self>) {
-        if let Some(list) = &mut self.list {
-            list.items = items;
-            list.note = note.to_owned();
-            list.at = at;
-            list.scroll.scroll_to_item(at);
-            cx.notify();
-        }
     }
 
     fn offer(&mut self, what: What, cx: &mut Context<Self>) {
@@ -478,29 +335,27 @@ impl Asker {
         if self.list.take().is_some_and(|list| list.of == of) {
             return cx.notify();
         }
-        self.list = Some(List::new(of, format!("Asking {}", agent.name())));
         let home = self.hub.read(cx).paths.home.clone();
         let folder = self.folder(cx).unwrap_or_else(|| home.clone());
-        let key = (agent, what, wsl::split(&folder).map(|(distro, _)| distro));
-        if let Some(known) = cx.default_global::<Offered>().0.get(&key).cloned() {
-            return self.show(agent, what, known, cx);
-        }
-        let asking =
-            cx.background_spawn(async move { options::offered(agent, what, &folder, &home) });
+        self.list = Some(List::new(of, format!("Asking {}", agent.name())));
+        let asking = match picker::offered(agent, what, folder, home, cx) {
+            Ok(known) => return self.show(agent, what, known, cx),
+            Err(asking) => asking,
+        };
         let finding = cx.spawn(async move |this, cx| {
             let offered = asking.await;
-            this.update(cx, |this, cx| match offered {
-                Ok(choices) => {
-                    let known = &mut cx.default_global::<Offered>().0;
-                    known.insert(key, choices.clone());
-                    this.show(agent, what, choices, cx);
+            this.update(cx, |this, cx| {
+                match (offered, &mut this.list) {
+                    (Ok(choices), _) => this.show(agent, what, choices, cx),
+                    (Err(problem), Some(list)) => list.fill(Vec::new(), &problem, 0),
+                    _ => {}
                 }
-                Err(problem) => this.fill(Vec::new(), &problem, 0, cx),
+                cx.notify();
             })
             .ok();
         });
         if let Some(list) = &mut self.list {
-            list._finding = Some(finding);
+            list.finding = Some(finding);
         }
         cx.notify();
     }
@@ -544,17 +399,18 @@ impl Asker {
             value: choice.key,
         })
         .collect();
-        self.fill(items, "", at, cx);
+        if let Some(list) = &mut self.list {
+            list.fill(items, "", at);
+            cx.notify();
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
-        let Some(list) = self.list.as_mut().filter(|list| !list.items.is_empty()) else {
-            return false;
-        };
-        list.at = (list.at as isize + by).rem_euclid(list.items.len() as isize) as usize;
-        list.scroll.scroll_to_item(list.at);
-        cx.notify();
-        true
+        let stepped = self.list.as_mut().is_some_and(|list| list.step(by));
+        if stepped {
+            cx.notify();
+        }
+        stepped
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -746,62 +602,6 @@ impl Asker {
             .child(modes.on_click(cx.listener(|this, _, _, cx| this.offer(What::Permissions, cx))))
     }
 
-    fn listed(&self, list: &List, cx: &mut Context<Self>) -> Stateful<Div> {
-        let ink = ink(cx);
-        v_flex()
-            .id("list")
-            .max_h(px(ROW * MOST_ROWS as f32))
-            .overflow_y_scroll()
-            .track_scroll(&list.scroll)
-            .when(list.items.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .h(px(ROW))
-                        .px_3()
-                        .text_size(px(12.5))
-                        .text_color(ink.muted)
-                        .child(list.note.clone()),
-                )
-            })
-            .children(list.items.iter().enumerate().map(|(at, item)| {
-                let picked = at == list.at;
-                let colour = match (item.unchecked, picked) {
-                    (true, _) => ink.danger,
-                    (false, true) => ink.text,
-                    (false, false) => ink.muted,
-                };
-                h_flex()
-                    .id(("item", at))
-                    .h(px(ROW))
-                    .flex_shrink_0()
-                    .px_3()
-                    .gap_2p5()
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .text_color(colour)
-                    .when(picked, |this| this.bg(ink.overlay))
-                    .hover(|style| style.bg(ink.raised))
-                    .child(icon(item.glyph, 14.))
-                    .child(div().flex_shrink_0().child(item.text.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(ink.faint)
-                            .child(item.detail.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(list) = &mut this.list {
-                            list.at = at;
-                        }
-                        this.choose(window, cx);
-                    }))
-            }))
-    }
-
     fn claude(&self, cx: &mut Context<Self>) -> Div {
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             pill(id, on, cx)
@@ -962,7 +762,22 @@ impl Render for Asker {
                 this.child(self.ready(cx))
             })
             .map(|this| match &self.list {
-                Some(list) => this.child(self.listed(list, cx)),
+                Some(list) => {
+                    let asker = cx.weak_entity();
+                    this.child(list.show(
+                        move |at, window, cx| {
+                            asker
+                                .update(cx, |this, cx| {
+                                    if let Some(list) = &mut this.list {
+                                        list.at = at;
+                                    }
+                                    this.choose(window, cx);
+                                })
+                                .ok();
+                        },
+                        cx,
+                    ))
+                }
                 None => this.child(
                     v_flex().children(
                         targets
@@ -998,6 +813,7 @@ mod tests {
     use super::*;
     use crate::settings::{Settings, State};
     use crate::theme;
+    use crate::ui::picker::Offered;
     use crate::ui::{Paths, bind_keys};
     use gpui_kit::component::Root;
     use gpui_kit::component::input::Enter;
@@ -1141,49 +957,6 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    #[test]
-    fn only_a_word_that_starts_with_an_at_sign_names_a_file() {
-        let at = |text: &str| mention(text, text.len()).map(|range| text[range].to_owned());
-        assert_eq!(at("Read @src/ma").as_deref(), Some("@src/ma"));
-        assert_eq!(at("Read\n@").as_deref(), Some("@"));
-        assert_eq!(at("é\u{a0}@é").as_deref(), Some("@é"));
-        for other in ["", "Read ", "mail me@home", "@src/main.rs "] {
-            assert_eq!(at(other), None, "{other}");
-        }
-        assert_eq!(mention("@src then", 2), Some(0..2));
-    }
-
-    #[test]
-    fn a_file_outside_the_folder_is_named_in_full() {
-        let tree = |root: &str, files: &[&str]| {
-            let files = files.iter().map(|&file| file.to_owned());
-            let files = files.collect::<Vec<_>>();
-            Tree {
-                root: PathBuf::from(root),
-                folders: finder::folders(&files),
-                files,
-            }
-        };
-        let trees = [
-            tree("orchard", &["src/my notes.md", "src/main.rs"]),
-            tree("tidepool", &["chart/main.ts"]),
-        ];
-        let values = |query: &str| {
-            let found = found(&trees, query, &[]);
-            found.into_iter().map(|item| item.value).collect::<Vec<_>>()
-        };
-        let outside = Path::new("tidepool").join("chart").join("main.ts");
-        assert_eq!(
-            values("main"),
-            [
-                "@src/main.rs ".to_owned(),
-                format!("@{} ", outside.display())
-            ]
-        );
-        assert_eq!(values("notes"), ["@\"src/my notes.md\" "]);
-        assert_eq!(values("sr")[0], "@src/ ");
     }
 
     #[test]

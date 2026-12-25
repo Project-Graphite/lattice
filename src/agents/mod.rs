@@ -1,7 +1,8 @@
 mod antigravity;
 pub mod background;
 mod claude;
-mod codex;
+pub mod codex;
+pub mod conversation;
 pub mod deleting;
 pub mod edits;
 mod index;
@@ -10,6 +11,8 @@ pub mod limits;
 pub mod options;
 pub mod review;
 pub mod said;
+pub mod steps;
+pub mod terminal_state;
 pub mod text;
 pub mod transcript;
 pub mod words;
@@ -25,6 +28,11 @@ pub struct Tally {
     pub cost: Option<f64>,
     pub pull_request: Option<(u64, String)>,
     pub effort: Option<String>,
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub set_ms: Option<u64>,
     pub started_ms: Option<u64>,
 }
 

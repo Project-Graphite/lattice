@@ -330,6 +330,7 @@ pub struct Settings {
     pub terminal_line_spacing: f32,
     pub terminal_history: usize,
     pub conversation_first: bool,
+    pub live_view: bool,
     pub conversation_text_size: f32,
     pub conversation_line_spacing: f32,
     pub shell: Option<String>,
@@ -405,6 +406,7 @@ impl Default for Settings {
             terminal_line_spacing: 1.,
             terminal_history: 5_000,
             conversation_first: false,
+            live_view: true,
             conversation_text_size: 14.,
             conversation_line_spacing: 1.6,
             shell: None,
@@ -562,6 +564,7 @@ pub struct State {
     pub prompt_picks: BTreeMap<String, Picks>,
     pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
     pub debugged: BTreeMap<PathBuf, Option<String>>,
+    pub drafts: BTreeMap<String, String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

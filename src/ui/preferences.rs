@@ -524,6 +524,17 @@ impl Preferences {
                         )
                         .child("After your first message, a session shows the conversation"),
                     )
+                    .child(
+                        self.switch(
+                            "Live conversations",
+                            settings.live_view,
+                            |now, on| now.live_view = on,
+                            cx,
+                        )
+                        .child(
+                            "Connects to the agent: its words as it writes them, and its requests",
+                        ),
+                    )
                     .child(setting("Size of messages").child(self.sizes(
                         "message-text",
                         settings.conversation_text_size.to_string(),

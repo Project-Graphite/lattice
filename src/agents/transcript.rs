@@ -1,24 +1,43 @@
+use super::steps::{self, Outcome, Picture, Step};
 use super::{Agent, text};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const TAIL_BYTES: u64 = 6 * 1024 * 1024;
-const DETAIL_CHARS: usize = 4_000;
+pub(super) const STOPPED: &str = "You stopped this turn";
+const SUMMARISED: &str = "What was said before is summarised from here on";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     User(String),
     Reply(String),
     Note(String),
-    Tool { name: String, detail: String },
+    Thought(String),
+    Mark(String),
+    Picture(Picture),
+    Step(Box<Step>),
+}
+
+impl Entry {
+    pub fn is_work(&self) -> bool {
+        matches!(self, Self::Note(_) | Self::Thought(_) | Self::Step(_))
+    }
+}
+
+#[derive(Default)]
+struct Found {
+    entries: Vec<Entry>,
+    outcomes: Vec<(String, Outcome)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transcript {
     pub entries: Vec<Entry>,
     pub places: Vec<u64>,
+    pub outcomes: Vec<(String, Outcome)>,
     pub truncated: bool,
     pub from_the_start: bool,
     pub read_to: u64,
@@ -69,26 +88,50 @@ fn part(agent: Agent, mut file: File, from: u64, until: u64) -> io::Result<Trans
         reader.read_until(b'\n', &mut bytes)?;
     }
     let ended = reader.fill_buf()?.is_empty();
-    let (mut entries, mut places) = (Vec::new(), Vec::new());
+    let (mut read, mut places) = (Found::default(), Vec::new());
     for text in bytes.split_inclusive(|&byte| byte == b'\n') {
         match serde_json::from_str(&String::from_utf8_lossy(text)) {
             Ok(line) => {
-                entries.extend(self::entries(agent, &line));
-                places.resize(entries.len(), read_to);
+                read_line(agent, &line, &mut read);
+                places.resize(read.entries.len(), read_to);
             }
             Err(_) if !text.ends_with(b"\n") => break,
             Err(_) => {}
         }
         read_to += text.len() as u64;
     }
+    let outcomes = end_steps(&mut read.entries, read.outcomes);
     Ok(Transcript {
-        entries,
+        entries: read.entries,
         places,
+        outcomes,
         truncated: from > 0,
         from_the_start: false,
         read_to,
         ended,
     })
+}
+
+pub fn end_steps(
+    entries: &mut [Entry],
+    outcomes: Vec<(String, Outcome)>,
+) -> Vec<(String, Outcome)> {
+    let mut steps = HashMap::new();
+    for entry in entries {
+        if let Entry::Step(step) = entry
+            && !step.id.is_empty()
+        {
+            steps.insert(step.id.clone(), step);
+        }
+    }
+    let mut unknown = Vec::new();
+    for (id, outcome) in outcomes {
+        match steps.get_mut(&id) {
+            Some(step) => step.end(outcome),
+            None => unknown.push((id, outcome)),
+        }
+    }
+    unknown
 }
 
 pub fn said(agent: Agent, line: &str) -> Option<Said> {
@@ -109,7 +152,7 @@ pub fn said(agent: Agent, line: &str) -> Option<Said> {
         .into_iter()
         .filter_map(|entry| match entry {
             Entry::User(text) | Entry::Reply(text) | Entry::Note(text) => Some(text),
-            Entry::Tool { .. } => None,
+            _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -124,17 +167,23 @@ pub fn said(agent: Agent, line: &str) -> Option<Said> {
 }
 
 pub fn entries(agent: Agent, line: &Value) -> Vec<Entry> {
-    let mut entries = Vec::new();
+    let mut read = Found::default();
+    read_line(agent, line, &mut read);
+    read.entries
+}
+
+fn read_line(agent: Agent, line: &Value, read: &mut Found) {
     match agent {
-        Agent::Claude => claude(line, &mut entries),
-        Agent::Codex => codex(line, &mut entries),
-        Agent::Antigravity => antigravity(line, &mut entries),
+        Agent::Claude => claude(line, read),
+        Agent::Codex => codex(line, read),
+        Agent::Antigravity => antigravity(line, read),
     }
-    entries
 }
 
 fn user(text: &str, entries: &mut Vec<Entry>) {
-    if let Some(text) = text::spoken(text) {
+    if text.starts_with("[Request interrupted by user") {
+        entries.push(Entry::Mark(STOPPED.to_owned()));
+    } else if let Some(text) = text::spoken(text) {
         entries.push(Entry::User(text.to_owned()));
     }
 }
@@ -150,55 +199,45 @@ fn reply(text: &str, on_the_way: bool, entries: &mut Vec<Entry>) {
     }
 }
 
-fn tool(name: &str, input: &Value, entries: &mut Vec<Entry>) {
-    let parsed = input
-        .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok());
-    let input = parsed.as_ref().unwrap_or(input);
-    let detail = [
-        "command",
-        "cmd",
-        "file_path",
-        "Path",
-        "CommandLine",
-        "pattern",
-        "query",
-        "url",
-        "description",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|key| input[key].as_str())
-    .or(input.as_str())
-    .map_or_else(
-        || match input {
-            Value::Object(fields) if fields.is_empty() => String::new(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        },
-        str::to_owned,
-    );
-    entries.push(Entry::Tool {
-        name: name.to_owned(),
-        detail: detail
-            .trim_matches('"')
-            .chars()
-            .take(DETAIL_CHARS)
-            .collect(),
-    });
+fn thought(text: &str, entries: &mut Vec<Entry>) {
+    let text = text.trim();
+    if !text.is_empty() {
+        entries.push(Entry::Thought(text.to_owned()));
+    }
 }
 
-fn claude(line: &Value, entries: &mut Vec<Entry>) {
+fn step(step: Step, line: &Value, entries: &mut Vec<Entry>) {
+    entries.push(Entry::Step(Box::new(Step {
+        at_ms: ["timestamp", "created_at"]
+            .iter()
+            .find_map(|key| line[key].as_str())
+            .and_then(text::iso_ms),
+        ..step
+    })));
+}
+
+fn claude(line: &Value, read: &mut Found) {
     let kind = line["type"].as_str().unwrap_or_default();
     if line["isSidechain"] == true || line["isMeta"] == true {
         return;
     }
+    let entries = &mut read.entries;
     let content = &line["message"]["content"];
     match (kind, content) {
         ("user", Value::String(text)) => user(text, entries),
         ("user", Value::Array(blocks)) => {
-            for block in blocks.iter().filter(|block| block["type"] == "text") {
-                user(block["text"].as_str().unwrap_or_default(), entries);
+            let results = || blocks.iter().filter(|block| block["type"] == "tool_result");
+            let alone = results().count() == 1;
+            read.outcomes.extend(results().filter_map(|block| {
+                let id = block["tool_use_id"].as_str()?.to_owned();
+                Some((id, steps::claude(line, block, alone)))
+            }));
+            for block in blocks {
+                match block["type"].as_str() {
+                    Some("text") => user(block["text"].as_str().unwrap_or_default(), entries),
+                    Some("image") => entries.extend(steps::picture(block).map(Entry::Picture)),
+                    _ => {}
+                }
             }
         }
         ("assistant", Value::Array(blocks)) => {
@@ -210,61 +249,139 @@ fn claude(line: &Value, entries: &mut Vec<Entry>) {
                         on_the_way,
                         entries,
                     ),
-                    Some("tool_use") => tool(
-                        block["name"].as_str().unwrap_or("Tool"),
-                        &block["input"],
+                    Some("thinking") => {
+                        thought(block["thinking"].as_str().unwrap_or_default(), entries);
+                    }
+                    Some("tool_use") => step(
+                        Step::new(
+                            block["id"].as_str().unwrap_or_default(),
+                            block["name"].as_str().unwrap_or("Tool"),
+                            &block["input"],
+                        ),
+                        line,
                         entries,
                     ),
                     _ => {}
                 }
             }
         }
+        ("attachment", _) => {
+            let said = &line["attachment"];
+            if said["type"] == "queued_command" && said["origin"]["kind"] == "human" {
+                user(said["prompt"].as_str().unwrap_or_default(), entries);
+            }
+        }
+        ("system", _) if line["subtype"] == "compact_boundary" => {
+            entries.push(Entry::Mark(SUMMARISED.to_owned()));
+        }
         _ => {}
     }
 }
 
-fn codex(line: &Value, entries: &mut Vec<Entry>) {
-    if line["type"] != "response_item" {
-        return;
-    }
+fn codex(line: &Value, read: &mut Found) {
+    let entries = &mut read.entries;
     let item = &line["payload"];
-    match item["type"].as_str() {
-        Some("message") => {
+    match (line["type"].as_str(), item["type"].as_str()) {
+        (Some("response_item"), Some("message")) => {
             for part in item["content"].as_array().into_iter().flatten() {
+                entries.extend(steps::picture(part).map(Entry::Picture));
                 let text = part["text"].as_str().unwrap_or_default();
                 match item["role"].as_str() {
                     Some("user") => user(text, entries),
-                    Some("assistant") => reply(text, item["phase"] == "commentary", entries),
+                    Some("assistant") => {
+                        for text in text.split("<proposed_plan>") {
+                            for text in text.split("</proposed_plan>") {
+                                reply(text, item["phase"] == "commentary", entries);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
         }
-        Some("function_call") => tool(
-            item["name"].as_str().unwrap_or("Tool"),
-            &item["arguments"],
-            entries,
-        ),
-        Some("custom_tool_call") => tool(
-            item["name"].as_str().unwrap_or("Tool"),
-            &item["input"],
-            entries,
-        ),
+        (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+            let name = item["name"].as_str().unwrap_or("Tool");
+            let input = match &item["arguments"] {
+                Value::Null => &item["input"],
+                arguments => arguments,
+            };
+            if ![
+                "exec",
+                "wait",
+                "request_user_input_async",
+                "send_message_to_user_async",
+            ]
+            .contains(&name)
+            {
+                let id = item["call_id"].as_str().unwrap_or_default();
+                step(Step::new(id, name, input), line, entries);
+            }
+        }
+        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+            if let Some(id) = item["call_id"].as_str() {
+                let outcome = steps::codex_output(line);
+                read.outcomes.push((id.to_owned(), outcome));
+            }
+        }
+        (Some("event_msg"), Some("item_completed")) => codex_item(line, read),
+        (Some("event_msg"), Some("turn_aborted")) if item["reason"] == "interrupted" => {
+            entries.push(Entry::Mark(STOPPED.to_owned()));
+        }
         _ => {}
     }
 }
 
-fn antigravity(line: &Value, entries: &mut Vec<Entry>) {
-    match line["type"].as_str() {
-        Some("USER_INPUT") => user(line["content"].as_str().unwrap_or_default(), entries),
-        Some("PLANNER_RESPONSE") => {
-            reply(line["content"].as_str().unwrap_or_default(), false, entries);
-            for call in line["tool_calls"].as_array().into_iter().flatten() {
-                tool(
-                    call["name"].as_str().unwrap_or("Tool"),
-                    &call["args"],
-                    entries,
-                );
+fn codex_item(line: &Value, read: &mut Found) {
+    let item = &line["payload"]["item"];
+    match item["type"].as_str() {
+        Some("Reasoning") => {
+            let parts = item["summary_text"].as_array().into_iter().flatten();
+            let parts = parts.filter_map(Value::as_str).collect::<Vec<_>>();
+            thought(&parts.join("\n\n"), &mut read.entries);
+        }
+        Some("ContextCompaction") => read.entries.push(Entry::Mark(SUMMARISED.to_owned())),
+        Some("AgentMessage") if item["delivery"] == "async" => {
+            for part in item["content"].as_array().into_iter().flatten() {
+                let text = part["text"].as_str().unwrap_or_default();
+                reply(text, item["phase"] == "commentary", &mut read.entries);
             }
+        }
+        _ => {
+            let Some(done) = steps::codex_item(item) else {
+                return;
+            };
+            let known = read.entries.iter_mut().find_map(|entry| match entry {
+                Entry::Step(step) if step.id == done.id => Some(step),
+                _ => None,
+            });
+            match known {
+                Some(known) => known.learn(done),
+                None => step(done, line, &mut read.entries),
+            }
+        }
+    }
+}
+
+fn antigravity(line: &Value, read: &mut Found) {
+    let entries = &mut read.entries;
+    let at = line["step_index"].as_u64();
+    match line["type"].as_str() {
+        Some("USER_INPUT") => {
+            let said = line["content"].as_str().unwrap_or_default();
+            let said = text::spoken(said).unwrap_or(said);
+            user(said.strip_prefix("/plan ").unwrap_or(said), entries);
+        }
+        Some("PLANNER_RESPONSE") => {
+            thought(line["thinking"].as_str().unwrap_or_default(), entries);
+            reply(line["content"].as_str().unwrap_or_default(), false, entries);
+            let calls = line["tool_calls"].as_array().into_iter().flatten();
+            for (call, id) in calls.zip(at.unwrap_or_default() + 1..) {
+                step(steps::antigravity(call, id), line, entries);
+            }
+        }
+        Some("GENERIC") => {
+            let outcome = steps::antigravity_output(line);
+            read.outcomes.extend(at.map(|at| (at.to_string(), outcome)));
         }
         _ => {}
     }
@@ -342,25 +459,24 @@ mod tests {
 
     #[test]
     fn the_three_agents_read_the_same_way() {
-        let expected = vec![
-            Entry::User("Fix it".to_owned()),
-            Entry::Reply("Done".to_owned()),
-            Entry::Tool {
-                name: "Bash".to_owned(),
-                detail: "ls".to_owned(),
-            },
-        ];
-        let mut entries = Vec::new();
+        let expected = |id: &str| {
+            vec![
+                Entry::User("Fix it".to_owned()),
+                Entry::Reply("Done".to_owned()),
+                Entry::Step(Box::new(Step::new(id, "Bash", &json!("ls")))),
+            ]
+        };
+        let mut read = Found::default();
         for line in [
             json!({"type":"user","isMeta":true,"message":{"content":"hidden"}}),
             json!({"type":"user","message":{"content":"Fix it"}}),
             json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}),
         ] {
-            claude(&line, &mut entries);
+            claude(&line, &mut read);
         }
-        assert_eq!(entries, expected);
+        assert_eq!(read.entries, expected(""));
 
-        let mut entries = Vec::new();
+        let mut read = Found::default();
         for payload in [
             json!({"type":"message","role":"developer","content":[{"text":"rules"}]}),
             json!({"type":"message","role":"user","content":[{"text":"<environment_context>x</environment_context>"}]}),
@@ -370,18 +486,125 @@ mod tests {
         ] {
             codex(
                 &json!({"type":"response_item","payload":payload}),
-                &mut entries,
+                &mut read,
             );
         }
-        assert_eq!(entries, expected);
+        assert_eq!(read.entries, expected(""));
 
-        let mut entries = Vec::new();
+        let mut read = Found::default();
         for line in [
             json!({"type":"USER_INPUT","content":"<USER_REQUEST>\nFix it\n</USER_REQUEST>"}),
             json!({"type":"PLANNER_RESPONSE","content":"Done","tool_calls":[{"name":"Bash","args":{"CommandLine":"\"ls\""}}]}),
         ] {
-            antigravity(&line, &mut entries);
+            antigravity(&line, &mut read);
         }
-        assert_eq!(entries, expected);
+        assert_eq!(read.entries, expected("1"));
+    }
+
+    fn written(name: &str, agent: Agent, lines: &[Value]) -> (std::path::PathBuf, Transcript) {
+        let path = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+        let text = lines.iter().map(|line| format!("{line}\n"));
+        fs::write(&path, text.collect::<String>()).unwrap();
+        let read = super::read(agent, &path, 0).unwrap();
+        (path, read)
+    }
+
+    fn endings(entries: &[Entry]) -> Vec<(&str, &str)> {
+        let steps = entries.iter().filter_map(|entry| match entry {
+            Entry::Step(step) => Some(step),
+            _ => None,
+        });
+        steps
+            .map(|step| {
+                let outcome = step.outcome.as_ref();
+                let output = outcome.map_or("running", |outcome| &outcome.output);
+                (step.name.as_str(), output)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_result_finds_its_step_also_when_it_comes_later() {
+        let call = |id: &str| json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"ls"}}]}});
+        let result = |id: &str, text: &str| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":text}]}});
+        let lines = [call("a"), call("b"), result("b", "two")];
+        let (path, mut first) = written("later", Agent::Claude, &lines);
+        assert_eq!(
+            endings(&first.entries),
+            [("Bash", "running"), ("Bash", "two")]
+        );
+        let more = fs::read_to_string(&path).unwrap() + &result("a", "one").to_string() + "\n";
+        fs::write(&path, more).unwrap();
+        let next = super::read(Agent::Claude, &path, first.read_to).unwrap();
+        assert_eq!((next.entries.len(), next.outcomes.len()), (0, 1));
+        assert_eq!(end_steps(&mut first.entries, next.outcomes), []);
+        assert_eq!(endings(&first.entries), [("Bash", "one"), ("Bash", "two")]);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_shows_the_commands_and_not_the_script_around_them() {
+        let item = |item: Value| json!({"type":"event_msg","payload":{"type":"item_completed","item":item}});
+        let lines = [
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"await tools.shell()"}}),
+            item(json!({"type":"Reasoning","id":"r","summary_text":["**Looking**"]})),
+            item(
+                json!({"type":"CommandExecution","id":"exec-1","command":["pwsh","-c","dir"],"status":"completed","aggregated_output":"a.rs","exit_code":0}),
+            ),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"a.rs"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"call-2","name":"shell_command","arguments":"{\"command\":\"ls\"}"}}),
+            item(
+                json!({"type":"CommandExecution","id":"call-2","command":["ls"],"status":"completed","aggregated_output":"b.rs","exit_code":0}),
+            ),
+            json!({"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}),
+        ];
+        let (path, read) = written("codex-steps", Agent::Codex, &lines);
+        assert_eq!(
+            endings(&read.entries),
+            [("Shell", "a.rs"), ("Shell", "b.rs")]
+        );
+        assert_eq!(read.entries[0], Entry::Thought("**Looking**".to_owned()));
+        assert_eq!(read.entries.last(), Some(&Entry::Mark(STOPPED.to_owned())));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn antigravity_results_belong_to_the_calls_before_them() {
+        let lines = [
+            json!({"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[
+                {"name":"run_command","args":{"CommandLine":"\"dir\""}},{"name":"read_file","args":{"Path":"\"a\""}}]}),
+            json!({"type":"GENERIC","step_index":5,"status":"DONE","content":"one"}),
+            json!({"type":"GENERIC","step_index":6,"status":"ERROR","content":"two"}),
+        ];
+        let (path, read) = written("agy-steps", Agent::Antigravity, &lines);
+        assert_eq!(
+            endings(&read.entries),
+            [("run_command", "one"), ("read_file", "two")]
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn what_you_say_to_antigravity_in_plan_mode_is_shown_as_you_wrote_it() {
+        let said = "<USER_REQUEST>\n/plan Mend the gate\n</USER_REQUEST>";
+        assert_eq!(
+            entries(
+                Agent::Antigravity,
+                &json!({"type":"USER_INPUT","content":said})
+            ),
+            [Entry::User("Mend the gate".to_owned())]
+        );
+    }
+
+    #[test]
+    fn what_you_say_while_claude_works_is_yours() {
+        let queued = |kind: &str| json!({"type":"attachment","attachment":{"type":"queued_command","prompt":"Also this","origin":{"kind":kind}}});
+        let read = |line: Value| entries(Agent::Claude, &line);
+        assert_eq!(read(queued("human")), [Entry::User("Also this".to_owned())]);
+        assert_eq!(read(queued("task")), []);
+        let stopped = json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}});
+        assert_eq!(read(stopped), [Entry::Mark(STOPPED.to_owned())]);
+        let summarised = json!({"type":"system","subtype":"compact_boundary"});
+        assert_eq!(read(summarised), [Entry::Mark(SUMMARISED.to_owned())]);
     }
 }

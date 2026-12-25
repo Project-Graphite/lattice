@@ -50,6 +50,15 @@ pub fn start_with(
     folder: &Path,
     errors: Stdio,
 ) -> io::Result<(Running, ChildStdin, ChildStdout)> {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(folder);
+    start_command(command, errors)
+}
+
+pub fn start_command(
+    mut command: Command,
+    errors: Stdio,
+) -> io::Result<(Running, ChildStdin, ChildStdout)> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
@@ -67,9 +76,7 @@ pub fn start_with(
     let spawned = if limited == 0 {
         Err(io::Error::last_os_error())
     } else {
-        Command::new(program)
-            .args(args)
-            .current_dir(folder)
+        command
             .env("NoDefaultCurrentDirectoryInExePath", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

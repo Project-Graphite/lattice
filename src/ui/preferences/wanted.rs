@@ -99,6 +99,12 @@ const KNOWN: &[Known] = &[
     known(
         Page::General,
         "Conversations",
+        "Live conversations",
+        "live view connect stream words approve requests direct connection",
+    ),
+    known(
+        Page::General,
+        "Conversations",
         "Size of messages",
         "font text bigger smaller reading",
     ),
