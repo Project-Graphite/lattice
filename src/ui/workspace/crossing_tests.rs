@@ -762,6 +762,28 @@ fn an_unsaved_file_stays_when_it_can_no_longer_be_opened_as_text(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn the_last_copy_of_a_deleted_file_stays(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-deleted", cx);
+    let ((workspace, mut window), beside) = two_windows(&rig, cx);
+    let path = rig.at("one/d.txt");
+    std::fs::write(&path, "mine").unwrap();
+    let tab = workspace.update_in(&mut window, |this, window, cx| {
+        let open = Open::Kept(Box::new(Open::File(path.clone())));
+        this.open(open, window, cx);
+        this.active().unwrap()
+    });
+    window.run_until_parked();
+    std::fs::remove_file(&path).unwrap();
+    let target = screens(&workspace, cx)[1].clone();
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.hand_tab(tab, target, None, window, cx);
+        assert!(told(this).starts_with("d.txt can no longer be opened"));
+        assert_eq!(files(this, 0, cx), ["a.md", "b.md", "d.txt"]);
+    });
+    close(rig, vec![(workspace, window), beside]);
+}
+
+#[gpui_kit::test]
 fn a_file_that_saves_itself_moves_unsaved_and_is_saved_when_it_is_left(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-saves", cx);
     let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);

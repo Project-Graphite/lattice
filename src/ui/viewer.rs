@@ -729,7 +729,9 @@ impl FileTab {
     }
 
     pub fn comes_back(&self, cx: &App) -> bool {
-        !self.unsaved || matches!(read(&self.path, self.draft(cx)), Ok(Read::Text(_)))
+        let is_on_disk = self.code().is_none() || self.path.exists();
+        (!self.unsaved && is_on_disk)
+            || matches!(read(&self.path, self.draft(cx)), Ok(Read::Text(_)))
     }
 
     fn keep_draft(&self, cx: &mut Context<Self>) {
