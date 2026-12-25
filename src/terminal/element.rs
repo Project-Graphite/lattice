@@ -216,6 +216,7 @@ impl Element for TerminalElement {
         let mut batches = Vec::new();
         let mut pending: Option<Pending> = None;
         let first = -(offset as i32);
+        let chosen = terminal.chosen_cells(&term);
         let mut matches = terminal
             .finder
             .as_ref()
@@ -258,6 +259,9 @@ impl Element for TerminalElement {
             if content
                 .selection
                 .is_some_and(|selection| selection.contains(item.point))
+                || chosen.iter().any(|(line, columns)| {
+                    *line == item.point.line && columns.contains(&item.point.column.0)
+                })
             {
                 look.bg = Some(ink.selection);
             } else {

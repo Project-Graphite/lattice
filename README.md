@@ -217,7 +217,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
 | `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected. There, `Alt+M` picks the model and `Alt+P` the permissions |
 | `Ctrl+Shift+I` | Switch a session between the conversation and its terminal |
-| `Enter`, `Shift+Enter` | In a message, send it or start a new line. `Ctrl+A` selects all of it, `Ctrl+Shift+Left` and `Right` select word by word, and `Ctrl+Shift+Up` and `Down` select to its start and end |
+| `Enter`, `Shift+Enter` | In a message, send it or start a new line. `Ctrl+A` selects all of it, `Ctrl+Shift+Left` and `Right` select word by word, and `Ctrl+Shift+Up` and `Down` select to its start and end. The same keys work in the prompt of Claude Code, Codex and Antigravity in a terminal, where you can then type over it, delete, cut or copy it |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page, then the folder |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
@@ -333,7 +333,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | Path | What it is |
 |---|---|
 | `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
-| `src/terminal/` | The terminal: ConPTY, screen, keys, links and the marks beside commands |
+| `src/terminal/` | The terminal: ConPTY, screen, keys, links, the marks beside commands and selecting in an agent's prompt |
 | `src/ui/` | The window, panels and tabs |
 | `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
 | `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
