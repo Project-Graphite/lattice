@@ -1,12 +1,12 @@
-use super::preferences::wanted;
+use super::background::{button, quiet, spawn_then};
+use super::preferences::{SettingsExt, wanted};
 use super::{Hub, HubEvent, Open, icon, setting, settings_section};
 use crate::theme::ink;
 use crate::updates::{self, RUNNING, Release};
 use crate::versions::{self, Install, is_installed};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable, h_flex};
+use gpui_kit::component::{Disableable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::sync::Arc;
@@ -139,21 +139,17 @@ impl Hub {
         }
         self.update.step = Step::Looking;
         cx.notify();
-        let looking = cx.background_spawn(async {
+        let looking = async {
             (
                 updates::newer(),
                 versions::program().is_ok_and(|exe| Install { exe }.is_custom()),
             )
-        });
-        cx.spawn(async move |this, cx| {
-            let (found, custom) = looking.await;
-            this.update(cx, |this, cx| {
-                let put_off = this.state.update_put_off.clone();
-                this.update.found(found, asked, put_off);
-                this.update.custom = custom;
-                cx.notify();
-            })
-            .ok();
+        };
+        spawn_then(cx, looking, move |this, (found, custom), cx| {
+            let put_off = this.state.update_put_off.clone();
+            this.update.found(found, asked, put_off);
+            this.update.custom = custom;
+            cx.notify();
         })
         .detach();
     }
@@ -169,25 +165,20 @@ impl Hub {
         let data = self.paths.data.clone();
         let saved = [self.paths.settings.clone(), self.paths.state.clone()];
         let received = self.update.received.clone();
-        let updating = cx
-            .background_spawn(async move { updates::install(&release, &data, &saved, &received) });
+        let updating = async move { updates::install(&release, &data, &saved, &received) };
         let drawing = cx.spawn(async move |this, cx| {
             while this.update(cx, |_, cx| cx.notify()).is_ok() {
                 cx.background_executor().timer(DRAW_EVERY).await;
             }
         });
-        cx.spawn(async move |this, cx| {
-            let updated = updating.await;
+        spawn_then(cx, updating, move |this, updated, cx| {
             drop(drawing);
-            this.update(cx, |this, cx| {
-                this.update.step = match updated {
-                    Ok(()) => Step::Installed,
-                    Err(problem) => Step::Failed(problem),
-                };
-                this.update.shown = true;
-                cx.notify();
-            })
-            .ok();
+            this.update.step = match updated {
+                Ok(()) => Step::Installed,
+                Err(problem) => Step::Failed(problem),
+            };
+            this.update.shown = true;
+            cx.notify();
         })
         .detach();
     }
@@ -222,24 +213,13 @@ fn act(
 }
 
 fn next_step(hub: &Entity<Hub>, cx: &App) -> Option<Button> {
-    match &hub.read(cx).update.step {
-        Step::Found => Some(
-            Button::new("take-update")
-                .label("Update")
-                .on_click(act(hub, Hub::take_update)),
-        ),
-        Step::Installed => Some(
-            Button::new("restart")
-                .label("Restart now")
-                .on_click(act(hub, Hub::restart)),
-        ),
-        Step::Failed(_) => Some(
-            Button::new("again")
-                .label("Try again")
-                .on_click(act(hub, Hub::take_update)),
-        ),
-        _ => None,
-    }
+    let (id, label, run): (_, _, fn(&mut Hub, &mut Context<Hub>)) = match hub.read(cx).update.step {
+        Step::Found => ("take-update", "Update", Hub::take_update),
+        Step::Installed => ("restart", "Restart now", Hub::restart),
+        Step::Failed(_) => ("again", "Try again", Hub::take_update),
+        _ => return None,
+    };
+    Some(button(id, label).on_click(act(hub, run)))
 }
 
 pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
@@ -300,61 +280,45 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
             )
             .child(div().flex_1())
             .when(update.step == Step::Found, |this| {
-                this.child(
-                    Button::new("whats-new")
-                        .small()
-                        .ghost()
-                        .label("What's new")
-                        .on_click(act(hub, move |hub, cx| {
-                            hub.open(Open::Web(page.clone()), cx);
-                        })),
-                )
+                this.child(button("whats-new", "What's new").ghost().on_click(act(
+                    hub,
+                    move |hub, cx| {
+                        hub.open(Open::Web(page.clone()), cx);
+                    },
+                )))
             })
-            .children(next_step(hub, cx).map(|button| button.small().primary()))
+            .children(next_step(hub, cx).map(ButtonVariants::primary))
             .child(
-                Button::new("later")
-                    .small()
-                    .ghost()
-                    .label(if update.step == Step::Updating {
+                button(
+                    "later",
+                    if update.step == Step::Updating {
                         "Hide"
                     } else {
                         "Later"
-                    })
-                    .on_click(act(hub, Hub::put_off_update)),
+                    },
+                )
+                .ghost()
+                .on_click(act(hub, Hub::put_off_update)),
             ),
     )
 }
 
-pub fn about(hub: &Entity<Hub>, cx: &App) -> Div {
-    let ink = ink(cx);
-    let Hub {
-        update, settings, ..
-    } = hub.read(cx);
-    let note = |text: String| {
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(12.))
-            .text_color(ink.muted)
-            .child(text)
-    };
+pub fn about(hub: &Entity<Hub>, cx: &mut App) -> Div {
+    let by_itself = hub.switch("Look by itself", |now| &mut now.check_updates, cx);
+    let (cx, update) = (&*cx, &hub.read(cx).update);
+    let note = |text: String| quiet(12., text, cx).flex_1().min_w_0();
     settings_section("About", cx)
         .child(
             setting("Version")
                 .child(RUNNING)
-                .child(next_step(hub, cx).map_or_else(
-                    || {
-                        Button::new("look")
-                            .small()
-                            .label("Look for updates")
-                            .disabled(
-                                !is_installed()
-                                    || matches!(update.step, Step::Looking | Step::Updating),
-                            )
-                            .on_click(act(hub, |hub, cx| hub.look_for_update(true, cx)))
-                    },
-                    Sizable::small,
-                ))
+                .child(next_step(hub, cx).unwrap_or_else(|| {
+                    button("look", "Look for updates")
+                        .disabled(
+                            !is_installed()
+                                || matches!(update.step, Step::Looking | Step::Updating),
+                        )
+                        .on_click(act(hub, |hub, cx| hub.look_for_update(true, cx)))
+                }))
                 .child(note(if is_installed() {
                     update.says()
                 } else {
@@ -362,24 +326,10 @@ pub fn about(hub: &Entity<Hub>, cx: &App) -> Div {
                 })),
         )
         .child(
-            setting("Look by itself")
-                .child(
-                    Switch::new("check-updates")
-                        .small()
-                        .checked(settings.check_updates)
-                        .on_click({
-                            let hub = hub.clone();
-                            move |on: &bool, _, cx| {
-                                hub.update(cx, |hub, cx| {
-                                    hub.change_settings(|now| now.check_updates = *on, cx);
-                                });
-                            }
-                        }),
-                )
-                .child(note(
-                    "Asks GitHub for the newest version twice a day and never installs on its own."
-                        .to_owned(),
-                )),
+            by_itself.child(note(
+                "Asks GitHub for the newest version twice a day and never installs on its own."
+                    .to_owned(),
+            )),
         )
         .when(wanted::setting("Licence", cx), |section| {
             section
@@ -387,9 +337,7 @@ pub fn about(hub: &Entity<Hub>, cx: &App) -> Div {
                     h_flex()
                         .gap_2()
                         .children(DOCUMENTS.map(|(id, label, file)| {
-                            Button::new(id)
-                                .small()
-                                .label(label)
+                            button(id, label)
                                 .on_click(act(hub, move |hub, cx| {
                                     match versions::program() {
                                         Ok(exe) => hub.open(Open::File(exe.with_file_name(file)), cx),
@@ -398,9 +346,7 @@ pub fn about(hub: &Entity<Hub>, cx: &App) -> Div {
                                 }))
                         }))
                         .child(
-                            Button::new("source-code")
-                                .small()
-                                .label("Source code")
+                            button("source-code", "Source code")
                                 .on_click(act(hub, |hub, cx| {
                                     hub.open(Open::Web(crate::ask::REPOSITORY.to_owned()), cx);
                                 })),
