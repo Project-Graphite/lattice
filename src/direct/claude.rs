@@ -45,21 +45,18 @@ pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> 
             path.to_string_lossy().into_owned()
         }
     };
-    let mut given = vec![
-        ("LATTICE_BRIDGE", address.to_owned()),
-        ("CLAUDE_CODE_PLUGIN_DIRS", seen(&folder)),
-    ];
+    launch.env.extend([
+        ("LATTICE_BRIDGE".to_owned(), address.to_owned()),
+        ("CLAUDE_CODE_PLUGIN_DIRS".to_owned(), seen(&folder)),
+    ]);
     if is_inside {
-        given.push(("LATTICE_PROGRAM", seen(&program()?)));
-        let names = given.iter().map(|(name, _)| (*name).to_owned());
-        let names = std::env::var("WSLENV").into_iter().chain(names);
-        let names = names.collect::<Vec<_>>().join(":");
-        launch.env.insert("WSLENV".to_owned(), names);
+        let names = "LATTICE_BRIDGE:LATTICE_PROGRAM:CLAUDE_CODE_PLUGIN_DIRS".to_owned();
+        let names = std::env::var("WSLENV").into_iter().chain([names]);
+        launch.env.extend([
+            ("LATTICE_PROGRAM".to_owned(), seen(&program()?)),
+            ("WSLENV".to_owned(), names.collect::<Vec<_>>().join(":")),
+        ]);
     }
-    let given = given.into_iter();
-    launch
-        .env
-        .extend(given.map(|(name, value)| (name.to_owned(), value)));
     Ok(())
 }
 
