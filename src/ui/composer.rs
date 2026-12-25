@@ -1,9 +1,9 @@
 use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
 use super::session::PROMPT;
-use super::{Hub, icon, tool};
+use super::{Hub, after, hint, icon, tool};
 use crate::agents::Agent;
 use crate::agents::options::{Choice, What};
-use crate::direct::{Model, Offer, Offers};
+use crate::direct::Offers;
 use crate::files::forget_older;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
@@ -11,7 +11,6 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     IndentInline, InputEvent, MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -154,6 +153,21 @@ fn commands(offers: &Offers, query: &str) -> Vec<Item> {
             value: format!("/{} ", command.key),
         })
         .collect()
+}
+
+fn offered(of: Listing, agent: Agent, [key, name, about]: [&String; 3]) -> Item {
+    let unchecked = of == Listing::Modes && key == "skip";
+    Item {
+        glyph: match of {
+            Listing::Models => agent.icon(),
+            _ if unchecked => IconName::ShieldAlert,
+            _ => IconName::Shield,
+        },
+        text: name.clone(),
+        detail: about.clone(),
+        unchecked,
+        value: key.clone(),
+    }
 }
 
 fn command(text: &str, cursor: usize) -> Option<&str> {
@@ -350,16 +364,24 @@ impl Composer {
             return;
         };
         self.list = Some(List::new(of, format!("Asking {}", agent.name())));
-        let offers = &self.offers;
-        match of {
-            Listing::Models if let Some(models) = offers.models.clone() => {
-                return self.show_models(agent, &models);
-            }
-            Listing::Modes if let Some(modes) = offers.modes.clone() => {
-                return self.show_modes(modes);
-            }
-            Listing::Efforts => return self.show_efforts(),
-            _ => {}
+        let (models, modes) = (&self.offers.models, &self.offers.modes);
+        let known = match of {
+            Listing::Models => models.as_ref().map(|models| {
+                let models = models.iter();
+                models
+                    .map(|model| offered(of, agent, [&model.key, &model.name, &model.about]))
+                    .collect()
+            }),
+            Listing::Modes => modes.as_ref().map(|modes| {
+                let modes = modes.iter();
+                modes
+                    .map(|mode| offered(of, agent, [&mode.key, &mode.name, &mode.about]))
+                    .collect()
+            }),
+            _ => Some(self.efforts()),
+        };
+        if let Some(items) = known {
+            return self.show(items);
         }
         let what = if of == Listing::Models {
             What::Model
@@ -370,125 +392,71 @@ impl Composer {
         let folder = self.situation.folder.clone();
         let folder = folder.unwrap_or_else(|| home.clone());
         let asking = match picker::offered(agent, what, folder, home, cx) {
-            Ok(known) => return self.show(agent, of, known),
+            Ok(known) => return self.show_choices(agent, of, &known),
             Err(asking) => asking,
         };
-        let finding = cx.spawn(async move |this, cx| {
-            let offered = asking.await;
-            this.update(cx, |this, cx| {
-                match (offered, &mut this.list) {
-                    (Ok(choices), _) => this.show(agent, of, choices),
-                    (Err(problem), Some(list)) => list.fill(Vec::new(), &problem, 0),
-                    _ => {}
-                }
-                cx.notify();
-            })
-            .ok();
+        let finding = after(asking, cx, move |this, offered, cx| {
+            match (offered, &mut this.list) {
+                (Ok(choices), _) => this.show_choices(agent, of, &choices),
+                (Err(problem), Some(list)) => list.fill(Vec::new(), &problem, 0),
+                _ => {}
+            }
+            cx.notify();
         });
         if let Some(list) = &mut self.list {
             list.finding = Some(finding);
         }
     }
 
-    fn show(&mut self, agent: Agent, of: Listing, choices: Vec<Choice>) {
-        if of == Listing::Models {
-            let models = choices.into_iter().map(|choice| Model {
-                key: choice.key,
-                name: choice.name,
-                about: choice.about,
-                efforts: Vec::new(),
-            });
-            self.show_models(agent, &models.collect::<Vec<_>>());
-        } else {
-            let running = self.situation.mode.as_deref() == Some("skip");
-            let modes = choices
-                .into_iter()
-                .filter(|choice| choice.key != "dontAsk" && (!choice.unchecked || running))
-                .map(|choice| Offer {
-                    key: choice.key,
-                    name: choice.name,
-                    about: choice.about,
-                    opens_terminal: false,
-                });
-            self.show_modes(modes.collect());
-        }
-    }
-
-    fn list_of(&mut self, items: Vec<Item>, picked: Option<&str>, none: &str) {
-        let at = items
+    fn show_choices(&mut self, agent: Agent, of: Listing, choices: &[Choice]) {
+        let running = self.situation.mode.as_deref() == Some("skip");
+        let choices = choices
             .iter()
-            .position(|item| Some(item.value.as_str()) == picked);
-        if let Some(list) = &mut self.list {
-            list.fill(items, none, at.unwrap_or(0));
-        }
+            .filter(|choice| choice.key != "dontAsk" && (!choice.unchecked || running))
+            .map(|choice| offered(of, agent, [&choice.key, &choice.name, &choice.about]));
+        self.show(choices.collect());
     }
 
-    fn show_models(&mut self, agent: Agent, models: &[Model]) {
-        let items = models.iter().map(|model| Item {
-            glyph: agent.icon(),
-            text: model.name.clone(),
-            detail: model.about.clone(),
-            unchecked: false,
-            value: model.key.clone(),
-        });
-        let running = self.situation.model.clone().unwrap_or_default();
-        let picked = models
-            .iter()
-            .find(|model| [&model.key, &model.name].contains(&&running))
-            .or_else(|| {
-                let family = |model: &&Model| running.split('-').any(|part| part == model.key);
-                models.iter().find(family)
-            })
-            .map(|model| model.key.clone());
-        self.list_of(items.collect(), picked.as_deref(), "No model was offered");
+    fn show(&mut self, items: Vec<Item>) {
+        let Some(list) = &mut self.list else {
+            return;
+        };
+        let now = &self.situation;
+        let (running, none) = match list.of {
+            Listing::Models => (&now.model, "No model was offered"),
+            Listing::Efforts => (&now.effort, "This model has one effort"),
+            _ => (&now.mode, "No mode was offered"),
+        };
+        let running = running.as_deref().unwrap_or_default();
+        let is_model = list.of == Listing::Models;
+        let is_named = |item: &Item| item.value == running || is_model && item.text == running;
+        let is_kin = |item: &Item| is_model && running.split('-').any(|part| part == item.value);
+        let at = items.iter().position(is_named);
+        let at = at.or_else(|| items.iter().position(is_kin));
+        list.fill(items, none, at.unwrap_or(0));
     }
 
-    fn show_modes(&mut self, modes: Vec<Offer>) {
-        let items = modes.into_iter().map(|mode| Item {
-            glyph: if mode.key == "skip" {
-                IconName::ShieldAlert
-            } else {
-                IconName::Shield
-            },
-            unchecked: mode.key == "skip",
-            text: mode.name,
-            detail: mode.about,
-            value: mode.key,
-        });
-        let picked = self.situation.mode.clone();
-        self.list_of(items.collect(), picked.as_deref(), "No mode was offered");
-    }
-
-    fn efforts(&self) -> Vec<String> {
-        let offers = &self.offers;
-        let models = offers.models.iter().flatten();
+    fn efforts(&self) -> Vec<Item> {
+        let models = self.offers.models.iter().flatten();
         let model = self.situation.model.as_ref();
-        match models
+        let known = models
             .filter(|known| Some(&known.key) == model || Some(&known.name) == model)
-            .find(|known| !known.efforts.is_empty())
-        {
+            .find(|known| !known.efforts.is_empty());
+        let efforts = match known {
             Some(known) => known.efforts.clone(),
             None if self.situation.agent == Some(Agent::Claude) => {
                 EFFORTS.map(str::to_owned).to_vec()
             }
             None => Vec::new(),
-        }
-    }
-
-    fn show_efforts(&mut self) {
-        let items = self.efforts().into_iter().map(|effort| Item {
+        };
+        let items = efforts.into_iter().map(|effort| Item {
             glyph: IconName::Gauge,
             text: spoken(&effort),
             detail: String::new(),
             unchecked: false,
             value: effort,
         });
-        let picked = self.situation.effort.clone();
-        self.list_of(
-            items.collect(),
-            picked.as_deref(),
-            "This model has one effort",
-        );
+        items.collect()
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
@@ -559,10 +527,8 @@ impl Composer {
             let read = path.clone();
             let loading = cx.background_spawn(async move { loaded(&read) });
             let path = path.clone();
-            cx.spawn(async move |this, cx| {
-                let image = loading.await;
-                this.update(cx, |this, cx| this.show_picture(&path, image, cx))
-                    .ok();
+            after(loading, cx, move |this, image, cx| {
+                this.show_picture(&path, image, cx);
             })
             .detach();
         }
@@ -687,7 +653,7 @@ impl Composer {
                 .children(glyph.map(|glyph| icon(glyph, 14.)))
                 .child(div().min_w_0().truncate().child(value))
                 .child(icon(IconName::ChevronDown, 12.))
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tooltip(hint(tip))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.offer(of, cx);
                     this.focus(window, cx);
@@ -964,6 +930,7 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direct::Offer;
     use std::prelude::v1::test;
 
     #[test]
