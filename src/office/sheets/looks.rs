@@ -1,6 +1,6 @@
 use crate::office::color::{Color, Theme};
 use crate::office::numbers;
-use crate::office::xml::{self, Node, attr, is_on, kid, kids, name, numeric, parse, val};
+use crate::office::xml::{self, Node, attr, is_set, kid, kids, name, numeric, parse, val, valued};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -20,7 +20,7 @@ pub struct Looks {
     pub css: String,
 }
 
-pub fn color(node: Node, theme: &Theme) -> Option<Color> {
+pub fn color<'a>(node: impl Into<Option<Node<'a>>>, theme: &Theme) -> Option<Color> {
     const OLD: [u32; 56] = [
         0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000,
         0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xC0C0C0, 0x808080, 0x9999FF, 0x993366,
@@ -30,6 +30,7 @@ pub fn color(node: Node, theme: &Theme) -> Option<Color> {
         0xFF6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366,
         0x333399, 0x333333,
     ];
+    let node = node.into();
     let found = if let Some(hex) = attr(node, "rgb") {
         Color::from_hex(hex)
     } else if let Some(at) = numeric::<usize>(node, "theme") {
@@ -46,7 +47,7 @@ pub fn color(node: Node, theme: &Theme) -> Option<Color> {
     })
 }
 
-fn lettering(node: Node, theme: &Theme) -> String {
+fn lettering(node: Option<Node>, theme: &Theme) -> String {
     let mut css = String::new();
     let on = |which| xml::flag(node, which) == Some(true);
     if on("b") {
@@ -56,19 +57,14 @@ fn lettering(node: Node, theme: &Theme) -> String {
         css.push_str("font-style:italic;");
     }
     let under = kid(node, "u").is_some_and(|line| attr(line, "val") != Some("none"));
-    match (under, on("strike")) {
-        (true, true) => css.push_str("text-decoration:underline line-through;"),
-        (true, false) => css.push_str("text-decoration:underline;"),
-        (false, true) => css.push_str("text-decoration:line-through;"),
-        _ => {}
-    }
-    if let Some(color) = kid(node, "color")
-        .filter(|node| numeric::<usize>(*node, "theme") != Some(1) || attr(*node, "tint").is_some())
-        .and_then(|node| color(node, theme))
-    {
+    css.push_str(xml::lined(under, on("strike")));
+    let ink = kid(node, "color").filter(|node| {
+        numeric::<usize>(*node, "theme") != Some(1) || attr(*node, "tint").is_some()
+    });
+    if let Some(color) = color(ink, theme) {
         write!(css, "color:{};", color.css()).ok();
     }
-    if let Some(size) = val(node, "sz").and_then(|size| size.parse::<f32>().ok()) {
+    if let Some(size) = valued::<f32>(node, "sz") {
         write!(css, "font-size:{size}pt;").ok();
     }
     if let Some(face) = val(node, "name") {
@@ -77,10 +73,10 @@ fn lettering(node: Node, theme: &Theme) -> String {
     css
 }
 
-fn filling(node: Node, theme: &Theme) -> String {
+fn filling(node: Option<Node>, theme: &Theme) -> String {
     if let Some(pattern) = kid(node, "patternFill") {
         let kind = attr(pattern, "patternType");
-        let part = |which| kid(pattern, which).and_then(|node| color(node, theme));
+        let part = |which| color(kid(pattern, which), theme);
         let color = match kind {
             Some("none") => None,
             Some("solid") | None => part("fgColor").or_else(|| part("bgColor")),
@@ -95,11 +91,10 @@ fn filling(node: Node, theme: &Theme) -> String {
         return String::new();
     };
     let stops = kids(gradient)
-        .into_iter()
         .filter_map(|stop| {
             Some(format!(
                 "{} {:.0}%",
-                color(kid(stop, "color")?, theme)?.css(),
+                color(kid(stop, "color"), theme)?.css(),
                 numeric::<f32>(stop, "position")? * 100.
             ))
         })
@@ -111,7 +106,7 @@ fn filling(node: Node, theme: &Theme) -> String {
     )
 }
 
-fn edges(node: Node, theme: &Theme) -> String {
+fn edges(node: Option<Node>, theme: &Theme) -> String {
     let mut css = String::new();
     for side in kids(node) {
         let which = match name(side) {
@@ -131,9 +126,7 @@ fn edges(node: Node, theme: &Theme) -> String {
             Some("dashed" | "dashDot" | "dashDotDot" | "slantDashDot") => "1px dashed",
             Some(_) => "1px solid",
         };
-        let color = kid(side, "color")
-            .and_then(|node| color(node, theme))
-            .map_or("#000".to_owned(), Color::css);
+        let color = color(kid(side, "color"), theme).map_or("#000".to_owned(), Color::css);
         write!(css, "border-{which}:{line} {color};").ok();
     }
     css
@@ -146,9 +139,8 @@ impl Looks {
             return looks;
         };
         let root = document.root_element();
-        let list = |which| kid(root, which).map(kids).unwrap_or_default();
+        let list = |which| kids(kid(root, which));
         let formats = list("numFmts")
-            .into_iter()
             .filter_map(|format| {
                 Some((
                     numeric::<u32>(format, "numFmtId")?,
@@ -157,25 +149,20 @@ impl Looks {
             })
             .collect::<HashMap<_, _>>();
         let sizes = list("fonts")
-            .into_iter()
-            .map(|font| val(font, "sz").and_then(|size| size.parse::<f32>().ok()))
+            .map(|font| valued::<f32>(font, "sz"))
             .collect::<Vec<_>>();
-        let fonts = list("fonts")
-            .into_iter()
-            .map(|font| lettering(font, theme))
-            .collect::<Vec<_>>();
-        let fills = list("fills")
-            .into_iter()
-            .map(|fill| filling(fill, theme))
-            .collect::<Vec<_>>();
-        let borders = list("borders")
-            .into_iter()
-            .map(|border| edges(border, theme))
-            .collect::<Vec<_>>();
+        let all = |which, css: fn(Option<Node>, &Theme) -> String| {
+            list(which)
+                .map(|node| css(Some(node), theme))
+                .collect::<Vec<_>>()
+        };
+        let fonts = all("fonts", lettering);
+        let fills = all("fills", filling);
+        let borders = all("borders", edges);
         if let Some(usual) = fonts.first() {
             write!(looks.css, ".cells td{{{usual}}}").ok();
         }
-        for (at, set) in list("cellXfs").into_iter().enumerate() {
+        for (at, set) in list("cellXfs").enumerate() {
             let part = |which: &str, all: &[String]| {
                 numeric::<usize>(set, which)
                     .filter(|at| *at > 0)
@@ -188,10 +175,8 @@ impl Looks {
                 .and_then(|at| sizes.get(at).copied().flatten())
                 .unwrap_or(11.);
             let align = kid(set, "alignment");
-            let wraps = align
-                .and_then(|align| attr(align, "wrapText"))
-                .is_some_and(|on| is_on(Some(on)));
-            let side = align.and_then(|align| attr(align, "horizontal"));
+            let wraps = is_set(align, "wrapText");
+            let side = attr(align, "horizontal");
             match side {
                 Some("center" | "centerContinuous") => css.push_str("text-align:center!important;"),
                 Some("right") => css.push_str("text-align:right!important;"),
@@ -199,17 +184,14 @@ impl Looks {
                 Some("justify" | "distributed") => css.push_str("text-align:justify;"),
                 _ => {}
             }
-            match align.and_then(|align| attr(align, "vertical")) {
+            match attr(align, "vertical") {
                 Some("center" | "distributed" | "justify") => {
                     css.push_str("vertical-align:middle;");
                 }
                 Some("top") => css.push_str("vertical-align:top;"),
                 _ => {}
             }
-            if let Some(indent) = align
-                .and_then(|align| numeric::<f32>(align, "indent"))
-                .filter(|indent| *indent > 0.)
-            {
+            if let Some(indent) = numeric::<f32>(align, "indent").filter(|indent| *indent > 0.) {
                 write!(
                     css,
                     "padding-{}:{:.0}px;",
@@ -222,7 +204,7 @@ impl Looks {
                 )
                 .ok();
             }
-            match align.and_then(|align| numeric::<u32>(align, "textRotation")) {
+            match numeric::<u32>(align, "textRotation") {
                 Some(90 | 255) => css.push_str("writing-mode:sideways-lr;"),
                 Some(180) => css.push_str("writing-mode:vertical-rl;"),
                 _ => {}
@@ -247,25 +229,15 @@ impl Looks {
             });
         }
         looks.changes = list("dxfs")
-            .into_iter()
             .map(|change| {
-                kid(change, "font")
-                    .map(|font| lettering(font, theme))
-                    .unwrap_or_default()
-                    + &kid(change, "fill")
-                        .map(|fill| {
-                            let inner = kid(fill, "patternFill")
-                                .and_then(|pattern| kid(pattern, "bgColor"))
-                                .and_then(|node| color(node, theme));
-                            inner.map_or_else(
-                                || filling(fill, theme),
-                                |color| format!("background-color:{};", color.css()),
-                            )
-                        })
-                        .unwrap_or_default()
-                    + &kid(change, "border")
-                        .map(|border| edges(border, theme))
-                        .unwrap_or_default()
+                let fill = kid(change, "fill");
+                let back = color(kid(kid(fill, "patternFill"), "bgColor"), theme);
+                lettering(kid(change, "font"), theme)
+                    + &back.map_or_else(
+                        || filling(fill, theme),
+                        |color| format!("background-color:{};", color.css()),
+                    )
+                    + &edges(kid(change, "border"), theme)
             })
             .collect();
         looks

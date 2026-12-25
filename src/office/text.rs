@@ -1,8 +1,9 @@
 use super::color::Color;
-use super::shapes::{Art, Fill, pixels};
+use super::package::followed;
+use super::shapes::{Art, Fill, padding, pixels};
 use super::word::numbering::{counted, symbol};
 use super::xml::{
-    self, Node, attr, escape, escaped, flag, inner_text, is_on, kid, kids, link, name, numeric,
+    self, Node, attr, escape, escaped, inner_text, is_on, kid, kids, name, named, numeric, words,
 };
 use std::fmt::Write as _;
 
@@ -53,7 +54,7 @@ pub struct Around<'a> {
 }
 
 fn spaced(node: Node) -> Option<(f32, bool)> {
-    let space = kids(node).into_iter().next()?;
+    let space = kids(node).next()?;
     let value = attr(space, "val")?;
     if name(space) == "spcPct" {
         let part = value
@@ -104,7 +105,7 @@ impl Look {
         if let Some(back) = kid(node, "highlight") {
             self.back = art.theme.color_in(back, None);
         }
-        if let Some(face) = kid(node, "latin").and_then(|font| attr(font, "typeface")) {
+        if let Some(face) = attr(kid(node, "latin"), "typeface") {
             self.font = art.theme.face(face);
         }
     }
@@ -117,12 +118,7 @@ impl Look {
         if self.italic {
             css.push_str("font-style:italic;");
         }
-        match (self.underline, self.strike) {
-            (true, true) => css.push_str("text-decoration:underline line-through;"),
-            (true, false) => css.push_str("text-decoration:underline;"),
-            (false, true) => css.push_str("text-decoration:line-through;"),
-            _ => {}
-        }
+        css.push_str(xml::lined(self.underline, self.strike));
         css.push_str(self.capitals.unwrap_or_default());
         if let Some(color) = self.color {
             write!(css, "color:{};", color.css()).ok();
@@ -217,9 +213,7 @@ impl Para {
 }
 
 fn wingding(node: Node) -> bool {
-    kid(node, "buFont")
-        .and_then(|font| attr(font, "typeface"))
-        .is_some_and(|face| face.starts_with("Wingdings"))
+    attr(kid(node, "buFont"), "typeface").is_some_and(|face| face.starts_with("Wingdings"))
 }
 
 fn numbered(kind: &str, number: u32) -> String {
@@ -255,43 +249,32 @@ impl<'a> Around<'a> {
 
     pub fn draw(&self, text: Node<'a>, art: &Art) -> String {
         let own = kid(text, "bodyPr");
-        let inset = |which: &str, usual: f32| {
-            self.body(own, |node| numeric::<f32>(node, which))
-                .map_or(usual, pixels)
-        };
-        let fitted = own.and_then(|own| kid(own, "normAutofit"));
-        let part = |which: &str| {
-            fitted
-                .and_then(|fitted| numeric::<f32>(fitted, which))
-                .map(|part| part / 100_000.)
-        };
+
+        let fitted = kid(own, "normAutofit");
+        let part = |which: &str| numeric::<f32>(fitted, which).map(|part| part / 100_000.);
         let (scale, tighter) = (
             part("fontScale").unwrap_or(1.),
             part("lnSpcReduction").unwrap_or_default(),
         );
-        let anchor = self.body(own, |node| attr(node, "anchor"));
-        let middle = self
-            .body(own, |node| attr(node, "anchorCtr"))
-            .is_some_and(|on| on == "1");
+        let said = |which: &str| self.body(own, |node| attr(node, which));
         let mut css = format!(
-            "padding:{:.1}px {:.1}px {:.1}px {:.1}px;justify-content:{};",
-            inset("tIns", 4.8),
-            inset("rIns", 9.6),
-            inset("bIns", 4.8),
-            inset("lIns", 9.6),
-            match anchor {
+            "{}justify-content:{};",
+            padding(["tIns", "rIns", "bIns", "lIns"], |which| {
+                self.body(own, |node| numeric(node, which))
+            }),
+            match said("anchor") {
                 Some("ctr") => "center",
                 Some("b") => "flex-end",
                 _ => "flex-start",
             }
         );
-        if self.body(own, |node| attr(node, "wrap")) == Some("none") {
+        if said("wrap") == Some("none") {
             css.push_str("white-space:pre;");
         }
-        if middle {
+        if said("anchorCtr") == Some("1") {
             css.push_str("align-items:center;");
         }
-        match self.body(own, |node| attr(node, "vert")) {
+        match said("vert") {
             Some("vert" | "eaVert") => css.push_str("writing-mode:vertical-rl;"),
             Some("vert270") => css.push_str("writing-mode:sideways-lr;"),
             _ => {}
@@ -312,12 +295,9 @@ impl<'a> Around<'a> {
         let mut out = String::new();
         let mut counts: Vec<(usize, String, u32)> = Vec::new();
         let own = kid(text, "lstStyle");
-        for node in kids(text).into_iter().filter(|node| name(*node) == "p") {
+        for node in named(text, "p") {
             let set = kid(node, "pPr");
-            let level = set
-                .and_then(|set| numeric::<usize>(set, "lvl"))
-                .unwrap_or_default()
-                .min(8);
+            let level = numeric::<usize>(set, "lvl").unwrap_or_default().min(8);
             let mut para = Para {
                 align: "left",
                 line: (1., true),
@@ -342,7 +322,7 @@ impl<'a> Around<'a> {
                 }
                 for part in ["defPPr", named.as_str()]
                     .iter()
-                    .filter_map(|part| list.and_then(|list| kid(list, part)))
+                    .filter_map(|part| kid(list, part))
                 {
                     winged = wingding(part) || (winged && kid(part, "buFont").is_none());
                     para.take(part, art);
@@ -376,11 +356,9 @@ impl<'a> Around<'a> {
                     "r" | "fld" => {
                         let words = match (attr(part, "type"), self.slide) {
                             (Some("slidenum"), Some(number)) => number.to_string(),
-                            _ => kid(part, "t").map(inner_text).unwrap_or_default(),
+                            _ => inner_text(kid(part, "t")),
                         };
-                        let address = kid(part, "rPr")
-                            .and_then(|set| kid(set, "hlinkClick"))
-                            .and_then(|node| art.links.get(link(node, "id")?))
+                        let address = followed(art.links, kid(kid(part, "rPr"), "hlinkClick"))
                             .filter(|link| link.outside)
                             .and_then(|link| xml::safe_link(&link.target));
                         if address.is_some() {
@@ -503,7 +481,5 @@ impl<'a> Around<'a> {
 }
 
 pub fn has_words(text: Node) -> bool {
-    text.descendants()
-        .any(|node| name(node) == "t" && !inner_text(node).trim().is_empty())
-        || flag(text, "fld").is_some()
+    !words(text).trim().is_empty() || kid(text, "fld").is_some()
 }

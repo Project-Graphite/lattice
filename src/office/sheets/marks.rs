@@ -1,8 +1,8 @@
 use super::looks::{Looks, color};
 use super::{Cell, Kind, area};
 use crate::office::color::{Color, Theme};
-use crate::office::package::{Links, Package};
-use crate::office::xml::{Node, attr, inner_text, is_on, kid, kids, link, name, numeric, parse};
+use crate::office::package::{Links, Package, followed};
+use crate::office::xml::{Node, attr, inner_text, is_on, is_set, kid, kids, named, numeric, parse};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -76,18 +76,12 @@ impl Marks {
         theme: &Theme,
     ) -> Self {
         let mut marks = Self::default();
-        for part in kid(root, "tableParts").map(kids).unwrap_or_default() {
-            if let Some(text) = link(part, "id")
-                .and_then(|id| links.get(id))
-                .and_then(|link| package.text(&link.target))
-            {
-                marks.table(&text, theme);
+        for part in kids(kid(root, "tableParts")) {
+            if let Some(link) = followed(links, Some(part)) {
+                marks.table(&package.text(&link.target).unwrap_or_default(), theme);
             }
         }
-        for holder in kids(root)
-            .into_iter()
-            .filter(|node| name(*node) == "conditionalFormatting")
-        {
+        for holder in named(root, "conditionalFormatting") {
             let areas = attr(holder, "sqref")
                 .unwrap_or_default()
                 .split_whitespace()
@@ -121,7 +115,7 @@ impl Marks {
             0 => Color::from_number(0x404040),
             accent => theme.accent(accent - 1),
         };
-        let banded = attr(style, "showRowStripes").is_some_and(|on| is_on(Some(on)));
+        let banded = is_set(style, "showRowStripes");
         let headed = numeric::<usize>(root, "headerRowCount").unwrap_or(1) > 0;
         let light = base.tinted(0.8).css();
         for row in top..=bottom.min(top + 100_000) {
@@ -172,11 +166,7 @@ impl Marks {
             .and_then(|at| looks.changes.get(at))
             .map(String::as_str)
             .unwrap_or_default();
-        let asked = kids(rule)
-            .into_iter()
-            .filter(|node| name(*node) == "formula")
-            .map(inner_text)
-            .collect::<Vec<_>>();
+        let asked = named(rule, "formula").map(inner_text).collect::<Vec<_>>();
         let limits = asked
             .iter()
             .map(|limit| limit.trim().parse::<f64>().ok())
@@ -186,17 +176,13 @@ impl Marks {
             .and_then(|text| text.strip_prefix('"')?.strip_suffix('"'));
         let wanted = attr(rule, "text").unwrap_or_default().to_lowercase();
         let kind = attr(rule, "type").unwrap_or_default();
-        let inner = kids(rule).into_iter().find(|node| name(*node) == kind);
-        let parts = inner.map(kids).unwrap_or_default();
-        let stops = parts
-            .iter()
-            .filter(|node| name(**node) == "cfvo")
-            .map(|node| limit(*node, &values))
+        let inner = named(rule, kind).next();
+
+        let stops = named(inner, "cfvo")
+            .map(|node| limit(node, &values))
             .collect::<Vec<_>>();
-        let colors = parts
-            .iter()
-            .filter(|node| name(**node) == "color")
-            .filter_map(|node| color(*node, theme))
+        let colors = named(inner, "color")
+            .filter_map(|node| color(node, theme))
             .collect::<Vec<_>>();
         for (at, cell) in areas.iter().flat_map(|area| within(rows, *area)) {
             let value = number(cell);
@@ -245,15 +231,15 @@ impl Marks {
                     let (Some(value), true) = (value, stops.len() > 1) else {
                         continue;
                     };
-                    let said = |which| inner.and_then(|inner| attr(inner, which));
+
                     let passed = stops.iter().skip(1).filter(|stop| value >= **stop).count();
                     let part = passed as f32 / (stops.len() - 1) as f32;
-                    let part = if said("reverse").is_some_and(|on| is_on(Some(on))) {
+                    let part = if is_set(inner, "reverse") {
                         1. - part
                     } else {
                         part
                     };
-                    let set = said("iconSet").unwrap_or("3TrafficLights1");
+                    let set = attr(inner, "iconSet").unwrap_or("3TrafficLights1");
                     let color = match part {
                         _ if set.contains("Gray") => "7f7f7f",
                         part if part < 0.2 => "d65532",
@@ -274,10 +260,10 @@ impl Marks {
                         at,
                         &format!(
                             "background:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E{sign}%3C/svg%3E&quot;) no-repeat 3px 50%;{}",
-                            if said("showValue").is_some_and(|on| !is_on(Some(on))) {
-                                "color:transparent;"
-                            } else {
+                            if is_on(attr(inner, "showValue")) {
                                 ""
+                            } else {
+                                "color:transparent;"
                             }
                         ),
                     );
@@ -314,14 +300,14 @@ impl Marks {
                 "notContainsBlanks" => !text.trim().is_empty(),
                 "top10" => {
                     let rank = numeric::<usize>(rule, "rank").unwrap_or(10).max(1);
-                    let is = |which| attr(rule, which).is_some_and(|on| is_on(Some(on)));
-                    let rank = if is("percent") {
+
+                    let rank = if is_set(rule, "percent") {
                         (values.len() * rank / 100).max(1)
                     } else {
                         rank
                     };
                     value.is_some_and(|value| {
-                        if is("bottom") {
+                        if is_set(rule, "bottom") {
                             values.get(rank - 1).is_none_or(|edge| value <= *edge)
                         } else {
                             values
@@ -333,7 +319,7 @@ impl Marks {
                 }
                 "aboveAverage" => {
                     let average = values.iter().sum::<f64>() / values.len().max(1) as f64;
-                    let above = attr(rule, "aboveAverage").is_none_or(|on| is_on(Some(on)));
+                    let above = is_on(attr(rule, "aboveAverage"));
                     value.is_some_and(|value| {
                         if above {
                             value > average

@@ -1,5 +1,5 @@
 use super::package::Package;
-use super::xml::{Node, attr, kid, kids, name, numeric, parse};
+use super::xml::{Node, attr, kid, kids, name, numeric, parse, under};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,15 +155,10 @@ impl Color {
         let (hue, saturation, lightness) = self.hsl();
         let hsl =
             |hue, saturation, lightness| Self::from_hsl(hue, saturation, lightness, self.alpha);
+        let clear = |alpha| Self { alpha, ..self };
         match name(how) {
-            "alpha" => Self {
-                alpha: part,
-                ..self
-            },
-            "alphaMod" => Self {
-                alpha: self.alpha * part,
-                ..self
-            },
+            "alpha" => clear(part),
+            "alphaMod" => clear(self.alpha * part),
             "lumMod" => hsl(hue, saturation, lightness * part),
             "lumOff" => hsl(hue, saturation, lightness + part),
             "lum" => hsl(hue, saturation, part),
@@ -192,20 +187,13 @@ impl Theme {
         };
         if let Some(document) = parse(&text) {
             let elements = kid(document.root_element(), "themeElements");
-            for color in elements
-                .and_then(|elements| kid(elements, "clrScheme"))
-                .map(kids)
-                .unwrap_or_default()
-            {
+            for color in kids(kid(elements, "clrScheme")) {
                 if let Some(found) = theme.color_in(color, None) {
                     theme.colors.insert(name(color).to_owned(), found);
                 }
             }
             let face = |which: &str| {
-                elements
-                    .and_then(|elements| kid(elements, "fontScheme"))
-                    .and_then(|fonts| kid(fonts, which))
-                    .and_then(|font| attr(kid(font, "latin")?, "typeface"))
+                attr(under(elements, &["fontScheme", which, "latin"]), "typeface")
                     .unwrap_or_default()
                     .to_owned()
             };
@@ -286,11 +274,15 @@ impl Theme {
             )),
             _ => None,
         }?;
-        Some(kids(node).into_iter().fold(base, Color::changed))
+        Some(kids(node).fold(base, Color::changed))
     }
 
-    pub fn color_in(&self, node: Node, held: Option<Color>) -> Option<Color> {
-        kids(node).into_iter().find_map(|kid| self.color(kid, held))
+    pub fn color_in<'a>(
+        &self,
+        node: impl Into<Option<Node<'a>>>,
+        held: Option<Color>,
+    ) -> Option<Color> {
+        kids(node).find_map(|kid| self.color(kid, held))
     }
 
     pub fn face(&self, name: &str) -> String {

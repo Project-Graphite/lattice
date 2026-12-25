@@ -6,11 +6,12 @@ mod table;
 use super::chart;
 use super::color::{Color, Theme};
 use super::math;
-use super::package::{Links, Package, linked};
-use super::shapes::{Art, Fill, Place, address, pixels as emu};
+use super::package::{Links, Package, followed, linked};
+use super::shapes::{Art, Place, address, padding, pair, pixels as emu};
+use super::slides;
 use super::xml::{
-    self, Node, attr, escape, escaped, inner_text, is_on, kid, kids, link, name, numeric, parse,
-    under, val,
+    self, Node, attr, escape, escaped, flag, inner_text, is_on, kid, kids, name, numeric, parse,
+    under, val, words,
 };
 use look::{Para, Run, Styles, pixels};
 use numbering::{Numbering, counted, symbol};
@@ -21,6 +22,7 @@ use std::fmt::Write as _;
 
 const DEEPEST: usize = 40;
 
+#[derive(Default)]
 struct Field {
     asked: String,
     shown: bool,
@@ -60,11 +62,6 @@ struct Word<'a> {
     out: String,
 }
 
-pub struct Read {
-    pub html: String,
-    pub changes: bool,
-}
-
 fn measured(style: &str) -> HashMap<&str, f32> {
     style
         .split(';')
@@ -89,11 +86,11 @@ fn measured(style: &str) -> HashMap<&str, f32> {
         .collect()
 }
 
-pub fn read(package: &Package, main: &str) -> Option<Read> {
+pub fn read(package: &Package, main: &str) -> Option<(String, bool)> {
     let links = package.links(main);
     let theme = Theme::read(package, linked(&links, "theme"));
     let texts = ["styles", "numbering", "footnotes", "endnotes", "comments"]
-        .map(|kind| linked(&links, kind).and_then(|part| package.text(part)));
+        .map(|kind| package.linked_text(&links, kind));
     let parts = texts.each_ref().map(|text| text.as_deref().and_then(parse));
     let [styles, numbers, footnotes, endnotes, comments] = parts
         .each_ref()
@@ -105,7 +102,7 @@ pub fn read(package: &Package, main: &str) -> Option<Read> {
     let ids = Cell::new(0);
     let mut notes = HashMap::new();
     for (kind, root) in [("f", footnotes), ("e", endnotes)] {
-        for note in root.map(kids).unwrap_or_default() {
+        for note in kids(root) {
             if let Some(id) = attr(note, "id") {
                 notes.insert((kind, id), note);
             }
@@ -136,10 +133,7 @@ pub fn read(package: &Package, main: &str) -> Option<Read> {
         styles: &styles,
         numbering: Numbering::read(numbers, &theme),
         notes,
-        comments: comments
-            .map(kids)
-            .unwrap_or_default()
-            .into_iter()
+        comments: kids(comments)
             .filter_map(|comment| Some((attr(comment, "id")?, comment)))
             .collect(),
         noted: Vec::new(),
@@ -182,16 +176,14 @@ pub fn read(package: &Package, main: &str) -> Option<Read> {
         word.page(None);
     }
     for (at, (edge, nodes)) in sections.into_iter().enumerate() {
-        let joins = at > 0 && edge.and_then(|edge| val(edge, "type")) == Some("continuous");
+        let joins = at > 0 && val(edge, "type") == Some("continuous");
         if !joins {
             if at > 0 {
                 word.end_page(false);
             }
             word.page(edge);
         }
-        let columns = edge
-            .and_then(|edge| kid(edge, "cols"))
-            .and_then(|columns| numeric::<u32>(columns, "num"))
+        let columns = numeric::<u32>(kid(edge, "cols"), "num")
             .filter(|count| joins && (2..=8).contains(count));
         if let Some(columns) = columns {
             write!(word.out, r#"<div style="columns:{columns}">"#).ok();
@@ -203,13 +195,14 @@ pub fn read(package: &Package, main: &str) -> Option<Read> {
     }
     word.end_page(true);
     word.out.push_str("</div>");
-    Some(Read {
-        html: word.out,
-        changes: word.changes,
-    })
+    Some((word.out, word.changes))
 }
 
 impl<'a> Word<'a> {
+    fn inner(&mut self, holder: impl Into<Option<Node<'a>>>) {
+        self.blocks(kids(holder).as_slice());
+    }
+
     fn blocks(&mut self, nodes: &[Node<'a>]) {
         if self.deep > DEEPEST {
             return;
@@ -217,7 +210,7 @@ impl<'a> Word<'a> {
         self.deep += 1;
         let id = |node: Option<&Node<'a>>| {
             node.filter(|node| name(**node) == "p")
-                .map(|node| under(*node, &["pPr", "pStyle"]).and_then(|style| attr(style, "val")))
+                .map(|node| attr(under(*node, &["pPr", "pStyle"]), "val"))
         };
         for (at, node) in nodes.iter().copied().enumerate() {
             match name(node) {
@@ -230,13 +223,10 @@ impl<'a> Word<'a> {
                     self.paragraph(node, own == above, own == below);
                 }
                 "tbl" => self.apart(|word| word.table(node)),
-                "sdt" => {
-                    if let Some(content) = kid(node, "sdtContent") {
-                        self.blocks(&kids(content));
-                    }
+                "sdt" => self.inner(kid(node, "sdtContent")),
+                "customXml" | "smartTag" | "ins" | "moveTo" | "del" | "moveFrom" => {
+                    self.inner(node);
                 }
-                "customXml" | "smartTag" => self.blocks(&kids(node)),
-                "ins" | "moveTo" | "del" | "moveFrom" => self.blocks(&kids(node)),
                 "altChunk" => self.out.push_str(
                     r#"<div class="absent">Another document is embedded here. Open this file in Word to see it.</div>"#,
                 ),
@@ -255,10 +245,8 @@ impl<'a> Word<'a> {
     }
 
     fn looks(&self, set: Option<Node<'a>>) -> (Para, Run, Option<&'a str>) {
-        let own = set.map(Para::read).unwrap_or_default();
-        let id = set
-            .and_then(|set| val(set, "pStyle"))
-            .or_else(|| self.styles.usual.get("paragraph").copied());
+        let own = Para::read(set);
+        let id = val(set, "pStyle").or_else(|| self.styles.usual.get("paragraph").copied());
         let style = id
             .map(|id| self.styles.style(id, self.art.theme))
             .unwrap_or_default();
@@ -309,8 +297,8 @@ impl<'a> Word<'a> {
         let close = para.close == Some(true);
         let mut css = para.css(close && close_above, close && close_below);
         css.push_str(&run.css(&self.inside));
-        let gone = set.and_then(|set| under(set, &["rPr", "del"])).is_some();
-        let new = set.and_then(|set| under(set, &["rPr", "ins"])).is_some();
+        let gone = under(set, &["rPr", "del"]).is_some();
+        let new = under(set, &["rPr", "ins"]).is_some();
         self.changes |= gone || new;
         write!(self.out, "<{tag}").ok();
         write!(
@@ -356,19 +344,15 @@ impl<'a> Word<'a> {
     }
 
     fn label(&mut self, list: &str, level: usize, para: &Para, run: &Run, set: Option<Node<'a>>) {
-        let Some(text) = self.numbering.next(list, level) else {
+        let text = self.numbering.next(list, level).unwrap_or_default();
+        let Some(known) = self
+            .numbering
+            .level(list, level)
+            .filter(|_| !text.is_empty())
+        else {
             return;
         };
-        let Some(known) = self.numbering.level(list, level) else {
-            return;
-        };
-        if text.is_empty() {
-            return;
-        }
-        let marked = set
-            .and_then(|set| kid(set, "rPr"))
-            .map(|set| Run::read(set, self.art.theme))
-            .unwrap_or_default();
+        let marked = Run::read(kid(set, "rPr"), self.art.theme);
         let mut look = known.run.over(&marked).over(run);
         if let Some(face) = &look.font
             && ["Symbol", "Wingdings"]
@@ -416,25 +400,15 @@ impl<'a> Word<'a> {
             if let Some(day) = attr(comment, "date").and_then(|date| date.get(..10)) {
                 write!(self.out, " <time>{}</time>", escaped(day)).ok();
             }
-            let lines = comment
-                .descendants()
-                .filter(|node| name(*node) == "p")
-                .map(|line| {
-                    line.descendants()
-                        .filter(|node| name(*node) == "t")
-                        .map(inner_text)
-                        .collect::<String>()
-                })
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>();
-            for line in lines {
+            let lines = comment.descendants().filter(|node| name(*node) == "p");
+            for line in lines.map(words).filter(|line| !line.is_empty()) {
                 write!(self.out, "<div>{}</div>", escaped(&line)).ok();
             }
             self.out.push_str("</aside>");
         }
     }
 
-    fn runs(&mut self, holder: Node<'a>) {
+    fn runs(&mut self, holder: impl Into<Option<Node<'a>>>) {
         if self.deep > DEEPEST {
             return;
         }
@@ -443,10 +417,8 @@ impl<'a> Word<'a> {
             match name(node) {
                 "r" => self.run(node),
                 "hyperlink" => {
-                    let address = match (
-                        link(node, "id").and_then(|id| self.art.links.get(id)),
-                        attr(node, "anchor"),
-                    ) {
+                    let link = followed(self.art.links, Some(node));
+                    let address = match (link, attr(node, "anchor")) {
                         (Some(link), _) if link.outside => {
                             xml::safe_link(&link.target).map(escaped)
                         }
@@ -482,11 +454,7 @@ impl<'a> Word<'a> {
                     self.runs(node);
                     write!(self.out, "</{tag}>").ok();
                 }
-                "sdt" => {
-                    if let Some(content) = kid(node, "sdtContent") {
-                        self.runs(content);
-                    }
-                }
+                "sdt" => self.runs(kid(node, "sdtContent")),
                 "fldSimple"
                     if self.in_edge
                         && attr(node, "instr").is_some_and(|asked| {
@@ -518,14 +486,10 @@ impl<'a> Word<'a> {
     fn field(&mut self, node: Node<'a>) {
         match attr(node, "fldCharType") {
             Some("begin") => {
-                self.fields.push(Field {
-                    asked: String::new(),
-                    shown: false,
-                    linked: false,
-                });
+                self.fields.push(Field::default());
                 if let Some(checked) = under(node, &["ffData", "checkBox"]) {
-                    let on = xml::flag(checked, "checked")
-                        .or_else(|| xml::flag(checked, "default"))
+                    let on = flag(checked, "checked")
+                        .or_else(|| flag(checked, "default"))
                         .unwrap_or(false);
                     self.out.push(if on { '☒' } else { '☐' });
                 }
@@ -562,16 +526,12 @@ impl<'a> Word<'a> {
 
     fn run(&mut self, node: Node<'a>) {
         let set = kid(node, "rPr");
-        let look = set.map_or_else(
-            || self.inside.clone(),
-            |set| {
-                let own = Run::read(set, self.art.theme);
-                let named = val(set, "rStyle")
-                    .map(|id| self.styles.style(id, self.art.theme))
-                    .unwrap_or_default();
-                own.over(&named.run).over(&self.inside)
-            },
-        );
+        let named = val(set, "rStyle")
+            .map(|id| self.styles.style(id, self.art.theme))
+            .unwrap_or_default();
+        let look = Run::read(set, self.art.theme)
+            .over(&named.run)
+            .over(&self.inside);
         let css = look.css(&self.inside);
         let mut open = false;
         for part in kids(node) {
@@ -592,10 +552,9 @@ impl<'a> Word<'a> {
                     continue;
                 }
                 "lastRenderedPageBreak" => {
-                    if !self.passed_page() {
-                        continue;
+                    if self.passed_page() {
+                        write!(self.out, r#"<i class="pg" data-n="{}"></i>"#, self.pages).ok();
                     }
-                    write!(self.out, r#"<i class="pg" data-n="{}"></i>"#, self.pages).ok();
                     continue;
                 }
                 "rPr" => continue,
@@ -607,11 +566,7 @@ impl<'a> Word<'a> {
                 open = true;
             }
             match kind {
-                "t" | "delText" => {
-                    if let Some(text) = part.text() {
-                        escape(text, &mut self.out);
-                    }
-                }
+                "t" | "delText" => escape(part.text().unwrap_or_default(), &mut self.out),
                 "tab" | "ptab" => self.out.push_str(r#"<span class="t">&#9;</span>"#),
                 "br" => match attr(part, "type") {
                     Some("page") if self.whole => self.out.push(BREAK),
@@ -629,10 +584,13 @@ impl<'a> Word<'a> {
                         escape(&symbol(c).to_string(), &mut self.out);
                     }
                 }
-                kind @ ("footnoteReference" | "endnoteReference") => {
+                "footnoteReference" | "endnoteReference" => {
                     if let Some(id) = attr(part, "id") {
-                        let kind = &kind[..1];
-                        let kind = if kind == "f" { "f" } else { "e" };
+                        let kind = if kind == "footnoteReference" {
+                            "f"
+                        } else {
+                            "e"
+                        };
                         let count = self.noted.iter().filter(|note| note.kind == kind).count() + 1;
                         let label = if kind == "f" {
                             count.to_string()
@@ -667,9 +625,8 @@ impl<'a> Word<'a> {
                 "drawing" => self.drawing(part),
                 "pict" | "object" => self.old_picture(part),
                 "ruby" => {
-                    for part in ["rubyBase", "rt"].iter().filter_map(|name| kid(part, name)) {
-                        self.runs(part);
-                    }
+                    self.runs(kid(part, "rubyBase"));
+                    self.runs(kid(part, "rt"));
                 }
                 _ => {}
             }
@@ -680,16 +637,13 @@ impl<'a> Word<'a> {
     }
 
     fn drawing(&mut self, node: Node<'a>) {
-        let Some(holder) = kids(node).into_iter().next() else {
+        let Some(holder) = kids(node).next() else {
             return;
         };
         let Some(size) = kid(holder, "extent") else {
             return;
         };
-        let (width, height) = (
-            numeric::<f32>(size, "cx").map_or(0., emu),
-            numeric::<f32>(size, "cy").map_or(0., emu),
-        );
+        let [width, height] = ["cx", "cy"].map(|which| numeric(size, which).map_or(0., emu));
         let about = kid(holder, "docPr")
             .and_then(|about| attr(about, "descr").or_else(|| attr(about, "title")))
             .unwrap_or_default();
@@ -708,9 +662,8 @@ impl<'a> Word<'a> {
             r#"<span class="d" style="width:{width:.1}px;height:{height:.1}px;{css}">"#
         )
         .ok();
-        if let Some(data) = under(holder, &["graphic", "graphicData"]) {
-            self.graphic(data, width, height, about);
-        }
+        let data = under(holder, &["graphic", "graphicData"]);
+        self.graphic(data, width, height, about);
         self.out.push_str("</span>");
         if let Some(text) = under_text {
             let drawn = std::mem::replace(&mut self.out, text);
@@ -718,66 +671,47 @@ impl<'a> Word<'a> {
         }
     }
 
-    fn graphic(&mut self, data: Node<'a>, width: f32, height: f32, about: &str) {
+    fn graphic(&mut self, data: Option<Node<'a>>, width: f32, height: f32, about: &str) {
         let place = Place {
             width,
             height,
             ..Place::default()
         };
         for part in kids(data) {
-            match name(part) {
-                "pic" => {
-                    let drawn = self.art.image(part, kid(part, "spPr"), &place, about);
-                    if drawn.is_empty() {
-                        self.out
-                            .push_str(r#"<span class="absent">A linked picture</span>"#);
-                    }
-                    self.out.push_str(&drawn);
+            let (drawn, absent) = match name(part) {
+                "pic" => (
+                    Some(self.art.image(part, kid(part, "spPr"), &place, about)),
+                    "A linked picture",
+                ),
+                "chart" => (chart::linked(&self.art, part, width, height), "A chart"),
+                "relIds" => (
+                    slides::diagram(&self.art, part, width, height),
+                    "A SmartArt drawing",
+                ),
+                "wsp" => {
+                    self.shape(part, width, height);
+                    continue;
                 }
-                "wsp" => self.shape(part, width, height),
-                "wgp" | "wpc" => self.grouped(part, width, height, about),
-                "chart" => {
-                    let drawn = link(part, "id")
-                        .and_then(|id| self.art.links.get(id))
-                        .and_then(|link| {
-                            chart::drawn(
-                                self.art.package,
-                                &link.target,
-                                self.art.theme,
-                                width,
-                                height,
-                            )
-                        });
-                    self.out.push_str(
-                        drawn
-                            .as_deref()
-                            .unwrap_or(r#"<span class="absent">A chart</span>"#),
-                    );
+                "wgp" | "wpc" => {
+                    self.grouped(part, width, height, about);
+                    continue;
                 }
-                "relIds" => {
-                    let drawn = super::slides::diagram(&self.art, part, width, height);
-                    self.out.push_str(
-                        drawn
-                            .as_deref()
-                            .unwrap_or(r#"<span class="absent">A SmartArt drawing</span>"#),
-                    );
+                _ => continue,
+            };
+            match drawn.filter(|drawn| !drawn.is_empty()) {
+                Some(drawn) => self.out.push_str(&drawn),
+                None => {
+                    write!(self.out, r#"<span class="absent">{absent}</span>"#).ok();
                 }
-                _ => {}
             }
         }
     }
 
     fn grouped(&mut self, part: Node<'a>, width: f32, height: f32, about: &str) {
         let inner = under(part, &["grpSpPr", "xfrm"]);
-        let numbers = |which: &str, names: [&str; 2]| {
-            let held = kid(inner?, which)?;
-            Some((
-                emu(numeric::<f32>(held, names[0])?),
-                emu(numeric::<f32>(held, names[1])?),
-            ))
-        };
-        let from = numbers("chOff", ["x", "y"]).unwrap_or_default();
-        let whole = numbers("chExt", ["cx", "cy"]).unwrap_or((width, height));
+        let pair = |which, names| pair(inner?, which, names);
+        let from = pair("chOff", ["x", "y"]).unwrap_or_default();
+        let whole = pair("chExt", ["cx", "cy"]).unwrap_or((width, height));
         let (across, down) = (width / whole.0.max(0.1), height / whole.1.max(0.1));
         for piece in kids(part) {
             let Some(mut at) = ["spPr", "grpSpPr", "xfrm"]
@@ -812,40 +746,30 @@ impl<'a> Word<'a> {
     fn shape(&mut self, node: Node<'a>, width: f32, height: f32) {
         let style = kid(node, "style");
         if let Some(looks) = kid(node, "spPr") {
-            let drawn = self
-                .art
-                .outline(looks, style, None::<&Fill>, (width, height), "");
+            let drawn = self.art.outline(looks, style, None, (width, height), "");
             self.out.push_str(&drawn);
         }
-        let Some(words) = under(node, &["txbx", "txbxContent"]) else {
+        let Some(content) = under(node, &["txbx", "txbxContent"]) else {
             return;
         };
         let body = kid(node, "bodyPr");
-        let inset = |which: &str, usual: f32| {
-            body.and_then(|body| numeric::<f32>(body, which))
-                .map_or(usual, emu)
-        };
-        let anchor = match body.and_then(|body| attr(body, "anchor")) {
+        let anchor = match attr(body, "anchor") {
             Some("ctr") => "center",
             Some("b") => "flex-end",
             _ => "flex-start",
         };
-        let color = style
-            .and_then(|style| kid(style, "fontRef"))
-            .and_then(|font| self.art.theme.color_in(font, None))
-            .map(Color::css)
-            .unwrap_or_default();
+        let color = self.art.theme.color_in(kid(style, "fontRef"), None);
         write!(
             self.out,
-            r#"<span class="b" style="padding:{:.1}px {:.1}px {:.1}px {:.1}px;justify-content:{anchor};color:{color}">"#,
-            inset("tIns", 4.8),
-            inset("rIns", 9.6),
-            inset("bIns", 4.8),
-            inset("lIns", 9.6)
+            r#"<span class="b" style="{}justify-content:{anchor};color:{}">"#,
+            padding(["tIns", "rIns", "bIns", "lIns"], |which| numeric(
+                body, which
+            )),
+            color.map(Color::css).unwrap_or_default()
         )
         .ok();
         let usual = std::mem::replace(&mut self.inside, self.styles.base.run.clone());
-        self.apart(|word| word.blocks(&kids(words)));
+        self.apart(|word| word.inner(content));
         self.inside = usual;
         self.out.push_str("</span>");
     }
@@ -855,21 +779,17 @@ impl<'a> Word<'a> {
         for shape in node.descendants().filter(Node::is_element) {
             match name(shape) {
                 "imagedata" => {
-                    let around = shape
-                        .parent_element()
-                        .and_then(|shape| attr(shape, "style"))
+                    let around = attr(shape.parent_element(), "style")
                         .map(measured)
                         .unwrap_or_default();
-                    let source = link(shape, "id")
-                        .and_then(|id| self.art.links.get(id))
-                        .filter(|link| !link.outside);
-                    if let Some(source) = source {
+                    let source = followed(self.art.links, Some(shape));
+                    if let Some(source) = source.filter(|link| !link.outside) {
                         write!(
                             self.out,
                             r#"<img src="{}" alt="" style="width:{:.0}px;height:{:.0}px">"#,
                             address(&source.target),
-                            around.get("width").copied().unwrap_or(200.),
-                            around.get("height").copied().unwrap_or(100.)
+                            around.get("width").unwrap_or(&200.),
+                            around.get("height").unwrap_or(&100.)
                         )
                         .ok();
                     }
@@ -877,7 +797,7 @@ impl<'a> Word<'a> {
                 "txbxContent" if !boxed => {
                     boxed = true;
                     self.out.push_str(r#"<span class="box">"#);
-                    self.apart(|word| word.blocks(&kids(shape)));
+                    self.apart(|word| word.inner(shape));
                     self.out.push_str("</span>");
                 }
                 "rect" if attr(shape, "hr").is_some_and(|on| is_on(Some(on)) && on != "f") => {
