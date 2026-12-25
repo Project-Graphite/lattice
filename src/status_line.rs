@@ -1,7 +1,6 @@
 use crate::versions::program;
-use crate::wsl;
+use crate::{files, wsl};
 use serde_json::{Value, json};
-use std::fs;
 use std::path::Path;
 
 pub const ARG: &str = "--status-line";
@@ -39,8 +38,7 @@ pub fn line(told: &str) -> Option<String> {
 fn has_its_own(folder: &Path) -> bool {
     ["settings.json", "settings.local.json"]
         .into_iter()
-        .filter_map(|name| fs::read(folder.join(name)).ok())
-        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter_map(|name| files::json::<Value>(&folder.join(name)))
         .any(|settings| !settings["statusLine"].is_null())
 }
 
@@ -69,6 +67,7 @@ pub fn args(cwd: Option<&Path>, config: &Path, given: &[String]) -> Option<[Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn the_line_shows_what_is_known_and_warns_as_it_fills() {

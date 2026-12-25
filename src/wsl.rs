@@ -2,7 +2,7 @@ pub mod drive;
 
 use crate::agents::background::{self, Job};
 use crate::live::{self, Activity, LiveSession};
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use crate::system::{self, Quietly};
 use drive::Drive;
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -502,10 +502,7 @@ pub fn watch(copies: PathBuf) -> Watched {
                 } else {
                     LOOK
                 };
-                let expecting = EXPECTED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some_and(|since| since.elapsed() < START);
+                let expecting = locked(&EXPECTED).is_some_and(|since| since.elapsed() < START);
                 let is_due = nudged
                     || expecting
                     || looked_at.is_none_or(|at| at.elapsed() >= every)
@@ -559,7 +556,7 @@ pub fn set_away(away: bool) {
 }
 
 pub fn expect_a_session() {
-    *EXPECTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    *locked(&EXPECTED) = Some(Instant::now());
     nudge();
 }
 

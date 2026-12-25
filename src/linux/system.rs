@@ -1,3 +1,4 @@
+use crate::files;
 use gpui_kit::SharedString;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -159,11 +160,7 @@ pub fn stat(pid: u32) -> Option<Stat> {
 }
 
 pub fn processes() -> impl Iterator<Item = u32> {
-    fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+    files::entries("/proc".as_ref()).filter_map(|entry| entry.file_name().to_str()?.parse().ok())
 }
 
 pub fn is_running(pid: u32) -> bool {

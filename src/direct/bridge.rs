@@ -1,6 +1,6 @@
 use super::claude::{Told, asked, reply};
 use super::{Answer, Command, Connection, Event};
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use crate::socket::{self, Listener, Stream};
 use crate::system;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use std::net::Shutdown;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::Duration;
 
@@ -38,10 +38,6 @@ struct Shared {
     is_closed: AtomicBool,
     session: Mutex<Session>,
     asked: Mutex<HashMap<String, Asking>>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn open(data: &Path) -> io::Result<(String, Connection)> {

@@ -5,7 +5,7 @@ use crate::alerts::FINISHED;
 use crate::beacon::{Host, Source};
 use crate::mailbox::Mailbox;
 use crate::system::{self, is_running};
-use crate::wsl;
+use crate::{files, wsl};
 use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
 use beacon_core::session::display_title;
 use beacon_core::{
@@ -435,9 +435,7 @@ pub fn in_wsl(distro: &str, home: &Path) -> Vec<LiveSession> {
 
 pub fn last_words(home: &Path, id: &str, activity: Activity) -> Option<String> {
     let name = format!("{id}.jsonl");
-    let path = fs::read_dir(home.join(".claude").join("projects"))
-        .ok()?
-        .flatten()
+    let path = files::entries(&home.join(".claude").join("projects"))
         .map(|folder| folder.path().join(&name))
         .find(|path| path.is_file())?;
     let from = fs::metadata(&path).ok()?.len().saturating_sub(LAST_BYTES);
@@ -503,13 +501,9 @@ fn running(home: &Path) -> impl Iterator<Item = Running> {
 }
 
 fn recorded(home: &Path) -> impl Iterator<Item = Running> {
-    fs::read_dir(home.join(".claude").join("sessions"))
+    files::with_ending(&home.join(".claude").join("sessions"), "json")
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|end| end == "json"))
-        .filter_map(|path| serde_json::from_slice::<Running>(&fs::read(path).ok()?).ok())
+        .filter_map(|path| files::json(&path))
 }
 
 #[derive(Clone, Debug, PartialEq)]

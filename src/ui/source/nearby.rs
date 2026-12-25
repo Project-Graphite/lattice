@@ -343,10 +343,33 @@ mod tests {
     use crate::settings::{Settings, State};
     use crate::ui::desk::Desk;
     use crate::ui::{Hub, Paths};
+    use crate::watch;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
     use std::fs;
     use std::prelude::v1::test;
+
+    #[test]
+    fn a_folder_tells_once_that_something_changed_and_always_when_it_cannot_be_watched() {
+        let folder = std::env::temp_dir().join(format!("lattice-watched-{}", std::process::id()));
+        fs::create_dir_all(folder.join("inside")).unwrap();
+        let watch = watch::folder(&folder);
+        std::thread::sleep(EVERY / 25);
+        assert!(!watch.has_changed());
+        fs::write(folder.join("inside").join("new.md"), "# New").unwrap();
+        let started = Instant::now();
+        while !watch.has_changed() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+        drop(watch);
+        fs::remove_dir_all(&folder).unwrap();
+        let watch = watch::folder(&folder);
+        while !watch.has_changed() {
+            assert!(started.elapsed() < EVERY * 2);
+        }
+        assert!(watch.has_changed());
+    }
 
     #[gpui_kit::test]
     fn each_repository_in_a_folder_keeps_its_own_changes_and_message(cx: &mut TestAppContext) {
