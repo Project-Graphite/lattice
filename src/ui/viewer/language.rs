@@ -11,10 +11,10 @@ use crate::lsp::{Config, prettier, servers, text};
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
+use crate::ui::parts::{HubExt, after, after_in};
 use crate::ui::viewer::commands::{Command, Handles, command};
 use crate::ui::viewer::format::Indent;
 use crate::ui::viewer::text::replace_text;
-use crate::ui::viewer::{after, after_in};
 use crate::ui::{Hub, HubEvent, Open, icon};
 use answers::{Spot, Stop, Texts};
 use gpui_kit::assets::IconName;
@@ -563,11 +563,11 @@ impl Language {
     }
 
     fn say(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.say(text, cx));
+        self.hub.say(text, cx);
     }
 
     fn fail(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.fail(text, cx));
+        self.hub.fail(text, cx);
     }
 
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -576,9 +576,8 @@ impl Language {
     }
 
     fn change(&self, make: impl FnOnce(&mut Config), cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(|settings| make(&mut settings.language), cx);
-        });
+        self.hub
+            .change_settings(|settings| make(&mut settings.language), cx);
     }
 
     fn switch(&self, name: &str, setting: fn(&mut Config) -> &mut bool, cx: &mut Context<Self>) {
@@ -928,7 +927,7 @@ impl Language {
             line: spot.line,
             column: spot.column,
         };
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     fn go(&mut self, spot: Spot, cx: &mut Context<Self>) {
@@ -960,8 +959,7 @@ impl Language {
                 Picked::Apply => this.apply_rename(cx),
                 Picked::Ask(items) => {
                     let about = About::problems(items.clone(), this.folder.clone());
-                    this.hub
-                        .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+                    this.hub.open(Open::About(about), cx);
                 }
                 Picked::Closed => {}
             }

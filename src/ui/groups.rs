@@ -1,6 +1,6 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
-use super::parts::{HubExt, cross, dispatches, menu_item, one_line, opens, plural};
+use super::parts::{HubExt, chevron, cross, dispatches, menu_item, one_line, opens, plural};
 use super::session::SessionTab;
 use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
@@ -1115,17 +1115,7 @@ impl GroupsPanel {
             .cursor_pointer()
             .when(on_screen, |this| this.bg(ink.overlay))
             .hover(|style| style.bg(ink.raised))
-            .child(
-                icon(
-                    if folded {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    },
-                    12.,
-                )
-                .text_color(ink.muted),
-            )
+            .child(chevron(!folded, 12.).text_color(ink.muted))
             .child(icon(group.mark.icon(), 14.))
             .child(v_flex().flex_1().min_w_0().map(|this| {
                 match naming {

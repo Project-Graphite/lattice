@@ -1,7 +1,7 @@
 use super::debugger::{Debugger, DebuggerEvent, Phase, Wanted};
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::viewer::after;
+use super::parts::{HubExt, after, chevron, one_line};
 use super::workspace::{
     DebugPause, DebugRestart, DebugStart, DebugStop, StepInto, StepOut, StepOver,
 };
@@ -396,17 +396,7 @@ impl DebugPanel {
                             .w(px(14.))
                             .flex_shrink_0()
                             .when(variable.reference > 0, |this| {
-                                this.child(
-                                    icon(
-                                        if node.open {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        },
-                                        12.,
-                                    )
-                                    .text_color(ink.muted),
-                                )
+                                this.child(chevron(node.open, 12.).text_color(ink.muted))
                             }),
                     )
                     .child(
@@ -487,7 +477,7 @@ impl DebugPanel {
                             line: line as u32 + 1,
                             column: 1,
                         };
-                        this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                        this.hub.open(open, cx);
                     }))
                     .into_any_element()
             }
@@ -593,9 +583,7 @@ impl DebugPanel {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         install.to_owned(),
                                     ));
-                                    this.hub.update(cx, |hub, cx| {
-                                        hub.say(format!("Copied: {install}"), cx);
-                                    });
+                                    this.hub.say(format!("Copied: {install}"), cx);
                                 })),
                         )
                     }),
@@ -616,10 +604,7 @@ impl DebugPanel {
                     format!("Paused: {}", session.why),
                 ),
             };
-            strips.push(
-                self.strip(mark, color, cx)
-                    .child(div().flex_1().min_w_0().truncate().child(said)),
-            );
+            strips.push(self.strip(mark, color, cx).child(one_line(said)));
         }
         strips
     }

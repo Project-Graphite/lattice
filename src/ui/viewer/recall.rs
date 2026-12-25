@@ -2,6 +2,7 @@ use super::{Body, FileTab, Shown, text};
 use crate::git;
 use crate::local_history::{self, Why};
 use crate::ui::Open;
+use crate::ui::parts::HubExt;
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use std::io;
@@ -13,9 +14,7 @@ fn no_copy(error: io::Error) -> String {
 impl FileTab {
     pub(super) fn show_history(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        self.hub.update(cx, |hub, cx| {
-            hub.open(Open::History { path, lines: None }, cx);
-        });
+        self.hub.open(Open::History { path, lines: None }, cx);
     }
 
     pub(super) fn show_line_history(&mut self, cx: &mut Context<Self>) {
@@ -95,9 +94,8 @@ impl FileTab {
         self.shown = Shown::Source;
         text::replace_text(&editor, text, window, cx);
         self.focus(window, cx);
-        self.hub.update(cx, |hub, cx| {
-            hub.say("Put this version back. Undo returns to what was there", cx);
-        });
+        self.hub
+            .say("Put this version back. Undo returns to what was there", cx);
         cx.notify();
     }
 

@@ -1,10 +1,11 @@
+use super::FileTab;
 use super::format::Shape;
 use super::lines::{self, Hunk};
 use super::text::{self, Code};
-use super::{FileTab, after};
 use crate::git;
 use crate::theme::{Ink, ink};
 use crate::ui::file_history::when;
+use crate::ui::parts::after;
 use crate::ui::tool;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;

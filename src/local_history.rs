@@ -1,17 +1,16 @@
 use crate::files;
 use crate::git;
-use crate::lsp::client::lock;
+use crate::mailbox::locked;
 use crate::office::ending;
 use crate::system::folded;
+use beacon_core::now_ms;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const PER_FILE: usize = 50;
 pub const DAYS: u64 = 30;
@@ -72,21 +71,13 @@ pub struct Version {
     pub file: PathBuf,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 fn store(data: &Path) -> PathBuf {
     data.join("history")
 }
 
 fn folder(data: &Path, path: &Path) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    folded(&path.to_string_lossy()).hash(&mut hasher);
-    store(data).join(format!("{:016x}", hasher.finish()))
+    let name = files::hashed(folded(&path.to_string_lossy()));
+    store(data).join(format!("{name:016x}"))
 }
 
 fn secret_name(path: &Path) -> bool {
@@ -139,7 +130,7 @@ pub fn keep_bytes(data: &Path, path: &Path, bytes: &[u8], why: Why) -> io::Resul
 
 fn add(data: &Path, path: &Path, bytes: &[u8], why: Why, now: u64) -> io::Result<()> {
     static ADDED: Mutex<Option<u64>> = Mutex::new(None);
-    let mut added = lock(&ADDED);
+    let mut added = locked(&ADDED);
     let folder = folder(data, path);
     let newest = read(&folder).into_iter().next();
     if let Some(newest) = &newest

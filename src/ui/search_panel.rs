@@ -2,7 +2,7 @@ use super::asker::About;
 use super::debug_panel::follow_width;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::viewer::after;
+use super::parts::{HubExt, after, chevron, plural};
 use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
@@ -273,7 +273,7 @@ impl SearchPanel {
         } else {
             open
         };
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -351,7 +351,7 @@ impl SearchPanel {
         let typed = self.replacement.read(cx).value().to_string();
         let with = match With::new(&self.query, &typed) {
             Ok(with) => with,
-            Err(problem) => return self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            Err(problem) => return self.hub.fail(problem, cx),
         };
         let working = cx.background_spawn(async move {
             let (mut changes, mut problems, mut count) = (Vec::new(), Vec::new(), 0);
@@ -522,15 +522,10 @@ impl SearchPanel {
                 format!("{}: line {}", file.path.display(), lines.join(", "))
             }),
         );
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+        self.hub.open(Open::About(about), cx);
     }
 
     fn summary(&self) -> String {
-        let count = |count: usize, one: &str| match count {
-            1 => format!("1 {one}"),
-            _ => format!("{count} {one}s"),
-        };
         match (&self.problem, &self.found) {
             (Some(problem), _) => problem.clone(),
             _ if self.searching => "Searching…".to_owned(),
@@ -540,8 +535,8 @@ impl SearchPanel {
             }
             (None, Some(found)) => format!(
                 "{} in {}",
-                count(found.count, "result"),
-                count(found.files.len(), "file")
+                plural(found.count, "result"),
+                plural(found.files.len(), "file")
             ),
             (None, None) => String::new(),
         }
@@ -600,17 +595,7 @@ impl SearchPanel {
                     .to_owned();
                 base.pl_2()
                     .pr_2()
-                    .child(
-                        icon(
-                            if self.folded.contains(&file) {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            },
-                            12.,
-                        )
-                        .text_color(ink.muted),
-                    )
+                    .child(chevron(!self.folded.contains(&file), 12.).text_color(ink.muted))
                     .child(icon(file_icon(&name), 14.).text_color(ink.muted))
                     .child(div().flex_shrink_0().child(name))
                     .child(

@@ -1,7 +1,7 @@
-use super::after;
 use crate::base64;
 use crate::office::ending;
 use crate::theme::ink;
+use crate::ui::parts::after;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;

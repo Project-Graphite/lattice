@@ -1,11 +1,10 @@
 use super::format::{Encoding, Shape};
 use crate::files;
-use crate::lsp::client::lock;
+use crate::mailbox::locked;
 use crate::system::folded;
 use gpui_kit::{App, AppContext as _};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -90,30 +89,27 @@ pub struct Drafts {
 
 impl Drafts {
     pub fn new(data: &Path, path: &Path) -> Self {
-        let mut hasher = DefaultHasher::new();
-        folded(&path.to_string_lossy()).hash(&mut hasher);
+        let name = files::hashed(folded(&path.to_string_lossy()));
         Self {
-            file: data
-                .join("drafts")
-                .join(format!("{:016x}.json", hasher.finish())),
+            file: data.join("drafts").join(format!("{name:016x}.json")),
             kept: Arc::default(),
         }
     }
 
     pub fn read(&self) -> Option<Draft> {
-        let draft = serde_json::from_slice(&fs::read(&self.file).ok()?).ok()?;
-        lock(&self.kept).own = true;
+        let draft = files::json(&self.file)?;
+        locked(&self.kept).own = true;
         Some(draft)
     }
 
     fn next(&self) -> u64 {
-        let mut kept = lock(&self.kept);
+        let mut kept = locked(&self.kept);
         kept.turn += 1;
         kept.turn
     }
 
     fn store(&self, turn: u64, draft: Option<&Draft>) -> io::Result<()> {
-        let mut kept = lock(&self.kept);
+        let mut kept = locked(&self.kept);
         if kept.turn != turn || (draft.is_none() && !kept.own) {
             return Ok(());
         }
@@ -152,7 +148,7 @@ pub fn save(
     known: Stamp,
     after_own: bool,
 ) -> io::Result<Option<Stamp>> {
-    let mut last = lock(disk);
+    let mut last = locked(disk);
     let changed = fs::metadata(path).is_ok_and(|metadata| {
         let found = Stamp::of(&metadata);
         found != known && !(after_own && *last == Some(found))

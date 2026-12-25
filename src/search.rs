@@ -1,8 +1,7 @@
-use crate::lsp::client::lock;
+use crate::mailbox::locked;
 use crate::{files, git};
 use regex::{Regex, RegexBuilder};
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -74,7 +73,7 @@ impl Stop {
     }
 
     pub fn stop(&self) {
-        let mut running = lock(&self.0);
+        let mut running = locked(&self.0);
         running.stopped = true;
         Self::kill(&mut running);
     }
@@ -164,12 +163,6 @@ fn marked(line: &[u8]) -> (Vec<u8>, Vec<Range<usize>>) {
     (plain, spans)
 }
 
-fn fingerprint(line: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    line.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn parse(record: &[u8]) -> Option<(String, Vec<Hit>)> {
     let mut fields = record.splitn(3, |&byte| byte == 0);
     let path = String::from_utf8_lossy(fields.next()?).into_owned();
@@ -178,7 +171,7 @@ fn parse(record: &[u8]) -> Option<(String, Vec<Hit>)> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
     let text = text.strip_suffix(b"\r").unwrap_or(text);
     let (plain, spans) = marked(text);
-    let whole = fingerprint(&plain);
+    let whole = files::hashed(&plain);
     let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\t', " ");
     let hits = spans
         .into_iter()
@@ -273,7 +266,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
             continue;
         };
         {
-            let mut running = lock(&stop.0);
+            let mut running = locked(&stop.0);
             running.child = Some(child);
             if running.stopped {
                 Stop::kill(&mut running);
@@ -308,7 +301,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
             }
             record.clear();
         }
-        let mut running = lock(&stop.0);
+        let mut running = locked(&stop.0);
         if found.more || running.stopped {
             Stop::kill(&mut running);
             return Ok(found);
@@ -424,7 +417,7 @@ fn replaced(content: &[u8], hits: &[Hit], with: &With) -> Option<Vec<u8>> {
         let shown = std::str::from_utf8(text).ok()?;
         let mut done = 0;
         for hit in here {
-            if hit.whole != fingerprint(text) {
+            if hit.whole != files::hashed(text) {
                 return None;
             }
             out.extend_from_slice(&line[done..hit.span.start]);

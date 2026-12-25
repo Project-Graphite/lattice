@@ -22,6 +22,7 @@ mod text;
 
 use super::asker::About;
 use super::desk::Desk;
+use super::parts::{HubExt, after, after_in};
 use super::workspace::DebugFile;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::debug::adapters::for_file;
@@ -110,30 +111,6 @@ struct Conflict {
     theirs: String,
     shape: Shape,
     stamp: Stamp,
-}
-
-pub fn after<V: 'static, T: 'static>(
-    work: impl Future<Output = T> + 'static,
-    cx: &Context<V>,
-    then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
-) -> Task<()> {
-    cx.spawn(async move |this, cx| {
-        let made = work.await;
-        this.update(cx, |this, cx| then(this, made, cx)).ok();
-    })
-}
-
-pub fn after_in<V: 'static, T: 'static>(
-    work: impl Future<Output = T> + 'static,
-    window: &Window,
-    cx: &Context<V>,
-    then: impl FnOnce(&mut V, T, &mut Window, &mut Context<V>) + 'static,
-) -> Task<()> {
-    cx.spawn_in(window, async move |this, cx| {
-        let made = work.await;
-        this.update_in(cx, |this, window, cx| then(this, made, window, cx))
-            .ok();
-    })
 }
 
 pub struct FileTab {
@@ -379,8 +356,7 @@ impl FileTab {
 
     fn ask(&self, cx: &mut Context<Self>) {
         let about = self.about(cx);
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+        self.hub.open(Open::About(about), cx);
     }
 
     fn load(&mut self, drafted: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -773,7 +749,7 @@ impl FileTab {
     }
 
     fn fail(&self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.fail(message, cx));
+        self.hub.fail(message, cx);
     }
 
     fn has_kept(&self, kept: io::Result<()>, cx: &mut Context<Self>) -> bool {
@@ -954,9 +930,8 @@ impl FileTab {
         change: impl FnOnce(&mut EditorSettings) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(|settings| change(&mut settings.editor), cx);
-        });
+        self.hub
+            .change_settings(|settings| change(&mut settings.editor), cx);
     }
 
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

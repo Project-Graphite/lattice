@@ -1,4 +1,4 @@
-use super::viewer::after;
+use super::parts::after;
 use super::viewer::language::pool::{same, within};
 use super::{Hub, HubEvent, Open};
 use crate::debug::adapters::{self, Reached};

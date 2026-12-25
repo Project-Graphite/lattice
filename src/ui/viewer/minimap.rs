@@ -1,8 +1,9 @@
+use super::FileTab;
 use super::brackets::LARGEST;
 use super::history::tint;
 use super::text::Code;
-use super::{FileTab, after};
 use crate::theme::ink;
+use crate::ui::parts::after;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{DiagnosticSeverity, HighlightTheme, SyntaxHighlighter};
 use gpui_kit::component::input::{EditorState, Rope, RopeExt};

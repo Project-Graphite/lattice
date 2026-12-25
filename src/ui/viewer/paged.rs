@@ -1,6 +1,6 @@
-use super::after;
 use crate::files;
 use crate::theme::ink;
+use crate::ui::parts::after;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};

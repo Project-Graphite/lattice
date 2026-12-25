@@ -1,14 +1,14 @@
 use super::Language;
 use super::answers::{Texts, range};
 use crate::local_history::{self, Why};
-use crate::lsp::client::{Answer, Connection, Event, Reply, lock};
+use crate::lsp::client::{Answer, Connection, Event, Reply};
 use crate::lsp::servers::{self, Places, Wanted};
 use crate::lsp::watch::{self, What};
 use crate::lsp::{process, text};
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use crate::system::folded;
 use crate::ui::Hub;
-use crate::ui::viewer::after;
+use crate::ui::parts::after;
 use crate::ui::viewer::format::Shape;
 use gpui_kit::*;
 use lsp_types::TextEdit;
@@ -102,7 +102,7 @@ impl Link {
     }
 
     fn shown(&self) -> MutexGuard<'_, HashMap<String, Shown>> {
-        lock(&self.shown)
+        locked(&self.shown)
     }
 
     pub fn shows(&self, document: &Document) -> bool {

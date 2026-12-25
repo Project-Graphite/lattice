@@ -1,5 +1,6 @@
-use super::{FileTab, after};
+use super::FileTab;
 use crate::theme::{Ink, ink};
+use crate::ui::parts::after;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{EditorState, Rope, TextDecoration, TextDecorationCollection};
 use gpui_kit::*;

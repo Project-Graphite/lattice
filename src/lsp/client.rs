@@ -1,9 +1,9 @@
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 const LARGEST_MESSAGE: usize = 64 * 1024 * 1024;
@@ -25,10 +25,6 @@ pub type Answer = Result<Value, String>;
 struct Pending {
     waiting: HashMap<i64, Mailbox<Answer>>,
     closed: bool,
-}
-
-pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct Wire<E> {
@@ -70,14 +66,14 @@ impl<E> Wire<E> {
     }
 
     pub fn send(&self, message: Value) {
-        if let Some(out) = lock(&self.out).as_ref() {
+        if let Some(out) = locked(&self.out).as_ref() {
             let _ = out.send(message);
         }
     }
 
     pub fn wait_for(&self, number: i64) -> Mailbox<Answer> {
         let inbox = Mailbox::new();
-        let mut pending = lock(&self.pending);
+        let mut pending = locked(&self.pending);
         if pending.closed {
             inbox.send(Err(self.gone.to_owned()));
         } else {
@@ -89,20 +85,20 @@ impl<E> Wire<E> {
     pub fn answer(&self, number: &Value, answer: Answer) {
         let waiting = number
             .as_i64()
-            .and_then(|number| lock(&self.pending).waiting.remove(&number));
+            .and_then(|number| locked(&self.pending).waiting.remove(&number));
         if let Some(waiting) = waiting {
             waiting.send(answer);
         }
     }
 
     pub fn close(&self, exited: E) {
-        let mut pending = lock(&self.pending);
+        let mut pending = locked(&self.pending);
         pending.closed = true;
         for (_, waiting) in pending.waiting.drain() {
             waiting.send(Err(self.gone.to_owned()));
         }
         drop(pending);
-        lock(&self.out).take();
+        locked(&self.out).take();
         self.events.send(exited);
     }
 }
@@ -211,7 +207,7 @@ impl Shared {
         for entry in entries.as_array().into_iter().flatten() {
             if entry["method"] == "workspace/didChangeWatchedFiles" {
                 let id = entry["id"].to_string();
-                let mut watching = lock(&self.watching);
+                let mut watching = locked(&self.watching);
                 if adding {
                     watching.insert(id);
                 } else {
@@ -225,7 +221,7 @@ impl Shared {
     fn progressed(&self, params: &Value) {
         let token = params["token"].to_string();
         let value = &params["value"];
-        let mut progress = lock(&self.progress);
+        let mut progress = locked(&self.progress);
         match value["kind"].as_str() {
             Some("begin") => {
                 let title = value["title"].as_str().unwrap_or_default().to_owned();
@@ -259,7 +255,7 @@ impl Reply {
 impl Drop for Reply {
     fn drop(&mut self) {
         let pending = &self.shared.wire.pending;
-        if !self.answered && lock(pending).waiting.remove(&self.id).is_some() {
+        if !self.answered && locked(pending).waiting.remove(&self.id).is_some() {
             self.shared
                 .send(json!({ "method": "$/cancelRequest", "params": { "id": self.id } }));
         }
@@ -288,7 +284,7 @@ impl Connection {
         listen("language", reader, move |message| match message {
             Some(message) => hearing.receive(message),
             None => {
-                lock(&hearing.progress).clear();
+                locked(&hearing.progress).clear();
                 hearing.wire.close(Event::Exited);
             }
         })?;
@@ -317,11 +313,11 @@ impl Connection {
     }
 
     pub fn progress(&self) -> Option<String> {
-        lock(&self.0.progress).values().next().cloned()
+        locked(&self.0.progress).values().next().cloned()
     }
 
     pub fn watches(&self) -> bool {
-        !lock(&self.0.watching).is_empty()
+        !locked(&self.0.watching).is_empty()
     }
 }
 

@@ -30,12 +30,25 @@ pub fn on_mail<T: 'static, V: 'static>(
 
 pub fn after<T: 'static, V: 'static>(
     work: impl Future<Output = T> + 'static,
-    cx: &mut Context<V>,
+    cx: &Context<V>,
     then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
         let done = work.await;
         this.update(cx, |this, cx| then(this, done, cx)).ok();
+    })
+}
+
+pub fn after_in<T: 'static, V: 'static>(
+    work: impl Future<Output = T> + 'static,
+    window: &Window,
+    cx: &Context<V>,
+    then: impl FnOnce(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn_in(window, async move |this, cx| {
+        let done = work.await;
+        this.update_in(cx, |this, window, cx| then(this, done, window, cx))
+            .ok();
     })
 }
 
@@ -53,12 +66,7 @@ pub fn spawn_then_in<T: 'static, R: Send + 'static>(
     work: impl Future<Output = R> + Send + 'static,
     then: impl FnOnce(&mut T, R, &mut Window, &mut Context<T>) + 'static,
 ) -> Task<()> {
-    let working = cx.background_spawn(work);
-    cx.spawn_in(window, async move |this, cx| {
-        let done = working.await;
-        this.update_in(cx, |this, window, cx| then(this, done, window, cx))
-            .ok();
-    })
+    after_in(cx.background_spawn(work), window, cx, then)
 }
 
 pub fn ask_for_folders<T: 'static>(

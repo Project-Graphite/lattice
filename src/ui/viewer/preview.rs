@@ -3,6 +3,7 @@ use super::media::Picture;
 use crate::office::ending;
 use crate::ui::Hub;
 use crate::ui::links::open_link;
+use crate::ui::parts::HubExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
@@ -149,7 +150,7 @@ impl Preview {
                             .scrollable(true)
                             .on_link_click(move |link, _, _, cx| {
                                 let open = open_link(link, Some(&folder));
-                                hub.update(cx, |hub, cx| hub.open(open, cx));
+                                hub.open(open, cx);
                             })
                             .px_8()
                             .py_4(),
