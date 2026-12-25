@@ -2,8 +2,9 @@ use super::cast::{self, Pen, Persona, Tones, along, model_name};
 use super::desk::Desk;
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
-use crate::council::{self, History, Mood, Past, Scan, Scene, Seat};
 use crate::files;
+use crate::mods::Gathering;
+use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
 use crate::settings::Shared;
 use crate::theme::{DISPLAY_FONT, ink};
 use gpui_kit::assets::IconName;
@@ -292,9 +293,7 @@ pub struct TableTab {
     shown: bool,
     time: Duration,
     width: f32,
-    scan: Scan,
-    history: History,
-    past: Vec<Past>,
+    helpers: Vec<Helper>,
     looking: Option<Task<()>>,
     ticking: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
@@ -313,9 +312,7 @@ impl TableTab {
             shown: false,
             time: Duration::ZERO,
             width: 0.,
-            scan: Scan::default(),
-            history: History::default(),
-            past: Vec::new(),
+            helpers: Vec::new(),
             looking: None,
             ticking: None,
         }
@@ -324,6 +321,9 @@ impl TableTab {
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
+            if shown {
+                self.hub.update(cx, |hub, cx| hub.look_at_tables(cx));
+            }
             self.look(cx);
             self.pace(window, cx);
         }
@@ -364,8 +364,6 @@ impl TableTab {
             return;
         }
         let hub = self.hub.read(cx);
-        let home = hub.paths.home.clone();
-        let records = hub.index.sessions.clone();
         let leads = hub
             .live
             .sessions
@@ -380,19 +378,13 @@ impl TableTab {
                 ))
             })
             .collect::<Vec<(String, PathBuf)>>();
-        let mut history = std::mem::take(&mut self.history);
-        let found = cx.background_spawn(async move {
-            let past = history.past(&records, now_ms());
-            (council::scan(&home, &leads), past, history)
-        });
+        let found = cx.background_spawn(async move { seats::helpers(&leads) });
         self.looking = Some(cx.spawn(async move |this, cx| {
-            let (scan, past, history) = found.await;
+            let helpers = found.await;
             this.update(cx, |this, cx| {
-                this.history = history;
                 this.looking = None;
-                if this.scan != scan || this.past != past {
-                    this.scan = scan;
-                    this.past = past;
+                if this.helpers != helpers {
+                    this.helpers = helpers;
                     cx.notify();
                 }
             })
@@ -404,12 +396,7 @@ impl TableTab {
         let hub = self.hub.read(cx);
         let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
         let live = hub.live.sessions.iter();
-        let mut scan = self.scan.clone();
-        scan.jobs.retain(|job| {
-            let caller = job.caller.as_ref().map_or("", |(_, id)| id);
-            sight.has(caller, hub.cwd_of(caller).or(job.folder.as_deref()))
-        });
-        council::scene(
+        seats::scene(
             &live
                 .filter(|session| sight.has(&session.id, session.cwd.as_deref()))
                 .cloned()
@@ -420,16 +407,10 @@ impl TableTab {
                     || hub.state.archived.contains(&record.id)
                     || !sight.has(&record.id, record.cwd.as_deref())
             },
-            &scan,
+            &self.helpers,
+            &hub.gatherings(sight).cloned().collect::<Vec<Gathering>>(),
             now_ms(),
         )
-    }
-
-    fn past_here(&self, cx: &App) -> Vec<Past> {
-        let hub = self.hub.read(cx);
-        let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
-        let here = |past: &&Past| sight.has(&past.caller.id, past.caller.cwd.as_deref());
-        self.past.iter().filter(here).cloned().collect()
     }
 
     fn clock(&self, cx: &App) -> f32 {
@@ -590,7 +571,7 @@ impl TableTab {
                         this.child(format!("+{}", seat.helpers.len()))
                     })
                     .when(place == Some(true), |this| {
-                        this.child(div().text_color(ink.text).child("· called it"))
+                        this.child(div().text_color(ink.text).child("· leads"))
                     }),
             );
         [spot.into_any_element(), label.into_any_element()]
@@ -841,33 +822,30 @@ impl TableTab {
             )
     }
 
-    fn history(&self, past: &[Past], cx: &mut Context<Self>) -> Div {
+    fn earlier(&self, over: &[Party], cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         v_flex()
             .gap_1()
-            .child(div().pb_1().child(heading("Past councils", cx)))
-            .children(past.iter().enumerate().map(|(at, past)| {
-                let caller = past.caller.id.clone();
-                row(("past", at), false, cx)
+            .child(div().pb_1().child(heading("Earlier", cx)))
+            .children(over.iter().enumerate().map(|(at, party)| {
+                let first = party.head.as_ref().or(party.guests.first());
+                let title = match &party.head {
+                    Some(head) => head.title.clone(),
+                    None => party.title.clone(),
+                };
+                row(("earlier", at), false, cx)
                     .h(px(34.))
                     .rounded(px(6.))
-                    .cursor_pointer()
                     .text_size(px(13.))
-                    .child(agent_icon(Some(past.caller.agent), 13.).text_color(ink.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(past.caller.title.clone()),
-                    )
+                    .child(agent_icon(first.and_then(|seat| seat.agent), 13.).text_color(ink.muted))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(icon(IconName::ArrowRight, 12.).text_color(ink.faint))
                     .child(
                         h_flex()
                             .gap_1()
-                            .children(past.guests.iter().take(6).enumerate().map(
-                                |(guest, record)| {
-                                    let (id, title) = (record.id.clone(), record.title.clone());
+                            .children(party.guests.iter().take(6).enumerate().map(
+                                |(guest, seat)| {
+                                    let (id, title) = (seat.id.clone(), seat.title.clone());
                                     div()
                                         .id(("guest", at * 8 + guest))
                                         .size(px(24.))
@@ -877,14 +855,18 @@ impl TableTab {
                                         .rounded(px(6.))
                                         .bg(ink.raised)
                                         .hover(|style| style.bg(ink.outline_strong))
-                                        .child(agent_icon(Some(record.agent), 13.))
+                                        .child(agent_icon(seat.agent, 13.))
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(title.clone()).build(window, cx)
                                         })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.open(id.clone(), cx);
-                                        }))
+                                        .when_some(id, |this, id| {
+                                            this.cursor_pointer().on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open(id.clone(), cx);
+                                                },
+                                            ))
+                                        })
                                 },
                             )),
                     )
@@ -894,7 +876,11 @@ impl TableTab {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(ink.muted)
-                            .children(past.caller.cwd.as_deref().map(files::name)),
+                            .children(
+                                first
+                                    .and_then(|seat| seat.folder.as_deref())
+                                    .map(files::name),
+                            ),
                     )
                     .child(
                         div()
@@ -902,37 +888,40 @@ impl TableTab {
                             .text_right()
                             .text_size(px(12.))
                             .text_color(ink.muted)
-                            .child(ago(past.caller.updated_ms)),
+                            .children(
+                                first
+                                    .filter(|seat| seat.since_ms > 0)
+                                    .map(|seat| ago(seat.since_ms)),
+                            ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(caller.clone(), cx)))
+                    .when_some(first.and_then(|seat| seat.id.clone()), |this, id| {
+                        this.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.open(id.clone(), cx)))
+                    })
             }))
     }
 }
 
 impl Scene {
-    fn lively(&self) -> bool {
-        self.councils
+    fn awake(&self) -> impl Iterator<Item = &Seat> {
+        self.parties
             .iter()
-            .flat_map(|council| council.head.iter().chain(&council.guests))
+            .flat_map(|party| party.head.iter().chain(&party.guests))
             .chain(&self.lounge)
+    }
+
+    fn lively(&self) -> bool {
+        self.awake()
             .any(|seat| seat.mood.busy() || !seat.helpers.is_empty())
     }
 
     fn summary(&self) -> String {
-        let seats = || {
-            self.councils
-                .iter()
-                .flat_map(|council| council.head.iter().chain(&council.guests))
-                .chain(&self.lounge)
-        };
-        let calling = seats().filter(|seat| seat.mood == Mood::Calling).count();
-        let working = seats().filter(|seat| seat.mood.busy()).count() - calling;
+        let calling = self
+            .awake()
+            .filter(|seat| seat.mood == Mood::Calling)
+            .count();
+        let working = self.awake().filter(|seat| seat.mood.busy()).count() - calling;
         let parts = [
-            match self.councils.len() {
-                0 => None,
-                1 => Some("A council is sitting".to_owned()),
-                count => Some(format!("{count} councils are sitting")),
-            },
             (working > 0).then(|| format!("{working} at work")),
             match calling {
                 0 => None,
@@ -965,7 +954,7 @@ impl Render for TableTab {
         let section = |title: String, content: Div, cx: &App| {
             v_flex().gap_3().child(heading(title, cx)).child(content)
         };
-        let empty = scene.councils.is_empty() && scene.lounge.is_empty();
+        let empty = scene.parties.is_empty() && scene.lounge.is_empty();
         let mut content = v_flex().w_full().gap_8().child(
             canvas(
                 move |bounds, _, cx| {
@@ -987,26 +976,15 @@ impl Render for TableTab {
             .h(px(1.))
             .mb(px(-33.)),
         );
-        for (at, council) in scene.councils.iter().enumerate() {
-            let seats = council
+        for (at, party) in scene.parties.iter().enumerate() {
+            let seats = party
                 .head
                 .iter()
                 .map(|seat| (seat, true))
-                .chain(council.guests.iter().map(|seat| (seat, false)))
+                .chain(party.guests.iter().map(|seat| (seat, false)))
                 .collect::<Vec<_>>();
-            let folder = council
-                .head
-                .iter()
-                .chain(&council.guests)
-                .find_map(|seat| seat.folder.as_deref())
-                .map(files::name);
-            let title = match (&council.head, folder) {
-                (None, _) => "Council called by hand".to_owned(),
-                (Some(_), Some(folder)) => format!("Council in {folder}"),
-                (Some(_), None) => "Council".to_owned(),
-            };
             let table = self.gathering(at, seats, width, cx);
-            content = content.child(section(title, table, cx));
+            content = content.child(section(party.title.clone(), table, cx));
         }
         if empty {
             content = content.child(self.vacant(width, cx));
@@ -1019,10 +997,19 @@ impl Render for TableTab {
             let corner = self.corner("bar", &scene.bar, Furniture::Stool, width, cx);
             content = content.child(section("At the bar".to_owned(), corner, cx));
         }
-        let past = self.past_here(cx);
-        if !past.is_empty() {
-            content = content.child(self.history(&past, cx));
+        if !scene.over.is_empty() {
+            content = content.child(self.earlier(&scene.over, cx));
         }
+        let problems = self.hub.read(cx).gathered.iter().filter_map(|one| {
+            let problem = one.found.as_ref().err()?;
+            Some(format!("{}: {problem}", one.table.title))
+        });
+        content = content.children(problems.map(|problem| {
+            div()
+                .text_size(px(12.))
+                .text_color(ink.danger)
+                .child(problem)
+        }));
         div()
             .id("round-table")
             .size_full()

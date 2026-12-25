@@ -167,6 +167,7 @@ impl Hub {
             self.indexer.refresh();
         }
         self.watcher.wake();
+        self.follow_tables(cx);
         self.pipe(cx);
         self.show_on_discord(cx);
     }
@@ -307,6 +308,7 @@ impl Hub {
             this.update(cx, |this, cx| {
                 if this.mods != found {
                     this.mods = found;
+                    this.follow_tables(cx);
                     cx.emit(HubEvent::Customised);
                     cx.notify();
                 }

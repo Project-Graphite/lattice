@@ -29,6 +29,7 @@ It prints either what the mod may run, or the problem with the file and field, s
   "pages": [],
   "commands": [],
   "panels": [],
+  "tables": [],
   "places": [],
   "look": {}
 }
@@ -38,7 +39,7 @@ Only `name` is required. A field Lattice does not know is an error.
 
 `only_in` lists folders, such as `["~/work/shop"]`. The mod's pages, commands, panels and places then show
 only in workspaces that hold one of these folders or lie inside one. Left out, they show in every workspace.
-Its `look` always counts for the whole of Lattice.
+Its `tables` and `look` always count for the whole of Lattice.
 
 Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `package`,
 `pull-request`, `puzzle`, `sparkles`, `star`, `table`, `terminal`, `zap`.
@@ -99,6 +100,45 @@ Only `title` is required. `state` is `good`, `busy`, `warning` or `bad`. An acti
 one of `run`, `url`, `path` or `session`. A `run` action whose program is not in `allows` is refused.
 Its result shows in the message bar.
 
+### `tables`: who sits together
+
+```json
+{ "title": "Reviews", "run": ["pwsh", "-File", "seats.ps1"], "every": 15 }
+```
+
+The round table seats all your agents together. This command says which of them work on one thing,
+and those sit round a table of their own. It runs when you open the round table and, with `every`
+(seconds, at least 10), again while Lattice is in front and an agent works or such a table is still
+there. It never runs while the round table is switched off. It runs in the mod's folder and has one
+minute to finish.
+
+It prints JSON, either a list of tables or `{ "tables": [...] }`:
+
+```json
+[
+  {
+    "title": "Review of the login page",
+    "head": { "session": "the id of an agent session" },
+    "guests": [
+      { "session": "the id of another session" },
+      { "agent": "codex", "model": "gpt-5.5", "title": "Reads the diff", "folder": "C:\\work\\shop" }
+    ],
+    "over": false
+  }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `title` | The name of the table. Left out: the `title` in `mod.json` |
+| `head` | Who leads, drawn at the head of the table. It can be left out |
+| `guests` | Everyone else at the table |
+| `over` | `true` when they are finished. The table then moves to **Earlier**, below the others |
+
+`head` and each guest need a `session` or an `agent` (`claude`, `codex` or `antigravity`). A session
+Lattice knows is drawn with its own model, state and helpers, and a click opens it. `title` is what
+it does at this table. `model`, `account` and `folder` fill in what Lattice does not know.
+
 ### `places`: a folder or file you open often
 
 ```json
@@ -133,6 +173,6 @@ thing, the one later by name wins.
 
 ## What a mod cannot do
 
-A mod cannot change how Lattice works inside: new kinds of views, new agents, changes to the session
-list or the terminal. For those, use **Customise > Ask an agent > The app itself**, which changes a
+A mod cannot change how Lattice works inside: views of its own design, new agents, changes to the
+session list or the terminal. For those, use **Customise > Ask an agent > The app itself**, which changes a
 copy of Lattice's source.

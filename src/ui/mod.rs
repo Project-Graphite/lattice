@@ -20,6 +20,7 @@ mod drag;
 mod drives;
 mod explorer;
 mod file_history;
+mod gathered;
 mod groups;
 mod home;
 mod kinds;
@@ -279,6 +280,7 @@ pub struct Hub {
     pub grouping: groups::Grouping,
     pub plain: bool,
     pub mods: Vec<Mod>,
+    gathered: Vec<gathered::Gathered>,
     pub update: updater::Update,
     left: Left,
     _asks: Option<Task<()>>,
@@ -360,6 +362,7 @@ impl Hub {
             opened_ms: now_ms(),
             plain,
             mods: Vec::new(),
+            gathered: Vec::new(),
             update: Default::default(),
             left,
             _asks: None,

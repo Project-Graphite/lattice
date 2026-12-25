@@ -1,8 +1,8 @@
 use super::cast::{self, At, Pen, Persona, Tones};
 use super::desk::Desk;
 use super::{Hub, Open};
-use crate::council::Mood;
 use crate::live::{Activity, LiveSession};
+use crate::seats::Mood;
 use crate::settings::Companions;
 use crate::theme::ink;
 use gpui_kit::component::ActiveTheme;
