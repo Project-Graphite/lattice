@@ -1,3 +1,4 @@
+use super::background::{quiet, spawn_then};
 use super::desk::Desk;
 use super::kinds::file_icon;
 use super::motion::glide;
@@ -102,40 +103,17 @@ impl Kind {
         Self::Folder,
     ];
 
-    fn heading(self) -> &'static str {
+    fn about(self) -> (&'static str, &'static str, usize) {
         match self {
-            Self::Tab => "Open tabs",
-            Self::Group => "Groups",
-            Self::Session => "Sessions",
-            Self::Action => "Actions",
-            Self::File => "Files in this folder",
-            Self::Folder => "Folders",
-            Self::Workspace => "Layouts",
-            Self::Beside => "Other workspaces",
-            Self::Closed => "Closed recently",
-        }
-    }
-
-    fn enter(self) -> &'static str {
-        match self {
-            Self::Tab => "goes to the tab",
-            Self::Group => "opens all",
-            Self::Session => "opens the session",
-            Self::Action => "does it",
-            Self::File => "opens the file",
-            Self::Folder => "makes it the current folder",
-            Self::Workspace => "goes to the layout",
-            Self::Beside => "goes to the workspace",
-            Self::Closed => "opens it with its tabs",
-        }
-    }
-
-    fn before_typing(self) -> usize {
-        match self {
-            Self::Tab | Self::Session => 5,
-            Self::Group | Self::Workspace | Self::Closed => 9,
-            Self::Action => ALONE,
-            Self::File | Self::Folder | Self::Beside => 0,
+            Self::Tab => ("Open tabs", "goes to the tab", 5),
+            Self::Group => ("Groups", "opens all", 9),
+            Self::Session => ("Sessions", "opens the session", 5),
+            Self::Action => ("Actions", "does it", ALONE),
+            Self::File => ("Files in this folder", "opens the file", 0),
+            Self::Folder => ("Folders", "makes it the current folder", 0),
+            Self::Workspace => ("Layouts", "goes to the layout", 9),
+            Self::Beside => ("Other workspaces", "goes to the workspace", 0),
+            Self::Closed => ("Closed recently", "opens it with its tabs", 9),
         }
     }
 }
@@ -212,22 +190,14 @@ impl Palette {
                     this.search(cx);
                     this.rank(cx);
                 }
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } if this
-                    .picked()
-                    .is_some_and(|choice| matches!(choice.act, Act::Folder(_))) =>
-                {
-                    if let Some(Act::Folder(folder)) = this.picked().map(|choice| &choice.act) {
-                        let open = Act::Open(Open::Workspace(folder.clone()));
-                        cx.emit(PaletteEvent::Chosen(open));
-                    }
-                }
-                InputEvent::PressEnter { .. } => {
-                    if this.ranking.is_some() {
-                        this.entered = true;
-                    } else {
-                        this.choose(this.selected, cx);
+                InputEvent::PressEnter { secondary, .. } => {
+                    match this.picked().map(|choice| &choice.act) {
+                        Some(Act::Folder(folder)) if *secondary => {
+                            let open = Act::Open(Open::Workspace(folder.clone()));
+                            cx.emit(PaletteEvent::Chosen(open));
+                        }
+                        _ if this.ranking.is_some() => this.entered = true,
+                        _ => this.choose(this.selected, cx),
                     }
                 }
                 InputEvent::Blur => cx.emit(PaletteEvent::Closed),
@@ -421,7 +391,7 @@ impl Palette {
             Mode::Files => Vec::new(),
             _ => self.open_files.clone(),
         };
-        let ranking = cx.background_spawn(async move {
+        let ranking = async move {
             let lists = roots
                 .iter()
                 .map(|(_, files)| files.as_slice())
@@ -453,17 +423,13 @@ impl Palette {
                     })
                 })
                 .collect::<Vec<_>>()
-        });
-        self.ranking = Some(cx.spawn(async move |this, cx| {
-            let found = ranking.await;
-            this.update(cx, |this, cx| {
-                this.ranking = None;
-                this.list(found, cx);
-                if std::mem::take(&mut this.entered) {
-                    this.choose(this.selected, cx);
-                }
-            })
-            .ok();
+        };
+        self.ranking = Some(spawn_then(cx, ranking, |this, found, cx| {
+            this.ranking = None;
+            this.list(found, cx);
+            if std::mem::take(&mut this.entered) {
+                this.choose(this.selected, cx);
+            }
         }));
     }
 
@@ -579,20 +545,12 @@ impl Palette {
                 ),
             )
             .child(
-                div()
+                quiet(12., choice.detail.clone(), cx)
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(ink.muted)
-                    .child(choice.detail.clone()),
+                    .truncate(),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(ink.muted)
-                    .child(choice.when.clone()),
-            )
+            .child(quiet(12., choice.when.clone(), cx))
             .children(keys)
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.selected != at {
@@ -683,10 +641,11 @@ fn arrange(choices: &[Choice], query: &str, mode: Mode) -> Vec<(Kind, Vec<usize>
     groups
         .into_iter()
         .map(|(_, kind, mut found)| {
+            let (.., before_typing) = kind.about();
             found.truncate(match mode {
                 Mode::Folders | Mode::Open => ALONE,
                 Mode::Files | Mode::Commands => usize::MAX,
-                Mode::Everything if !typed => kind.before_typing(),
+                Mode::Everything if !typed => before_typing,
                 Mode::Everything if alone => ALONE,
                 Mode::Everything => EACH,
             });
@@ -814,14 +773,20 @@ impl Render for Palette {
             )
             .map(|this| {
                 let Some((index, y)) = picked else {
-                    return this.child(div().p_4().text_size(px(13.)).text_color(ink.muted).child(
-                        if self.ranking.is_some() {
-                            "Reading files…"
-                        } else {
-                            "Nothing matches"
-                        },
-                    ));
+                    return this.child(
+                        quiet(
+                            13.,
+                            if self.ranking.is_some() {
+                                "Reading files…"
+                            } else {
+                                "Nothing matches"
+                            },
+                            cx,
+                        )
+                        .p_4(),
+                    );
                 };
+                let (_, enter, _) = self.choices[index].kind.about();
                 this.child(
                     div()
                         .id("choices")
@@ -843,7 +808,7 @@ impl Render for Palette {
                                         .bg(ink.overlay),
                                 )
                                 .children(self.headings.iter().map(|(kind, y)| {
-                                    super::heading(kind.heading(), cx)
+                                    super::heading(kind.about().0, cx)
                                         .absolute()
                                         .top(px(y + 8.))
                                         .left(px(16.))
@@ -860,15 +825,14 @@ impl Render for Palette {
                         .border_color(ink.outline)
                         .text_size(px(11.5))
                         .text_color(ink.muted)
-                        .child(match (&self.choices[index].act, self.choices[index].kind) {
-                            (Act::Folder(_), kind) => format!(
-                                "Enter {}    Ctrl+Enter opens it as a workspace",
-                                kind.enter()
-                            ),
-                            (Act::Open(Open::Workspace(_)), _) => {
+                        .child(match &self.choices[index].act {
+                            Act::Folder(_) => {
+                                format!("Enter {enter}    Ctrl+Enter opens it as a workspace")
+                            }
+                            Act::Open(Open::Workspace(_)) => {
                                 "Enter opens it as a workspace".to_owned()
                             }
-                            (_, kind) => format!("Enter {}", kind.enter()),
+                            _ => format!("Enter {enter}"),
                         })
                         .child("Esc closes"),
                 )

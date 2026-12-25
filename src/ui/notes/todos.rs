@@ -1,6 +1,8 @@
+use super::lists::listed;
 use super::{NotesPanel, View};
 use crate::strata::{Page, Task as Todo, date_in, split_due};
 use crate::theme::ink;
+use crate::ui::background::HubExt;
 use crate::ui::{Open, empty, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -94,9 +96,8 @@ impl NotesPanel {
             move |this, made, _, cx| {
                 if longer {
                     if made {
-                        this.hub.update(cx, |hub, cx| {
-                            hub.say("Made a to-do and kept the whole draft as a note", cx)
-                        });
+                        this.hub
+                            .say("Made a to-do and kept the whole draft as a note", cx);
                     }
                 } else if this.turn == turn {
                     this.held = None;
@@ -178,9 +179,7 @@ impl NotesPanel {
                     .cursor_pointer()
                     .child(todo.title.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let page = address.clone();
-                        this.hub
-                            .update(cx, |hub, cx| hub.open(Open::StrataPage(page), cx));
+                        this.hub.open(Open::StrataPage(address.clone()), cx);
                     })),
             )
             .child(
@@ -242,13 +241,7 @@ impl NotesPanel {
                         cx,
                     )
                     .into_any_element(),
-                    false => v_flex()
-                        .id("todos")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(rows)
-                        .into_any_element(),
+                    false => listed("todos", rows).into_any_element(),
                 },
             )
             .into_any_element()

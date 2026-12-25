@@ -1,3 +1,4 @@
+use super::background::{HubExt, button, spawn_then};
 use super::links::open_link;
 use super::request_body::{Body, facts, has_secrets, small};
 use super::{Hub, icon, now_ms, tool};
@@ -217,6 +218,13 @@ impl RequestCard {
         small(self.text)
     }
 
+    fn quiet(&self, text: impl IntoElement, cx: &App) -> Div {
+        div()
+            .text_size(self.small())
+            .text_color(ink(cx).muted)
+            .child(text)
+    }
+
     fn settled(&self) -> bool {
         self.came.elapsed() >= SETTLE
     }
@@ -256,17 +264,13 @@ impl RequestCard {
             decision,
         };
         let home = self.hub.read(cx).paths.beacon.clone();
-        let answer = cx.background_spawn(async move { ask(&home, &request) });
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            this.update(cx, |this, cx| {
-                this.sending = false;
-                if let Err(error) = answer {
-                    this.hub.update(cx, |hub, cx| hub.fail(error, cx));
-                }
-                cx.notify();
-            })
-            .ok();
+        let deciding = async move { ask(&home, &request) };
+        spawn_then(cx, deciding, |this, answer, cx| {
+            this.sending = false;
+            if let Err(error) = answer {
+                this.hub.fail(error, cx);
+            }
+            cx.notify();
         })
         .detach();
     }
@@ -389,12 +393,7 @@ impl RequestCard {
             .rounded(px(8.))
             .border_1()
             .border_color(ink.outline_strong)
-            .child(
-                div()
-                    .text_size(self.small())
-                    .text_color(ink.muted)
-                    .child("Always allow what matches"),
-            )
+            .child(self.quiet("Always allow what matches", cx))
             .child(Input::new(&self.rule).small().font_family(MONO_FONT))
             .child(
                 h_flex()
@@ -426,10 +425,8 @@ impl RequestCard {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("always-allow")
+                        button("always-allow", "Always allow")
                             .primary()
-                            .small()
-                            .label("Always allow")
                             .loading(self.sending)
                             .disabled(rule.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -443,16 +440,12 @@ impl RequestCard {
                                 }
                             })),
                     )
-                    .child(
-                        Button::new("not-always")
-                            .ghost()
-                            .small()
-                            .label("Back")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.choosing = false;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(button("not-always", "Back").ghost().on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.choosing = false;
+                            cx.notify();
+                        },
+                    ))),
             )
     }
 
@@ -485,10 +478,7 @@ impl RequestCard {
             PermissionKind::Plan => v_flex()
                 .gap_2()
                 .child(if unread(&self.request) {
-                    div()
-                        .text_size(self.small())
-                        .text_color(ink.muted)
-                        .child("The plan is still loading. Read it in the session")
+                    self.quiet("The plan is still loading. Read it in the session", cx)
                         .into_any_element()
                 } else {
                     let (hub, folder) = (
@@ -505,8 +495,7 @@ impl RequestCard {
                                 self.readable(self.request.plan.as_deref().unwrap_or_default()),
                             )
                             .on_link_click(move |link, _, _, cx| {
-                                let open = open_link(link, folder.as_deref());
-                                hub.update(cx, |hub, cx| hub.open(open, cx));
+                                hub.open(open_link(link, folder.as_deref()), cx);
                             }),
                         )
                         .into_any_element()
@@ -562,12 +551,7 @@ impl RequestCard {
                                                 div().text_size(self.words()).child(label.clone()),
                                             )
                                             .when(!about.is_empty(), |this| {
-                                                this.child(
-                                                    div()
-                                                        .text_size(self.small())
-                                                        .text_color(ink.muted)
-                                                        .child(about.clone()),
-                                                )
+                                                this.child(self.quiet(about.clone(), cx))
                                             }),
                                     )
                                     .when(chosen, |this| this.child(icon(IconName::Check, 13.)))
@@ -598,14 +582,15 @@ impl Render for RequestCard {
         if self.here.is_some() {
             self.text = hub.settings.conversation_text_size;
         }
-        let about = hub
-            .live
-            .asking(&self.request.session_id)
-            .map(|session| session.title.clone())
-            .into_iter()
-            .chain(facts(&self.request, &hub.paths.home, now_ms()))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let about = self.here.is_none().then(|| {
+            hub.live
+                .asking(&self.request.session_id)
+                .map(|session| session.title.clone())
+                .into_iter()
+                .chain(facts(&self.request, &hub.paths.home, now_ms()))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        });
         let kind = self.request.kind;
         let agent = self.here.as_ref().map_or(Agent::Claude, |here| here.agent);
         let agent = agent.name();
@@ -633,15 +618,7 @@ impl Render for RequestCard {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_semibold().text_size(self.words()).child(title))
-                            .when(self.here.is_none(), |this| {
-                                this.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(self.small())
-                                        .text_color(ink.muted)
-                                        .child(about),
-                                )
-                            }),
+                            .children(about.map(|about| self.quiet(about, cx).truncate())),
                     )
                     .when(self.secrets, |this| {
                         this.child(
@@ -662,12 +639,7 @@ impl Render for RequestCard {
                         )
                     }),
             )
-            .children(why.map(|why| {
-                div()
-                    .text_size(self.small())
-                    .text_color(ink.muted)
-                    .child(self.readable(&why))
-            }))
+            .children(why.map(|why| self.quiet(self.readable(&why), cx)))
             .child(self.body(cx))
             .children(self.danger.clone().map(|reason| {
                 h_flex()
@@ -755,9 +727,7 @@ impl RequestCard {
                             && self.here.is_none(),
                         |this| {
                             this.child(
-                                Button::new("always")
-                                    .small()
-                                    .label("Always allow…")
+                                button("always", "Always allow…")
                                     .disabled(self.sending)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choosing = true;

@@ -1,3 +1,4 @@
+use super::background::{HubExt, ask_for_folders, button, picks, quiet, spawn_then};
 use super::preferences::wanted;
 use super::{Hub, agent_icon, icon, segments, setting, settings_section};
 use crate::away::{self, Service};
@@ -10,7 +11,7 @@ use beacon_cli::integrations::Integration;
 use beacon_cli::{accounts, installer};
 use beacon_core::Provider;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
@@ -178,14 +179,10 @@ impl BeaconSettings {
 
     fn read_agents(&mut self, cx: &mut Context<Self>) {
         let home = self.hub.read(cx).paths.beacon.clone();
-        let reading = cx.background_spawn(async move { agents(&home) });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let agents = reading.await;
-            this.update(cx, |this, cx| {
-                this.agents = agents;
-                cx.notify();
-            })
-            .ok();
+        let reading = async move { agents(&home) };
+        self._reading = Some(spawn_then(cx, reading, |this, agents, cx| {
+            this.agents = agents;
+            cx.notify();
         }));
     }
 
@@ -196,61 +193,45 @@ impl BeaconSettings {
     ) {
         match change(&self.hub.read(cx).paths.beacon.clone()) {
             Ok(()) => self.read_agents(cx),
-            Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            Err(problem) => self.hub.fail(problem, cx),
         }
     }
 
     fn add_folder(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(folders))) = chosen.await {
-                this.update(cx, |this, cx| {
-                    for folder in folders {
-                        this.change_folders(
-                            |home| {
-                                let known = beacon_core::accounts::list(home);
-                                beacon_core::accounts::add_custom(home, &known, &folder)
-                            },
-                            cx,
-                        );
-                    }
-                })
-                .ok();
+        ask_for_folders(cx, "Add", false, |this, folders, cx| {
+            for folder in folders {
+                this.change_folders(
+                    |home| {
+                        let known = beacon_core::accounts::list(home);
+                        beacon_core::accounts::add_custom(home, &known, &folder)
+                    },
+                    cx,
+                );
             }
-        })
-        .detach();
+        });
     }
 
     fn change(&mut self, who: Who, connect: bool, apply: bool, cx: &mut Context<Self>) {
         self.changing = true;
         cx.notify();
-        let changing = cx.background_spawn({
+        let changing = {
             let who = who.clone();
             async move { who.change(connect, apply) }
-        });
-        cx.spawn(async move |this, cx| {
-            let changed = changing.await;
-            this.update(cx, |this, cx| {
-                this.changing = false;
-                this.plan = None;
-                match changed {
-                    Ok(report) if !apply => {
-                        this.plan = Some((who, connect, plan_text(&report)));
-                    }
-                    Ok(_) => {
-                        this.hub.read(cx).watcher.wake();
-                        this.read_agents(cx);
-                    }
-                    Err(problem) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+        };
+        spawn_then(cx, changing, move |this, changed, cx| {
+            this.changing = false;
+            this.plan = None;
+            match changed {
+                Ok(report) if !apply => {
+                    this.plan = Some((who, connect, plan_text(&report)));
                 }
-                cx.notify();
-            })
-            .ok();
+                Ok(_) => {
+                    this.hub.read(cx).watcher.wake();
+                    this.read_agents(cx);
+                }
+                Err(problem) => this.hub.fail(problem, cx),
+            }
+            cx.notify();
         })
         .detach();
     }
@@ -273,7 +254,7 @@ impl BeaconSettings {
         };
         self.away = Ok(next);
         if let Some(problem) = failed.or_else(|| problem.map(str::to_owned)) {
-            self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+            self.hub.fail(problem, cx);
         }
         cx.notify();
     }
@@ -283,25 +264,19 @@ impl BeaconSettings {
             return;
         };
         self.testing = true;
-        let sending = cx.background_spawn(async move { away.send(&[]) });
-        cx.spawn(async move |this, cx| {
-            let sent = sending.await;
-            this.update(cx, |this, cx| {
-                this.testing = false;
-                this.hub.update(cx, |hub, cx| match sent {
-                    Ok(()) => hub.say("The test alert was sent", cx),
-                    Err(problem) => hub.fail(problem, cx),
-                });
-                cx.notify();
-            })
-            .ok();
+        spawn_then(cx, async move { away.send(&[]) }, |this, sent, cx| {
+            this.testing = false;
+            this.hub.update(cx, |hub, cx| match sent {
+                Ok(()) => hub.say("The test alert was sent", cx),
+                Err(problem) => hub.fail(problem, cx),
+            });
+            cx.notify();
         })
         .detach();
         cx.notify();
     }
 
     fn agent(&self, at: usize, agent: &Agent, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         let (label, connect) = match agent.status.state {
             HooksState::Installed => ("Disconnect", false),
             HooksState::NotInstalled => ("Connect", true),
@@ -337,19 +312,10 @@ impl BeaconSettings {
                     .child(agent_icon(agent.who.agent(), 14.))
                     .child(div().min_w_0().truncate().child(agent.name.clone())),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.5))
-                    .text_color(ink.muted)
-                    .child(about),
-            )
+            .child(quiet(12.5, about, cx).flex_1().min_w_0())
             .children(agent.added.clone().map(|folder| {
-                Button::new(("forget", at))
+                button(("forget", at), "Remove")
                     .ghost()
-                    .small()
-                    .label("Remove")
                     .tooltip("Lattice forgets this folder. Nothing in it changes")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_folders(
@@ -359,9 +325,7 @@ impl BeaconSettings {
                     }))
             }))
             .child(
-                Button::new(("connect", at))
-                    .small()
-                    .label(label)
+                button(("connect", at), label)
                     .disabled(self.changing)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change(who.clone(), connect, false, cx);
@@ -378,12 +342,11 @@ impl BeaconSettings {
             .rounded(px(8.))
             .border_1()
             .border_color(ink.outline_strong)
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(ink.muted)
-                    .child("This is what changes. The file is backed up first."),
-            )
+            .child(quiet(
+                12.5,
+                "This is what changes. The file is backed up first.",
+                cx,
+            ))
             .child(
                 div()
                     .id("plan")
@@ -397,31 +360,23 @@ impl BeaconSettings {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("apply")
+                        button("apply", if connect { "Connect" } else { "Disconnect" })
                             .primary()
-                            .small()
-                            .label(if connect { "Connect" } else { "Disconnect" })
                             .loading(self.changing)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.change(who.clone(), connect, true, cx);
                             })),
                     )
-                    .child(
-                        Button::new("cancel")
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(button("cancel", "Cancel").ghost().on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.plan = None;
+                            cx.notify();
+                        },
+                    ))),
             )
     }
 
     fn away(&self, away: &away::Settings, cx: &mut Context<Self>) -> Div {
-        let this = cx.weak_entity();
-        let entity = this.clone();
         let rows = v_flex().gap_3().child(
             setting("When I am away").child(
                 Switch::new("away")
@@ -444,12 +399,9 @@ impl BeaconSettings {
                     &[("ntfy", Service::Ntfy), ("Webhook", Service::Webhook)],
                     away.service,
                     cx,
-                    move |service, cx| {
-                        this.update(cx, |this, cx| {
-                            this.change_away(|away| away.service = service, cx);
-                        })
-                        .ok();
-                    },
+                    picks(cx, |this: &mut Self, service, cx| {
+                        this.change_away(|away| away.service = service, cx);
+                    }),
                 ))
                 .child(div().flex_1().child(Input::new(&self.url).small())),
         )
@@ -460,18 +412,12 @@ impl BeaconSettings {
                     &away::IDLE_MINUTES,
                     away.idle_minutes,
                     cx,
-                    move |minutes, cx| {
-                        entity
-                            .update(cx, |this, cx| {
-                                this.change_away(|away| away.idle_minutes = minutes, cx);
-                            })
-                            .ok();
-                    },
+                    picks(cx, |this: &mut Self, minutes, cx| {
+                        this.change_away(|away| away.idle_minutes = minutes, cx);
+                    }),
                 ))
                 .child(
-                    Button::new("test-away")
-                        .small()
-                        .label("Send a test")
+                    button("test-away", "Send a test")
                         .loading(self.testing)
                         .disabled(away.problem().is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.test_away(cx))),
@@ -544,9 +490,7 @@ impl Render for BeaconSettings {
             }))
             .child(
                 setting("Another Claude folder").child(
-                    Button::new("add-claude")
-                        .small()
-                        .label("Add folder")
+                    button("add-claude", "Add folder")
                         .tooltip("One that CLAUDE_CONFIG_DIR points to")
                         .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 ),

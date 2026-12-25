@@ -1,31 +1,28 @@
+use super::background::{button, one_line, spawn_then};
 use super::{Hub, icon};
 use crate::theme::ink;
 use crate::wsl::drive::{self, Drive};
 use crate::wsl::{Distro, distros};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 const RESTART: &str = "wsl --shutdown";
 
 impl Hub {
     fn repair_drive(&mut self, distro: String, cx: &mut Context<Self>) {
-        let repairing = cx.background_spawn({
+        let repairing = {
             let distro = distro.clone();
             async move { drive::repair(&distro) }
-        });
-        self.repairing = Some(cx.spawn(async move |this, cx| {
-            let repaired = repairing.await;
-            this.update(cx, |this, cx| {
-                this.repairing = None;
-                match repaired {
-                    Ok(()) => this.say(format!("Drive C is back in {distro}"), cx),
-                    Err(problem) => this.fail(problem, cx),
-                }
-                cx.notify();
-            })
-            .ok();
+        };
+        self.repairing = Some(spawn_then(cx, repairing, move |this, repaired, cx| {
+            this.repairing = None;
+            match repaired {
+                Ok(()) => this.say(format!("Drive C is back in {distro}"), cx),
+                Err(problem) => this.fail(problem, cx),
+            }
+            cx.notify();
         }));
         cx.notify();
     }
@@ -61,22 +58,18 @@ pub fn bars(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                 .border_color(ink.outline_strong)
                 .text_size(px(12.5))
                 .child(icon(IconName::TriangleAlert, 14.).text_color(ink.danger))
-                .child(div().flex_1().min_w_0().truncate().child(says))
+                .child(one_line(says))
                 .child(
-                    Button::new(("copy-restart", at))
-                        .small()
+                    button(("copy-restart", at), "Copy the restart command")
                         .ghost()
-                        .label("Copy the restart command")
                         .tooltip("wsl --shutdown stops everything that runs in WSL")
                         .on_click(|_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(RESTART.to_owned()));
                         }),
                 )
                 .child(
-                    Button::new(("repair-drive", at))
-                        .small()
+                    button(("repair-drive", at), "Repair")
                         .primary()
-                        .label("Repair")
                         .tooltip("Connects the drive again. What runs there keeps running")
                         .loading(repairing)
                         .on_click(move |_, _, cx| {

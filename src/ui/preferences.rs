@@ -2,6 +2,7 @@ mod themes;
 pub mod wanted;
 
 use super::alert_settings::AlertSettings;
+use super::background::{HubExt, ask_for_folders, button, headline, one_line, quiet, tip};
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::controls::{fold, pictured, small_window, tick, ticks};
@@ -17,14 +18,13 @@ use crate::ask::REPOSITORY;
 use crate::autostart::Start;
 use crate::settings::{Autosave, Companions, EditorSettings, Settings, Shared, TopStrip};
 use crate::system;
-use crate::theme::{DISPLAY_FONT, MONO_FONT, ink};
+use crate::theme::{MONO_FONT, ink};
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants, Toggle};
+use gpui_kit::component::button::{ButtonVariants, Toggle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::BTreeSet;
@@ -103,6 +103,53 @@ pub struct Preferences {
     #[cfg(windows)]
     in_explorer: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+type Field<T> = fn(&mut Settings) -> &mut T;
+
+pub trait SettingsExt {
+    fn set<T: 'static>(&self, field: Field<T>) -> impl Fn(T, &mut App) + Clone + 'static;
+    fn switch(&self, name: &'static str, flag: Field<bool>, cx: &mut App) -> Setting;
+    fn tick(&self, name: &'static str, flag: Field<bool>, cx: &mut App) -> Toggle;
+    fn choice<T: Copy + PartialEq + 'static>(
+        &self,
+        options: &[(&'static str, T)],
+        field: Field<T>,
+        cx: &mut App,
+    ) -> Div;
+}
+
+impl SettingsExt for Entity<Hub> {
+    fn set<T: 'static>(&self, field: Field<T>) -> impl Fn(T, &mut App) + Clone + 'static {
+        let hub = self.clone();
+        move |picked, cx| hub.change_settings(|now| *field(now) = picked, cx)
+    }
+
+    fn switch(&self, name: &'static str, flag: Field<bool>, cx: &mut App) -> Setting {
+        let on = self.update(cx, |hub, _| *flag(&mut hub.settings));
+        let set = self.set(flag);
+        setting(name).child(
+            Switch::new(name)
+                .small()
+                .checked(on)
+                .on_click(move |on, _, cx| set(*on, cx)),
+        )
+    }
+
+    fn tick(&self, name: &'static str, flag: Field<bool>, cx: &mut App) -> Toggle {
+        let on = self.update(cx, |hub, _| *flag(&mut hub.settings));
+        tick(name, on, cx, self.set(flag))
+    }
+
+    fn choice<T: Copy + PartialEq + 'static>(
+        &self,
+        options: &[(&'static str, T)],
+        field: Field<T>,
+        cx: &mut App,
+    ) -> Div {
+        let now = self.update(cx, |hub, _| *field(&mut hub.settings));
+        segments(options, now, cx, self.set(field))
+    }
 }
 
 fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
@@ -234,62 +281,52 @@ impl Preferences {
     }
 
     fn add_folder(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some("Add".into()),
-        });
-        let hub = self.hub.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(folders))) = chosen.await {
-                hub.update(cx, |hub, cx| {
-                    hub.change_settings(
-                        |settings| {
-                            for folder in folders {
-                                if !settings.folders.contains(&folder) {
-                                    settings.folders.push(folder);
-                                }
+        self.hub.update(cx, |_, cx| {
+            ask_for_folders(cx, "Add", true, |hub, folders, cx| {
+                hub.change_settings(
+                    |settings| {
+                        for folder in folders {
+                            if !settings.folders.contains(&folder) {
+                                settings.folders.push(folder);
                             }
-                        },
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+                        }
+                    },
+                    cx,
+                );
+            });
+        });
     }
 
     fn sizes(
         &self,
-        id: &'static str,
+        name: &'static str,
         shown: String,
         change: fn(&mut Settings, i32),
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Setting {
         let [smaller, larger] = [
             ("smaller", IconName::Minus, -1),
             ("larger", IconName::Plus, 1),
         ]
         .map(|(side, glyph, by)| {
             tool(side, glyph, "Change the size").on_click(cx.listener(move |this, _, _, cx| {
-                this.hub.update(cx, |hub, cx| {
-                    hub.change_settings(|now| change(now, by), cx);
-                });
+                this.hub.change_settings(|now| change(now, by), cx);
             }))
         });
-        h_flex()
-            .id(id)
-            .gap_2()
-            .child(smaller)
-            .child(
-                div()
-                    .w(px(36.))
-                    .text_center()
-                    .font_family(MONO_FONT)
-                    .child(shown),
-            )
-            .child(larger)
+        setting(name).child(
+            h_flex()
+                .id(name)
+                .gap_2()
+                .child(smaller)
+                .child(
+                    div()
+                        .w(px(36.))
+                        .text_center()
+                        .font_family(MONO_FONT)
+                        .child(shown),
+                )
+                .child(larger),
+        )
     }
 }
 
@@ -315,35 +352,6 @@ impl Preferences {
             return;
         }
         cx.stop_propagation();
-    }
-
-    fn switch(
-        &self,
-        name: &'static str,
-        on: bool,
-        set: impl Fn(&mut Settings, bool) + 'static,
-        cx: &mut Context<Self>,
-    ) -> Setting {
-        setting(name).child(Switch::new(name).small().checked(on).on_click(cx.listener(
-            move |this, on: &bool, _, cx| {
-                this.hub.update(cx, |hub, cx| {
-                    hub.change_settings(|now| set(now, *on), cx);
-                });
-            },
-        )))
-    }
-
-    fn tick(
-        &self,
-        name: &'static str,
-        on: bool,
-        set: impl Fn(&mut Settings, bool) + 'static,
-        cx: &App,
-    ) -> Toggle {
-        let hub = self.hub.clone();
-        tick(name, on, cx, move |on, cx| {
-            hub.update(cx, |hub, cx| hub.change_settings(|now| set(now, on), cx));
-        })
     }
 
     fn body(&self, page: Page, cx: &mut Context<Self>) -> Div {
@@ -375,75 +383,56 @@ impl Preferences {
     }
 
     fn editor(&self, cx: &mut Context<Self>) -> Div {
-        let Settings {
-            mut editor,
-            language,
-            ..
-        } = self.hub.read(cx).settings.clone();
+        let mut editor = self.hub.read(cx).settings.editor.clone();
         let flags = EditorSettings::FLAGS
             .into_iter()
             .filter(|(name, _)| !wanted::is_in_the_file(name))
             .map(|(name, flag)| {
-                self.tick(
-                    name,
-                    *flag(&mut editor),
-                    move |now, on| *flag(&mut now.editor) = on,
-                    cx,
-                )
+                let hub = self.hub.clone();
+                tick(name, *flag(&mut editor), cx, move |on, cx| {
+                    hub.change_settings(|now| *flag(&mut now.editor) = on, cx);
+                })
             })
             .collect::<Vec<_>>();
         let help = [
-            self.tick(
+            self.hub.tick(
                 "Types and names in the code",
-                language.inlay_hints,
-                |now, on| now.language.inlay_hints = on,
+                |now| &mut now.language.inlay_hints,
                 cx,
             ),
-            self.tick(
-                "Code lens",
-                language.code_lens,
-                |now, on| now.language.code_lens = on,
-                cx,
-            ),
+            self.hub
+                .tick("Code lens", |now| &mut now.language.code_lens, cx),
         ];
-        let hub = self.hub.clone();
         v_flex()
             .gap_8()
             .child(
                 settings_section("Text in files", cx)
                     .child(self.sample.clone())
                     .child(ticks(flags.into_iter().chain(help)))
-                    .child(setting("Size of the text").child(self.sizes(
-                        "editor-text",
+                    .child(self.sizes(
+                        "Size of the text",
                         editor.text_size.to_string(),
                         |now, by| now.editor.text_size_by(by as f32),
                         cx,
-                    ))),
+                    )),
             )
             .child(
                 settings_section("Saving", cx)
-                    .child(setting("Save files").child(segments(
+                    .child(setting("Save files").child(self.hub.choice(
                         &Autosave::CHOICES,
-                        editor.autosave,
+                        |now| &mut now.editor.autosave,
                         cx,
-                        move |autosave, cx| {
-                            hub.update(cx, |hub, cx| {
-                                hub.change_settings(|now| now.editor.autosave = autosave, cx);
-                            });
-                        },
                     )))
                     .child(
                         ticks([
-                            self.tick(
+                            self.hub.tick(
                                 "Format on save",
-                                language.format_on_save,
-                                |now, on| now.language.format_on_save = on,
+                                |now| &mut now.language.format_on_save,
                                 cx,
                             ),
-                            self.tick(
+                            self.hub.tick(
                                 "Organise imports on save",
-                                language.organise_on_save,
-                                |now, on| now.language.organise_on_save = on,
+                                |now| &mut now.language.organise_on_save,
                                 cx,
                             ),
                         ])
@@ -458,114 +447,92 @@ impl Preferences {
             .gap_8()
             .child(
                 settings_section("Look", cx)
-                    .child(setting("Zoom").child(self.sizes(
-                        "zoom",
-                        format!("{}%", settings.zoom),
-                        Settings::zoom_by,
-                        cx,
-                    )))
-                    .child(setting("Company").child(segments(
+                    .child(self.sizes("Zoom", format!("{}%", settings.zoom), Settings::zoom_by, cx))
+                    .child(setting("Company").child(self.hub.choice(
                         &Companions::CHOICES,
-                        settings.companions,
+                        |now| &mut now.companions,
                         cx,
-                        {
-                            let hub = self.hub.clone();
-                            move |companions, cx| {
-                                hub.update(cx, |hub, cx| {
-                                    hub.change_settings(|now| now.companions = companions, cx);
-                                });
-                            }
-                        },
                     ))),
             )
             .child(
                 settings_section("Terminal", cx)
                     .child(
-                        setting("Text size")
-                            .child(self.sizes(
-                                "terminal-text",
-                                settings.terminal_font_size.to_string(),
-                                |now, by| {
-                                    now.terminal_font_size =
-                                        (now.terminal_font_size + by as f32).clamp(8., 28.);
-                                },
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(settings.terminal_font_size))
-                                    .text_color(ink(cx).muted)
-                                    .child("git commit -m \"Ready\""),
-                            ),
+                        self.sizes(
+                            "Text size",
+                            settings.terminal_font_size.to_string(),
+                            |now, by| {
+                                now.terminal_font_size =
+                                    (now.terminal_font_size + by as f32).clamp(8., 28.);
+                            },
+                            cx,
+                        )
+                        .child(
+                            one_line("git commit -m \"Ready\"")
+                                .font_family(MONO_FONT)
+                                .text_size(px(settings.terminal_font_size))
+                                .text_color(ink(cx).muted),
+                        ),
                     )
-                    .child(setting("Row spacing").child(self.sizes(
-                        "terminal-rows",
+                    .child(self.sizes(
+                        "Row spacing",
                         format!("{:.1}", settings.terminal_line_spacing),
                         Settings::terminal_lines_by,
                         cx,
-                    )))
+                    ))
                     .child(
                         setting("Program")
                             .child(div().flex_1().child(Input::new(&self.shell).small())),
                     ),
             )
-            .child(
-                settings_section("Conversations", cx)
-                    .child(
-                        self.switch(
-                            "Show conversations first",
-                            settings.conversation_first,
-                            |now, on| now.conversation_first = on,
-                            cx,
-                        )
-                        .child("After your first message, a session shows the conversation"),
-                    )
-                    .child(
-                        self.switch(
-                            "Live conversations",
-                            settings.live_view,
-                            |now, on| now.live_view = on,
-                            cx,
-                        )
-                        .child(
-                            "Connects to the agent: its words as it writes them, and its requests",
-                        ),
-                    )
-                    .child(setting("Size of messages").child(self.sizes(
-                        "message-text",
-                        settings.conversation_text_size.to_string(),
-                        Settings::conversation_text_by,
-                        cx,
-                    )))
-                    .child(setting("Space between lines").child(self.sizes(
-                        "message-lines",
-                        format!("{:.1}", settings.conversation_line_spacing),
-                        Settings::conversation_lines_by,
-                        cx,
-                    )))
-                    .child(
-                        div()
-                            .max_w(px(settings.conversation_text_size * 48.))
-                            .p_3()
-                            .rounded(px(8.))
-                            .bg(ink(cx).surface)
-                            .text_size(px(settings.conversation_text_size))
-                            .line_height(relative(settings.conversation_line_spacing))
-                            .child(
-                                "The gate opens again. The hinge was bent, so I replaced it and \
-                                 painted both posts to match.",
-                            ),
-                    ),
-            )
-            .child(self.starting(&settings, cx))
+            .child(self.conversations(&settings, cx))
+            .child(self.starting(cx))
             .child(self.file(cx))
     }
 
-    fn starting(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+    fn conversations(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+        settings_section("Conversations", cx)
+            .child(
+                self.hub
+                    .switch(
+                        "Show conversations first",
+                        |now| &mut now.conversation_first,
+                        cx,
+                    )
+                    .child("After your first message, a session shows the conversation"),
+            )
+            .child(
+                self.hub
+                    .switch("Live conversations", |now| &mut now.live_view, cx)
+                    .child("Connects to the agent: its words as it writes them, and its requests"),
+            )
+            .child(self.sizes(
+                "Size of messages",
+                settings.conversation_text_size.to_string(),
+                Settings::conversation_text_by,
+                cx,
+            ))
+            .child(self.sizes(
+                "Space between lines",
+                format!("{:.1}", settings.conversation_line_spacing),
+                Settings::conversation_lines_by,
+                cx,
+            ))
+            .child(
+                div()
+                    .max_w(px(settings.conversation_text_size * 48.))
+                    .p_3()
+                    .rounded(px(8.))
+                    .bg(ink(cx).surface)
+                    .text_size(px(settings.conversation_text_size))
+                    .line_height(relative(settings.conversation_line_spacing))
+                    .child(
+                        "The gate opens again. The hinge was bent, so I replaced it and \
+                         painted both posts to match.",
+                    ),
+            )
+    }
+
+    fn starting(&self, cx: &mut Context<Self>) -> Div {
         let hub = self.hub.clone();
         let (on, start) = (hub.read(cx).on("beacon"), hub.read(cx).starts);
         let section = settings_section("Starting and closing", cx).when(on, |section| {
@@ -581,13 +548,9 @@ impl Preferences {
                     move |start, cx| hub.update(cx, |hub, cx| hub.choose_start(start, cx)),
                 )))
                 .child(
-                    self.switch(
-                        "When I close Lattice",
-                        settings.keep_running,
-                        |now, on| now.keep_running = on,
-                        cx,
-                    )
-                    .child("Keep it running in the tray"),
+                    self.hub
+                        .switch("When I close Lattice", |now| &mut now.keep_running, cx)
+                        .child("Keep it running in the tray"),
                 )
         });
         #[cfg(windows)]
@@ -596,10 +559,11 @@ impl Preferences {
     }
 
     fn file(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         settings_section("Settings file", cx)
-            .child(div().text_size(px(12.5)).text_color(ink.muted).child(
+            .child(quiet(
+                12.5,
                 "What few people change is in a file. Lattice uses it as soon as you save it.",
+                cx,
             ))
             .children(
                 wanted::found_in_the_file(cx)
@@ -613,23 +577,18 @@ impl Preferences {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("settings-file")
-                            .small()
-                            .label("Open the settings file")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        button("settings-file", "Open the settings file").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.hub.update(cx, |hub, cx| hub.open_settings_file(cx));
-                            })),
+                            },
+                        )),
                     )
                     .child(
-                        Button::new("settings-guide")
+                        button("settings-guide", "What each line does")
                             .ghost()
-                            .small()
-                            .label("What each line does")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.hub.update(cx, |hub, cx| {
-                                    let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
-                                    hub.open(Open::Web(guide), cx);
-                                });
+                                let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
+                                this.hub.open(Open::Web(guide), cx);
                             })),
                     ),
             )
@@ -655,24 +614,18 @@ impl Preferences {
                                 Err(error) => Err(error.to_string()),
                             };
                             if let Err(problem) = changed {
-                                this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                                this.hub.fail(problem, cx);
                             }
                             this.in_explorer = crate::explorer_menu::is_on();
                             cx.notify();
                         })),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.))
-                        .text_color(ink(cx).muted)
-                        .child("Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options."),
+                    quiet(12., "Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options.", cx).flex_1().min_w_0(),
                 )
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         let hub = self.hub.read(cx);
         let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
         let (beacon, config) = (hub.on("beacon"), hub.live.config);
@@ -685,49 +638,35 @@ impl Preferences {
                     setting(agent.name())
                         .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(ink.muted)
-                                .child(
-                                    self.found[at]
-                                        .clone()
-                                        .unwrap_or_else(|| "Not installed".to_owned()),
-                                ),
+                            quiet(
+                                12.,
+                                self.found[at]
+                                    .clone()
+                                    .unwrap_or_else(|| "Not installed".to_owned()),
+                                cx,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
                         )
                 }),
         );
-        let settings = hub.settings.clone();
         let claude = hub.on(Agent::Claude.key());
         let sessions = settings_section("Sessions", cx)
             .children(claude.then(|| {
-                self.switch(
-                    "Status line",
-                    settings.status_line,
-                    |now, on| now.status_line = on,
-                    cx,
-                )
-                .child("Claude Code shows the model, context and limits under its prompt")
+                self.hub
+                    .switch("Status line", |now| &mut now.status_line, cx)
+                    .child("Claude Code shows the model, context and limits under its prompt")
             }))
             .child(
-                self.switch(
-                    "Started elsewhere",
-                    settings.open_started,
-                    |now, on| now.open_started = on,
-                    cx,
-                )
-                .child("Open a session as a tab when it starts outside Lattice"),
+                self.hub
+                    .switch("Started elsewhere", |now| &mut now.open_started, cx)
+                    .child("Open a session as a tab when it starts outside Lattice"),
             )
             .child(
-                self.switch(
-                    "Closing its tab",
-                    settings.keep_closed,
-                    |now, on| now.keep_closed = on,
-                    cx,
-                )
-                .child("Keep an agent at work running, without asking"),
+                self.hub
+                    .switch("Closing its tab", |now| &mut now.keep_closed, cx)
+                    .child("Keep an agent at work running, without asking"),
             );
         if !beacon {
             return v_flex().gap_8().child(sessions).child(arguments);
@@ -780,9 +719,7 @@ impl Preferences {
         settings_section("Strata", cx)
             .child(setting("Address").child(div().flex_1().child(Input::new(&self.strata).small())))
             .child(setting("Notes").child(if connected {
-                Button::new("disconnect")
-                    .small()
-                    .label("Disconnect")
+                button("disconnect", "Disconnect")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notes.update(cx, |notes, cx| notes.disconnect(cx));
                     }))
@@ -798,14 +735,11 @@ impl Preferences {
     fn workspaces(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let rules = self.hub.read(cx).settings.workspaces.clone();
-        let hub = self.hub.clone();
         settings_section("Workspaces", cx)
-            .child(self.switch(
-                "Keep them apart",
-                rules.keep_apart,
-                |now, on| now.workspaces.keep_apart = on,
-                cx,
-            ))
+            .child(
+                self.hub
+                    .switch("Keep them apart", |now| &mut now.workspaces.keep_apart, cx),
+            )
             .when(rules.keep_apart || wanted::searching(cx), |section| {
                 section.child(self.boards(&rules.shared, cx))
             })
@@ -829,28 +763,22 @@ impl Preferences {
                 ],
                 rules.strip,
                 cx,
-                move |picked, cx| {
-                    hub.update(cx, |hub, cx| {
-                        hub.change_settings(|now| now.workspaces.strip = picked, cx);
-                    });
-                },
+                self.hub.set(|now| &mut now.workspaces.strip),
             )))
     }
 
     fn share(&self, part: Shared, everywhere: bool, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(
-                |now| {
-                    let shared = &mut now.workspaces.shared;
-                    if everywhere {
-                        shared.insert(part);
-                    } else {
-                        shared.remove(&part);
-                    }
-                },
-                cx,
-            );
-        });
+        self.hub.change_settings(
+            |now| {
+                let shared = &mut now.workspaces.shared;
+                if everywhere {
+                    shared.insert(part);
+                } else {
+                    shared.remove(&part);
+                }
+            },
+            cx,
+        );
     }
 
     fn boards(&self, shared: &BTreeSet<Shared>, cx: &mut Context<Self>) -> Div {
@@ -957,9 +885,9 @@ impl Preferences {
     }
     fn folders(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let settings = self.hub.read(cx).settings.clone();
+        let folders = self.hub.read(cx).settings.folders.clone();
         settings_section("Folders", cx)
-                        .children(settings.folders.iter().enumerate().map(|(at, folder)| {
+                        .children(folders.iter().enumerate().map(|(at, folder)| {
                             h_flex()
                                 .h(px(28.))
                                 .gap_2()
@@ -974,50 +902,36 @@ impl Preferences {
                                 .child(
                                     tool(("forget", at), IconName::Close, "Remove from this list")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.hub.update(cx, |hub, cx| {
-                                                hub.change_settings(
-                                                    |now| {
-                                                        now.folders.remove(at);
-                                                    },
-                                                    cx,
-                                                );
-                                            });
+                                            this.hub.change_settings(
+                                                |now| {
+                                                    now.folders.remove(at);
+                                                },
+                                                cx,
+                                            );
                                         })),
                                 )
                         }))
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(ink.muted)
-                                .child("Folders you work in are found on their own. Add one here to keep it first in the list."),
+                            quiet(12.5, "Folders you work in are found on their own. Add one here to keep it first in the list.", cx),
                         )
                         .child(
                             h_flex().child(
-                                Button::new("add-folder")
-                                    .small()
-                                    .label("Add a folder")
+                                button("add-folder", "Add a folder")
                                     .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                             ),
                         )
     }
 
     fn customise(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         settings_section("Customise", cx)
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(ink.muted)
-                                .child("Turn features on and off, change shortcuts and the side rail, add your own, or ask an agent to change Lattice."),
+                            quiet(12.5, "Turn features on and off, change shortcuts and the side rail, add your own, or ask an agent to change Lattice.", cx),
                         )
                         .child(
                             h_flex().child(
-                                Button::new("customise")
-                                    .small()
-                                    .label("Customise Lattice")
+                                button("customise", "Customise Lattice")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.hub
-                                            .update(cx, |hub, cx| hub.open(Open::Customise, cx));
+                                        this.hub.open(Open::Customise, cx);
                                     })),
                             ),
                         )
@@ -1051,7 +965,7 @@ impl Preferences {
                 .child(icon(glyph, 14.))
                 .map(|this| {
                     if narrow {
-                        this.tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                        this.tooltip(tip(name))
                     } else {
                         this.child(name)
                     }
@@ -1065,16 +979,7 @@ impl Preferences {
             .border_color(ink.outline)
             .p_2()
             .when(!narrow, |this| {
-                this.child(
-                    div()
-                        .px_2()
-                        .pt_2()
-                        .pb_3()
-                        .font_family(DISPLAY_FONT)
-                        .font_semibold()
-                        .text_size(px(18.))
-                        .child("Settings"),
-                )
+                this.child(headline(18., "Settings").px_2().pt_2().pb_3())
             })
             .child(
                 div()
@@ -1114,7 +1019,7 @@ impl Preferences {
                                     .child(icon(IconName::ExternalLink, 12.))
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.hub.update(cx, |hub, cx| hub.open(Open::Customise, cx));
+                                this.hub.open(Open::Customise, cx);
                             })),
                     ),
             )

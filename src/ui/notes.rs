@@ -2,6 +2,7 @@ mod editor;
 mod lists;
 mod todos;
 
+use super::background::{HubExt, button, choice_button, quiet, spawn_then, spawn_then_in, tinted};
 use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, tool};
 use crate::credentials;
@@ -12,7 +13,7 @@ use crate::strata::{
 use crate::system;
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -234,10 +235,12 @@ impl NotesPanel {
         self.problem = None;
         self.connecting = true;
         cx.notify();
-        let trying = cx.background_spawn(async move { trial.notes() });
-        self._loading = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = trying.await;
-            this.update_in(cx, |this, window, cx| {
+        let trying = async move { trial.notes() };
+        self._loading = Some(spawn_then_in(
+            window,
+            cx,
+            trying,
+            move |this, result, window, cx| {
                 this.connecting = false;
                 match result {
                     Ok(notes) => {
@@ -256,9 +259,8 @@ impl NotesPanel {
                     Err(problem) => this.problem = Some(problem.to_string()),
                 }
                 cx.notify();
-            })
-            .ok();
-        }));
+            },
+        ));
     }
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
@@ -300,37 +302,33 @@ impl NotesPanel {
             return;
         };
         let view = self.view;
-        let loading = cx.background_spawn(async move {
+        let loading = async move {
             match view {
                 View::Today => client.today().map(Found::Todos),
                 View::Todos => client.tasks().map(Found::Todos),
                 View::Notes => client.notes().map(Found::Notes),
                 View::Pages => client.spaces().map(Found::Spaces),
             }
-        });
-        self._loading = Some(cx.spawn(async move |this, cx| {
-            let result = loading.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(found) => {
-                        match found {
-                            Found::Notes(notes) => this.notes = notes,
-                            Found::Todos(todos) => this.todos = todos,
-                            Found::Spaces(spaces) => {
-                                this.spaces = spaces;
-                                for branch in this.open.clone() {
-                                    this.load_branch(branch, cx);
-                                }
+        };
+        self._loading = Some(spawn_then(cx, loading, |this, result, cx| {
+            match result {
+                Ok(found) => {
+                    match found {
+                        Found::Notes(notes) => this.notes = notes,
+                        Found::Todos(todos) => this.todos = todos,
+                        Found::Spaces(spaces) => {
+                            this.spaces = spaces;
+                            for branch in this.open.clone() {
+                                this.load_branch(branch, cx);
                             }
                         }
-                        this.loaded = true;
-                        this.problem = None;
                     }
-                    Err(problem) => this.failed(problem, cx),
+                    this.loaded = true;
+                    this.problem = None;
                 }
-                cx.notify();
-            })
-            .ok();
+                Err(problem) => this.failed(problem, cx),
+            }
+            cx.notify();
         }));
     }
 
@@ -352,17 +350,13 @@ impl NotesPanel {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let asking = cx.background_spawn(async move { work(client) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = asking.await;
-            this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(found) => then(this, found, window, cx),
-                    Err(problem) => this.failed(problem, cx),
-                }
-                cx.notify();
-            })
-            .ok();
+        let asking = async move { work(client) };
+        spawn_then_in(window, cx, asking, |this, result, window, cx| {
+            match result {
+                Ok(found) => then(this, found, window, cx),
+                Err(problem) => this.failed(problem, cx),
+            }
+            cx.notify();
         })
         .detach();
     }
@@ -375,7 +369,6 @@ impl NotesPanel {
     }
 
     fn sign_in(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         v_flex()
             .p_4()
             .gap_3()
@@ -385,38 +378,31 @@ impl NotesPanel {
                     .text_size(px(13.))
                     .child("Connect Strata"),
             )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(ink.muted)
-                    .child(format!(
-                        "Create an access token in Strata with items:read, items:write, \
+            .child(quiet(
+                12.5,
+                format!(
+                    "Create an access token in Strata with items:read, items:write, \
                          spaces:read and account:read, then paste it here. {}",
-                        system::KEEPS_SECRETS
-                    )),
-            )
+                    system::KEEPS_SECRETS
+                ),
+                cx,
+            ))
             .child(Input::new(&self.token).small())
             .child(
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("connect")
+                        button("connect", "Connect")
                             .primary()
-                            .small()
-                            .label("Connect")
                             .loading(self.connecting)
                             .disabled(self.token.read(cx).value().is_empty())
                             .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
                     )
                     .child(
-                        Button::new("make-token")
+                        button("make-token", "Create a token")
                             .ghost()
-                            .small()
-                            .label("Create a token")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.hub.update(cx, |hub, cx| {
-                                    hub.open(Open::Strata("/settings/developer"), cx);
-                                });
+                                this.hub.open(Open::Strata("/settings/developer"), cx);
                             })),
                     ),
             )
@@ -427,20 +413,11 @@ impl Render for NotesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let switch = |label: &'static str, view: View, cx: &mut Context<Self>| {
-            let on = self.view == view;
-            div()
-                .id(label)
+            choice_button(label, self.view == view, cx)
                 .px_1p5()
                 .h(px(24.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .cursor_pointer()
                 .text_size(px(12.5))
                 .font_semibold()
-                .text_color(if on { ink.text } else { ink.muted })
-                .when(on, |this| this.bg(ink.overlay))
-                .hover(|style| style.text_color(ink.text))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
         };
@@ -465,21 +442,13 @@ impl Render for NotesPanel {
                     .child(
                         tool("open-strata", IconName::ExternalLink, "Open Strata").on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.hub
-                                    .update(cx, |hub, cx| hub.open(Open::Strata("/"), cx));
+                                this.hub.open(Open::Strata("/"), cx);
                             }),
                         ),
                     ),
             )
             .when_some(self.problem.clone(), |this, problem| {
-                this.child(
-                    div()
-                        .mx_3()
-                        .mb_2()
-                        .text_size(px(12.))
-                        .text_color(ink.danger)
-                        .child(problem),
-                )
+                this.child(tinted(12., ink.danger, problem).mx_3().mb_2())
             })
             .map(|this| {
                 if !self.connected() {

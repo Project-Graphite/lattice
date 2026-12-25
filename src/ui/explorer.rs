@@ -1,6 +1,7 @@
 mod marks;
 
 use super::asker::About;
+use super::background::{HubExt, chevron, entry, spawn_then, spawn_then_in};
 use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
@@ -107,16 +108,24 @@ fn member(item: &Item) -> Member {
     }
 }
 
-fn entry(
+fn folder_of(item: &Item) -> Option<PathBuf> {
+    if item.folder {
+        Some(item.path.clone())
+    } else {
+        item.path.parent().map(Path::to_owned)
+    }
+}
+
+fn afterwards(
     this: &Entity<Explorer>,
     label: &'static str,
     glyph: IconName,
-    run: impl Fn(&mut Explorer, &mut Window, &mut Context<Explorer>) + 'static,
+    run: impl Fn(&mut Explorer, &mut Window, &mut Context<Explorer>) + Clone + 'static,
 ) -> PopupMenuItem {
-    let this = this.clone();
-    PopupMenuItem::new(label)
-        .icon(icon(glyph, 14.))
-        .on_click(move |_, window, cx| this.update(cx, |this, cx| run(this, window, cx)))
+    entry(this, label, glyph, move |_, window, cx| {
+        let run = run.clone();
+        cx.defer_in(window, |_, window, cx| cx.defer_in(window, run));
+    })
 }
 
 impl Explorer {
@@ -250,7 +259,7 @@ impl Explorer {
     }
 
     fn read(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let reading = cx.background_spawn(async move {
+        let reading = async move {
             folders
                 .into_iter()
                 .map(|folder| {
@@ -258,20 +267,16 @@ impl Explorer {
                     (folder, items)
                 })
                 .collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let found = reading.await;
-            this.update(cx, |this, cx| {
-                let gone = found
-                    .iter()
-                    .filter(|(folder, items)| items.is_err() && !this.roots.contains(folder))
-                    .map(|(folder, _)| folder.clone())
-                    .collect();
-                this.set_open(gone, false, cx);
-                this.listed.extend(found);
-                this.arrange(cx);
-            })
-            .ok();
+        };
+        spawn_then(cx, reading, |this, found, cx| {
+            let gone = found
+                .iter()
+                .filter(|(folder, items)| items.is_err() && !this.roots.contains(folder))
+                .map(|(folder, _)| folder.clone())
+                .collect();
+            this.set_open(gone, false, cx);
+            this.listed.extend(found);
+            this.arrange(cx);
         })
         .detach();
         self.mark(cx);
@@ -284,14 +289,10 @@ impl Explorer {
             return;
         }
         let folders = self.unfolded();
-        let reading = cx.background_spawn(async move { Marks::read(&folders) });
-        self._marking = Some(cx.spawn(async move |this, cx| {
-            let marks = reading.await;
-            this.update(cx, |this, cx| {
-                this.marks = marks;
-                cx.notify();
-            })
-            .ok();
+        let reading = async move { Marks::read(&folders) };
+        self._marking = Some(spawn_then(cx, reading, |this, marks, cx| {
+            this.marks = marks;
+            cx.notify();
         }));
     }
 
@@ -317,11 +318,7 @@ impl Explorer {
             self.add(root, 1, &mut lines);
         }
         self.lines = lines;
-        if let Some(at) = self
-            .reveal
-            .as_ref()
-            .and_then(|path| self.lines.iter().position(|line| line.item.path == *path))
-        {
+        if let Some(at) = self.reveal.as_ref().and_then(|path| self.line_of(path)) {
             self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
             self.reveal = None;
         }
@@ -361,15 +358,14 @@ impl Explorer {
                     .any(|hub| hub.parent() == Some(folder) && item.path.starts_with(hub))
             })
         {
-            let inside = item.folder.then(|| item.path.clone());
             lines.push(Line {
                 item: item.clone(),
                 depth,
                 root: false,
                 note: None,
             });
-            if let Some(inside) = inside {
-                self.add(&inside, depth + 1, lines);
+            if item.folder {
+                self.add(&item.path, depth + 1, lines);
             }
         }
     }
@@ -420,17 +416,18 @@ impl Explorer {
     }
 
     fn cursor(&self) -> Option<usize> {
-        let selected = self.selected.as_ref()?;
-        self.lines
-            .iter()
-            .position(|line| line.item.path == *selected)
+        self.line_of(self.selected.as_ref()?)
+    }
+
+    fn line_of(&self, path: &Path) -> Option<usize> {
+        self.lines.iter().position(|line| line.item.path == path)
     }
 
     fn extend(&mut self, to: usize) {
         let anchor = self
             .anchor
             .as_ref()
-            .and_then(|anchor| self.lines.iter().position(|line| line.item.path == *anchor))
+            .and_then(|anchor| self.line_of(anchor))
             .unwrap_or(to);
         self.picked = self.lines[anchor.min(to)..=anchor.max(to)]
             .iter()
@@ -480,9 +477,8 @@ impl Explorer {
     }
 
     pub fn here(&self) -> Option<PathBuf> {
-        match self.cursor().map(|at| &self.lines[at].item) {
-            Some(item) if item.folder => Some(item.path.clone()),
-            Some(item) => item.path.parent().map(Path::to_owned),
+        match self.cursor() {
+            Some(at) => folder_of(&self.lines[at].item),
             None => self.roots.first().cloned(),
         }
     }
@@ -503,7 +499,7 @@ impl Explorer {
         } else {
             Open::File(path)
         };
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     fn press(
@@ -535,14 +531,6 @@ impl Explorer {
             }
         }
         cx.notify();
-    }
-
-    fn later(
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        cx.defer_in(window, |_, window, cx| cx.defer_in(window, run));
     }
 
     pub fn name(
@@ -630,42 +618,38 @@ impl Explorer {
         job: impl FnOnce() -> (Done, Option<String>) + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let working = cx.background_spawn(async move { (job(), SystemTime::now()) });
-        cx.spawn(async move |this, cx| {
-            let ((done, problem), when) = working.await;
-            this.update(cx, |this, cx| {
-                let first = match &done {
-                    Done::Made(paths) => paths.first().cloned(),
-                    Done::Moved(pairs) => {
-                        if !pairs.is_empty() {
-                            this.tell(HubEvent::FilesMoved(pairs.clone()), cx);
-                        }
-                        this.keep_open(pairs, cx);
-                        pairs.first().map(|(_, to)| to.clone())
+        let working = async move { (job(), SystemTime::now()) };
+        spawn_then(cx, working, move |this, ((done, problem), when), cx| {
+            let first = match &done {
+                Done::Made(paths) => paths.first().cloned(),
+                Done::Moved(pairs) => {
+                    if !pairs.is_empty() {
+                        this.tell(HubEvent::FilesMoved(pairs.clone()), cx);
                     }
-                    Done::Deleted(paths) => {
-                        this.tell(HubEvent::FilesRemoved(paths.clone()), cx);
-                        paths
-                            .first()
-                            .and_then(|path| path.parent())
-                            .map(Path::to_owned)
-                    }
-                };
-                if !done.is_empty() {
-                    this.done = Some((done, when));
+                    this.keep_open(pairs, cx);
+                    pairs.first().map(|(_, to)| to.clone())
                 }
-                if let Some(problem) = problem {
-                    this.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                Done::Deleted(paths) => {
+                    this.tell(HubEvent::FilesRemoved(paths.clone()), cx);
+                    paths
+                        .first()
+                        .and_then(|path| path.parent())
+                        .map(Path::to_owned)
                 }
-                if let Some(first) = first {
-                    this.show(&first, cx);
-                    if open && first.is_file() {
-                        this.open_file(first, true, cx);
-                    }
+            };
+            if !done.is_empty() {
+                this.done = Some((done, when));
+            }
+            if let Some(problem) = problem {
+                this.hub.fail(problem, cx);
+            }
+            if let Some(first) = first {
+                this.show(&first, cx);
+                if open && first.is_file() {
+                    this.open_file(first, true, cx);
                 }
-                this.refresh(cx);
-            })
-            .ok();
+            }
+            this.refresh(cx);
         })
         .detach();
     }
@@ -700,62 +684,52 @@ impl Explorer {
             many => format!("Undo making {} items?", many.len()),
         };
         let made = made.clone();
-        let looking = cx
-            .background_spawn(async move { made.iter().any(|path| ops::edited_since(path, when)) });
-        cx.spawn_in(window, async move |this, cx| {
-            let edited = looking.await;
-            this.update_in(cx, |this, window, cx| {
-                if !edited {
-                    this.take_back(done, cx);
-                    return;
-                }
-                this.done = Some((done.clone(), when));
-                this.confirm(
-                    title,
-                    format!("The changes made since then go to the {BIN} too."),
-                    format!("Move to {BIN}"),
-                    move |this, cx| {
-                        this.done = None;
-                        this.take_back(done.clone(), cx);
-                    },
-                    window,
-                    cx,
-                );
-            })
-            .ok();
+        let looking = async move { made.iter().any(|path| ops::edited_since(path, when)) };
+        spawn_then_in(window, cx, looking, move |this, edited, window, cx| {
+            if !edited {
+                this.take_back(done, cx);
+                return;
+            }
+            this.done = Some((done.clone(), when));
+            this.confirm(
+                title,
+                format!("The changes made since then go to the {BIN} too."),
+                format!("Move to {BIN}"),
+                move |this, cx| {
+                    this.done = None;
+                    this.take_back(done.clone(), cx);
+                },
+                window,
+                cx,
+            );
         })
         .detach();
     }
 
     fn take_back(&mut self, done: Done, cx: &mut Context<Self>) {
         let undone = done.clone();
-        let working = cx.background_spawn(async move { ops::undo(&undone) });
-        cx.spawn(async move |this, cx| {
-            let result = working.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => {
-                        match done {
-                            Done::Made(paths) => {
-                                this.tell(HubEvent::FilesRemoved(paths), cx);
-                            }
-                            Done::Moved(pairs) => {
-                                let back = pairs
-                                    .into_iter()
-                                    .map(|(from, to)| (to, from))
-                                    .collect::<Vec<_>>();
-                                this.keep_open(&back, cx);
-                                this.tell(HubEvent::FilesMoved(back), cx);
-                            }
-                            Done::Deleted(_) => {}
+        spawn_then(cx, async move { ops::undo(&undone) }, |this, result, cx| {
+            match result {
+                Ok(()) => {
+                    match done {
+                        Done::Made(paths) => {
+                            this.tell(HubEvent::FilesRemoved(paths), cx);
                         }
-                        this.hub.update(cx, |hub, cx| hub.say("Undone", cx));
+                        Done::Moved(pairs) => {
+                            let back = pairs
+                                .into_iter()
+                                .map(|(from, to)| (to, from))
+                                .collect::<Vec<_>>();
+                            this.keep_open(&back, cx);
+                            this.tell(HubEvent::FilesMoved(back), cx);
+                        }
+                        Done::Deleted(_) => {}
                     }
-                    Err(problem) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                    this.hub.say("Undone", cx);
                 }
-                this.refresh(cx);
-            })
-            .ok();
+                Err(problem) => this.hub.fail(problem, cx),
+            }
+            this.refresh(cx);
         })
         .detach();
     }
@@ -767,7 +741,7 @@ impl Explorer {
         }
         match clipboard::write(&targets, cut) {
             Ok(()) => self.cut = if cut { targets } else { Vec::new() },
-            Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            Err(problem) => self.hub.fail(problem, cx),
         }
         cx.notify();
     }
@@ -1095,94 +1069,67 @@ impl Explorer {
         let this = cx.entity();
         let hub = self.hub.clone();
         let (path, folder) = (item.path.clone(), item.folder);
-        let place = if folder {
-            path.clone()
-        } else {
-            path.parent().map(Path::to_owned).unwrap_or_default()
-        };
-        let about = About::files(&match self.targets() {
-            targets if targets.is_empty() => vec![path.clone()],
-            targets => targets,
-        });
+        let place = folder_of(item).unwrap_or_default();
+        let targets = self.targets();
         let member = member(item);
         let versioned = self.hub.read(cx).on("git") && !folder;
-        let pair = Some(self.targets())
-            .filter(|targets| targets.len() == 2 && targets.iter().all(|path| path.is_file()));
+        let pair = <[_; 2]>::try_from(targets.clone())
+            .ok()
+            .filter(|pair| pair.iter().all(|path| path.is_file()));
+        let about = About::files(&if targets.is_empty() {
+            vec![path.clone()]
+        } else {
+            targets
+        });
         PopupMenu::build(window, cx, move |menu, window, cx| {
+            let open = |label: &'static str, glyph: IconName, open: Open| {
+                entry(&this, label, glyph, move |this, _, cx| {
+                    this.hub.open(open.clone(), cx);
+                })
+            };
             let menu = menu
                 .min_w(px(220.))
                 .max_h(window.viewport_size().height * 0.8)
-                .item(entry(
-                    &this,
+                .item(open(
                     "Ask an agent",
                     IconName::BotMessageSquare,
-                    move |this, _, cx| {
-                        this.hub
-                            .update(cx, |hub, cx| hub.open(Open::About(about.clone()), cx));
-                    },
+                    Open::About(about),
                 ))
                 .separator()
-                .item(entry(
+                .item(afterwards(
                     &this,
                     "New file",
                     IconName::FilePlus,
-                    |_, window, cx| {
-                        Self::later(window, cx, |this, window, cx| {
-                            this.name(None, false, window, cx);
-                        });
-                    },
+                    |this, window, cx| this.name(None, false, window, cx),
                 ))
-                .item(entry(
+                .item(afterwards(
                     &this,
                     "New folder",
                     IconName::FolderPlus,
-                    |_, window, cx| {
-                        Self::later(window, cx, |this, window, cx| {
-                            this.name(None, true, window, cx);
-                        });
-                    },
+                    |this, window, cx| this.name(None, true, window, cx),
                 ))
                 .separator();
-            let menu = add_menu(menu, &hub, member.clone(), window, cx);
-            let (terminal, project, workspace) = (place.clone(), place.clone(), place.clone());
+            let menu = add_menu(menu, &hub, member, window, cx);
             let (reveal, opened) = (path.clone(), path.clone());
-            let hubs = (
-                hub.clone(),
-                hub.clone(),
-                hub.clone(),
-                hub.clone(),
-                hub.clone(),
-            );
-            let committed = path.clone();
-            let (past, past_hub) = (path.clone(), hub.clone());
             let menu = menu
-                .item(
-                    PopupMenuItem::new("Terminal here")
-                        .icon(icon(IconName::SquareTerminal, 14.))
-                        .on_click(move |_, _, cx| {
-                            hubs.0.update(cx, |hub, cx| {
-                                hub.open(Open::Shell(Some(terminal.clone())), cx);
-                            });
-                        }),
-                )
+                .item(open(
+                    "Terminal here",
+                    IconName::SquareTerminal,
+                    Open::Shell(Some(place.clone())),
+                ))
                 .when(folder, |menu| {
-                    menu.item(
-                        PopupMenuItem::new("Work in this folder")
-                            .icon(icon(IconName::FolderOpen, 14.))
-                            .on_click(move |_, _, cx| {
-                                hubs.1
-                                    .update(cx, |hub, cx| hub.set_folder(project.clone(), cx));
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Open as a workspace")
-                            .icon(icon(IconName::AppWindow, 14.))
-                            .on_click(move |_, _, cx| {
-                                hubs.4.update(cx, |hub, cx| {
-                                    hub.open(Open::Workspace(workspace.clone()), cx);
-                                });
-                            }),
-                    )
+                    let project = place.clone();
+                    menu.item(entry(
+                        &hub,
+                        "Work in this folder",
+                        IconName::FolderOpen,
+                        move |hub, _, cx| hub.set_folder(project.clone(), cx),
+                    ))
+                    .item(open(
+                        "Open as a workspace",
+                        IconName::AppWindow,
+                        Open::Workspace(place),
+                    ))
                     .item(entry(
                         &this,
                         "Find in this folder",
@@ -1191,57 +1138,42 @@ impl Explorer {
                     ))
                 })
                 .separator()
-                .when_some(pair.clone(), |menu, pair| {
-                    menu.item(
-                        PopupMenuItem::new("Compare the two files")
-                            .icon(icon(IconName::Columns2, 14.))
-                            .on_click(move |_, _, cx| {
-                                let open = Open::Compare {
-                                    left: Some(pair[0].clone()),
-                                    right: pair[1].clone(),
-                                };
-                                hubs.2.update(cx, |hub, cx| hub.open(open, cx));
-                            }),
-                    )
+                .when_some(pair, |menu, [left, right]| {
+                    let compare = Open::Compare {
+                        left: Some(left),
+                        right,
+                    };
+                    menu.item(open("Compare the two files", IconName::Columns2, compare))
                 })
                 .when(!folder, |menu| {
-                    menu.item(
-                        PopupMenuItem::new("File history")
-                            .icon(icon(IconName::RotateCcwClock, 14.))
-                            .on_click(move |_, _, cx| {
-                                let open = Open::History {
-                                    path: past.clone(),
-                                    lines: None,
-                                };
-                                past_hub.update(cx, |hub, cx| hub.open(open, cx));
-                            }),
-                    )
+                    let history = Open::History {
+                        path: path.clone(),
+                        lines: None,
+                    };
+                    menu.item(open("File history", IconName::RotateCcwClock, history))
                 })
                 .when(versioned, |menu| {
-                    menu.item(
-                        PopupMenuItem::new("Compare with the last commit")
-                            .icon(icon(IconName::GitCommitHorizontal, 14.))
-                            .on_click(move |_, _, cx| {
-                                let open = Open::Compare {
-                                    left: None,
-                                    right: committed.clone(),
-                                };
-                                hubs.3.update(cx, |hub, cx| hub.open(open, cx));
-                            }),
-                    )
+                    let compare = Open::Compare {
+                        left: None,
+                        right: path.clone(),
+                    };
+                    menu.item(open(
+                        "Compare with the last commit",
+                        IconName::GitCommitHorizontal,
+                        compare,
+                    ))
                 })
                 .when(!folder, |menu| {
-                    menu.item(
-                        PopupMenuItem::new("Open with its usual app")
-                            .icon(icon(IconName::ExternalLink, 14.))
-                            .on_click(move |_, _, cx| cx.open_with_system(&opened)),
-                    )
+                    menu.item(entry(
+                        &this,
+                        "Open with its usual app",
+                        IconName::ExternalLink,
+                        move |_, _, cx| cx.open_with_system(&opened),
+                    ))
                 })
-                .item(
-                    PopupMenuItem::new(REVEAL)
-                        .icon(icon(IconName::Folder, 14.))
-                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                )
+                .item(entry(&this, REVEAL, IconName::Folder, move |_, _, cx| {
+                    cx.reveal_path(&reveal)
+                }))
                 .separator()
                 .when(!root, |menu| {
                     menu.item(entry(
@@ -1278,23 +1210,17 @@ impl Explorer {
                     IconName::Copy,
                     |this, _, cx| this.copy_paths(true, cx),
                 ));
-            let renamed = path.clone();
             menu.when(!root, |menu| {
                 menu.separator()
-                    .item(entry(
+                    .item(afterwards(
                         &this,
                         "Rename",
                         IconName::SquarePen,
-                        move |_, window, cx| {
-                            let path = renamed.clone();
-                            Self::later(window, cx, move |this, window, cx| {
-                                this.name(Some(path), folder, window, cx);
-                            });
+                        move |this, window, cx| {
+                            this.name(Some(path.clone()), folder, window, cx);
                         },
                     ))
-                    .item(entry(&this, "Delete", IconName::Trash, |_, window, cx| {
-                        Self::later(window, cx, Self::delete);
-                    }))
+                    .item(afterwards(&this, "Delete", IconName::Trash, Self::delete))
             })
         })
     }
@@ -1335,17 +1261,7 @@ impl Explorer {
                     .w(px(12.))
                     .flex_shrink_0()
                     .when(line.item.folder, |this| {
-                        this.child(
-                            icon(
-                                if open {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                },
-                                12.,
-                            )
-                            .text_color(ink.muted),
-                        )
+                        this.child(chevron(open, 12.).text_color(ink.muted))
                     }),
             )
             .child(icon(glyph, 14.).text_color(if line.root { ink.text } else { ink.muted }));
@@ -1361,12 +1277,7 @@ impl Explorer {
         }
         let item = line.item.clone();
         let root = line.root;
-        let into = if item.folder {
-            Some(item.path.clone())
-        } else {
-            item.path.parent().map(Path::to_owned)
-        }
-        .unwrap_or_default();
+        let into = folder_of(&item).unwrap_or_default();
         let dropped = into.clone();
         let dragged = Dragged::opening(
             if item.folder {

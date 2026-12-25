@@ -1,5 +1,6 @@
 use super::Page;
 use gpui_kit::{App, Global};
+use std::sync::LazyLock;
 
 struct Known {
     page: Page,
@@ -25,454 +26,217 @@ impl Known {
     }
 }
 
-const fn known(
-    page: Page,
-    section: &'static str,
-    name: &'static str,
-    words: &'static str,
-) -> Known {
-    Known {
-        page,
-        section,
-        name,
-        words,
-        key: None,
-    }
-}
-
-const fn filed(name: &'static str, words: &'static str, key: &'static str) -> Known {
-    Known {
-        key: Some(key),
-        ..known(Page::General, FILE, name, words)
-    }
-}
-
 const ALERTS: &str = "Alerts and the pill";
-const ARGUMENTS: &str = "Extra arguments";
-const FILE: &str = "Settings file";
-const START: &str = "Starting and closing";
-const WORKSPACES: &str = "Workspaces";
 
-const KNOWN: &[Known] = &[
-    known(
+const SETTINGS: &[(Page, &str, &[&str])] = &[
+    (
         Page::Themes,
         "Themes",
-        "Appearance",
-        "dark light colours colors mode",
+        &[
+            "Appearance: dark light colours colors mode",
+            "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort",
+        ],
     ),
-    known(
-        Page::Themes,
-        "Themes",
-        "Themes",
-        "colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort",
-    ),
-    known(
+    (
         Page::General,
         "Look",
-        "Zoom",
-        "size scale bigger smaller interface",
+        &[
+            "Zoom: size scale bigger smaller interface",
+            "Company: companions pets bears dogs cats characters walking animals strip fun",
+        ],
     ),
-    known(
+    (
         Page::General,
         "Terminal",
-        "Program",
-        "shell powershell bash command prompt",
+        &[
+            "Program: shell powershell bash command prompt",
+            "Text size: font bigger smaller zoom",
+            "Row spacing: line height apart gap reading",
+        ],
     ),
-    known(
-        Page::General,
-        "Terminal",
-        "Text size",
-        "font bigger smaller zoom",
-    ),
-    known(
-        Page::General,
-        "Terminal",
-        "Row spacing",
-        "line height apart gap reading",
-    ),
-    known(
+    (
         Page::General,
         "Conversations",
-        "Show conversations first",
-        "session view chat reading instead of terminal",
+        &[
+            "Show conversations first: session view chat reading instead of terminal",
+            "Live conversations: live view connect stream words approve requests direct connection",
+            "Size of messages: font text bigger smaller reading",
+            "Space between lines: line height spacing apart reading",
+        ],
     ),
-    known(
+    (
         Page::General,
-        "Conversations",
-        "Live conversations",
-        "live view connect stream words approve requests direct connection",
+        "Starting and closing",
+        &[
+            "Start Lattice: startup sign in login launch boot close unused",
+            "When I close Lattice: tray background keep running quit exit",
+            "Open with Lattice: windows explorer right click context menu files folders",
+        ],
     ),
-    known(
+    (
         Page::General,
-        "Conversations",
-        "Size of messages",
-        "font text bigger smaller reading",
+        "Settings file",
+        &[
+            "Settings file: json config advanced more every option",
+            "Reuse preview tabs: tabs open files diffs links share: reuse_preview_tabs",
+            "Lines kept: terminal scrollback history memory: terminal_history",
+            "Indent guides: editor indentation vertical lines: editor.indent_guides",
+            "Sticky headers: editor scroll function class name stays top: editor.sticky_headers",
+            "Line numbers: editor gutter: editor.line_numbers",
+            "Close brackets and quotes: editor auto closing pairs typing: editor.auto_close",
+            "Coloured brackets: editor bracket pair colors rainbow: editor.brackets",
+            "Without the app: beacon inside lattice closed: beacon_inside",
+            "Call it stalled after: beacon minutes stuck quiet: stall_minutes in Beacon's config.json",
+            "Clear finished after: beacon minutes remove done sessions: clear_finished_minutes in Beacon's config.json",
+        ],
     ),
-    known(
-        Page::General,
-        "Conversations",
-        "Space between lines",
-        "line height spacing apart reading",
-    ),
-    known(
-        Page::General,
-        START,
-        "Start Lattice",
-        "startup sign in login launch boot close unused",
-    ),
-    known(
-        Page::General,
-        START,
-        "When I close Lattice",
-        "tray background keep running quit exit",
-    ),
-    known(
-        Page::General,
-        START,
-        "Open with Lattice",
-        "windows explorer right click context menu files folders",
-    ),
-    known(
-        Page::General,
-        FILE,
-        FILE,
-        "json config advanced more every option",
-    ),
-    filed(
-        "Reuse preview tabs",
-        "tabs open files diffs links share",
-        "reuse_preview_tabs",
-    ),
-    filed(
-        "Lines kept",
-        "terminal scrollback history memory",
-        "terminal_history",
-    ),
-    filed(
-        "Indent guides",
-        "editor indentation vertical lines",
-        "editor.indent_guides",
-    ),
-    filed(
-        "Sticky headers",
-        "editor scroll function class name stays top",
-        "editor.sticky_headers",
-    ),
-    filed("Line numbers", "editor gutter", "editor.line_numbers"),
-    filed(
-        "Close brackets and quotes",
-        "editor auto closing pairs typing",
-        "editor.auto_close",
-    ),
-    filed(
-        "Coloured brackets",
-        "editor bracket pair colors rainbow",
-        "editor.brackets",
-    ),
-    filed(
-        "Without the app",
-        "beacon inside lattice closed",
-        "beacon_inside",
-    ),
-    filed(
-        "Call it stalled after",
-        "beacon minutes stuck quiet",
-        "stall_minutes in Beacon's config.json",
-    ),
-    filed(
-        "Clear finished after",
-        "beacon minutes remove done sessions",
-        "clear_finished_minutes in Beacon's config.json",
-    ),
-    known(
+    (
         Page::Editor,
         "Text in files",
-        "Size of the text",
-        "font bigger smaller zoom",
+        &[
+            "Size of the text: font bigger smaller zoom",
+            "Word wrap: long lines soft wrapping",
+            "Whitespace: spaces tabs dots invisible characters",
+            "Who changed the line: git blame author commit",
+            "Minimap: overview scroll small",
+            "Types and names in the code: inlay hints parameters language server",
+            "Code lens: references uses count language server",
+        ],
     ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Word wrap",
-        "long lines soft wrapping",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Whitespace",
-        "spaces tabs dots invisible characters",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Who changed the line",
-        "git blame author commit",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Minimap",
-        "overview scroll small",
-    ),
-    known(
+    (
         Page::Editor,
         "Saving",
-        "Save files",
-        "autosave automatic by hand after a pause leaving",
+        &[
+            "Save files: autosave automatic by hand after a pause leaving",
+            "Format on save: formatter tidy language server",
+            "Organise imports on save: sort unused language server",
+        ],
     ),
-    known(
-        Page::Editor,
-        "Saving",
-        "Format on save",
-        "formatter tidy language server",
-    ),
-    known(
-        Page::Editor,
-        "Saving",
-        "Organise imports on save",
-        "sort unused language server",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Types and names in the code",
-        "inlay hints parameters language server",
-    ),
-    known(
-        Page::Editor,
-        "Text in files",
-        "Code lens",
-        "references uses count language server",
-    ),
-    known(
-        Page::General,
-        "Look",
-        "Company",
-        "companions pets bears dogs cats characters walking animals strip fun",
-    ),
-    known(
+    (
         Page::Agents,
         "Sessions",
-        "Status line",
-        "claude terminal model context limits percent",
+        &[
+            "Status line: claude terminal model context limits percent",
+            "Started elsewhere: open tab automatically session vs code terminal",
+            "Closing its tab: close tab keep running stop agent ask",
+        ],
     ),
-    known(
+    (
         Page::Agents,
-        "Sessions",
-        "Started elsewhere",
-        "open tab automatically session vs code terminal",
+        "Extra arguments",
+        &[
+            "Claude Code: arguments command line flags",
+            "Codex: arguments command line flags",
+            "Antigravity: arguments command line flags",
+        ],
     ),
-    known(
-        Page::Agents,
-        "Sessions",
-        "Closing its tab",
-        "close tab keep running stop agent ask",
-    ),
-    known(
-        Page::Agents,
-        ARGUMENTS,
-        "Claude Code",
-        "arguments command line flags",
-    ),
-    known(
-        Page::Agents,
-        ARGUMENTS,
-        "Codex",
-        "arguments command line flags",
-    ),
-    known(
-        Page::Agents,
-        ARGUMENTS,
-        "Antigravity",
-        "arguments command line flags",
-    ),
-    known(
+    (
         Page::Agents,
         "Beacon",
-        "Beacon runs",
-        "where engine status running",
+        &[
+            "Beacon runs: where engine status running",
+            "Connected agents: connect disconnect repair hooks claude codex antigravity copilot",
+            "Another Claude folder: account config directory add",
+            "When I am away: phone push notifications alerts",
+            "Send it through: phone away ntfy webhook address",
+            "Access token: phone away ntfy webhook password",
+            "Away means idle for: phone minutes test",
+        ],
     ),
-    known(
-        Page::Agents,
-        "Beacon",
-        "Connected agents",
-        "connect disconnect repair hooks claude codex antigravity copilot",
-    ),
-    known(
-        Page::Agents,
-        "Beacon",
-        "Another Claude folder",
-        "account config directory add",
-    ),
-    known(
+    (
         Page::Agents,
         "Without a window",
-        "Headless sessions",
-        "beacon hold requests answer unattended",
+        &["Headless sessions: beacon hold requests answer unattended"],
     ),
-    known(
-        Page::Agents,
-        "Beacon",
-        "When I am away",
-        "phone push notifications alerts",
-    ),
-    known(
-        Page::Agents,
-        "Beacon",
-        "Send it through",
-        "phone away ntfy webhook address",
-    ),
-    known(
-        Page::Agents,
-        "Beacon",
-        "Access token",
-        "phone away ntfy webhook password",
-    ),
-    known(
-        Page::Agents,
-        "Beacon",
-        "Away means idle for",
-        "phone minutes test",
-    ),
-    known(
+    (
         Page::Alerts,
         ALERTS,
-        "Notify me",
-        "notifications sound finishes needs me",
+        &[
+            "Notify me: notifications sound finishes needs me",
+            "They show: notifications cards position location corner screen top bottom left right games full screen",
+            "They stay at least: notifications cards seconds time long",
+            "From other workspaces: notifications pill needs me all none",
+            "With Lattice closed: notifications background tray start by itself sign in",
+            "Show the pill: opens size overlay",
+            "It opens: pill click hover point",
+            "Its size: pill small medium large",
+            "Its place: pill position location corner screen top bottom left right notification",
+            "Shortcut everywhere: global hotkey keys keyboard",
+        ],
     ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "They show",
-        "notifications cards position location corner screen top bottom left right games full screen",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "They stay at least",
-        "notifications cards seconds time long",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "From other workspaces",
-        "notifications pill needs me all none",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "With Lattice closed",
-        "notifications background tray start by itself sign in",
-    ),
-    known(Page::Alerts, ALERTS, "Show the pill", "opens size overlay"),
-    known(Page::Alerts, ALERTS, "It opens", "pill click hover point"),
-    known(Page::Alerts, ALERTS, "Its size", "pill small medium large"),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "Its place",
-        "pill position location corner screen top bottom left right notification",
-    ),
-    known(
-        Page::Alerts,
-        ALERTS,
-        "Shortcut everywhere",
-        "global hotkey keys keyboard",
-    ),
-    known(
+    (
         Page::Web,
         "Browser",
-        "Open links in",
-        "web edge chrome firefox default",
+        &[
+            "Open links in: web edge chrome firefox default",
+            "New web tab shows: start page home page",
+            "Suggest addresses from: bookmarks history profile privacy",
+        ],
     ),
-    known(
-        Page::Web,
-        "Browser",
-        "New web tab shows",
-        "start page home page",
-    ),
-    known(
-        Page::Web,
-        "Browser",
-        "Suggest addresses from",
-        "bookmarks history profile privacy",
-    ),
-    known(
+    (
         Page::Web,
         "Web tabs",
-        "Home page",
-        "address start web browser",
+        &["Home page: address start web browser"],
     ),
-    known(Page::Web, "Strata", "Address", "server url notes"),
-    known(
+    (
         Page::Web,
         "Strata",
-        "Notes",
-        "account connect disconnect sign out",
+        &[
+            "Address: server url notes",
+            "Notes: account connect disconnect sign out",
+        ],
     ),
-    known(
+    (
         Page::Workspaces,
-        WORKSPACES,
-        "Keep them apart",
-        "separate projects isolate sessions agents together",
+        "Workspaces",
+        &[
+            "Keep them apart: separate projects isolate sessions agents together",
+            "Strip at the top: tabs layouts bar hidden switcher",
+            "Groups: share all",
+            "Recent alerts: share all notifications",
+            "Folder lists: share all projects",
+            "Tabs and sessions in search: share all find",
+            "Round table: share all agents",
+        ],
     ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Strip at the top",
-        "tabs layouts bar hidden switcher",
-    ),
-    known(Page::Workspaces, WORKSPACES, "Groups", "share all"),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Recent alerts",
-        "share all notifications",
-    ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Folder lists",
-        "share all projects",
-    ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Tabs and sessions in search",
-        "share all find",
-    ),
-    known(
-        Page::Workspaces,
-        WORKSPACES,
-        "Round table",
-        "share all agents",
-    ),
-    known(
+    (
         Page::Workspaces,
         "Folders",
-        "Folders",
-        "projects list add remove first",
+        &["Folders: projects list add remove first"],
     ),
-    known(
+    (
         Page::Customise,
         "Customise",
-        "Customise Lattice",
-        "features integrations shortcuts keys keyboard rail mods",
+        &["Customise Lattice: features integrations shortcuts keys keyboard rail mods"],
     ),
-    known(Page::About, "About", "Version", "update look install"),
-    known(
+    (
         Page::About,
         "About",
-        "Look by itself",
-        "automatic updates check github",
-    ),
-    known(
-        Page::About,
-        "About",
-        "Licence",
-        "license third-party notices privacy source code open",
+        &[
+            "Version: update look install",
+            "Look by itself: automatic updates check github",
+            "Licence: license third-party notices privacy source code open",
+        ],
     ),
 ];
+
+static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
+    SETTINGS
+        .iter()
+        .flat_map(|&(page, section, settings)| {
+            settings.iter().map(move |setting| {
+                let mut parts = setting.split(": ");
+                Known {
+                    page,
+                    section,
+                    name: parts.next().unwrap_or_default(),
+                    words: parts.next().unwrap_or_default(),
+                    key: parts.next(),
+                }
+            })
+        })
+        .collect()
+});
 
 struct Wanted(Option<Vec<&'static Known>>);
 
