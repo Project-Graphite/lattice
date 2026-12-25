@@ -7,11 +7,10 @@ use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::panes::Tree;
 use crate::scopes::{Scope, holding, homes};
-use crate::settings::{self, SavedPane, SavedTab, State};
+use crate::settings::{self, State};
 use crate::theme::ink;
 use crate::ui::Open;
 use crate::ui::palette::Mode;
-use crate::vscode;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
@@ -532,53 +531,6 @@ impl Workspace {
         if std::mem::take(&mut self.apart) {
             self.move_out(self.spaces[self.shown].id, window, cx);
         }
-    }
-
-    pub(super) fn open_vscode(
-        &mut self,
-        found: vscode::Window,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let hub = self.hub.read(cx);
-        let panes = found.panes.filter_map(&mut |pane| {
-            let known = pane.tabs.iter().enumerate().filter(|(_, tab)| match tab {
-                SavedTab::Session { id } => {
-                    hub.session(id).is_some() || hub.live_session(id).is_some()
-                }
-                _ => true,
-            });
-            let (places, tabs): (Vec<_>, Vec<_>) = known.map(|(at, tab)| (at, tab.clone())).unzip();
-            (!tabs.is_empty()).then(|| SavedPane {
-                active: places
-                    .iter()
-                    .position(|&at| at == pane.active)
-                    .unwrap_or_default(),
-                tabs,
-                ..SavedPane::default()
-            })
-        });
-        let folder = found.folders[0].clone();
-        if let Some(at) = self.space_for(&folder) {
-            self.show_space(at, window, cx);
-            for tab in panes
-                .iter()
-                .flat_map(Tree::leaves)
-                .flat_map(|pane| &pane.tabs)
-            {
-                self.open(Open::Kept(Box::new(tab.clone().into())), window, cx);
-            }
-            return;
-        }
-        let saved = SavedSpace {
-            id: self.free_id(cx),
-            folder: Some(folder),
-            folders: found.folders,
-            docks: Some(self.docks.clone()),
-            panes,
-            ..SavedSpace::default()
-        };
-        self.add_spaces([saved], window, cx);
     }
 
     pub(super) fn open_space(
@@ -1119,7 +1071,7 @@ pub(super) mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::docks::{Area, Dock};
-    use crate::settings::{SavedTab, Settings};
+    use crate::settings::{SavedPane, SavedTab, Settings};
     use crate::terminal::tests::waiting;
     use crate::theme;
     use crate::ui::{Hub, Paths};

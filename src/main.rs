@@ -10,7 +10,6 @@ mod beacon;
 mod browsers;
 mod build_output;
 mod cards;
-mod council;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;
@@ -50,6 +49,7 @@ mod risk;
 mod scopes;
 mod scripts;
 mod search;
+mod seats;
 mod settings;
 #[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
@@ -64,7 +64,6 @@ mod tray;
 mod ui;
 mod updates;
 mod versions;
-mod vscode;
 #[cfg_attr(target_os = "linux", path = "linux/watch.rs")]
 mod watch;
 mod worktime;

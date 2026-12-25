@@ -1238,7 +1238,6 @@ impl Workspace {
             | Open::Script(_)
             | Open::Place(_)
             | Open::Handed(_)
-            | Open::Vscode(_)
             | Open::About(_) => unreachable!(),
             Open::Compare { left, right } => {
                 let root = right.parent().map(Path::to_owned).unwrap_or_default();
@@ -1438,10 +1437,6 @@ impl Workspace {
                 self.show_panel(Some(Panel::Files), window, cx);
                 None
             }
-            Open::Vscode(found) => {
-                self.open_vscode(*found, window, cx);
-                None
-            }
             Open::Place(path) => {
                 self.show_panel(Some(Panel::Files), window, cx);
                 self.explorer
@@ -1596,7 +1591,6 @@ impl Workspace {
             | Open::Script(_)
             | Open::Place(_)
             | Open::Handed(_)
-            | Open::Vscode(_)
             | Open::About(_) => {
                 unreachable!()
             }

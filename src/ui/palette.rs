@@ -10,7 +10,6 @@ use crate::files;
 use crate::finder::{self, Cache, Matcher};
 use crate::settings::Shared;
 use crate::theme::ink;
-use crate::vscode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, kbd::Kbd, v_flex};
@@ -19,7 +18,6 @@ use gpui_kit::*;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 
 const ROW: f32 = 36.;
 const HEADING: f32 = 30.;
@@ -89,16 +87,14 @@ pub enum Kind {
     Workspace,
     Beside,
     Closed,
-    Vscode,
 }
 
 impl Kind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 9] = [
         Self::Tab,
         Self::Workspace,
         Self::Beside,
         Self::Closed,
-        Self::Vscode,
         Self::Group,
         Self::Session,
         Self::Action,
@@ -117,7 +113,6 @@ impl Kind {
             Self::Workspace => "Layouts",
             Self::Beside => "Other workspaces",
             Self::Closed => "Closed recently",
-            Self::Vscode => "From VS Code",
         }
     }
 
@@ -131,14 +126,14 @@ impl Kind {
             Self::Folder => "makes it the current folder",
             Self::Workspace => "goes to the layout",
             Self::Beside => "goes to the workspace",
-            Self::Closed | Self::Vscode => "opens it with its tabs",
+            Self::Closed => "opens it with its tabs",
         }
     }
 
     fn before_typing(self) -> usize {
         match self {
             Self::Tab | Self::Session => 5,
-            Self::Group | Self::Workspace | Self::Closed | Self::Vscode => 9,
+            Self::Group | Self::Workspace | Self::Closed => 9,
             Self::Action => ALONE,
             Self::File | Self::Folder | Self::Beside => 0,
         }
@@ -359,36 +354,6 @@ impl Palette {
         } else {
             self.read_files(cx);
         }
-        if opening {
-            self.read_vscode(cx);
-        }
-    }
-
-    fn read_vscode(&mut self, cx: &mut Context<Self>) {
-        let home = self.hub.read(cx).paths.home.clone();
-        let reading = cx.background_spawn(async move { vscode::windows(&home) });
-        cx.spawn(async move |this, cx| {
-            let found = reading.await;
-            this.update(cx, |this, cx| {
-                this.choices.extend(found.into_iter().map(|window| {
-                    Choice {
-                        kind: Kind::Vscode,
-                        glyph: Glyph::Named(IconName::AppWindow),
-                        text: window.name(),
-                        detail: window.holds(),
-                        when: ago(window
-                            .changed
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64),
-                        act: Act::Open(Open::Vscode(Box::new(window))),
-                    }
-                }));
-                this.search(cx);
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn read_files(&mut self, cx: &mut Context<Self>) {

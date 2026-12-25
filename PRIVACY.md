@@ -44,8 +44,7 @@ not add to it.
 - The session files that Claude Code, Codex and Antigravity keep on your PC, and what Claude Code
   notes about its background sessions, to list and show them.
 - The folders you open.
-- In VS Code's own folder, your snippets, and which folders, files and Claude sessions its windows had
-  open, to offer them as workspaces.
+- In VS Code's own folder, your snippets.
 - In a running WSL distribution, the sessions of the same agents, if you use WSL.
 - The bookmarks and history of your other browsers, only if you turn on their suggestions. They are
   used on the PC and are not sent anywhere.
