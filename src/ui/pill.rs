@@ -1,5 +1,5 @@
 use super::motion::rise;
-use super::requests::{RequestCard, press, settle, sync};
+use super::requests::{LETTERS, RequestCard, press, settle, sync};
 use super::{Hub, icon, state_mark};
 use crate::alerts::{FINISHED, alerting};
 use crate::frame::Frame;
@@ -227,7 +227,7 @@ impl Pill {
                 &mut self.cards,
                 &self.hub.clone(),
                 |_, _| true,
-                true,
+                Some(LETTERS),
                 window,
                 cx,
             );

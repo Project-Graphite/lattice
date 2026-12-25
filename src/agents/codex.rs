@@ -5,7 +5,11 @@ use crate::wsl;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+const TAIL_BYTES: u64 = 1024 * 1024;
 
 pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
     let database = home.join("state_5.sqlite");
@@ -23,14 +27,17 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             let source: String = row.get(3)?;
             let title: String = row.get(5)?;
             let first: String = row.get(9)?;
-            let cwd: String = row.get(4)?;
+            let path = |at: usize| -> rusqlite::Result<PathBuf> {
+                let path: String = row.get(at)?;
+                Ok(path.trim_start_matches(r"\\?\").into())
+            };
             Ok(SessionRecord {
                 id: row.get(0)?,
                 agent: Agent::Codex,
                 title: text::title(&title)
                     .or_else(|| text::title(&first))
                     .unwrap_or_else(|| "Untitled session".to_owned()),
-                cwd: Some(PathBuf::from(cwd.trim_start_matches(r"\\?\"))),
+                cwd: Some(path(4)?),
                 branch: row.get(6)?,
                 model: row.get(8)?,
                 updated_ms: row.get::<_, u64>(2)? * 1_000,
@@ -40,7 +47,7 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
                     _ => Origin::Headless,
                 },
                 archived: row.get(7)?,
-                transcript: PathBuf::from(row.get::<_, String>(1)?),
+                transcript: path(1)?,
                 tally: Tally::default(),
             })
         })?
@@ -62,6 +69,59 @@ struct Payload {
     info: Option<Info>,
     model_context_window: Option<u64>,
     effort: Option<String>,
+    approval_policy: Option<Value>,
+    #[serde(default)]
+    sandbox_policy: Value,
+    #[serde(default)]
+    approvals_reviewer: Value,
+    #[serde(default)]
+    thread_settings: Value,
+}
+
+fn mode(asks: &Value, sandbox: &str, reviewer: &Value) -> String {
+    let is_reviewed = reviewer == "auto_review";
+    let mode = match sandbox {
+        "read-only" if asks == "on-request" && !is_reviewed => "read-only",
+        "workspace-write" if asks == "on-request" && is_reviewed => "approve-for-me",
+        "workspace-write" if asks == "on-request" => "workspace-write",
+        "danger-full-access" if asks == "never" => "skip",
+        _ => "custom",
+    };
+    mode.to_owned()
+}
+
+impl Payload {
+    fn mode(&self) -> Option<String> {
+        let set = &self.thread_settings;
+        if set.is_null() {
+            let sandbox = self.sandbox_policy["type"].as_str()?;
+            return Some(mode(
+                self.approval_policy.as_ref()?,
+                sandbox,
+                &self.approvals_reviewer,
+            ));
+        }
+        let sandbox = match set["active_permission_profile"]["id"].as_str() {
+            Some(":read-only") => "read-only",
+            Some(":workspace") => "workspace-write",
+            Some(":danger-full-access") => "danger-full-access",
+            Some(own) => own,
+            None if set["permission_profile"]["type"] == "disabled" => "danger-full-access",
+            None => {
+                let allowed = set["permission_profile"]["file_system"]["entries"].as_array()?;
+                if allowed.iter().any(|entry| entry["access"] == "write") {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                }
+            }
+        };
+        Some(mode(
+            &set["approval_policy"],
+            sandbox,
+            &set["approvals_reviewer"],
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -90,6 +150,7 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     if !usage
         && tally.started_ms.is_some()
         && !line.contains(r#""type":"turn_context""#)
+        && !line.contains(r#""type":"thread_settings_applied""#)
         && !line.contains(r#""rate_limits":{"#)
         && !line.contains(r#""model_context_window":"#)
     {
@@ -99,7 +160,15 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     let at_ms = text::iso_ms(&line.timestamp)?;
     tally.started_ms.get_or_insert(at_ms);
     if !usage {
-        tally.effort = line.payload.effort.or(tally.effort.take());
+        let set = &line.payload.thread_settings;
+        if set.is_object() {
+            tally.set_ms = Some(at_ms);
+        }
+        let effort = set["reasoning_effort"].as_str().map(str::to_owned);
+        let model = set["model"].as_str().map(str::to_owned);
+        tally.mode = line.payload.mode().or(tally.mode.take());
+        tally.model = line.payload.model.or(model).or(tally.model.take());
+        tally.effort = line.payload.effort.or(effort).or(tally.effort.take());
         let info = line.payload.info;
         tally.window = info
             .as_ref()
@@ -139,9 +208,43 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     })
 }
 
+pub fn set_ms(transcript: &Path) -> Option<u64> {
+    let mut file = File::open(transcript).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let mut tally = Tally::default();
+    for line in String::from_utf8_lossy(&tail).lines() {
+        read_line(line, &mut None, &mut tally);
+    }
+    tally.set_ms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_path_is_the_same_file_as_a_short_one() {
+        let home = std::env::temp_dir().join(format!("lattice-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let database = Connection::open(home.join("state_5.sqlite")).unwrap();
+        database
+            .execute_batch(
+                r"CREATE TABLE threads (id, rollout_path, updated_at, source, cwd, title,
+                      git_branch, archived, model, first_user_message);
+                  INSERT INTO threads VALUES ('a', '\\?\C:\orchard\a.jsonl', 1, 'cli',
+                      '\\?\C:\orchard', 'Mend the gate', NULL, 0, NULL, 'Mend the gate');",
+            )
+            .unwrap();
+        drop(database);
+        let sessions = sessions(&home).unwrap();
+        assert_eq!(sessions[0].transcript, Path::new(r"C:\orchard\a.jsonl"));
+        assert_eq!(sessions[0].cwd.as_deref(), Some(Path::new(r"C:\orchard")));
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn cached_tokens_are_not_counted_twice() {
@@ -171,6 +274,63 @@ mod tests {
             &mut tally,
         );
         assert_eq!((tally.tokens, tally.window), (Some(1200), Some(258_400)));
+    }
+
+    #[test]
+    fn codex_says_what_it_may_do_without_asking() {
+        let mut tally = Tally::default();
+        for (sandbox, asks, reviewer, mode) in [
+            ("read-only", "on-request", "user", "read-only"),
+            ("workspace-write", "on-request", "user", "workspace-write"),
+            (
+                "workspace-write",
+                "on-request",
+                "auto_review",
+                "approve-for-me",
+            ),
+            ("danger-full-access", "never", "user", "skip"),
+            ("workspace-write", "never", "user", "custom"),
+        ] {
+            let line = format!(
+                r#"{{"timestamp":"1970-01-03T00:00:00Z","type":"turn_context","payload":{{"approval_policy":"{asks}","sandbox_policy":{{"type":"{sandbox}"}},"approvals_reviewer":"{reviewer}"}}}}"#
+            );
+            read_line(&line, &mut None, &mut tally);
+            assert_eq!(tally.mode.as_deref(), Some(mode));
+        }
+    }
+
+    #[test]
+    fn codex_says_at_once_what_you_changed_in_its_terminal() {
+        let mut tally = Tally {
+            started_ms: Some(1),
+            mode: Some("skip".to_owned()),
+            ..Tally::default()
+        };
+        let mut set = |asks: &str, profile: &str| {
+            let line = format!(
+                r#"{{"timestamp":"1970-01-03T00:00:00Z","type":"event_msg","payload":{{"type":"thread_settings_applied","thread_settings":{{"approval_policy":"{asks}","approvals_reviewer":"user",{profile},"reasoning_effort":"low"}}}}}}"#
+            );
+            read_line(&line, &mut None, &mut tally);
+            tally.mode.clone().unwrap()
+        };
+        let managed = r#""permission_profile":{"type":"managed"}"#;
+        let active = |id: &str| format!(r#"{managed},"active_permission_profile":{{"id":"{id}"}}"#);
+        assert_eq!(set("on-request", managed), "skip");
+        let of = |access: &str| {
+            let entries = format!(r#""entries":[{{"access":"read"}},{{"access":"{access}"}}]"#);
+            format!(r#""permission_profile":{{"type":"managed","file_system":{{{entries}}}}}"#)
+        };
+        assert_eq!(set("on-request", &of("read")), "read-only");
+        assert_eq!(set("on-request", &of("write")), "workspace-write");
+        assert_eq!(set("on-request", &active(":read-only")), "read-only");
+        assert_eq!(set("on-request", &active(":workspace")), "workspace-write");
+        assert_eq!(set("on-request", &active("mine")), "custom");
+        assert_eq!(
+            set("never", r#""permission_profile":{"type":"disabled"}"#),
+            "skip"
+        );
+        assert_eq!(tally.set_ms, Some(2 * 86_400_000));
+        assert_eq!(tally.effort.as_deref(), Some("low"));
     }
 
     #[test]

@@ -924,7 +924,10 @@ impl Workspace {
                         this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
                     });
                 }
-                HubEvent::Staged => {}
+                HubEvent::Staged
+                | HubEvent::Typed(..)
+                | HubEvent::Deliver(..)
+                | HubEvent::Interrupt(_) => {}
                 HubEvent::Undoable(text) => {
                     this.say(text.clone(), false, cx);
                     this.undoable = true;
@@ -2916,7 +2919,7 @@ impl Workspace {
                 view.terminal
                     .iter()
                     .flat_map(|terminal| terminal.read(cx).palette_commands())
-                    .chain(view.turns().then_some(turn))
+                    .chain(view.turns(cx).then_some(turn))
                     .collect()
             }
             _ => Vec::new(),

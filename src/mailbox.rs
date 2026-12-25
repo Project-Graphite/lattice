@@ -43,6 +43,10 @@ impl<T> Mailbox<T> {
         }
     }
 
+    pub fn empty(&self) -> VecDeque<T> {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).queue)
+    }
+
     pub async fn receive(&self) -> VecDeque<T> {
         poll_fn(|cx| {
             let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);

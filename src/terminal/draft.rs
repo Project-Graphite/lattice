@@ -2,7 +2,8 @@ use super::Terminal;
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::vte::ansi::Color;
 use gpui_kit::{ClipboardItem, Context, Keystroke};
 use std::ops::Range;
 
@@ -81,6 +82,9 @@ struct Draft {
 
 impl Draft {
     fn read<T>(term: &Term<T>) -> Option<Self> {
+        if term.columns() < 2 * INDENT {
+            return None;
+        }
         let grid = term.grid();
         let cursor = grid.cursor.point;
         let first = |line: i32| grid[Line(line)][Column(0)].c;
@@ -109,9 +113,14 @@ impl Draft {
             cursor: 0,
             opens_blocks: first(top) == '>',
         };
-        let start = &grid[Line(top)][Column(INDENT)];
+        let hints = grid[Line(top)][Column(INDENT)..Column(INDENT + 2)].iter();
         let waits = cursor.line.0 == top && cursor.column.0 == INDENT;
-        if waits && start.flags.contains(Flags::DIM) {
+        let written = grid[Line(top)][Column(0)].fg;
+        let is_faint = |cell: &Cell| {
+            let is_grey = matches!(cell.fg, Color::Spec(ink) if ink.r == ink.g && ink.g == ink.b);
+            cell.flags.contains(Flags::DIM) || is_grey && cell.fg != written
+        };
+        if waits && hints.into_iter().any(is_faint) {
             return Some(draft);
         }
         let mut above: Vec<Letter> = Vec::new();
@@ -203,6 +212,12 @@ pub(super) struct Chosen {
     to: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unsent {
+    pub text: String,
+    pub is_plain: bool,
+}
+
 impl Terminal {
     fn chosen<T>(&self, term: &Term<T>) -> Option<(Draft, usize, usize)> {
         let chosen = self.chosen.as_ref().filter(|now| now.from != now.to)?;
@@ -223,6 +238,27 @@ impl Terminal {
             }
         }
         cells
+    }
+
+    pub fn has_prompt(&self) -> bool {
+        Draft::read(&self.term.lock()).is_some()
+    }
+
+    pub fn unsent(&self) -> Option<Unsent> {
+        let draft = Draft::read(&self.term.lock())?;
+        let letters = draft.letters.iter().map(|letter| letter.text.as_str());
+        let text = letters.collect::<String>();
+        (!text.trim().is_empty()).then(|| Unsent {
+            is_plain: !BLOCKS.iter().any(|block| text.contains(block)),
+            text,
+        })
+    }
+
+    pub fn take_unsent(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let unsent = self.unsent().filter(|unsent| unsent.is_plain)?;
+        let draft = Draft::read(&self.term.lock())?;
+        self.type_text(draft.erased(0, draft.letters.len()).into_bytes(), cx);
+        Some(unsent.text)
     }
 
     pub(super) fn erase_chosen(&mut self) -> String {
@@ -424,8 +460,34 @@ mod tests {
             assert_eq!(press(&terminal, "ctrl-a", cx), None, "{screen}");
             assert_eq!(press(&terminal, "ctrl-shift-left", cx), None, "{screen}");
         }
-        let empty = format!("{RULE}\n❯ \x1b[2mTry \"fix the gate\"\x1b[0m\n{RULE}");
-        let empty = shown(&empty, (1, 2), cx);
-        assert_eq!(press(&empty, "ctrl-a", cx), None);
+        for hint in [
+            "\x1b[2mTry \"fix the gate\"",
+            "\x1b[7mT\x1b[0m\x1b[2mry \"fix the gate\"",
+            "\x1b[38;2;95;95;95mTry \"fix the gate\"",
+        ] {
+            let empty = format!("{RULE}\n❯ {hint}\x1b[0m\n{RULE}");
+            let empty = shown(&empty, (1, 2), cx);
+            assert_eq!(press(&empty, "ctrl-a", cx), None);
+            assert!(empty.read_with(cx, |empty, _| empty.has_prompt()
+                && empty.unsent().is_none()));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_unsent_draft_can_be_brought_along_when_it_is_only_text(cx: &mut TestAppContext) {
+        let unsent = |screen: &str, cursor, cx: &mut TestAppContext| {
+            let terminal = shown(&format!("{RULE}\n❯ {screen}\n{RULE}"), cursor, cx);
+            terminal.update(cx, |terminal, cx| {
+                (terminal.unsent().unwrap(), terminal.take_unsent(cx))
+            })
+        };
+        let (draft, taken) = unsent("oil the hinge\n  and the gate", (2, 14), cx);
+        assert_eq!(draft.text, "oil the hinge\nand the gate");
+        assert_eq!(taken, Some(draft.text));
+        let (draft, taken) = unsent("see [Image #1] here", (1, 21), cx);
+        assert!(!draft.is_plain);
+        assert_eq!(taken, None);
+        let question = shown("  Allow this?\n\n❯ 1. Yes\n  2. No", (2, 3), cx);
+        assert!(question.read_with(cx, |question, _| !question.has_prompt()));
     }
 }

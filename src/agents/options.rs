@@ -21,10 +21,10 @@ const UNCHECKED: [&str; 4] = [
     "danger-full-access",
 ];
 
-struct Mode {
-    key: &'static str,
-    name: &'static str,
-    about: &'static str,
+pub struct Mode {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
     flags: &'static [(&'static str, &'static str)],
 }
 
@@ -100,7 +100,13 @@ const CODEX: [Mode; 4] = [
     },
 ];
 
-const ANTIGRAVITY: [Mode; 4] = [
+const ANTIGRAVITY: [Mode; 5] = [
+    Mode {
+        key: "default",
+        name: "Ask first",
+        about: "Asks before it edits a file or runs a command",
+        flags: &[("--mode", "default")],
+    },
     Mode {
         key: "accept-edits",
         name: "Accept edits",
@@ -127,12 +133,33 @@ const ANTIGRAVITY: [Mode; 4] = [
     },
 ];
 
-fn modes(agent: Agent) -> &'static [Mode] {
+pub fn modes(agent: Agent) -> &'static [Mode] {
     match agent {
         Agent::Claude => &CLAUDE,
         Agent::Codex => &CODEX,
         Agent::Antigravity => &ANTIGRAVITY,
     }
+}
+
+pub fn mode_of(agent: Agent, args: &[String]) -> Option<String> {
+    let is_given = |(flag, value): &(&str, &str)| {
+        args.iter().enumerate().any(|(at, arg)| {
+            let (name, joined) = match arg.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (arg.as_str(), None),
+            };
+            let given = joined.or_else(|| args.get(at + 1).map(String::as_str));
+            long(name) == *flag && (value.is_empty() || given == Some(*value))
+        })
+    };
+    let mut modes = modes(agent).iter().rev();
+    let mode = modes.find(|mode| mode.flags.iter().all(is_given))?;
+    Some(mode.key.to_owned())
+}
+
+pub fn mode_name(agent: Agent, key: &str) -> Option<&'static str> {
+    let mode = modes(agent).iter().find(|mode| mode.key == key)?;
+    Some(mode.name)
 }
 
 fn is_unchecked(arg: &str) -> bool {
@@ -203,13 +230,15 @@ impl Picks {
             replaced.push(("--model", true));
             added.extend(["--model", model]);
         }
-        if let Some(mode) = self.mode(agent) {
+        if self.permissions.is_some() {
             replaced.extend(
                 modes(agent)
                     .iter()
                     .flat_map(|mode| mode.flags)
                     .map(|(flag, value)| (*flag, !value.is_empty())),
             );
+        }
+        if let Some(mode) = self.mode(agent) {
             added.extend(
                 mode.flags
                     .iter()
@@ -302,7 +331,10 @@ fn models(agent: Agent, said: &str) -> Vec<Choice> {
             let quoted = Regex::new("'([a-z0-9.-]+)'").expect("the pattern is right");
             quoted
                 .captures_iter(section(said, "--model").unwrap_or_default())
-                .map(|found| model(&found[1], &found[1], "The latest one"))
+                .map(|found| {
+                    let name = found[1][..1].to_uppercase() + &found[1][1..];
+                    model(&found[1], &name, "The latest one")
+                })
                 .collect()
         }
         Agent::Codex => serde_json::from_str::<Value>(said)
@@ -509,6 +541,36 @@ mod tests {
             picks(None, Some("skip")).over(Agent::Codex, &args(&["--yolo"])),
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
+        let of_its_own = picks(None, Some("custom")).over(Agent::Codex, &own);
+        assert_eq!(of_its_own, ["-m", "gpt-6-sol", "--search"]);
+    }
+
+    #[test]
+    fn a_mode_is_known_from_what_a_terminal_was_started_with() {
+        let mode = |agent, given: &[&str]| mode_of(agent, &args(given));
+        assert_eq!(
+            mode(
+                Agent::Codex,
+                &[
+                    "resume",
+                    "a",
+                    "-s",
+                    "read-only",
+                    "--ask-for-approval=on-request"
+                ]
+            ),
+            Some("read-only".to_owned())
+        );
+        assert_eq!(mode(Agent::Codex, &["-s", "read-only"]), None);
+        assert_eq!(mode(Agent::Codex, &["--yolo"]), Some("skip".to_owned()));
+        assert_eq!(
+            mode(
+                Agent::Antigravity,
+                &["--mode", "plan", "--dangerously-skip-permissions"]
+            ),
+            Some("skip".to_owned())
+        );
+        assert_eq!(mode(Agent::Antigravity, &["--model", "plan"]), None);
     }
 
     #[test]

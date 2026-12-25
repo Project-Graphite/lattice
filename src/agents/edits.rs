@@ -182,23 +182,22 @@ fn claude(line: &Value) -> Option<(String, Did)> {
     let did = if done["type"] == "create" {
         Did::Made
     } else {
-        Did::Changed(
-            parts
-                .iter()
-                .map(|part| Part {
-                    at: part["newStart"].as_u64().unwrap_or(1).max(1) as usize - 1,
-                    lines: lines(
-                        part["lines"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str),
-                    ),
-                })
-                .collect(),
-        )
+        Did::Changed(parts.iter().map(part).collect())
     };
     Some((path.to_owned(), did))
+}
+
+pub fn part(part: &Value) -> Part {
+    Part {
+        at: part["newStart"].as_u64().unwrap_or(1).max(1) as usize - 1,
+        lines: lines(
+            part["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        ),
+    }
 }
 
 pub fn parts(diff: &str) -> Vec<Part> {

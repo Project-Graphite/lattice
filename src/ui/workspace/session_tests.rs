@@ -252,6 +252,40 @@ fn an_agent_at_work_goes_on_without_its_tab_and_comes_back(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn tab_goes_to_the_program_in_a_terminal(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let rig = Rig::new("tab-key", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let terminal = workspace.update_in(&mut window, |this, window, cx| {
+        let run = Open::Run {
+            title: "Agent".to_owned(),
+            launch: crate::terminal::tests::waiting(&rig.at("one")),
+        };
+        this.open(run, window, cx);
+        let Some(View::Session(view)) = this.active().and_then(|tab| this.view(tab)) else {
+            panic!("a program opens in a terminal");
+        };
+        view.read(cx).terminal.clone().unwrap()
+    });
+    window.run_until_parked();
+    for keys in ["tab", "shift-tab"] {
+        window.simulate_keystrokes(keys);
+        window.update(|window, cx| assert!(terminal.focus_handle(cx).is_focused(window)));
+    }
+    assert!(terminal.read_with(&window, |terminal, _| terminal.typed));
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.drop_tab(this.active().unwrap(), window, cx);
+    });
+    drop((terminal, workspace));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
 fn groups_from_vs_code_come_in_once(cx: &mut TestAppContext) {
     let rig = Rig::new("vscode-groups", cx);
     let store = crate::system::editor(&rig.paths.home).join("globalStorage");

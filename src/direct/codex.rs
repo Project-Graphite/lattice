@@ -1,0 +1,2399 @@
+use super::rpc::{Out, Protocol};
+use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused, unnamed};
+use crate::agents::edits::Kind;
+use crate::agents::steps::{self, Ending};
+use crate::agents::{Agent, options};
+use crate::risk;
+use beacon_core::PermissionKind;
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::mem;
+use std::path::{Path, PathBuf};
+
+struct Mode {
+    key: &'static str,
+    profile: &'static str,
+    sandbox: &'static str,
+    approval: &'static str,
+    reviewer: &'static str,
+}
+
+const MODES: [Mode; 4] = [
+    Mode {
+        key: "read-only",
+        profile: ":read-only",
+        sandbox: "readOnly",
+        approval: "on-request",
+        reviewer: "user",
+    },
+    Mode {
+        key: "workspace-write",
+        profile: ":workspace",
+        sandbox: "workspaceWrite",
+        approval: "on-request",
+        reviewer: "user",
+    },
+    Mode {
+        key: "approve-for-me",
+        profile: ":workspace",
+        sandbox: "workspaceWrite",
+        approval: "on-request",
+        reviewer: "auto_review",
+    },
+    Mode {
+        key: "skip",
+        profile: ":danger-full-access",
+        sandbox: "dangerFullAccess",
+        approval: "never",
+        reviewer: "user",
+    },
+];
+const PLAN: &str = "plan";
+const COMMANDS: [(&str, &str); 4] = [
+    (
+        "compact",
+        "Summarises what was said so far to make room for more",
+    ),
+    (
+        "review",
+        "Reviews the changes that are not committed, or what you write after it",
+    ),
+    ("rename", "Gives the session the name you write after it"),
+    ("stop", "Ends the commands that run in the background"),
+];
+
+enum Asking {
+    Hello,
+    Account,
+    Resume,
+    Models,
+    Skills,
+    Background,
+    Message(Option<String>),
+    Order { id: String, begins: bool },
+    Change,
+}
+
+enum Reply {
+    Choice {
+        allow: Value,
+        lasting: Vec<(String, String, Value)>,
+        deny: Value,
+        stop: Value,
+    },
+    Questions(Vec<(String, String)>),
+    Form(Map<String, Value>),
+    Later(Vec<String>),
+    Plan,
+}
+
+type Request = (String, Value, Option<String>, Reply);
+
+pub struct Codex {
+    id: String,
+    folder: String,
+    now: Status,
+    wants: Option<Status>,
+    is_ready: bool,
+    asked: HashMap<u64, Asking>,
+    open: HashMap<String, (Value, Reply)>,
+    models: Vec<Value>,
+    skills: Option<Vec<(String, String)>>,
+    later: VecDeque<Command>,
+    background: usize,
+    turn: Option<String>,
+    is_busy: bool,
+    is_stopping: bool,
+    over: Option<(Value, Ending)>,
+    text: Option<String>,
+    files: HashMap<String, Value>,
+    plan: Option<String>,
+    said: Option<String>,
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn offer(key: &str, name: &str, about: &str) -> Offer {
+    Offer {
+        key: key.to_owned(),
+        name: name.to_owned(),
+        about: about.to_owned(),
+        opens_terminal: false,
+    }
+}
+
+fn settings(said: &Value) -> Status {
+    let sandbox = match &said["sandbox"] {
+        Value::Null => &said["sandboxPolicy"],
+        sandbox => sandbox,
+    };
+    let mode = MODES.iter().find(|mode| {
+        sandbox["type"] == mode.sandbox
+            && said["approvalPolicy"] == mode.approval
+            && (mode.approval == "never" || said["approvalsReviewer"] == mode.reviewer)
+    });
+    let mode = if said["collaborationMode"]["mode"] == PLAN {
+        PLAN
+    } else {
+        mode.map_or("custom", |mode| mode.key)
+    };
+    Status {
+        model: said["model"].as_str().map(str::to_owned),
+        effort: said["reasoningEffort"]
+            .as_str()
+            .or(said["effort"].as_str())
+            .map(str::to_owned),
+        mode: Some(mode.to_owned()),
+        ..Status::default()
+    }
+}
+
+fn complaint(error: &Value) -> String {
+    let said = text(&error["message"]);
+    let inner = serde_json::from_str::<Value>(&said).unwrap_or_default();
+    let said = inner["error"]["message"].as_str().unwrap_or(&said);
+    match error["additionalDetails"].as_str() {
+        Some(more) => format!("{said}: {more}"),
+        None => said.to_owned(),
+    }
+}
+
+fn given(answers: &Map<String, Value>, question: &str) -> String {
+    answers.get(question).map(text).unwrap_or_default()
+}
+
+fn questions(asked: impl Iterator<Item = (String, String, bool, Vec<(String, String)>)>) -> Value {
+    let questions = asked.map(|(question, header, several, options)| {
+        let options = options
+            .iter()
+            .map(|(label, about)| json!({"label": label, "description": about}))
+            .collect::<Vec<_>>();
+        json!({"question": question, "header": header, "multiSelect": several, "options": options})
+    });
+    json!({"questions": questions.collect::<Vec<_>>()})
+}
+
+fn command(params: &Value) -> Request {
+    let whole = params["command"].as_str().unwrap_or_default();
+    let script = [" -Command '", " -lc '"]
+        .iter()
+        .find_map(|call| whole.split_once(call)?.1.strip_suffix('\''))
+        .filter(|script| !script.contains('\''));
+    let shown = match params["commandActions"].as_array().map(Vec::as_slice) {
+        Some([only]) if only["type"] == "unknown" => only["command"].as_str().unwrap_or(whole),
+        _ => script.unwrap_or(whole),
+    };
+    let program = whole.split(" -").next().unwrap_or_default().to_lowercase();
+    let reach = &params["networkApprovalContext"];
+    let (tool, input) = if let Some(host) = reach["host"].as_str() {
+        (
+            "Network",
+            json!({"host": host, "protocol": reach["protocol"], "command": shown}),
+        )
+    } else if program.contains("pwsh") || program.contains("powershell") {
+        ("PowerShell", json!({"command": shown}))
+    } else {
+        ("Bash", json!({"command": shown}))
+    };
+    let lasting = list(&params["availableDecisions"]).filter_map(|decision| {
+        let words = &decision["acceptWithExecpolicyAmendment"]["execpolicy_amendment"];
+        let network = &decision["applyNetworkPolicyAmendment"]["network_policy_amendment"];
+        let (key, label) = if decision == "acceptForSession" {
+            (
+                "session",
+                "Allow this for the rest of the session".to_owned(),
+            )
+        } else if words.is_array() {
+            let words = list(words).filter_map(Value::as_str).collect::<Vec<_>>();
+            (
+                "always",
+                if words.len() > 1 && words.last() == Some(&shown) {
+                    "Always allow exactly this command".to_owned()
+                } else {
+                    format!("Always allow commands that start with {}", words.join(" "))
+                },
+            )
+        } else if network["action"] == "allow" {
+            let host = text(&network["host"]);
+            ("host", format!("Always allow access to {host}"))
+        } else {
+            return None;
+        };
+        Some((key.to_owned(), label, json!({"decision": decision})))
+    });
+    let reply = Reply::Choice {
+        allow: json!({"decision": "accept"}),
+        lasting: lasting.collect(),
+        deny: json!({"decision": "decline"}),
+        stop: json!({"decision": "cancel"}),
+    };
+    let why = params["reason"].as_str().map(str::to_owned);
+    (tool.to_owned(), input, why, reply)
+}
+
+fn permissions(params: &Value) -> Request {
+    let wanted = params["permissions"].as_object().into_iter().flatten();
+    let wanted = wanted
+        .filter(|(_, value)| !value.is_null())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect::<Map<_, _>>();
+    let given = |scope: &str| json!({"permissions": wanted, "scope": scope});
+    let denied = json!({"permissions": {}, "scope": "turn"});
+    let reply = Reply::Choice {
+        allow: given("turn"),
+        lasting: vec![(
+            "session".to_owned(),
+            "Allow this for the rest of the session".to_owned(),
+            given("session"),
+        )],
+        deny: denied.clone(),
+        stop: denied,
+    };
+    let why = params["reason"].as_str().map(str::to_owned);
+    ("Permissions".to_owned(), Value::Object(wanted), why, reply)
+}
+
+fn asked_question(params: &Value) -> Request {
+    let asked = questions(list(&params["questions"]).map(|one| {
+        let options = list(&one["options"])
+            .map(|option| (text(&option["label"]), text(&option["description"])));
+        (
+            text(&one["question"]),
+            text(&one["header"]),
+            false,
+            options.collect(),
+        )
+    }));
+    let ids = list(&params["questions"]).map(|one| (text(&one["question"]), text(&one["id"])));
+    let reply = Reply::Questions(ids.collect());
+    ("AskUserQuestion".to_owned(), asked, None, reply)
+}
+
+fn choices(field: &Value) -> Vec<(String, Value)> {
+    let of = match &field["items"] {
+        Value::Null => field,
+        items => items,
+    };
+    if field["type"] == "boolean" {
+        return vec![
+            ("Yes".to_owned(), true.into()),
+            ("No".to_owned(), false.into()),
+        ];
+    }
+    let named = list(&of["oneOf"]).chain(list(&of["anyOf"]));
+    let named = named.map(|one| (text(&one["title"]), one["const"].clone()));
+    let plain = list(&of["enum"]).enumerate().map(|(at, value)| {
+        let name = of["enumNames"][at].as_str().or(value.as_str());
+        (name.unwrap_or_default().to_owned(), value.clone())
+    });
+    named.chain(plain).collect()
+}
+
+fn field_question(name: &str, field: &Value) -> String {
+    let title = field["title"].as_str().unwrap_or(name);
+    match field["description"].as_str() {
+        Some(about) => format!("{title}: {about}"),
+        None => title.to_owned(),
+    }
+}
+
+fn filled(field: &Value, answer: &str) -> Value {
+    let choices = choices(field);
+    let chosen = |label: &str| {
+        let known = choices.iter().find(|(name, _)| name == label);
+        known.map_or_else(|| label.into(), |(_, value)| value.clone())
+    };
+    match field["type"].as_str() {
+        Some("array") => answer.split(", ").map(chosen).collect(),
+        Some("number" | "integer") => {
+            serde_json::from_str(answer).unwrap_or_else(|_| answer.into())
+        }
+        _ => chosen(answer),
+    }
+}
+
+fn form(params: &Value) -> Option<Request> {
+    let server = text(&params["serverName"]);
+    let message = text(&params["message"]);
+    let meta = &params["_meta"];
+    let fields = params["requestedSchema"]["properties"].as_object();
+    let fields = fields.filter(|fields| !fields.is_empty());
+    let (tool, input, why) = match (params["mode"].as_str()?, meta["tool_name"].as_str()) {
+        ("form", Some(tool)) => (
+            format!("mcp__{server}__{tool}"),
+            meta["tool_params"].clone(),
+            meta["tool_description"].as_str().map(str::to_owned),
+        ),
+        ("form", None) if let Some(fields) = fields => {
+            let asked = questions(fields.iter().map(|(name, field)| {
+                let options = choices(field).into_iter();
+                (
+                    field_question(name, field),
+                    name.clone(),
+                    field["type"] == "array",
+                    options.map(|(label, _)| (label, String::new())).collect(),
+                )
+            }));
+            let reply = Reply::Form(fields.clone());
+            return Some(("AskUserQuestion".to_owned(), asked, Some(message), reply));
+        }
+        ("form", None) => (server, Value::Null, Some(message)),
+        ("url", _) => (server, json!({"url": params["url"]}), Some(message)),
+        _ => return None,
+    };
+    let given =
+        |persist: Value| json!({"action": "accept", "content": {}, "_meta": {"persist": persist}});
+    let lasting = list(&meta["persist"]).filter_map(|persist| {
+        let label = match persist.as_str()? {
+            "session" => "Allow this tool for the rest of the session",
+            "always" => "Always allow this tool",
+            _ => return None,
+        };
+        Some((text(persist), label.to_owned(), given(persist.clone())))
+    });
+    let reply = Reply::Choice {
+        allow: json!({"action": "accept", "content": {}, "_meta": null}),
+        lasting: lasting.collect(),
+        deny: json!({"action": "decline", "content": null, "_meta": null}),
+        stop: json!({"action": "cancel", "content": null, "_meta": null}),
+    };
+    Some((tool, input, why, reply))
+}
+
+fn sides(change: &Value) -> (String, String) {
+    let diff = text(&change["diff"]);
+    match change["kind"]["type"].as_str() {
+        Some("add") => (String::new(), diff),
+        Some("delete") => (diff, String::new()),
+        _ => {
+            let parts = steps::codex_parts(&diff);
+            let without = |gone: Kind| {
+                let parts = parts.iter().map(|part| {
+                    let kept = part.lines.iter().filter(|line| line.kind != gone);
+                    kept.map(|line| format!("{}\n", line.text)).collect()
+                });
+                parts.collect::<Vec<String>>().join("…\n")
+            };
+            (without(Kind::Added), without(Kind::Removed))
+        }
+    }
+}
+
+impl Codex {
+    pub fn new(id: String, folder: String) -> Self {
+        Self {
+            id,
+            folder,
+            now: Status::default(),
+            wants: None,
+            is_ready: false,
+            asked: HashMap::new(),
+            open: HashMap::new(),
+            models: Vec::new(),
+            skills: None,
+            later: VecDeque::new(),
+            background: 0,
+            turn: None,
+            is_busy: false,
+            is_stopping: false,
+            over: None,
+            text: None,
+            files: HashMap::new(),
+            plan: None,
+            said: None,
+        }
+    }
+
+    fn ask(&mut self, what: Asking, method: &str, params: Value, out: &mut Out) {
+        self.asked.insert(out.ask(method, params), what);
+    }
+
+    fn ask_skills(&mut self, out: &mut Out) {
+        let folder = json!({"cwds": [self.folder]});
+        self.ask(Asking::Skills, "skills/list", folder, out);
+    }
+
+    fn ask_background(&mut self, out: &mut Out) {
+        let thread = json!({"threadId": self.id});
+        self.ask(
+            Asking::Background,
+            "thread/backgroundTerminals/list",
+            thread,
+            out,
+        );
+    }
+
+    fn change(&self, wanted: &Status) -> Value {
+        let mut params = json!({"threadId": self.id});
+        for (name, value) in [("model", &wanted.model), ("effort", &wanted.effort)] {
+            if let Some(value) = value {
+                params[name] = value.as_str().into();
+            }
+        }
+        if let Some(mode) = &wanted.mode {
+            params["collaborationMode"] = json!({
+                "mode": if mode == PLAN { PLAN } else { "default" },
+                "settings": {
+                    "model": wanted.model.as_ref().or(self.now.model.as_ref()),
+                    "reasoning_effort": wanted.effort.as_ref().or(self.now.effort.as_ref()),
+                    "developer_instructions": null,
+                },
+            });
+            if let Some(mode) = MODES.iter().find(|known| known.key == mode) {
+                params["permissions"] = mode.profile.into();
+                params["approvalPolicy"] = mode.approval.into();
+                params["approvalsReviewer"] = mode.reviewer.into();
+            }
+        }
+        params
+    }
+
+    fn has(&self, mode: &str) -> bool {
+        let now = self.now.mode.as_deref();
+        if mode == "default" {
+            now != Some(PLAN)
+        } else {
+            now == Some(mode)
+        }
+    }
+
+    fn learn(&mut self, said: &Value) {
+        self.now = settings(said);
+        if self.now.effort.is_none() {
+            self.now.effort = self.now.model.as_deref().and_then(|now| self.usual(now));
+        }
+    }
+
+    fn model(&self, key: &str) -> Option<&Value> {
+        self.models.iter().find(|model| model["id"] == key)
+    }
+
+    fn usual(&self, model: &str) -> Option<String> {
+        let effort = &self.model(model)?["defaultReasoningEffort"];
+        effort.as_str().map(str::to_owned)
+    }
+
+    fn effort_with(&self, model: &str) -> Option<String> {
+        let mut efforts = list(&self.model(model)?["supportedReasoningEfforts"]);
+        let now = self.now.effort.clone()?;
+        if efforts.any(|effort| effort["reasoningEffort"] == now) {
+            Some(now)
+        } else {
+            self.usual(model)
+        }
+    }
+
+    fn answered(&mut self, what: Asking, message: &Value, out: &mut Out) {
+        let result = &message["result"];
+        if let Some(problem) = message["error"]["message"].as_str() {
+            return self.refused(what, problem, out);
+        }
+        match what {
+            Asking::Hello => {
+                out.notify("initialized", json!({}));
+                self.ask(Asking::Account, "account/read", json!({}), out);
+            }
+            Asking::Account
+                if result["account"].is_null() && result["requiresOpenaiAuth"] == true =>
+            {
+                out.tell(Event::Gone(Some(
+                    "You are not signed in. Sign in from the terminal and open this again"
+                        .to_owned(),
+                )));
+            }
+            Asking::Account => {
+                let thread = json!({"threadId": self.id, "excludeTurns": true, "cwd": self.folder});
+                self.ask(Asking::Resume, "thread/resume", thread, out);
+            }
+            Asking::Resume => self.ready(result, out),
+            Asking::Models => {
+                self.models = list(&result["data"]).cloned().collect();
+                if self.now.effort.is_none() {
+                    self.now.effort = self.now.model.as_deref().and_then(|now| self.usual(now));
+                    out.tell(Event::Status(self.now.clone()));
+                }
+                let models = self.models.iter().filter(|model| model["hidden"] != true);
+                let models = models.map(|model| Model {
+                    key: text(&model["id"]),
+                    name: text(&model["displayName"]),
+                    about: text(&model["description"]),
+                    efforts: list(&model["supportedReasoningEfforts"])
+                        .map(|effort| text(&effort["reasoningEffort"]))
+                        .collect(),
+                });
+                out.tell(Event::Offers(Offers {
+                    models: Some(models.collect()),
+                    ..Offers::default()
+                }));
+                self.go_on(out);
+            }
+            Asking::Skills => {
+                let (mut skills, mut paths) = (Vec::new(), Vec::<(String, String)>::new());
+                for skill in list(&result["data"][0]["skills"]) {
+                    let name = text(&skill["name"]);
+                    let is_known = paths.iter().any(|(known, _)| *known == name);
+                    if skill["enabled"] == true && !is_known {
+                        let about = text(&skill["description"]);
+                        skills.push(offer(&name, &format!("/{name}"), &about));
+                        paths.push((name, text(&skill["path"])));
+                    }
+                }
+                self.skills = Some(paths);
+                out.tell(Event::Offers(Offers {
+                    commands: Some(commands().chain(skills).collect()),
+                    ..Offers::default()
+                }));
+                self.go_on(out);
+            }
+            Asking::Background => {
+                let count = list(&result["data"]).count();
+                if mem::replace(&mut self.background, count) != count {
+                    out.tell(Event::Status(Status {
+                        background: Some(count),
+                        ..Status::default()
+                    }));
+                }
+            }
+            Asking::Message(_) => {
+                if self
+                    .over
+                    .as_ref()
+                    .is_some_and(|(turn, _)| *turn != result["turn"]["id"])
+                {
+                    self.over = None;
+                }
+                self.rest(out);
+            }
+            Asking::Order { id, begins } => {
+                out.tell(Event::Taken(id));
+                if !begins {
+                    self.no_turn(Ending::Done, out);
+                }
+            }
+            Asking::Change => {}
+        }
+    }
+
+    fn refused(&mut self, what: Asking, problem: &str, out: &mut Out) {
+        match what {
+            Asking::Hello | Asking::Account | Asking::Resume => {
+                let problem = if problem.contains("already has an active writer") {
+                    "This session is open somewhere else. Close it there first".to_owned()
+                } else if problem.contains("no rollout found") {
+                    "This session has no messages yet. Send the first one from the terminal"
+                        .to_owned()
+                } else {
+                    format!("This session could not be opened: {problem}")
+                };
+                out.tell(Event::Gone(Some(problem)));
+            }
+            Asking::Message(id) => {
+                out.tell(Event::Problem(if problem.contains("NotSteerable") {
+                    "This step takes no messages. Send it again when the step is done".to_owned()
+                } else {
+                    format!("The message was not sent: {problem}")
+                }));
+                out.events.extend(id.map(Event::Refused));
+                self.no_turn(Ending::Failed, out);
+            }
+            Asking::Order { id, .. } => {
+                out.tell(Event::Problem(format!("This did not work: {problem}")));
+                out.tell(Event::Refused(id));
+                self.no_turn(Ending::Failed, out);
+            }
+            Asking::Change => {
+                out.tell(Event::Problem(format!("Nothing was changed: {problem}")));
+                out.tell(Event::Status(self.now.clone()));
+                if let Some(wanted) = self.wants.take() {
+                    if wanted.mode.is_some() {
+                        self.give_back(Ending::Failed, out);
+                    }
+                    applied(&wanted, false, out);
+                }
+                self.go_on(out);
+            }
+            Asking::Skills => {
+                self.skills.get_or_insert_default();
+                self.go_on(out);
+            }
+            Asking::Models => self.go_on(out),
+            Asking::Background => {}
+        }
+    }
+
+    fn give_back(&mut self, ending: Ending, out: &mut Out) {
+        let refused = refused(&mut self.later);
+        if !refused.is_empty() {
+            out.events.extend(refused);
+            self.no_turn(ending, out);
+        }
+    }
+
+    fn go_on(&mut self, out: &mut Out) {
+        for command in mem::take(&mut self.later) {
+            self.obey(command, out);
+        }
+    }
+
+    fn comes_too_early(&self, command: &Command) -> bool {
+        let is_named = |text: &str| text.trim_start().starts_with('/');
+        match command {
+            Command::Send { text, .. } if is_named(text) && self.skills.is_none() => true,
+            Command::Set(wanted)
+                if wanted.model.is_some()
+                    && wanted.effort.is_none()
+                    && self
+                        .asked
+                        .values()
+                        .any(|what| matches!(what, Asking::Models)) =>
+            {
+                true
+            }
+            Command::Answer { .. } | Command::Stop | Command::Front(_) | Command::End => false,
+            Command::Set(_) if self.wants.is_some() => true,
+            _ => {
+                !self.is_ready
+                    || !self.later.is_empty()
+                    || self
+                        .wants
+                        .as_ref()
+                        .is_some_and(|wanted| wanted.mode.is_some())
+            }
+        }
+    }
+
+    fn ready(&mut self, resumed: &Value, out: &mut Out) {
+        self.learn(resumed);
+        self.is_ready = true;
+        out.tell(Event::Ready);
+        out.tell(Event::Status(self.now.clone()));
+        let modes = options::modes(Agent::Codex).iter();
+        let modes = modes.map(|mode| offer(mode.key, mode.name, mode.about));
+        out.tell(Event::Offers(Offers {
+            modes: Some(
+                modes
+                    .chain([offer(
+                        PLAN,
+                        "Plan",
+                        "Reads and makes a plan, changes nothing before you agree",
+                    )])
+                    .collect(),
+            ),
+            commands: Some(commands().collect()),
+            ..Offers::default()
+        }));
+        self.ask(Asking::Models, "model/list", json!({}), out);
+        self.ask_skills(out);
+        self.go_on(out);
+    }
+
+    fn told(&mut self, method: &str, params: &Value, out: &mut Out) {
+        let item = &params["item"];
+        if item["type"] == "fileChange" {
+            let at = text(&item["id"]);
+            if method == "item/started" {
+                self.files.insert(at, item["changes"].clone());
+            } else {
+                self.files.remove(&at);
+            }
+        }
+        if params["threadId"]
+            .as_str()
+            .is_some_and(|thread| thread != self.id)
+        {
+            return;
+        }
+        let at = text(&params["itemId"]);
+        let piece = text(&params["delta"]);
+        match method {
+            "turn/started" => {
+                self.turn = params["turn"]["id"].as_str().map(str::to_owned);
+                self.said = None;
+                if !mem::replace(&mut self.is_busy, true) {
+                    out.tell(Event::Began);
+                }
+                if mem::take(&mut self.is_stopping) {
+                    self.stop(out);
+                }
+            }
+            "turn/completed" => self.ended(&params["turn"], out),
+            "item/started" => self.item(item, false, out),
+            "item/completed" => self.item(item, true, out),
+            "item/agentMessage/delta" => {
+                if self.text.as_ref() != Some(&at) {
+                    self.cut(out);
+                    self.text = Some(at.clone());
+                }
+                out.tell(Event::Text { at, piece });
+            }
+            "item/plan/delta" => out.tell(Event::Text { at, piece }),
+            "item/reasoning/summaryTextDelta" => out.tell(Event::Thought { at, piece }),
+            "item/reasoning/summaryPartAdded" if params["summaryIndex"] != 0 => {
+                out.tell(Event::Thought {
+                    at,
+                    piece: "\n\n".to_owned(),
+                });
+            }
+            "item/commandExecution/outputDelta" => out.tell(Event::Printed { id: at, piece }),
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                out.tell(Event::Status(Status {
+                    used: usage["last"]["totalTokens"].as_u64(),
+                    window: usage["modelContextWindow"].as_u64(),
+                    ..Status::default()
+                }));
+            }
+            "thread/settings/updated" if self.is_ready => {
+                self.learn(&params["threadSettings"]);
+                out.tell(Event::Status(self.now.clone()));
+                if let Some(wanted) = self.wants.take() {
+                    let is_applied = wanted.mode.as_ref().is_none_or(|mode| self.has(mode));
+                    if !is_applied {
+                        out.tell(Event::Problem(
+                            "The permissions could not be changed".to_owned(),
+                        ));
+                        self.give_back(Ending::Failed, out);
+                    }
+                    applied(&wanted, is_applied, out);
+                    self.go_on(out);
+                }
+            }
+            "serverRequest/resolved" => {
+                let key = params["requestId"].to_string();
+                if self.open.remove(&key).is_some() {
+                    out.tell(Event::Settled(key));
+                }
+            }
+            "skills/changed" => self.ask_skills(out),
+            "error" => self.complain(&params["error"], out),
+            "guardianWarning" => self.complain(params, out),
+            _ => {}
+        }
+    }
+
+    fn complain(&mut self, error: &Value, out: &mut Out) {
+        let said = complaint(error);
+        if self.said.as_ref() != Some(&said) {
+            self.said = Some(said.clone());
+            out.tell(Event::Problem(said));
+        }
+    }
+
+    fn ended(&mut self, turn: &Value, out: &mut Out) {
+        self.turn = None;
+        self.cut(out);
+        if turn["error"].is_object() {
+            self.complain(&turn["error"], out);
+        }
+        let ending = match turn["status"].as_str() {
+            Some("interrupted") => Ending::Stopped,
+            Some("failed") => Ending::Failed,
+            _ => Ending::Done,
+        };
+        self.over = Some((turn["id"].clone(), ending));
+        self.rest(out);
+        self.ask_background(out);
+    }
+
+    fn is_sending(&self) -> bool {
+        let mut asked = self.asked.values();
+        asked.any(|what| matches!(what, Asking::Message(_)))
+    }
+
+    fn rest(&mut self, out: &mut Out) {
+        if self.is_sending() {
+            return;
+        }
+        let Some((_, ending)) = self.over.take() else {
+            return;
+        };
+        self.is_busy = false;
+        out.tell(Event::Over(ending));
+        if let Some(plan) = self.plan.take()
+            && ending == Ending::Done
+        {
+            self.open
+                .insert(PLAN.to_owned(), (Value::Null, Reply::Plan));
+            out.tell(Event::Asks(Asked {
+                key: PLAN.to_owned(),
+                kind: PermissionKind::Plan,
+                tool: "ExitPlanMode".to_owned(),
+                input: json!({}),
+                why: None,
+                plan: Some(plan),
+                lasting: Vec::new(),
+            }));
+        }
+    }
+
+    fn no_turn(&mut self, ending: Ending, out: &mut Out) {
+        if !self.is_busy {
+            self.over = Some((Value::Null, ending));
+        }
+        self.rest(out);
+    }
+
+    fn cut(&mut self, out: &mut Out) {
+        if let Some(at) = self.text.take() {
+            out.tell(Event::Wrote {
+                at,
+                text: None,
+                on_the_way: true,
+            });
+        }
+    }
+
+    fn item(&mut self, item: &Value, is_over: bool, out: &mut Out) {
+        let at = text(&item["id"]);
+        let said = text(&item["text"]);
+        match (item["type"].as_str(), is_over) {
+            (Some("userMessage"), false) => {
+                self.cut(out);
+                if let Some(id) = item["clientId"].as_str() {
+                    out.tell(Event::Taken(id.to_owned()));
+                }
+            }
+            (Some("agentMessage"), true) => {
+                if self.text.take().is_some() || !said.trim().is_empty() {
+                    out.tell(Event::Wrote {
+                        at: at.clone(),
+                        text: Some(said),
+                        on_the_way: item["phase"] == "commentary",
+                    });
+                }
+                if item["questions"].is_array() {
+                    self.ask_later(at, &item["questions"], out);
+                }
+            }
+            (Some("plan"), true) => {
+                self.plan = Some(said.clone());
+                out.tell(Event::Wrote {
+                    at,
+                    text: Some(said),
+                    on_the_way: false,
+                });
+            }
+            (Some("reasoning"), true) => out.tell(Event::Wrote {
+                at,
+                text: None,
+                on_the_way: false,
+            }),
+            (kind, _) => {
+                if let Some(mut step) = steps::codex_item(item) {
+                    step.at_ms = item["startedAtMs"].as_u64();
+                    out.tell(Event::Step(step));
+                }
+                if kind == Some("commandExecution") && is_over && !self.is_busy {
+                    self.ask_background(out);
+                }
+            }
+        }
+    }
+
+    fn ask_later(&mut self, key: String, asked: &Value, out: &mut Out) {
+        let titles = list(asked).map(|one| text(&one["title"])).collect();
+        let input = questions(list(asked).map(|one| {
+            let options = list(&one["options"]).map(|label| (text(label), String::new()));
+            (text(&one["title"]), String::new(), false, options.collect())
+        }));
+        self.open
+            .insert(key.clone(), (Value::Null, Reply::Later(titles)));
+        out.tell(Event::Asks(Asked {
+            key,
+            kind: PermissionKind::Question,
+            tool: "AskUserQuestion".to_owned(),
+            input,
+            why: None,
+            plan: None,
+            lasting: Vec::new(),
+        }));
+    }
+
+    fn asks(&mut self, method: &str, id: &Value, params: &Value, out: &mut Out) {
+        let request = match method {
+            "item/commandExecution/requestApproval" => Some(command(params)),
+            "item/fileChange/requestApproval" => Some(self.edit(params)),
+            "item/permissions/requestApproval" => Some(permissions(params)),
+            "item/tool/requestUserInput" => Some(asked_question(params)),
+            "mcpServer/elicitation/request" => form(params),
+            _ => None,
+        };
+        let Some((tool, input, why, reply)) = request else {
+            out.refuse(id);
+            return;
+        };
+        let (kind, lasting) = match &reply {
+            Reply::Choice { lasting, .. } => (PermissionKind::Tool, lasting.as_slice()),
+            _ => (PermissionKind::Question, &[][..]),
+        };
+        let lasting = lasting.iter();
+        out.tell(Event::Asks(Asked {
+            key: id.to_string(),
+            kind,
+            tool,
+            input,
+            why,
+            plan: None,
+            lasting: lasting
+                .map(|(key, label, _)| (key.clone(), label.clone()))
+                .collect(),
+        }));
+        self.open.insert(id.to_string(), (id.clone(), reply));
+    }
+
+    fn edit(&self, params: &Value) -> Request {
+        let nothing = Value::Null;
+        let changes = self.files.get(&text(&params["itemId"])).unwrap_or(&nothing);
+        let is_several = list(changes).count() > 1;
+        let short = |path: &Value| {
+            let path = text(path);
+            Path::new(&path)
+                .strip_prefix(&self.folder)
+                .map_or_else(|_| path.clone(), |path| path.display().to_string())
+        };
+        let does = |change: &Value| {
+            let (path, kind) = (short(&change["path"]), &change["kind"]);
+            Some(match kind["type"].as_str() {
+                Some("delete") => format!("Deletes {path}"),
+                _ if kind["move_path"].is_string() => {
+                    format!("Moves {path} to {}", short(&kind["move_path"]))
+                }
+                _ if !is_several => return None,
+                Some("add") => format!("Makes {path}"),
+                _ => format!("Changes {path}"),
+            })
+        };
+        let paths = || {
+            list(changes)
+                .flat_map(|change| [&change["path"], &change["kind"]["move_path"]])
+                .filter_map(Value::as_str)
+        };
+        let is_outside = |path: &&str| {
+            risk::reason("Edit", &json!({"file_path": path}), Some(&self.folder)).is_some()
+        };
+        let path = paths().find(is_outside).or(paths().next());
+        let (tool, input) = match changes.as_array().map(Vec::as_slice) {
+            Some([only]) if only["kind"]["type"] == "add" => {
+                ("Write", json!({"file_path": path, "content": only["diff"]}))
+            }
+            Some([only]) => {
+                let (old, new) = sides(only);
+                (
+                    "Edit",
+                    json!({"file_path": path, "old_string": old, "new_string": new}),
+                )
+            }
+            _ => {
+                let (old, new) = list(changes)
+                    .map(|change| {
+                        let ((old, new), does) = (sides(change), does(change).unwrap_or_default());
+                        (format!("{does}\n{old}\n"), format!("{does}\n{new}\n"))
+                    })
+                    .unzip::<_, _, String, String>();
+                (
+                    "Edit",
+                    json!({"file_path": path, "old_string": old, "new_string": new}),
+                )
+            }
+        };
+        let why = params["reason"].as_str().map(str::to_owned);
+        let why = why.into_iter().chain(list(changes).filter_map(does));
+        let why = why.collect::<Vec<_>>().join("\n");
+        let reply = Reply::Choice {
+            allow: json!({"decision": "accept"}),
+            lasting: vec![(
+                "session".to_owned(),
+                "Allow changes to these files for the rest of the session".to_owned(),
+                json!({"decision": "acceptForSession"}),
+            )],
+            deny: json!({"decision": "decline"}),
+            stop: json!({"decision": "cancel"}),
+        };
+        (
+            tool.to_owned(),
+            input,
+            Some(why).filter(|why| !why.is_empty()),
+            reply,
+        )
+    }
+
+    fn reply(&mut self, key: &str, answer: Answer, out: &mut Out) {
+        let Some((id, reply)) = self.open.remove(key) else {
+            return;
+        };
+        out.tell(Event::Settled(key.to_owned()));
+        let (mut note, is_stop) = match &answer {
+            Answer::Deny { message, stop } => (message.clone(), *stop),
+            _ => (None, false),
+        };
+        match (reply, answer) {
+            (Reply::Choice { allow, .. }, Answer::Allow) => out.answer(&id, allow),
+            (Reply::Choice { allow, lasting, .. }, Answer::Lasting(kind)) => {
+                let kind = lasting.into_iter().find(|(key, ..)| *key == kind);
+                out.answer(&id, kind.map_or(allow, |(_, _, answer)| answer));
+            }
+            (Reply::Choice { deny, stop, .. }, _) => {
+                out.answer(&id, if is_stop { stop } else { deny });
+            }
+            (Reply::Questions(asked), answer) => {
+                let mut answers = Map::new();
+                if let Answer::Answers(given) = answer {
+                    for (question, id) in asked {
+                        answers.insert(id, json!({"answers": [self::given(&given, &question)]}));
+                    }
+                }
+                out.answer(&id, json!({"answers": answers}));
+            }
+            (Reply::Form(fields), Answer::Answers(given)) => {
+                let fields = fields.iter().map(|(name, field)| {
+                    let answer = self::given(&given, &field_question(name, field));
+                    (name.clone(), filled(field, &answer))
+                });
+                let content = fields.collect::<Map<_, _>>();
+                out.answer(
+                    &id,
+                    json!({"action": "accept", "content": content, "_meta": null}),
+                );
+            }
+            (Reply::Form(_), _) => out.answer(
+                &id,
+                json!({"action": "decline", "content": null, "_meta": null}),
+            ),
+            (Reply::Later(asked), Answer::Answers(given)) => {
+                let answers = asked
+                    .iter()
+                    .map(|question| format!("{question}\n{}", self::given(&given, question)));
+                note = Some(answers.collect::<Vec<_>>().join("\n\n"));
+            }
+            (Reply::Plan, Answer::Allow) => {
+                self.obey(
+                    Command::Set(Status {
+                        mode: Some("default".to_owned()),
+                        ..Status::default()
+                    }),
+                    out,
+                );
+                self.obey(unnamed("Implement the plan.".to_owned()), out);
+            }
+            (Reply::Later(_) | Reply::Plan, _) => {}
+        }
+        match note {
+            Some(note) if is_stop => {
+                let note = json!({"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": note}]});
+                out.ask(
+                    "thread/inject_items",
+                    json!({"threadId": self.id, "items": [note]}),
+                );
+            }
+            Some(note) => self.say(None, vec![json!({"type": "text", "text": note})], out),
+            None => {}
+        }
+        if is_stop {
+            self.stop(out);
+        }
+    }
+
+    fn stop(&mut self, out: &mut Out) {
+        self.give_back(Ending::Stopped, out);
+        match &self.turn {
+            Some(turn) => {
+                out.ask(
+                    "turn/interrupt",
+                    json!({"threadId": self.id, "turnId": turn}),
+                );
+            }
+            None => self.is_stopping = true,
+        }
+    }
+
+    fn say(&mut self, id: Option<String>, input: Vec<Value>, out: &mut Out) {
+        self.is_stopping = false;
+        let params = json!({"threadId": self.id, "clientUserMessageId": id, "input": input});
+        self.ask(Asking::Message(id), "turn/start", params, out);
+    }
+
+    fn send(&mut self, id: String, said: &str, pictures: &[PathBuf], out: &mut Out) {
+        self.plan = None;
+        let is_past =
+            |_: &String, (_, reply): &mut _| matches!(reply, Reply::Plan | Reply::Later(_));
+        for (key, _) in self.open.extract_if(is_past) {
+            out.tell(Event::Settled(key));
+        }
+        let line = said.trim();
+        let (first, rest) = line
+            .split_once(char::is_whitespace)
+            .map_or((line, ""), |(first, rest)| (first, rest.trim()));
+        let order = match (first, rest) {
+            ("/compact" | "/review", _) if self.is_busy || self.is_sending() => {
+                out.tell(Event::Problem(format!(
+                    "Wait until the answer is done, then send {first} again"
+                )));
+                out.tell(Event::Refused(id));
+                return;
+            }
+            ("/compact", "") => Some(("thread/compact/start", json!({}))),
+            ("/review", "") => Some((
+                "review/start",
+                json!({"delivery": "inline", "target": {"type": "uncommittedChanges"}}),
+            )),
+            ("/review", _) => Some((
+                "review/start",
+                json!({"delivery": "inline", "target": {"type": "custom", "instructions": rest}}),
+            )),
+            ("/rename", name) if !name.is_empty() => {
+                Some(("thread/name/set", json!({"name": name})))
+            }
+            ("/stop", "") => Some(("thread/backgroundTerminals/clean", json!({}))),
+            _ => line
+                .strip_prefix('!')
+                .filter(|command| !command.is_empty())
+                .map(|command| ("thread/shellCommand", json!({"command": command}))),
+        };
+        if let Some((method, mut params)) = order {
+            self.is_stopping = false;
+            params["threadId"] = self.id.as_str().into();
+            let begins = !["thread/name/set", "thread/backgroundTerminals/clean"].contains(&method);
+            self.ask(Asking::Order { id, begins }, method, params, out);
+            return;
+        }
+        let mut input = pictures
+            .iter()
+            .map(|path| json!({"type": "localImage", "path": path}))
+            .collect::<Vec<_>>();
+        if !line.is_empty() {
+            input.push(json!({"type": "text", "text": said}));
+        }
+        if let Some(name) = first.strip_prefix('/')
+            && !name.is_empty()
+            && !name.contains('/')
+        {
+            let is_called = |skill: &str| {
+                let rest = line[1..].strip_prefix(skill);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            };
+            let skills = self.skills.iter().flatten();
+            let called = skills.filter(|(skill, _)| is_called(skill));
+            let Some((name, path)) = called.max_by_key(|(skill, _)| skill.len()) else {
+                out.tell(Event::Problem(format!(
+                    "{first} works only in the terminal"
+                )));
+                out.tell(Event::Refused(id));
+                self.no_turn(Ending::Refused, out);
+                return;
+            };
+            input.push(json!({"type": "skill", "name": name, "path": path}));
+        }
+        self.say(Some(id).filter(|id| !id.is_empty()), input, out);
+    }
+}
+
+fn applied(wanted: &Status, is_applied: bool, out: &mut Out) {
+    if wanted.mode.as_deref() != Some("default") {
+        out.tell(Event::Applied(is_applied));
+    }
+}
+
+fn commands() -> impl Iterator<Item = Offer> {
+    let commands = COMMANDS.iter();
+    commands.map(|(name, about)| offer(name, &format!("/{name}"), about))
+}
+
+impl Protocol for Codex {
+    const MARKED: bool = false;
+
+    fn begin(&mut self, out: &mut Out) {
+        let hello = json!({
+            "clientInfo": {
+                "name": "lattice",
+                "title": "Lattice",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": {"experimentalApi": true},
+        });
+        self.ask(Asking::Hello, "initialize", hello, out);
+    }
+
+    fn hear(&mut self, message: Value, out: &mut Out) {
+        let id = &message["id"];
+        match message["method"].as_str() {
+            Some(method) if id.is_null() => self.told(method, &message["params"], out),
+            Some(method) => self.asks(method, id, &message["params"], out),
+            None => {
+                if let Some(what) = id.as_u64().and_then(|id| self.asked.remove(&id)) {
+                    self.answered(what, &message, out);
+                }
+            }
+        }
+    }
+
+    fn obey(&mut self, command: Command, out: &mut Out) {
+        if self.comes_too_early(&command) {
+            return self.later.push_back(command);
+        }
+        match command {
+            Command::Send { id, text, pictures } => self.send(id, &text, &pictures, out),
+            Command::Stop => self.stop(out),
+            Command::Answer { key, answer } => self.reply(&key, answer, out),
+            Command::Set(mut wanted) => {
+                let asked = wanted.clone();
+                wanted.model = wanted
+                    .model
+                    .filter(|model| self.now.model.as_ref() != Some(model));
+                wanted.mode = wanted.mode.filter(|mode| !self.has(mode));
+                if let Some(model) = &wanted.model {
+                    wanted.effort = wanted.effort.or_else(|| self.effort_with(model));
+                } else if wanted.effort == self.now.effort {
+                    wanted.effort = None;
+                }
+                if wanted == Status::default() {
+                    applied(&asked, true, out);
+                } else {
+                    let params = self.change(&wanted);
+                    self.wants = Some(wanted);
+                    self.ask(Asking::Change, "thread/settings/update", params, out);
+                }
+            }
+            Command::Front(_) | Command::End => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::conversation::Conversation;
+    use crate::agents::transcript::{self, Entry};
+    use std::fs;
+
+    struct Talk {
+        codex: Codex,
+        out: Out,
+        sent: Vec<Value>,
+    }
+
+    impl Talk {
+        fn new() -> Self {
+            let folder = if cfg!(windows) { r"C:\work" } else { "/work" };
+            let mut talk = Self {
+                codex: Codex::new("t1".to_owned(), folder.to_owned()),
+                out: Out::default(),
+                sent: Vec::new(),
+            };
+            talk.codex.begin(&mut talk.out);
+            talk.events();
+            talk.answer("initialize", json!({}));
+            talk
+        }
+
+        fn open() -> Self {
+            let mut talk = Self::new();
+            talk.answer("account/read", json!({"account": {"type": "chatgpt"}}));
+            talk.answer("thread/resume", resumed("workspaceWrite", "on-request"));
+            talk.answer(
+                "model/list",
+                json!({"data": [model("gpt-a", &["low", "high"]), model("gpt-b", &["medium"])]}),
+            );
+            talk.skills(&[]);
+            talk.sent.clear();
+            talk
+        }
+
+        fn events(&mut self) -> Vec<Event> {
+            self.sent.append(&mut self.out.lines);
+            mem::take(&mut self.out.events)
+        }
+
+        fn hear(&mut self, lines: &[Value]) -> Vec<Event> {
+            for line in lines {
+                self.codex.hear(line.clone(), &mut self.out);
+            }
+            self.events()
+        }
+
+        fn obey(&mut self, command: Command) -> Vec<Event> {
+            self.codex.obey(command, &mut self.out);
+            self.events()
+        }
+
+        fn back(&mut self, method: &str, mut line: Value) -> Vec<Event> {
+            let mut sent = self.sent.iter().rev();
+            line["id"] = sent.find(|line| line["method"] == method).unwrap()["id"].clone();
+            self.hear(&[line])
+        }
+
+        fn skills(&mut self, skills: &[Value]) -> Vec<Event> {
+            self.answer("skills/list", json!({"data": [{"skills": skills}]}))
+        }
+
+        fn answer(&mut self, method: &str, result: Value) -> Vec<Event> {
+            self.back(method, json!({"result": result}))
+        }
+
+        fn refuse(&mut self, method: &str, problem: &str) -> Vec<Event> {
+            self.back(method, json!({"error": {"message": problem}}))
+        }
+
+        fn last(&self) -> &Value {
+            self.sent.last().unwrap()
+        }
+
+        fn send(&mut self, id: &str, text: &str) -> Vec<Event> {
+            self.obey(Command::Send {
+                id: id.to_owned(),
+                text: text.to_owned(),
+                pictures: Vec::new(),
+            })
+        }
+
+        fn ask(&mut self, id: u64, method: &str, params: Value) -> Asked {
+            let mut events = self.hear(&[json!({"id": id, "method": method, "params": params})]);
+            match events.pop() {
+                Some(Event::Asks(asked)) if events.is_empty() => asked,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn say(&mut self, key: &str, answer: Answer) -> Value {
+            let events = self.obey(Command::Answer {
+                key: key.to_owned(),
+                answer,
+            });
+            assert_eq!(events, [Event::Settled(key.to_owned())]);
+            self.last()["result"].clone()
+        }
+    }
+
+    fn resumed(sandbox: &str, approval: &str) -> Value {
+        json!({"model": "gpt-a", "reasoningEffort": "low", "approvalPolicy": approval,
+            "approvalsReviewer": "user", "sandbox": {"type": sandbox},
+            "collaborationMode": {"mode": "default"}})
+    }
+
+    fn updated(mode: &str, sandbox: &str, reviewer: &str) -> Value {
+        told(
+            "thread/settings/updated",
+            json!({"threadSettings": {"model": "gpt-a", "effort": "low", "approvalPolicy": "on-request",
+                "approvalsReviewer": reviewer, "sandboxPolicy": {"type": sandbox},
+                "collaborationMode": {"mode": mode}}}),
+        )
+    }
+
+    fn model(id: &str, efforts: &[&str]) -> Value {
+        let efforts = efforts
+            .iter()
+            .map(|effort| json!({"reasoningEffort": effort}));
+        json!({"id": id, "displayName": id.to_uppercase(), "description": "Good at it", "hidden": false,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": efforts.collect::<Vec<_>>()})
+    }
+
+    fn told(method: &str, mut params: Value) -> Value {
+        params["threadId"] = "t1".into();
+        json!({"method": method, "params": params})
+    }
+
+    fn began(turn: &str) -> Value {
+        told("turn/started", json!({"turn": {"id": turn}}))
+    }
+
+    fn done(turn: &str, status: &str) -> Value {
+        told(
+            "turn/completed",
+            json!({"turn": {"id": turn, "status": status, "error": null}}),
+        )
+    }
+
+    fn started(item: Value) -> Value {
+        told("item/started", json!({"item": item}))
+    }
+
+    fn completed(item: Value) -> Value {
+        told("item/completed", json!({"item": item}))
+    }
+
+    fn written(id: &str, piece: &str) -> Value {
+        told(
+            "item/agentMessage/delta",
+            json!({"itemId": id, "delta": piece}),
+        )
+    }
+
+    fn you(id: &str) -> Value {
+        started(json!({"type": "userMessage", "id": "u", "clientId": id}))
+    }
+
+    fn piece(at: &str, piece: &str) -> Event {
+        Event::Text {
+            at: at.to_owned(),
+            piece: piece.to_owned(),
+        }
+    }
+
+    fn wrote(at: &str, text: Option<&str>, on_the_way: bool) -> Event {
+        Event::Wrote {
+            at: at.to_owned(),
+            text: text.map(str::to_owned),
+            on_the_way,
+        }
+    }
+
+    fn taken(id: &str) -> Event {
+        Event::Taken(id.to_owned())
+    }
+
+    fn problem(text: &str) -> Event {
+        Event::Problem(text.to_owned())
+    }
+
+    fn mode(key: &str) -> Status {
+        Status {
+            mode: Some(key.to_owned()),
+            ..Status::default()
+        }
+    }
+
+    fn deny(message: Option<&str>, stop: bool) -> Answer {
+        Answer::Deny {
+            message: message.map(str::to_owned),
+            stop,
+        }
+    }
+
+    fn answers(given: Value) -> Answer {
+        Answer::Answers(given.as_object().unwrap().clone())
+    }
+
+    fn inside(name: &str) -> String {
+        let folder = if cfg!(windows) { r"C:\work\" } else { "/work/" };
+        format!("{folder}{name}")
+    }
+
+    #[test]
+    fn a_session_opens_without_its_history_and_says_what_it_offers() {
+        let mut talk = Talk::new();
+        assert_eq!(talk.sent[1], json!({"method": "initialized", "params": {}}));
+        talk.answer("account/read", json!({"account": null}));
+        assert_eq!(talk.last()["params"]["excludeTurns"], true);
+        let events = talk.answer("thread/resume", resumed("readOnly", "on-request"));
+        assert_eq!(events[0], Event::Ready);
+        assert!(matches!(&events[1], Event::Status(now)
+            if now.model.as_deref() == Some("gpt-a") && now.mode.as_deref() == Some("read-only")));
+        let Event::Offers(offers) = &events[2] else {
+            panic!("{events:?}");
+        };
+        let modes = offers.modes.iter().flatten().map(|mode| mode.key.as_str());
+        assert_eq!(
+            modes.collect::<Vec<_>>(),
+            [
+                "read-only",
+                "workspace-write",
+                "approve-for-me",
+                "skip",
+                "plan"
+            ]
+        );
+        let events = talk.answer("model/list", json!({"data": [model("gpt-a", &["low"])]}));
+        assert!(matches!(&events[..], [Event::Offers(offers)]
+            if offers.models.as_ref().unwrap()[0].efforts == ["low"]));
+        let events = talk.answer(
+            "skills/list",
+            json!({"data": [{"skills": [
+                {"name": "tidy", "description": "Tidies up", "path": "/s/SKILL.md", "enabled": true},
+                {"name": "tidy", "description": "Another", "path": "/a/SKILL.md", "enabled": true},
+                {"name": "off", "description": "", "path": "/o/SKILL.md", "enabled": false}]}]}),
+        );
+        assert!(matches!(&events[..], [Event::Offers(offers)]
+            if offers.commands.as_ref().unwrap()[COMMANDS.len()..] == [offer("tidy", "/tidy", "Tidies up")]));
+    }
+
+    #[test]
+    fn a_session_that_cannot_open_says_why() {
+        let mut talk = Talk::new();
+        let events = talk.answer(
+            "account/read",
+            json!({"account": null, "requiresOpenaiAuth": true}),
+        );
+        assert!(
+            matches!(&events[..], [Event::Gone(Some(why))] if why.starts_with("You are not signed in"))
+        );
+        for (problem, said) in [
+            (
+                "thread t1 already has an active writer",
+                "open somewhere else",
+            ),
+            ("no rollout found for thread id t1", "no messages yet"),
+            ("disk full", "could not be opened: disk full"),
+        ] {
+            let mut talk = Talk::new();
+            talk.answer("account/read", json!({"requiresOpenaiAuth": false}));
+            let events = talk.refuse("thread/resume", problem);
+            assert!(
+                matches!(&events[..], [Event::Gone(Some(why))] if why.contains(said)),
+                "{events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_waits_for_the_permissions_you_chose() {
+        let open = || {
+            let mut talk = Talk::open();
+            talk.obey(Command::Set(Status {
+                model: Some("gpt-b".to_owned()),
+                ..mode("approve-for-me")
+            }));
+            let wanted = &talk.last()["params"];
+            assert_eq!(wanted["permissions"], ":workspace");
+            assert_eq!(wanted["approvalsReviewer"], "auto_review");
+            assert_eq!(
+                (&wanted["model"], &wanted["effort"]),
+                (&json!("gpt-b"), &json!("medium"))
+            );
+            assert_eq!(talk.send("m1", "Go on"), []);
+            talk
+        };
+        let not_sent = [
+            Event::Refused("m1".to_owned()),
+            Event::Over(Ending::Failed),
+            Event::Applied(false),
+        ];
+        let mut talk = open();
+        assert_eq!(talk.answer("thread/settings/update", json!({})), []);
+        assert_eq!(talk.last()["method"], "thread/settings/update");
+        talk.hear(&[updated("default", "workspaceWrite", "auto_review")]);
+        assert_eq!(talk.last()["method"], "turn/start");
+        let events = open().hear(&[updated("default", "readOnly", "user")]);
+        assert_eq!(events[2..], not_sent);
+        let events = open().refuse("thread/settings/update", "not allowed here");
+        assert_eq!(events[0], problem("Nothing was changed: not allowed here"));
+        assert_eq!(events[2..], not_sent);
+        let mut talk = open();
+        let stopped = [
+            Event::Refused("m1".to_owned()),
+            Event::Over(Ending::Stopped),
+        ];
+        assert_eq!(talk.obey(Command::Stop), stopped);
+        talk.hear(&[updated("default", "workspaceWrite", "auto_review")]);
+        assert_eq!(talk.last()["method"], "thread/settings/update");
+    }
+
+    #[test]
+    fn a_turn_begins_works_writes_and_ends_once() {
+        let mut talk = Talk::open();
+        assert_eq!(talk.send("m1", "Look"), []);
+        assert_eq!(
+            talk.last()["params"],
+            json!({"threadId": "t1", "clientUserMessageId": "m1", "input": [{"type": "text", "text": "Look"}]})
+        );
+        let turn = json!({"turn": {"id": "a", "status": "inProgress"}});
+        assert_eq!(talk.answer("turn/start", turn), []);
+        assert_eq!(
+            talk.hear(&[began("a"), you("m1")]),
+            [Event::Began, taken("m1")]
+        );
+        let thought = |method: &str, more: Value| {
+            let mut params =
+                json!({"itemId": "r", "summaryIndex": more["part"], "delta": more["text"]});
+            params["itemId"] = "r".into();
+            told(&format!("item/reasoning/{method}"), params)
+        };
+        let events = talk.hear(&[
+            thought("summaryPartAdded", json!({"part": 0})),
+            thought("summaryTextDelta", json!({"part": 0, "text": "One"})),
+            thought("summaryPartAdded", json!({"part": 1})),
+            thought("summaryTextDelta", json!({"part": 1, "text": "Two"})),
+            completed(json!({"type": "reasoning", "id": "r", "summary": ["One", "Two"]})),
+        ]);
+        let thoughts = events.iter().filter_map(|event| match event {
+            Event::Thought { piece, .. } => Some(piece.as_str()),
+            _ => None,
+        });
+        assert_eq!(thoughts.collect::<String>(), "One\n\nTwo");
+        assert_eq!(events.last(), Some(&wrote("r", None, false)));
+        let shell = |status: &str, output: Value| {
+            json!({"type": "commandExecution", "id": "s", "command": "bash -lc ls", "status": status,
+                "commandActions": [{"type": "unknown", "command": "ls"}], "startedAtMs": 5,
+                "aggregatedOutput": output})
+        };
+        let events = talk.hear(&[
+            started(shell("inProgress", Value::Null)),
+            told(
+                "item/commandExecution/outputDelta",
+                json!({"itemId": "s", "delta": "a.rs\n"}),
+            ),
+            completed(shell("completed", json!("a.rs\n"))),
+        ]);
+        let [
+            Event::Step(running),
+            Event::Printed { id, piece: printed },
+            Event::Step(ended),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            (running.name.as_str(), running.at_ms, &running.outcome),
+            ("Shell", Some(5), &None)
+        );
+        assert_eq!((id.as_str(), printed.as_str()), ("s", "a.rs\n"));
+        assert_eq!(ended.outcome.as_ref().unwrap().output, "a.rs");
+        let usage = json!({"last": {"totalTokens": 900}, "total": {"totalTokens": 5000}, "modelContextWindow": 2000});
+        let events = talk.hear(&[
+            written("x", "All "),
+            written("x", "done"),
+            completed(json!({"type": "agentMessage", "id": "x", "text": "All done", "phase": "final_answer"})),
+            told("thread/tokenUsage/updated", json!({"tokenUsage": usage})),
+            done("a", "completed"),
+        ]);
+        assert_eq!(
+            events,
+            [
+                piece("x", "All "),
+                piece("x", "done"),
+                wrote("x", Some("All done"), false),
+                Event::Status(Status {
+                    used: Some(900),
+                    window: Some(2000),
+                    ..Status::default()
+                }),
+                Event::Over(Ending::Done)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_during_a_turn_cuts_the_text_and_counts_when_it_arrives() {
+        let mut talk = Talk::open();
+        talk.hear(&[began("a"), written("x", "Half")]);
+        talk.send("m2", "Wait");
+        assert_eq!(talk.answer("turn/start", json!({"turn": {"id": "a"}})), []);
+        assert_eq!(
+            talk.hear(&[you("m2"), written("y", "New"), written("z", "Newer")]),
+            [
+                wrote("x", None, true),
+                taken("m2"),
+                piece("y", "New"),
+                wrote("y", None, true),
+                piece("z", "Newer")
+            ]
+        );
+        let whole = json!({"type": "agentMessage", "id": "z", "text": "Newer"});
+        assert_eq!(
+            talk.hear(&[completed(whole), done("a", "completed")]),
+            [wrote("z", Some("Newer"), false), Event::Over(Ending::Done)]
+        );
+        talk.send("m3", "More");
+        assert_eq!(
+            talk.refuse(
+                "turn/start",
+                "ActiveTurnNotSteerable { turn_kind: Compact }"
+            ),
+            [
+                problem("This step takes no messages. Send it again when the step is done"),
+                Event::Refused("m3".to_owned()),
+                Event::Over(Ending::Failed)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_sent_as_the_turn_ends_keeps_the_session_busy() {
+        let mut talk = Talk::open();
+        talk.hear(&[began("a")]);
+        talk.send("m2", "More");
+        assert_eq!(talk.hear(&[done("a", "completed")]), []);
+        assert_eq!(talk.answer("turn/start", json!({"turn": {"id": "b"}})), []);
+        assert_eq!(
+            talk.hear(&[began("b"), you("m2"), done("b", "completed")]),
+            [taken("m2"), Event::Over(Ending::Done)]
+        );
+        talk.hear(&[began("c")]);
+        talk.send("m3", "Late");
+        talk.hear(&[done("c", "completed")]);
+        assert_eq!(
+            talk.answer("turn/start", json!({"turn": {"id": "c"}})),
+            [Event::Over(Ending::Done)]
+        );
+    }
+
+    #[test]
+    fn a_turn_can_be_stopped_also_before_it_began() {
+        let mut talk = Talk::open();
+        talk.hear(&[began("a")]);
+        talk.obey(Command::Stop);
+        assert_eq!(talk.last()["method"], "turn/interrupt");
+        assert_eq!(talk.last()["params"]["turnId"], "a");
+        assert_eq!(
+            talk.hear(&[written("x", "Half"), done("a", "interrupted")]),
+            [
+                piece("x", "Half"),
+                wrote("x", None, true),
+                Event::Over(Ending::Stopped)
+            ]
+        );
+        talk.send("m1", "Go");
+        talk.obey(Command::Stop);
+        assert_eq!(talk.last()["method"], "turn/start");
+        talk.hear(&[began("b")]);
+        assert_eq!(talk.last()["params"]["turnId"], "b");
+    }
+
+    #[test]
+    fn a_command_is_asked_as_it_is_written_and_each_answer_goes_back() {
+        let mut talk = Talk::open();
+        let params = json!({"threadId": "t1", "itemId": "s", "reason": "May I?",
+            "command": r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git push --force'"#,
+            "commandActions": [{"type": "unknown", "command": "git push --force"}],
+            "availableDecisions": ["accept",
+                {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["git", "push"]}},
+                {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": "a.com", "action": "deny"}}},
+                "cancel"]});
+        let approval = "item/commandExecution/requestApproval";
+        let asked = talk.ask(7, approval, params.clone());
+        assert_eq!(
+            (asked.key.as_str(), asked.tool.as_str()),
+            ("7", "PowerShell")
+        );
+        assert_eq!(asked.input, json!({"command": "git push --force"}));
+        assert_eq!(asked.why.as_deref(), Some("May I?"));
+        assert!(risk::reason(&asked.tool, &asked.input, None).is_some());
+        assert_eq!(
+            asked.lasting,
+            [(
+                "always".to_owned(),
+                "Always allow commands that start with git push".to_owned()
+            )]
+        );
+        for (answer, sent) in [
+            (Answer::Allow, json!("accept")),
+            (
+                Answer::Lasting("always".to_owned()),
+                params["availableDecisions"][1].clone(),
+            ),
+            (deny(None, false), json!("decline")),
+        ] {
+            talk.ask(8, approval, params.clone());
+            assert_eq!(talk.say("8", answer), json!({"decision": sent}));
+        }
+        let mut whole = params.clone();
+        whole["availableDecisions"][1]["acceptWithExecpolicyAmendment"]["execpolicy_amendment"] =
+            json!(["C:\\pwsh.exe", "-Command", "git push --force"]);
+        assert_eq!(
+            talk.ask(8, approval, whole).lasting[0].1,
+            "Always allow exactly this command"
+        );
+        let several = json!({"command": "/bin/bash -lc 'cat a.rs; git push --force'",
+            "commandActions": [{"type": "read", "command": "cat a.rs"}, {"type": "unknown", "command": "git push"}]});
+        let asked = talk.ask(8, approval, several);
+        assert_eq!(asked.tool, "Bash");
+        assert_eq!(asked.input["command"], "cat a.rs; git push --force");
+        let mut reach = params.clone();
+        reach["networkApprovalContext"] = json!({"host": "a.com", "protocol": "https"});
+        reach["availableDecisions"] = json!(["acceptForSession",
+            {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": "a.com", "action": "allow"}}}]);
+        let asked = talk.ask(9, approval, reach);
+        assert_eq!(
+            (asked.tool.as_str(), &asked.input["host"]),
+            ("Network", &json!("a.com"))
+        );
+        assert_eq!(asked.lasting[1].1, "Always allow access to a.com");
+        assert_eq!(
+            talk.hear(&[told("serverRequest/resolved", json!({"requestId": 9}))]),
+            [Event::Settled("9".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_no_can_say_what_to_do_instead_or_stop_the_turn() {
+        let mut talk = Talk::open();
+        let approval = "item/commandExecution/requestApproval";
+        talk.hear(&[began("a")]);
+        talk.ask(1, approval, json!({"command": "ls"}));
+        talk.obey(Command::Answer {
+            key: "1".to_owned(),
+            answer: deny(Some("Use the tests"), false),
+        });
+        let [.., no, note] = &talk.sent[..] else {
+            panic!("{:?}", talk.sent);
+        };
+        assert_eq!(no["result"], json!({"decision": "decline"}));
+        assert_eq!(note["method"], "turn/start");
+        assert_eq!(note["params"]["input"][0]["text"], "Use the tests");
+        talk.ask(2, approval, json!({"command": "ls"}));
+        talk.obey(Command::Answer {
+            key: "2".to_owned(),
+            answer: deny(Some("Not today"), true),
+        });
+        let [.., no, note, stop] = &talk.sent[..] else {
+            panic!("{:?}", talk.sent);
+        };
+        assert_eq!(no["result"], json!({"decision": "cancel"}));
+        assert_eq!(note["method"], "thread/inject_items");
+        assert_eq!(stop["method"], "turn/interrupt");
+    }
+
+    #[test]
+    fn changes_to_files_are_shown_before_they_are_allowed() {
+        let mut talk = Talk::open();
+        let mut show = |changes: Value| {
+            talk.hear(&[started(
+                json!({"type": "fileChange", "id": "f", "status": "inProgress", "changes": changes}),
+            )]);
+            let asked = talk.ask(3, "item/fileChange/requestApproval", json!({"itemId": "f"}));
+            let session = Answer::Lasting("session".to_owned());
+            assert_eq!(
+                talk.say("3", session),
+                json!({"decision": "acceptForSession"})
+            );
+            asked
+        };
+        let made = json!({"path": inside("a.rs"), "kind": {"type": "add"}, "diff": "one\n"});
+        let asked = show(json!([made]));
+        assert_eq!((asked.tool.as_str(), &asked.why), ("Write", &None));
+        assert_eq!(
+            asked.input,
+            json!({"file_path": inside("a.rs"), "content": "one\n"})
+        );
+        let diff = "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        let asked =
+            show(json!([{"path": inside("b.rs"), "kind": {"type": "update"}, "diff": diff}]));
+        assert_eq!(
+            asked.input,
+            json!({"file_path": inside("b.rs"), "old_string": "one\ntwo\n", "new_string": "one\nTWO\n"})
+        );
+        let away = if cfg!(windows) {
+            r"D:\c.rs"
+        } else {
+            "/other/c.rs"
+        };
+        let asked = show(json!([made,
+            {"path": inside("b.rs"), "kind": {"type": "update", "move_path": away},
+                "diff": format!("{diff}\n\nMoved to: {away}")},
+            {"path": inside("d.rs"), "kind": {"type": "delete"}, "diff": "gone\n"}]));
+        assert_eq!(asked.input["file_path"], away);
+        assert_eq!(
+            asked.why.unwrap(),
+            format!("Makes a.rs\nMoves b.rs to {away}\nDeletes d.rs")
+        );
+        assert_eq!(
+            asked.input["new_string"],
+            format!("Makes a.rs\none\n\nMoves b.rs to {away}\none\nTWO\n\nDeletes d.rs\n\n")
+        );
+    }
+
+    #[test]
+    fn a_subagent_shows_the_changes_it_asks_about() {
+        let mut talk = Talk::open();
+        let item = json!({"type": "fileChange", "id": "f",
+            "changes": [{"path": inside("a.rs"), "kind": {"type": "add"}, "diff": "one\n"}]});
+        let line = json!({"method": "item/started", "params": {"threadId": "t2", "item": item}});
+        assert_eq!(talk.hear(&[line]), []);
+        let place = json!({"threadId": "t2", "itemId": "f"});
+        let asked = talk.ask(3, "item/fileChange/requestApproval", place);
+        assert_eq!(asked.input["content"], "one\n");
+    }
+
+    #[test]
+    fn a_question_is_answered_by_its_id() {
+        let mut talk = Talk::open();
+        let params = json!({"questions": [{"id": "color", "header": "Colour", "question": "Which one?",
+            "options": [{"label": "Red", "description": "Warm"}]}, {"id": "name", "question": "What name?", "options": null}]});
+        let asked = talk.ask(4, "item/tool/requestUserInput", params.clone());
+        assert_eq!(asked.kind, PermissionKind::Question);
+        assert_eq!(
+            asked.input["questions"][0],
+            json!({"question": "Which one?", "header": "Colour", "multiSelect": false,
+                "options": [{"label": "Red", "description": "Warm"}]})
+        );
+        let given = answers(json!({"Which one?": "Red", "What name?": "Rose"}));
+        assert_eq!(
+            talk.say("4", given),
+            json!({"answers": {"color": {"answers": ["Red"]}, "name": {"answers": ["Rose"]}}})
+        );
+        talk.ask(5, "item/tool/requestUserInput", params);
+        assert_eq!(talk.say("5", deny(None, false)), json!({"answers": {}}));
+    }
+
+    #[test]
+    fn a_question_asked_on_the_way_is_answered_with_a_message() {
+        let mut talk = Talk::open();
+        let asks = completed(
+            json!({"type": "agentMessage", "id": "q", "text": "Which one?\n- Red", "phase": "final_answer",
+            "delivery": "async", "questions": [{"title": "Which one?", "options": ["Red"]}]}),
+        );
+        let events = talk.hear(std::slice::from_ref(&asks));
+        assert_eq!(events[0], wrote("q", Some("Which one?\n- Red"), false));
+        assert!(matches!(&events[1], Event::Asks(asked) if asked.key == "q"
+            && asked.input["questions"][0]["options"][0]["label"] == "Red"));
+        talk.say("q", answers(json!({"Which one?": "Red"})));
+        assert_eq!(talk.last()["params"]["input"][0]["text"], "Which one?\nRed");
+        talk.hear(&[asks]);
+        assert_eq!(
+            talk.send("m1", "Blue, please"),
+            [Event::Settled("q".to_owned())]
+        );
+    }
+
+    #[test]
+    fn more_permissions_are_given_for_a_turn_or_a_session() {
+        let mut talk = Talk::open();
+        let params = json!({"reason": "I need the network",
+            "permissions": {"network": {"enabled": true}, "fileSystem": null}});
+        let wanted = json!({"network": {"enabled": true}});
+        for (answer, given) in [
+            (
+                Answer::Allow,
+                json!({"permissions": wanted, "scope": "turn"}),
+            ),
+            (
+                Answer::Lasting("session".to_owned()),
+                json!({"permissions": wanted, "scope": "session"}),
+            ),
+            (
+                deny(None, false),
+                json!({"permissions": {}, "scope": "turn"}),
+            ),
+        ] {
+            let asked = talk.ask(5, "item/permissions/requestApproval", params.clone());
+            assert_eq!(asked.input, wanted);
+            assert_eq!(talk.say("5", answer), given);
+        }
+    }
+
+    #[test]
+    fn a_server_asks_to_run_a_tool_or_to_fill_in_a_form() {
+        let mut talk = Talk::open();
+        let ask = "mcpServer/elicitation/request";
+        let params = json!({"serverName": "notes", "mode": "form", "message": "Allow it?",
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+                "tool_name": "write", "tool_params": {"text": "hello"}, "tool_description": "Writes a note"},
+            "requestedSchema": {"type": "object", "properties": {}}});
+        for (answer, action, persist) in [
+            (Answer::Allow, "accept", Value::Null),
+            (
+                Answer::Lasting("always".to_owned()),
+                "accept",
+                json!("always"),
+            ),
+            (deny(None, false), "decline", Value::Null),
+        ] {
+            let asked = talk.ask(6, ask, params.clone());
+            assert_eq!(asked.tool, "mcp__notes__write");
+            assert_eq!(asked.input, json!({"text": "hello"}));
+            let sent = talk.say("6", answer);
+            assert_eq!(
+                (&sent["action"], &sent["_meta"]["persist"]),
+                (&json!(action), &persist)
+            );
+        }
+        let form = json!({"serverName": "notes", "mode": "form", "message": "Fill this in", "_meta": null,
+            "requestedSchema": {"type": "object", "properties": {
+                "count": {"type": "integer", "description": "How many"},
+                "gift": {"type": "boolean", "title": "Gift wrap"},
+                "size": {"type": "string", "oneOf": [{"const": "s", "title": "Small"}]},
+                "tags": {"type": "array", "items": {"enum": ["a", "b"]}}}}});
+        let asked = talk.ask(7, ask, form.clone());
+        assert_eq!(asked.why.as_deref(), Some("Fill this in"));
+        let given = answers(
+            json!({"count: How many": "2", "Gift wrap": "Yes", "size": "Small", "tags": "a, b"}),
+        );
+        assert_eq!(
+            talk.say("7", given)["content"],
+            json!({"count": 2, "gift": true, "size": "s", "tags": ["a", "b"]})
+        );
+        talk.ask(8, ask, form);
+        assert_eq!(talk.say("8", deny(None, false))["action"], "decline");
+        let url = json!({"serverName": "notes", "mode": "url", "message": "Sign in there", "url": "https://a.com"});
+        let asked = talk.ask(9, ask, url);
+        assert_eq!(asked.input, json!({"url": "https://a.com"}));
+    }
+
+    #[test]
+    fn a_plan_waits_for_a_yes_and_then_leaves_plan_mode() {
+        let mut talk = Talk::open();
+        talk.hear(&[updated("plan", "workspaceWrite", "user"), began("a")]);
+        let plan = completed(json!({"type": "plan", "id": "p", "text": "# The plan\n"}));
+        let events = talk.hear(&[
+            told(
+                "item/plan/delta",
+                json!({"itemId": "p", "delta": "# The plan\n"}),
+            ),
+            plan.clone(),
+            done("a", "completed"),
+        ]);
+        let [text, whole, over, Event::Asks(asked)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*text, piece("p", "# The plan\n"));
+        assert_eq!(*whole, wrote("p", Some("# The plan\n"), false));
+        assert_eq!(*over, Event::Over(Ending::Done));
+        assert_eq!(
+            (asked.kind, asked.plan.as_deref()),
+            (PermissionKind::Plan, Some("# The plan\n"))
+        );
+        talk.say(PLAN, Answer::Allow);
+        let leave = &talk.last()["params"];
+        assert_eq!(leave["collaborationMode"]["mode"], "default");
+        assert_eq!(leave["permissions"], Value::Null);
+        let events = talk.hear(&[updated("default", "workspaceWrite", "user")]);
+        assert!(matches!(&events[..], [Event::Status(_)]));
+        let go = &talk.last()["params"];
+        assert_eq!(go["input"][0]["text"], "Implement the plan.");
+        assert_eq!(go["clientUserMessageId"], Value::Null);
+        talk.answer("turn/start", json!({"turn": {"id": "b"}}));
+        let events = talk.hear(&[began("b"), plan, done("b", "interrupted")]);
+        assert_eq!(events.last(), Some(&Event::Over(Ending::Stopped)));
+    }
+
+    #[test]
+    fn a_plan_starts_in_the_mode_you_chose_for_it() {
+        let mut talk = Talk::open();
+        let plan = completed(json!({"type": "plan", "id": "p", "text": "# The plan"}));
+        talk.hear(&[updated("plan", "workspaceWrite", "user"), began("a")]);
+        talk.hear(&[plan, done("a", "completed")]);
+        talk.obey(Command::Set(mode("read-only")));
+        let sent = talk.sent.len();
+        talk.say(PLAN, Answer::Allow);
+        assert_eq!(talk.sent.len(), sent);
+        let events = talk.hear(&[updated("default", "readOnly", "user")]);
+        assert_eq!(events[1..], [Event::Applied(true)]);
+        assert_eq!(talk.sent.len(), sent + 1);
+        let go = &talk.last()["params"];
+        assert_eq!(go["input"][0]["text"], "Implement the plan.");
+    }
+
+    #[test]
+    fn a_skill_waits_until_the_skills_are_known() {
+        let mut talk = Talk::open();
+        talk.codex.skills = None;
+        talk.codex.ask_skills(&mut talk.out);
+        assert_eq!(talk.send("m1", "/tidy the tests"), []);
+        assert_eq!(talk.send("m2", "And then this"), []);
+        assert_eq!(talk.last()["method"], "skills/list");
+        talk.skills(&[json!({"name": "tidy", "path": "/s/SKILL.md", "enabled": true})]);
+        let [.., first, second] = &talk.sent[..] else {
+            panic!("{:?}", talk.sent);
+        };
+        assert_eq!(first["params"]["input"][1]["path"], "/s/SKILL.md");
+        assert_eq!(second["params"]["input"][0]["text"], "And then this");
+    }
+
+    #[test]
+    fn commands_of_the_terminal_become_requests_or_are_refused() {
+        let mut talk = Talk::open();
+        let skills = [("tidy", "/s/SKILL.md"), ("tidy up", "/u/SKILL.md")]
+            .map(|(name, path)| (name.to_owned(), path.to_owned()));
+        talk.codex.skills = Some(skills.to_vec());
+        for (text, method, params) in [
+            (
+                "/compact",
+                "thread/compact/start",
+                json!({"threadId": "t1"}),
+            ),
+            (
+                "/review",
+                "review/start",
+                json!({"threadId": "t1", "delivery": "inline", "target": {"type": "uncommittedChanges"}}),
+            ),
+            (
+                "/review the names",
+                "review/start",
+                json!({"threadId": "t1", "delivery": "inline",
+                    "target": {"type": "custom", "instructions": "the names"}}),
+            ),
+            (
+                "/rename Tidy up",
+                "thread/name/set",
+                json!({"threadId": "t1", "name": "Tidy up"}),
+            ),
+            (
+                "/stop",
+                "thread/backgroundTerminals/clean",
+                json!({"threadId": "t1"}),
+            ),
+            (
+                "!ls -a",
+                "thread/shellCommand",
+                json!({"threadId": "t1", "command": "ls -a"}),
+            ),
+        ] {
+            assert_eq!(talk.send("m1", text), []);
+            assert_eq!(
+                (&talk.last()["method"], &talk.last()["params"]),
+                (&json!(method), &params)
+            );
+            assert_eq!(talk.answer(method, json!({}))[0], taken("m1"));
+        }
+        talk.send("m2", "/tidy the tests");
+        assert_eq!(
+            talk.last()["params"]["input"],
+            json!([{"type": "text", "text": "/tidy the tests"},
+                {"type": "skill", "name": "tidy", "path": "/s/SKILL.md"}])
+        );
+        talk.send("m2", "/tidy up the tests");
+        assert_eq!(
+            talk.last()["params"]["input"][1],
+            json!({"type": "skill", "name": "tidy up", "path": "/u/SKILL.md"})
+        );
+        assert_eq!(
+            talk.send("m3", "/theme")[0],
+            problem("/theme works only in the terminal")
+        );
+        talk.hear(&[began("a")]);
+        assert_eq!(
+            talk.send("m4", "/compact"),
+            [
+                problem("Wait until the answer is done, then send /compact again"),
+                Event::Refused("m4".to_owned())
+            ]
+        );
+        talk.obey(Command::Send {
+            id: "m5".to_owned(),
+            text: "/work/a.png is it".to_owned(),
+            pictures: vec![PathBuf::from("/work/a.png")],
+        });
+        assert_eq!(
+            talk.last()["params"]["input"],
+            json!([{"type": "localImage", "path": "/work/a.png"},
+                {"type": "text", "text": "/work/a.png is it"}])
+        );
+    }
+
+    #[test]
+    fn a_message_that_starts_no_turn_is_over_unless_one_runs() {
+        let mut talk = Talk::open();
+        let over = |ending: Ending| [Event::Over(ending)];
+        let refused = |id: &str| Event::Refused(id.to_owned());
+        let failed = |id: &str| [refused(id), Event::Over(Ending::Failed)];
+        talk.send("m1", "/rename Tidy up");
+        assert_eq!(
+            talk.answer("thread/name/set", json!({}))[1..],
+            over(Ending::Done)
+        );
+        talk.send("m2", "Look");
+        assert_eq!(talk.refuse("turn/start", "no")[1..], failed("m2"));
+        talk.send("m3", "/compact");
+        assert_eq!(talk.refuse("thread/compact/start", "no")[1..], failed("m3"));
+        assert_eq!(
+            talk.send("m4", "/theme")[1..],
+            [refused("m4"), Event::Over(Ending::Refused)]
+        );
+        talk.send("m5", "/compact");
+        assert_eq!(talk.answer("thread/compact/start", json!({}))[1..], []);
+        talk.send("m6", "Look");
+        assert_eq!(talk.send("m7", "/compact")[1..], [refused("m7")]);
+        assert_eq!(talk.last()["method"], "turn/start");
+        assert_eq!(talk.answer("turn/start", json!({"turn": {"id": "a"}})), []);
+        talk.hear(&[began("a")]);
+        assert_eq!(talk.send("m8", "/theme")[1..], [refused("m8")]);
+        talk.send("m9", "/rename Tidy up");
+        assert_eq!(talk.answer("thread/name/set", json!({}))[1..], []);
+        assert_eq!(talk.hear(&[done("a", "completed")]), over(Ending::Done));
+    }
+
+    #[test]
+    fn a_problem_is_told_once_and_a_retry_is_told_too() {
+        let mut talk = Talk::open();
+        let limit = json!({"message": "You've hit your usage limit", "codexErrorInfo": "usageLimitExceeded"});
+        let events = talk.hear(&[
+            began("a"),
+            told(
+                "error",
+                json!({"willRetry": true, "error": {"message": "Reconnecting... 1/5", "additionalDetails": "Too busy"}}),
+            ),
+            told("error", json!({"willRetry": false, "error": limit})),
+            told(
+                "turn/completed",
+                json!({"turn": {"id": "a", "status": "failed", "error": limit}}),
+            ),
+        ]);
+        assert_eq!(
+            events,
+            [
+                Event::Began,
+                problem("Reconnecting... 1/5: Too busy"),
+                problem("You've hit your usage limit"),
+                Event::Over(Ending::Failed)
+            ]
+        );
+        assert_eq!(
+            complaint(&json!({"message": r#"{"error":{"message":"No such model"}}"#})),
+            "No such model"
+        );
+    }
+
+    #[test]
+    fn a_change_of_model_or_mode_shows_when_it_took_effect() {
+        let mut talk = Talk::open();
+        talk.obey(Command::Set(Status {
+            model: Some("gpt-b".to_owned()),
+            ..Status::default()
+        }));
+        assert_eq!(
+            talk.last()["params"],
+            json!({"threadId": "t1", "model": "gpt-b", "effort": "medium"})
+        );
+        assert_eq!(talk.answer("thread/settings/update", json!({})), []);
+        assert_eq!(talk.obey(Command::Set(mode(PLAN))), []);
+        assert_eq!(talk.last()["params"]["model"], "gpt-b");
+        let mut changed = updated("default", "workspaceWrite", "user");
+        changed["params"]["threadSettings"]["model"] = "gpt-b".into();
+        changed["params"]["threadSettings"]["effort"] = "medium".into();
+        talk.hear(&[changed]);
+        assert_eq!(
+            talk.last()["params"],
+            json!({"threadId": "t1", "collaborationMode": {"mode": "plan", "settings":
+                {"model": "gpt-b", "reasoning_effort": "medium", "developer_instructions": null}}})
+        );
+        let events = talk.hear(&[updated("plan", "workspaceWrite", "user")]);
+        assert!(
+            matches!(&events[..], [Event::Status(now), Event::Applied(true)]
+            if now.mode.as_deref() == Some("plan"))
+        );
+        talk.sent.clear();
+        talk.obey(Command::Set(Status {
+            model: Some("gpt-a".to_owned()),
+            effort: Some("low".to_owned()),
+            ..mode(PLAN)
+        }));
+        assert!(talk.sent.is_empty());
+        talk.obey(Command::Set(mode("skip")));
+        assert_eq!(talk.last()["params"]["approvalPolicy"], "never");
+        let events = talk.refuse("thread/settings/update", "not allowed here");
+        assert_eq!(events[0], problem("Nothing was changed: not allowed here"));
+        assert!(matches!(&events[1], Event::Status(now) if now.mode.as_deref() == Some("plan")));
+    }
+
+    #[test]
+    fn commands_left_in_the_background_are_counted() {
+        let mut talk = Talk::open();
+        let status = |count| {
+            [Event::Status(Status {
+                background: Some(count),
+                ..Status::default()
+            })]
+        };
+        talk.hear(&[began("a"), done("a", "completed")]);
+        let list = "thread/backgroundTerminals/list";
+        assert_eq!(
+            talk.answer(list, json!({"data": [{"processId": "1"}]})),
+            status(1)
+        );
+        talk.hear(&[completed(
+            json!({"type": "commandExecution", "id": "s", "status": "completed"}),
+        )]);
+        assert_eq!(talk.answer(list, json!({"data": []})), status(0));
+    }
+
+    #[test]
+    fn what_is_not_known_is_refused_or_left_alone() {
+        let mut talk = Talk::open();
+        let events = talk.hear(&[
+            json!({"id": 3, "method": "item/tool/call", "params": {}}),
+            json!({"method": "turn/started", "params": {"threadId": "helper", "turn": {"id": "h"}}}),
+            told("something/new", json!({})),
+            started(json!({"type": "somethingNew", "id": "n"})),
+            json!({"id": 99, "result": {}}),
+        ]);
+        assert_eq!(events, []);
+        assert!(talk.last()["error"].is_object());
+    }
+
+    #[test]
+    fn what_is_written_live_gives_way_to_what_is_saved() {
+        let mut talk = Talk::open();
+        let mut shown = Conversation::default();
+        let path = std::env::temp_dir().join(format!("lattice-codex-{}", std::process::id()));
+        let mut saved = String::new();
+        let mut from = 0;
+        let mut save = |shown: &mut Conversation, lines: &[Value]| {
+            for line in lines {
+                let kind = if line["type"] == "item_completed" {
+                    "event_msg"
+                } else {
+                    "response_item"
+                };
+                saved += &format!("{}\n", json!({"type": kind, "payload": line}));
+            }
+            fs::write(&path, &saved).unwrap();
+            let read = transcript::read(Agent::Codex, &path, from).unwrap();
+            from = read.read_to;
+            shown.take(read);
+        };
+        let message = |role: &str, phase: &str, text: &str| json!({"type": "message", "role": role, "phase": phase, "content": [{"text": text}]});
+        save(&mut shown, &[message("user", "", "Before")]);
+        shown.say("m1".to_owned(), "Look".to_owned());
+        talk.send("m1", "Look");
+        let command = |status: &str| {
+            json!({"type": "commandExecution", "id": "c1", "command": "bash -lc ls", "status": status,
+                "commandActions": [{"type": "unknown", "command": "ls"}], "aggregatedOutput": "no", "exitCode": 3, "durationMs": 9})
+        };
+        for event in talk.hear(&[
+            began("a"),
+            you("m1"),
+            written("x", "I will "),
+            written("x", "look"),
+            completed(json!({"type": "agentMessage", "id": "x", "text": "I will look", "phase": "commentary"})),
+            started(command("inProgress")),
+        ]) {
+            shown.hear(event);
+        }
+        save(
+            &mut shown,
+            &[
+                message("user", "", "Look"),
+                message("assistant", "commentary", "I will look"),
+                json!({"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}),
+            ],
+        );
+        assert!(!shown.is_live());
+        assert!(matches!(shown.entries.last(), Some(Entry::Step(step))
+            if step.name == "Shell" && step.outcome.is_none()));
+        for event in talk.hear(&[
+            completed(command("failed")),
+            written("y", "Here it is\n"),
+            told(
+                "item/plan/delta",
+                json!({"itemId": "p", "delta": "# The plan\n"}),
+            ),
+            completed(json!({"type": "agentMessage", "id": "y", "text": "Here it is\n", "phase": "final_answer"})),
+            completed(json!({"type": "plan", "id": "p", "text": "# The plan\n"})),
+            completed(json!({"type": "agentMessage", "id": "q", "text": "Which one?", "phase": "final_answer", "delivery": "async"})),
+            done("a", "completed"),
+        ]) {
+            shown.hear(event);
+        }
+        shown.finish();
+        save(
+            &mut shown,
+            &[
+                json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": "c1",
+                    "command": ["bash", "-lc", "ls"], "parsed_cmd": [{"type": "unknown", "cmd": "ls"}],
+                    "status": "failed", "aggregated_output": "no", "exit_code": 3, "duration": {"secs": 0, "nanos": 9_000_000}}}),
+                json!({"type": "function_call_output", "call_id": "c1",
+                    "output": "Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 3\nOutput:\nno"}),
+                message(
+                    "assistant",
+                    "final_answer",
+                    "Here it is\n<proposed_plan>\n# The plan\n</proposed_plan>\n",
+                ),
+                json!({"type": "function_call", "call_id": "q", "name": "request_user_input_async", "arguments": "{}"}),
+                json!({"type": "item_completed", "item": {"type": "AgentMessage", "id": "q", "phase": "final_answer",
+                    "delivery": "async", "content": [{"type": "Text", "text": "Which one?"}]}}),
+            ],
+        );
+        let whole = transcript::read(Agent::Codex, &path, 0).unwrap();
+        assert_eq!(shown.entries, whole.entries);
+        assert_eq!(whole.entries.len(), 7);
+        assert!(matches!(&whole.entries[3], Entry::Step(step)
+            if step.name == "Shell" && step.outcome.as_ref().unwrap().code == Some(3)));
+        fs::remove_file(path).unwrap();
+    }
+}

@@ -1,7 +1,9 @@
 use super::links::open_link;
-use super::request_body::{Body, facts, has_secrets};
+use super::request_body::{Body, facts, has_secrets, small};
 use super::{Hub, icon, now_ms, tool};
+use crate::agents::Agent;
 use crate::beacon::ask;
+use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{MONO_FONT, ink};
@@ -10,11 +12,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -73,8 +76,23 @@ fn rule(text: &str, scope: usize) -> Option<Value> {
     })
 }
 
+type Answering = Rc<dyn Fn(Answer, &mut App)>;
+
+pub type Keys = (&'static str, &'static str);
+pub const LETTERS: Keys = ("A", "D");
+pub const WITH_ALT: Keys = ("Alt+Y", "Alt+N");
+
+struct Here {
+    agent: Agent,
+    why: Option<String>,
+    lasting: Vec<(String, String)>,
+    answer: Answering,
+}
+
 pub struct RequestCard {
     hub: Entity<Hub>,
+    here: Option<Here>,
+    text: f32,
     request: PendingDecision,
     questions: Vec<Question>,
     picked: Vec<Vec<String>>,
@@ -90,7 +108,7 @@ pub struct RequestCard {
     danger: Option<String>,
     armed: Option<Instant>,
     came: Instant,
-    keys: bool,
+    keys: Option<Keys>,
     _feedback: Subscription,
 }
 
@@ -125,7 +143,9 @@ impl RequestCard {
                 .flatten(),
             armed: None,
             came: Instant::now(),
-            keys: false,
+            keys: None,
+            here: None,
+            text: 13.,
             hub,
             rule: cx.new(|cx| InputState::new(window, cx).default_value(rule)),
             scope,
@@ -142,8 +162,59 @@ impl RequestCard {
         }
     }
 
+    pub fn here(
+        hub: Entity<Hub>,
+        asked: Asked,
+        (agent, session_id, cwd): (Agent, String, Option<String>),
+        answer: Answering,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let request = PendingDecision {
+            id: 0,
+            session_id,
+            agent_id: None,
+            tool_name: asked.tool,
+            tool_input: asked.input,
+            permission_suggestions: Value::Null,
+            kind: asked.kind,
+            created_ms: now_ms(),
+            tool_use_id: None,
+            preview: String::new(),
+            cwd,
+            permission_mode: None,
+            agent_type: None,
+            expires_ms: 0,
+            plan: asked.plan,
+        };
+        Self {
+            here: Some(Here {
+                agent,
+                why: asked.why.filter(|why| !why.trim().is_empty()),
+                lasting: asked.lasting,
+                answer,
+            }),
+            ..Self::new(hub, request, window, cx)
+        }
+    }
+
     pub fn id(&self) -> u64 {
         self.request.id
+    }
+
+    fn size(&self) -> Size {
+        match self.here {
+            Some(_) => Size::Medium,
+            None => Size::Small,
+        }
+    }
+
+    fn words(&self) -> Pixels {
+        px(self.text)
+    }
+
+    fn small(&self) -> Pixels {
+        small(self.text)
     }
 
     fn settled(&self) -> bool {
@@ -157,11 +228,29 @@ impl RequestCard {
     }
 
     fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
-        if !self.settled() {
+        if self.sending || !self.settled() {
             return;
         }
         self.sending = true;
         cx.notify();
+        if let Some(here) = &self.here {
+            let answering = here.answer.clone();
+            return answering(
+                match decision {
+                    Decision::Deny { message } => Answer::Deny {
+                        message,
+                        stop: false,
+                    },
+                    Decision::DenyAndStop { message } => Answer::Deny {
+                        message,
+                        stop: true,
+                    },
+                    Decision::Answer { answers } => Answer::Answers(answers),
+                    _ => Answer::Allow,
+                },
+                cx,
+            );
+        }
         let request = Request::Decide {
             id: self.request.id,
             decision,
@@ -205,6 +294,16 @@ impl RequestCard {
         }
     }
 
+    fn allow_from_now_on(&mut self, key: String, cx: &mut Context<Self>) {
+        let is_open = !self.sending && self.settled();
+        if let Some(here) = self.here.as_ref().filter(|_| is_open) {
+            let answering = here.answer.clone();
+            self.sending = true;
+            cx.notify();
+            answering(Answer::Lasting(key), cx);
+        }
+    }
+
     fn turn_mask(&mut self, cx: &mut Context<Self>) {
         self.masked = !self.masked;
         if self.body.is_some() {
@@ -226,9 +325,45 @@ impl RequestCard {
             return;
         }
         match key {
+            "a" if self.request.kind == PermissionKind::Question => self.send_answers(cx),
             "a" => self.allow(cx),
             "d" => self.deny(false, cx),
+            _ if self.request.kind == PermissionKind::Question => {
+                let at = self.asks_now();
+                let option = key.parse::<usize>().ok().and_then(|number| {
+                    let options = &self.questions.get(at)?.options;
+                    let (label, _) = options.get(number.checked_sub(1)?)?;
+                    Some(label.clone())
+                });
+                if let Some(label) = option {
+                    self.pick(at, label, cx);
+                }
+            }
             _ => window.focus(&self.feedback.focus_handle(cx), cx),
+        }
+    }
+
+    fn asks_now(&self) -> usize {
+        let open = self.picked.iter().position(Vec::is_empty);
+        open.unwrap_or(self.picked.len().saturating_sub(1))
+    }
+
+    fn pick(&mut self, at: usize, label: String, cx: &mut Context<Self>) {
+        let picked = &mut self.picked[at];
+        if picked.contains(&label) {
+            picked.retain(|other| *other != label);
+        } else {
+            if !self.questions[at].several {
+                picked.clear();
+            }
+            picked.push(label);
+        }
+        cx.notify();
+    }
+
+    fn send_answers(&mut self, cx: &mut Context<Self>) {
+        if let Some(answers) = answers(&self.questions, &self.all_picked(cx)) {
+            self.decide(Decision::Answer { answers }, cx);
         }
     }
 
@@ -256,7 +391,7 @@ impl RequestCard {
             .border_color(ink.outline_strong)
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(self.small())
                     .text_color(ink.muted)
                     .child("Always allow what matches"),
             )
@@ -276,7 +411,7 @@ impl RequestCard {
                             .rounded(px(6.))
                             .border_1()
                             .border_color(if on { ink.text } else { ink.outline_strong })
-                            .text_size(px(12.))
+                            .text_size(self.small())
                             .text_color(if on { ink.text } else { ink.muted })
                             .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
@@ -321,6 +456,14 @@ impl RequestCard {
             )
     }
 
+    fn hint(&self, key: String) -> Div {
+        div()
+            .font_family(MONO_FONT)
+            .text_size(px(if self.here.is_some() { 13. } else { 12. }))
+            .opacity(0.8)
+            .child(key)
+    }
+
     fn all_picked(&self, cx: &App) -> Vec<Vec<String>> {
         self.picked
             .iter()
@@ -343,7 +486,7 @@ impl RequestCard {
                 .gap_2()
                 .child(if unread(&self.request) {
                     div()
-                        .text_size(px(12.5))
+                        .text_size(self.small())
                         .text_color(ink.muted)
                         .child("The plan is still loading. Read it in the session")
                         .into_any_element()
@@ -374,7 +517,7 @@ impl RequestCard {
                         .into_iter()
                         .flatten()
                         .map(|allowed| {
-                            div().text_size(px(12.)).child(self.readable(&format!(
+                            div().text_size(self.small()).child(self.readable(&format!(
                                 "Also asks to allow {}: {}",
                                 allowed["tool"].as_str().unwrap_or_default(),
                                 allowed["prompt"].as_str().unwrap_or_default()
@@ -389,13 +532,14 @@ impl RequestCard {
                         .gap_1p5()
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(self.words())
                                 .child(self.readable(&question.text)),
                         )
                         .children(question.options.iter().enumerate().map(
                             |(index, (label, about))| {
                                 let chosen = self.picked[at].contains(label);
-                                let (label, several) = (label.clone(), question.several);
+                                let label = label.clone();
+                                let has_key = self.here.is_some() && at == self.asks_now();
                                 h_flex()
                                     .id(at * 100 + index)
                                     .items_start()
@@ -414,38 +558,34 @@ impl RequestCard {
                                         v_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(div().text_size(px(12.5)).child(label.clone()))
+                                            .child(
+                                                div().text_size(self.words()).child(label.clone()),
+                                            )
                                             .when(!about.is_empty(), |this| {
                                                 this.child(
                                                     div()
-                                                        .text_size(px(11.5))
+                                                        .text_size(self.small())
                                                         .text_color(ink.muted)
                                                         .child(about.clone()),
                                                 )
                                             }),
                                     )
                                     .when(chosen, |this| this.child(icon(IconName::Check, 13.)))
+                                    .when(has_key && index < 9, |this| {
+                                        this.child(self.hint(format!("Alt+{}", index + 1)))
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let picked = &mut this.picked[at];
-                                        if picked.contains(&label) {
-                                            picked.retain(|other| *other != label);
-                                        } else {
-                                            if !several {
-                                                picked.clear();
-                                            }
-                                            picked.push(label.clone());
-                                        }
-                                        cx.notify();
+                                        this.pick(at, label.clone(), cx);
                                     }))
                             },
                         ))
-                        .child(Input::new(&self.other[at]).small())
+                        .child(Input::new(&self.other[at]).with_size(self.size()))
                 }))
                 .into_any_element(),
             PermissionKind::Tool => self
                 .body
                 .as_ref()
-                .map_or_else(div, |body| body.show(cx))
+                .map_or_else(div, |body| body.show(self.small(), cx))
                 .into_any_element(),
         }
     }
@@ -455,6 +595,9 @@ impl Render for RequestCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
+        if self.here.is_some() {
+            self.text = hub.settings.conversation_text_size;
+        }
         let about = hub
             .live
             .asking(&self.request.session_id)
@@ -464,12 +607,15 @@ impl Render for RequestCard {
             .collect::<Vec<_>>()
             .join(" · ");
         let kind = self.request.kind;
+        let agent = self.here.as_ref().map_or(Agent::Claude, |here| here.agent);
+        let agent = agent.name();
         let title = match kind {
             PermissionKind::Tool => format!("Allow {}?", self.request.tool_name),
-            PermissionKind::Question => "Claude has a question".to_owned(),
-            PermissionKind::Plan => "Claude has a plan ready".to_owned(),
+            PermissionKind::Question => format!("{agent} has a question"),
+            PermissionKind::Plan => format!("{agent} has a plan ready"),
         };
-        let reply = answers(&self.questions, &self.all_picked(cx));
+        let why = self.here.as_ref().and_then(|here| here.why.clone());
+        let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
         v_flex()
             .gap_3()
             .p_4()
@@ -486,14 +632,16 @@ impl Render for RequestCard {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_semibold().text_size(px(13.)).child(title))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(ink.muted)
-                                    .child(about),
-                            ),
+                            .child(div().font_semibold().text_size(self.words()).child(title))
+                            .when(self.here.is_none(), |this| {
+                                this.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(self.small())
+                                        .text_color(ink.muted)
+                                        .child(about),
+                                )
+                            }),
                     )
                     .when(self.secrets, |this| {
                         this.child(
@@ -514,11 +662,17 @@ impl Render for RequestCard {
                         )
                     }),
             )
+            .children(why.map(|why| {
+                div()
+                    .text_size(self.small())
+                    .text_color(ink.muted)
+                    .child(self.readable(&why))
+            }))
             .child(self.body(cx))
             .children(self.danger.clone().map(|reason| {
                 h_flex()
                     .gap_1p5()
-                    .text_size(px(12.))
+                    .text_size(self.small())
                     .text_color(ink.danger)
                     .child(icon(IconName::TriangleAlert, 12.))
                     .child(format!("This can destroy something: {reason}"))
@@ -528,30 +682,19 @@ impl Render for RequestCard {
                     return this.child(self.always(cx));
                 }
                 this.when(kind != PermissionKind::Question, |this| {
-                    this.child(Input::new(&self.feedback).small())
+                    this.child(Input::new(&self.feedback).with_size(self.size()))
                 })
-                .child(self.buttons(kind, reply, cx))
+                .child(self.buttons(kind, is_answered, cx))
             })
     }
 }
 
 impl RequestCard {
-    fn buttons(
-        &self,
-        kind: PermissionKind,
-        reply: Option<Map<String, Value>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn buttons(&self, kind: PermissionKind, is_answered: bool, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let hint = |key: &'static str| {
-            self.keys.then(|| {
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(10.5))
-                    .opacity(0.6)
-                    .child(key)
-            })
-        };
+        let hint = |key: &str| self.hint(key.to_owned());
+        let allow = self.keys.map(|(allow, _)| hint(allow));
+        let deny = self.keys.map(|(_, deny)| hint(deny));
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -560,15 +703,12 @@ impl RequestCard {
                 PermissionKind::Question => this.child(
                     Button::new("answer")
                         .primary()
-                        .small()
+                        .with_size(self.size())
                         .label("Send answer")
+                        .children(allow.filter(|_| self.here.is_some()))
                         .loading(self.sending)
-                        .disabled(reply.is_none())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(answers) = reply.clone() {
-                                this.decide(Decision::Answer { answers }, cx);
-                            }
-                        })),
+                        .disabled(!is_answered)
+                        .on_click(cx.listener(|this, _, _, cx| this.send_answers(cx))),
                 ),
                 _ => this
                     .child(
@@ -580,19 +720,39 @@ impl RequestCard {
                                     button.primary()
                                 }
                             })
-                            .small()
+                            .with_size(self.size())
                             .label(match kind {
                                 PermissionKind::Plan => "Approve plan",
                                 _ if self.armed.is_some() => "Press again to allow",
                                 _ => "Allow",
                             })
-                            .children(hint("A"))
+                            .children(allow)
                             .loading(self.sending)
                             .disabled(unread(&self.request))
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
                     )
+                    .children(
+                        self.here
+                            .iter()
+                            .filter(|_| self.danger.is_none())
+                            .flat_map(|here| &here.lasting)
+                            .map(|(key, label)| {
+                                let lasting = key.clone();
+                                Button::new(SharedString::from(format!("lasting-{key}")))
+                                    .max_w_full()
+                                    .with_size(self.size())
+                                    .label(label.clone())
+                                    .tooltip(label.clone())
+                                    .disabled(self.sending)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.allow_from_now_on(lasting.clone(), cx);
+                                    }))
+                            }),
+                    )
                     .when(
-                        kind == PermissionKind::Tool && self.danger.is_none(),
+                        kind == PermissionKind::Tool
+                            && self.danger.is_none()
+                            && self.here.is_none(),
                         |this| {
                             this.child(
                                 Button::new("always")
@@ -610,13 +770,13 @@ impl RequestCard {
             .child(
                 Button::new("deny")
                     .ghost()
-                    .small()
+                    .with_size(self.size())
                     .label(if kind == PermissionKind::Plan {
                         "Keep planning"
                     } else {
                         "Deny"
                     })
-                    .children(hint("D"))
+                    .children(deny)
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, _, cx| this.deny(false, cx))),
             )
@@ -624,7 +784,7 @@ impl RequestCard {
                 this.child(
                     Button::new("stop")
                         .ghost()
-                        .small()
+                        .with_size(self.size())
                         .label("Deny and stop")
                         .disabled(self.sending)
                         .on_click(cx.listener(|this, _, _, cx| this.deny(true, cx))),
@@ -637,7 +797,7 @@ pub fn sync<V: 'static>(
     cards: &mut Vec<Entity<RequestCard>>,
     hub: &Entity<Hub>,
     concerns: impl Fn(&Hub, &str) -> bool,
-    keys: bool,
+    keys: Option<Keys>,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
@@ -678,11 +838,16 @@ pub fn sync<V: 'static>(
     if moved {
         settle(cards, cx);
     }
+    show_keys(cards, keys, cx);
+}
+
+pub fn show_keys(cards: &[Entity<RequestCard>], keys: Option<Keys>, cx: &mut App) {
     for (at, card) in cards.iter().enumerate() {
-        let keys = keys && at == 0;
+        let keys = keys.filter(|_| at == 0);
         if card.read(cx).keys != keys {
             card.update(cx, |card, cx| {
                 card.keys = keys;
+                card.came = Instant::now();
                 cx.notify();
             });
         }
@@ -711,10 +876,14 @@ pub fn press(
 ) {
     let key = event.keystroke.key.as_str();
     let first = cards.first().filter(|card| {
-        card.read(cx).request.kind != PermissionKind::Question
-            && !event.is_held
-            && !event.keystroke.modifiers.modified()
-            && matches!(key, "a" | "d" | "m")
+        let card = card.read(cx);
+        let is_known = match card.request.kind {
+            PermissionKind::Question => {
+                card.here.is_some() && (matches!(key, "a" | "d") || key.parse::<u8>().is_ok())
+            }
+            _ => matches!(key, "a" | "d" | "m"),
+        };
+        is_known && !event.is_held && !event.keystroke.modifiers.modified()
     });
     if let Some(card) = first {
         cx.stop_propagation();

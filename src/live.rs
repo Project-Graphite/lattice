@@ -448,10 +448,10 @@ pub fn last_words(home: &Path, id: &str, activity: Activity) -> Option<String> {
 fn last_of(entries: Vec<Entry>, activity: Activity) -> Option<String> {
     let asks = activity == Activity::NeedsYou;
     let last = entries.into_iter().rev().find_map(|entry| match entry {
-        Entry::Tool { name, detail } if asks => Some(if detail.starts_with('{') {
-            name
+        Entry::Step(step) if asks => Some(if step.detail.starts_with('{') {
+            step.name
         } else {
-            format!("{name}: {detail}")
+            format!("{}: {}", step.name, step.detail)
         }),
         Entry::Reply(text) | Entry::Note(text) if !asks => {
             Some(text.replace("**", "").replace('`', ""))
@@ -557,6 +557,7 @@ pub fn answers(questions: &[Question], picked: &[Vec<String>]) -> Option<Map<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::steps::Step;
 
     fn session(id: &str, activity: Activity, since_ms: u64) -> LiveSession {
         LiveSession {
@@ -636,10 +637,7 @@ mod tests {
     fn the_last_words_are_the_reply_or_what_is_asked_for() {
         let entries = vec![
             Entry::Reply("**Done.**\nThe `gate` opens again.".to_owned()),
-            Entry::Tool {
-                name: "Bash".to_owned(),
-                detail: "npm test".to_owned(),
-            },
+            Entry::Step(Box::new(Step::new("", "Bash", &"npm test".into()))),
         ];
         let last = |activity| last_of(entries.clone(), activity).unwrap();
         assert_eq!(last(Activity::Idle), "Done. The gate opens again.");

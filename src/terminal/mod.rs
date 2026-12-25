@@ -1,18 +1,24 @@
 mod draft;
 mod element;
 mod find;
+pub use find::Find;
 mod keys;
 mod links;
 mod marks;
 mod problems;
+mod question;
 mod shells;
 mod tags;
 
+use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
+use crate::agents::terminal_state::{Told, read};
+use crate::live::Activity;
 use crate::settings::Settings;
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
+pub use question::Question;
 pub use shells::tagged;
 
 use crate::mailbox::Mailbox;
@@ -131,6 +137,7 @@ pub struct Terminal {
     exit_code: Option<i32>,
     stopped: bool,
     pid: Option<u32>,
+    tells: Option<PathBuf>,
     marked: Option<String>,
     chosen: Option<draft::Chosen>,
     selecting: bool,
@@ -287,6 +294,7 @@ const FIRST_SIZE: GridSize = GridSize {
 };
 
 const LINES_READ: i32 = 600;
+const BOTTOM_LINES: usize = 12;
 
 fn tail(text: &str, most: usize) -> String {
     let lines = text.trim_end().lines().collect::<Vec<_>>();
@@ -351,6 +359,7 @@ impl Terminal {
             exit_code: None,
             stopped: false,
             pid: None,
+            tells: None,
             marked: None,
             chosen: None,
             selecting: false,
@@ -535,6 +544,53 @@ impl Terminal {
                 true
             }
             None => false,
+        }
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub fn seen(&self, path: &Path) -> String {
+        if self.launch.program == "wsl.exe" {
+            wsl::inside(path)
+        } else {
+            path.to_string_lossy().replace('\\', "/")
+        }
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.launch.args
+    }
+
+    pub fn tells_in(&mut self, file: PathBuf) {
+        self.tells = Some(file);
+    }
+
+    pub fn told(&self) -> Option<Told> {
+        read(self.tells.as_deref()?)
+    }
+
+    pub fn seems(&self, agent: Agent) -> Option<Activity> {
+        if self.exit_code.is_some() {
+            return None;
+        }
+        if let Some(activity) = self.told().and_then(|told| told.activity) {
+            let asks = activity == Activity::Working
+                && self.last_lines(BOTTOM_LINES).contains("↑/↓ Navigate");
+            return Some(if asks { Activity::NeedsYou } else { activity });
+        }
+        let title = self.title().unwrap_or_default();
+        let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);
+        match agent {
+            Agent::Claude => None,
+            _ if title.starts_with("[ ! ]") || title.starts_with("[ . ]") => {
+                Some(Activity::NeedsYou)
+            }
+            _ if title.starts_with(spins) || self.last_lines(BOTTOM_LINES).contains("esc to ") => {
+                Some(Activity::Working)
+            }
+            _ => Some(Activity::Idle),
         }
     }
 
@@ -1015,7 +1071,11 @@ impl Render for Terminal {
         self.watch_focus(window, cx);
         let screen = div()
             .id("terminal")
-            .key_context("Terminal")
+            .key_context(if self.exit_code.is_none() {
+                "Terminal Running"
+            } else {
+                "Terminal"
+            })
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()

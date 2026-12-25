@@ -32,9 +32,16 @@ pub fn start_with(
     folder: &Path,
     errors: Stdio,
 ) -> io::Result<(Running, ChildStdin, ChildStdout)> {
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(folder)
+    let mut command = Command::new(program);
+    command.args(args).current_dir(folder);
+    start_command(command, errors)
+}
+
+pub fn start_command(
+    mut command: Command,
+    errors: Stdio,
+) -> io::Result<(Running, ChildStdin, ChildStdout)> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(errors)

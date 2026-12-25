@@ -1,0 +1,705 @@
+use super::link::Notice;
+use super::{SessionEvent, SessionTab};
+use crate::agents::Agent;
+use crate::agents::steps::Ending;
+use crate::live::Activity;
+use crate::theme::{Ink, MONO_FONT, ink};
+use crate::ui::cast::model_name;
+use crate::ui::composer::{Composer, ComposerEvent, Situation};
+use crate::ui::context::{self, Fill};
+use crate::ui::saying::{Message, as_a_prompt, type_into};
+use crate::ui::scripts::lasted;
+use crate::ui::session_details::SessionDetails;
+use crate::ui::{icon, motion, now_ms, state_mark, tool};
+use crate::worktime::dollars;
+use beacon_core::Request;
+use beacon_core::prompts::PromptPath;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::time::Duration;
+
+fn note(text: impl Into<SharedString>, ink: &Ink) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_color(ink.muted)
+        .child(text.into())
+}
+
+fn so_far(began: u64) -> Option<String> {
+    let minutes = now_ms().saturating_sub(began) / 60_000;
+    (minutes > 0).then(|| match minutes {
+        ..60 => format!("{minutes}m"),
+        _ => format!("{}h {}m", minutes / 60, minutes % 60),
+    })
+}
+
+fn beside(words: &str, time: Option<String>) -> String {
+    match time {
+        Some(time) => format!("{words} · {time}"),
+        None => words.to_owned(),
+    }
+}
+
+impl SessionTab {
+    pub(super) fn message_box(
+        hub: &Entity<super::Hub>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Composer>, Subscription) {
+        let composer = cx.new(|cx| Composer::new(hub.clone(), window, cx));
+        let heard = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event, window, cx| match event {
+                ComposerEvent::Changed => {
+                    if this.composer.read(cx).is_empty(cx) {
+                        this.direct.notice = None;
+                    }
+                    this.keep_draft(cx);
+                    cx.emit(SessionEvent::Changed);
+                }
+                ComposerEvent::Send { now } => this.send(*now, window, cx),
+                ComposerEvent::Stop => this.stop_turn(window, cx),
+                ComposerEvent::Recall(by) => {
+                    let said = this.conversation.said();
+                    this.composer
+                        .update(cx, |composer, cx| composer.recall(&said, *by, window, cx));
+                }
+                ComposerEvent::Model(model) => {
+                    this.pick_model(Some(model.clone()), None, window, cx)
+                }
+                ComposerEvent::Effort(effort) => {
+                    this.pick_model(None, Some(effort.clone()), window, cx)
+                }
+                ComposerEvent::Mode(mode) => this.pick_mode(mode.clone(), cx),
+                ComposerEvent::NextMode => this.next_mode(cx),
+            },
+        );
+        (composer, heard)
+    }
+
+    pub(super) fn show_offers(&self, cx: &mut Context<Self>) {
+        let offers = self.direct.offers.clone();
+        self.composer
+            .update(cx, |composer, cx| composer.know(offers, cx));
+    }
+
+    fn keep_draft(&self, cx: &mut Context<Self>) {
+        if let Some(id) = &self.id {
+            let text = self.composer.read(cx).text(cx);
+            self.hub.update(cx, |hub, cx| hub.keep_draft(id, text, cx));
+        }
+    }
+
+    pub(super) fn bring_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let drafts = &self.hub.read(cx).state.drafts;
+        let draft = self.id.as_ref().and_then(|id| drafts.get(id)).cloned();
+        if let Some(draft) = draft.filter(|_| self.composer.read(cx).is_empty(cx)) {
+            self.composer
+                .update(cx, |composer, cx| composer.write(&draft, window, cx));
+        }
+    }
+
+    pub(super) fn is_open_here(&self) -> bool {
+        self.terminal.is_some() || self.has_taken_over()
+    }
+
+    pub(super) fn takes_messages(&self, cx: &App) -> bool {
+        self.agent.is_some() && self.is_running(cx) && (self.reading || self.awaits.is_some())
+    }
+
+    pub(super) fn can_go_on(&self, cx: &App) -> bool {
+        self.reading
+            && !self.is_open_here()
+            && self.problem.is_none()
+            && self.job(cx).is_none()
+            && self.activity(cx).is_none()
+            && self.id.as_ref().is_some_and(|id| {
+                let hub = self.hub.read(cx);
+                hub.session(id).is_some_and(|session| {
+                    crate::agents::launch::can_resume(session)
+                        && hub
+                            .can_be_told(session.agent, session.cwd.as_deref())
+                            .is_ok()
+                })
+            })
+    }
+
+    fn go_on(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_take_over(cx) {
+            self.clear_box(window, cx);
+            return self.take_over(message, window, cx);
+        }
+        let Some(id) = self.id.clone() else {
+            return;
+        };
+        let words = as_a_prompt(message.text.clone());
+        self.hub
+            .update(cx, |hub, _| hub.first_words.insert(id, words));
+        self.launch(window, cx);
+        if self.terminal.is_some() {
+            self.clear_box(window, cx);
+            self.show_said(&message.text);
+            (self.reading, self.awaits) = (true, None);
+            cx.emit(SessionEvent::Changed);
+        }
+    }
+
+    fn clear_box(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.clear(window, cx));
+        self.keep_draft(cx);
+    }
+
+    fn tell(&mut self, message: Message, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let is_command = message.text.starts_with('/');
+        let is_owned = self.has_taken_over();
+        if !self.direct.picked.is_empty() && !message.takes_over && !is_owned {
+            self.direct.picked.clear();
+            self.direct.failed = Some("Live conversations is off, so what you picked does not go with this message. Send it again to use the settings of the terminal".to_owned());
+            return cx.notify();
+        }
+        let told = match (&self.id, self.terminal.clone()) {
+            _ if now && is_owned => {
+                self.deliver(message.clone(), cx);
+                Ok(false)
+            }
+            (None, Some(terminal)) | (Some(_), Some(terminal)) if now || self.id.is_none() => {
+                type_into(&terminal, &message, cx).map(|()| {
+                    self.show_said(&message.text);
+                    false
+                })
+            }
+            (Some(id), _) => {
+                let id = id.clone();
+                self.hub
+                    .update(cx, |hub, cx| hub.send_to(&id, message.clone(), cx))
+            }
+            _ => return,
+        };
+        match told {
+            Ok(waits) => {
+                self.clear_box(window, cx);
+                self.list.set_follow_mode(FollowMode::Tail);
+                let opens_terminal = is_command
+                    && !waits
+                    && !is_owned
+                    && !message.takes_over
+                    && self.reading
+                    && self.answers_in_terminal(&message.text);
+                if opens_terminal {
+                    self.turn(window, cx);
+                    self.awaits = Some(now_ms());
+                }
+            }
+            Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+        }
+        cx.notify();
+    }
+
+    fn answers_in_terminal(&self, text: &str) -> bool {
+        let name = text[1..].split_whitespace().next().unwrap_or_default();
+        let commands = self.direct.offers.commands.iter().flatten();
+        commands
+            .filter(|known| known.key == name)
+            .all(|known| known.opens_terminal)
+    }
+
+    fn written(&self, cx: &App) -> Option<Message> {
+        let composer = self.composer.read(cx);
+        let text = composer.text(cx).trim().to_owned();
+        let message = Message {
+            takes_over: self.reading && self.can_take_over(cx),
+            ..Message::new(text, composer.pictures())
+        };
+        Some(message).filter(|message| !message.is_empty() && !self.direct.is_moving())
+    }
+
+    fn send_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accepts = self.direct.notice.take();
+        if let Some(mut message) = self.written(cx).filter(|_| self.takes_messages(cx)) {
+            message.accepts = accepts;
+            self.tell(message, false, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.written(cx) else {
+            return;
+        };
+        if self.takes_words() {
+            match self.answer_in_words(&message, cx) {
+                Ok(()) => self.clear_box(window, cx),
+                Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            }
+            return;
+        }
+        if self.can_go_on(cx) {
+            return self.go_on(message, window, cx);
+        }
+        if self.takes_messages(cx) {
+            if self.look_before(message.takes_over, window, cx) {
+                self.tell(message, now, window, cx);
+            }
+            return;
+        }
+        let Some((beacon, path)) = self
+            .in_beacon(cx)
+            .and_then(|beacon| Some((beacon.clone(), beacon.path?)))
+            .filter(|_| !message.text.is_empty() && !self.sending)
+        else {
+            return;
+        };
+        self.sending = true;
+        let sending = self.hub.read(cx).message(&beacon, path, message.text, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let sent = sending.await;
+            this.update_in(cx, |this, window, cx| {
+                this.sending = false;
+                if sent.is_ok() {
+                    this.clear_box(window, cx);
+                }
+                this.hub.update(cx, |hub, cx| match sent {
+                    Ok(Some(next)) => hub.say(next, cx),
+                    Ok(None) => {}
+                    Err(problem) => hub.fail(problem, cx),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn situation(&self, cx: &App) -> Option<Situation> {
+        let here = self.takes_messages(cx);
+        let goes_on = !here && self.can_go_on(cx);
+        let path = self.in_beacon(cx).and_then(|beacon| beacon.path);
+        if !here && !goes_on && path.is_none() {
+            return None;
+        }
+        let known = self.known(cx);
+        let is_working = self.is_working;
+        let is_asking = self.activity(cx) == Some(Activity::NeedsYou);
+        let is_claude = self.agent == Some(Agent::Claude);
+        let is_owned = self.has_taken_over();
+        let moves = self.can_take_over(cx);
+        let is_steered = here && (is_claude || moves || is_owned) || goes_on && moves;
+        let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
+        Some(Situation {
+            agent: self.agent,
+            folder: self.cwd.clone(),
+            label: match path {
+                Some(PromptPath::Prefill) => "Open in VS Code",
+                Some(PromptPath::CopyAndJump) => "Copy and show its window",
+                Some(PromptPath::AtTurnEnd) => "Send after this turn",
+                None if is_working || is_asking => "Send after this turn",
+                _ => "Send",
+            },
+            hint: match () {
+                () if can_send_now => Some("Ctrl+Enter sends it right now"),
+                () if here && moves => {
+                    Some("Your message moves this session here from its terminal")
+                }
+                () if goes_on => Some("Your message continues this session here"),
+                () => None,
+            },
+            is_sending: self.sending || self.direct.is_moving(),
+            can_stop: here && is_working,
+            can_send_now,
+            takes_pictures: is_steered,
+            has_settings: is_steered,
+            has_modes: !is_claude || self.is_linked(),
+            model_name: known.model.as_deref().map(model_name),
+            model: known.model,
+            effort: known.effort,
+            mode: known.mode,
+            size: self.look.0,
+        })
+    }
+
+    fn bar(&self, id: &'static str, glyph: IconName, color: Hsla, text: String) -> Div {
+        h_flex()
+            .min_h(px(36.))
+            .gap_2()
+            .text_size(self.small())
+            .child(icon(glyph, 14.).text_color(color))
+            .child(div().id(id).flex_1().min_w_0().child(text))
+    }
+
+    pub(super) fn question_in_terminal(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let agent = self.agent.map_or("The agent", Agent::name);
+        let question = self.direct.question.as_ref();
+        let show = Button::new("show-terminal")
+            .label("Show the terminal")
+            .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)));
+        let takes_words = self.takes_words();
+        let choices = question.filter(|_| !takes_words).into_iter();
+        let choices = choices.flat_map(|question| &question.choices);
+        let choices = choices.enumerate().map(|(at, choice)| {
+            Button::new(("choice", at))
+                .max_w_full()
+                .when(at == 0, ButtonVariants::primary)
+                .label(choice.words.clone())
+                .when(!choice.more.is_empty(), |this| {
+                    let more = choice.more.clone();
+                    this.child(div().min_w_0().truncate().opacity(0.8).child(more.clone()))
+                        .tooltip(format!("{} {more}", choice.words))
+                })
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .opacity(0.8)
+                        .child(format!("Alt+{}", at + 1)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_in_terminal(at, cx)))
+        });
+        v_flex()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(ink.outline_strong)
+            .bg(ink.surface)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(self.look.0 * 54.))
+                    .mx_auto()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(state_mark(Activity::NeedsYou, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(self.look.0))
+                                    .font_semibold()
+                                    .child(if self.direct.plan.is_some() {
+                                        format!("{agent} has a plan ready")
+                                    } else {
+                                        format!("{agent} asks you something in its terminal")
+                                    }),
+                            ),
+                    )
+                    .children(self.direct.plan.clone().map(|plan| {
+                        div()
+                            .id("plan")
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .text_size(px(self.look.0))
+                            .child(TextView::markdown("plan-text", plan))
+                    }))
+                    .children(question.map(|question| {
+                        div()
+                            .id("question")
+                            .max_h(px(280.))
+                            .overflow_y_scroll()
+                            .text_size(self.small())
+                            .child(question.text.clone())
+                    }))
+                    .when(takes_words, |this| {
+                        this.child(
+                            div()
+                                .text_size(self.small())
+                                .child("Write your answer in the box below and press Enter"),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(choices)
+                            .children(takes_words.then(|| {
+                                Button::new("again")
+                                    .label("Choose something else")
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_again(cx)))
+                            }))
+                            .child(match question {
+                                Some(_) => show.ghost(),
+                                None => show.primary(),
+                            }),
+                    ),
+            )
+    }
+
+    fn notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let agent = self.agent.map_or("The agent", Agent::name);
+        let notice = self.direct.notice?;
+        let words = match notice {
+            Notice::Lost => "The terminal holds a message with a picture or a long paste that you have not sent. Moving the session here loses it".to_owned(),
+            Notice::Unsent => "The terminal holds a message with a picture or a long paste that you have not sent. Send or clear it first".to_owned(),
+            Notice::Background => format!("{agent} still runs a command in the background of its terminal. Moving the session here stops it"),
+        };
+        let anyway = (notice != Notice::Unsent).then(|| {
+            Button::new("anyway")
+                .label("Send anyway")
+                .on_click(cx.listener(|this, _, window, cx| this.send_anyway(window, cx)))
+        });
+        Some(
+            self.bar("notice", IconName::TriangleAlert, ink.warning, words)
+                .child(
+                    Button::new("look")
+                        .label("Show the terminal")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.direct.notice = None;
+                            this.turn(window, cx);
+                        })),
+                )
+                .children(anyway),
+        )
+    }
+
+    fn above(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let ink = ink(cx);
+        let held = self
+            .id
+            .iter()
+            .flat_map(|id| self.hub.read(cx).waiting_for(id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let waiting = |text: String| {
+            h_flex()
+                .min_h(px(32.))
+                .gap_2()
+                .text_size(self.small())
+                .child(icon(IconName::Clock, 13.).text_color(ink.muted))
+                .child(note(text, ink))
+        };
+        let mut rows = held
+            .into_iter()
+            .enumerate()
+            .map(|(at, text)| {
+                waiting(text).child(
+                    tool(("unsay", at), IconName::Close, "Do not send it").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(id) = &this.id {
+                                this.hub.update(cx, |hub, cx| hub.unsay(id, at, cx));
+                            }
+                        },
+                    )),
+                )
+            })
+            .collect::<Vec<_>>();
+        let beacon = self.in_beacon(cx).cloned();
+        let queued = beacon.iter().flat_map(|beacon| &beacon.queued);
+        rows.extend(queued.map(|(id, preview)| {
+            let id = *id;
+            waiting(preview.clone()).child(
+                tool(("unqueue", id), IconName::Close, "Do not send it").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.hub.update(cx, |hub, cx| {
+                            hub.tell_beacon(Request::CancelPrompt { id }, cx);
+                        });
+                    },
+                )),
+            )
+        }));
+        rows.extend(beacon.and_then(|beacon| beacon.undelivered).map(|reason| {
+            let words = format!("Your last message did not arrive. {reason}");
+            self.bar("undelivered", IconName::TriangleAlert, ink.danger, words)
+        }));
+        rows.extend(self.notice(cx));
+        if self.direct.is_returning {
+            let words = "The terminal opens when this turn ends".to_owned();
+            rows.push(
+                self.bar("returning", IconName::SquareTerminal, ink.muted, words)
+                    .child(
+                        Button::new("stay")
+                            .ghost()
+                            .label("Stay here")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
+                    )
+                    .child(
+                        Button::new("now").label("Stop and open it").on_click(
+                            cx.listener(|this, _, window, cx| this.stop_turn(window, cx)),
+                        ),
+                    ),
+            );
+        }
+        rows.extend(self.direct.failed.clone().map(|problem| {
+            self.bar("failed", IconName::TriangleAlert, ink.danger, problem)
+                .child(
+                    tool("seen", IconName::Close, "Hide this").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.direct.failed = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+        }));
+        rows
+    }
+
+    fn doing(&self, cx: &App) -> (Option<Hsla>, String) {
+        let ink = ink(cx);
+        let direct = &self.direct;
+        if direct.is_moving() {
+            let agent = self.agent.map_or("the session", Agent::name);
+            let words = if direct.link.is_some() {
+                "Opening the terminal".to_owned()
+            } else {
+                format!("Moving {agent} here")
+            };
+            return (Some(ink.muted), words);
+        }
+        let activity = self.activity(cx);
+        if activity == Some(Activity::NeedsYou)
+            || !self.asks_here().is_empty()
+            || self.asks_in_terminal(cx)
+        {
+            return (None, "Waits for your answer".to_owned());
+        }
+        if self.is_working {
+            let began = direct.began.or_else(|| {
+                let live = self.hub.read(cx).live_session(self.id.as_ref()?)?;
+                Some(live.since_ms)
+            });
+            let words = if activity == Some(Activity::Stalled) {
+                Activity::Stalled.label()
+            } else {
+                "Working"
+            };
+            return (Some(ink.muted), beside(words, began.and_then(so_far)));
+        }
+        let words = match &direct.over {
+            Some(over) => {
+                let words = match over.ending {
+                    Ending::Done => "Finished",
+                    Ending::Failed => "Failed",
+                    _ => "Stopped",
+                };
+                let took = Some(over.took_ms).filter(|took| *took >= 1_000);
+                beside(words, took.map(|took| lasted(Duration::from_millis(took))))
+            }
+            None if self.is_running(cx) => "Ready".to_owned(),
+            None => "Not running".to_owned(),
+        };
+        (None, words)
+    }
+
+    fn status_line(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let hub = self.hub.read(cx);
+        let status = &self.direct.status;
+        let id = self.id.as_ref();
+        let live = id.and_then(|id| hub.live_session(id));
+        let tally = id
+            .and_then(|id| hub.session(id))
+            .map(|record| &record.tally);
+        let window = tally.and_then(|tally| tally.window).or(status.window);
+        let fill = match status.used {
+            Some(tokens) if tokens > 0 => Some(Fill { tokens, window }),
+            _ => id.and_then(|id| hub.fill(id)),
+        };
+        let cost = tally.and_then(|tally| tally.cost).or(status.cost);
+        let tasks = live.map_or((0, 0), |live| live.tasks);
+        let background = status.background.filter(|count| *count > 0);
+        let (at_work, words) = self.doing(cx);
+        h_flex()
+            .min_h(px(24.))
+            .px_1()
+            .gap_4()
+            .text_size(self.small())
+            .text_color(ink.muted)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .children(at_work.map(|color| motion::working(color, cx)))
+                    .child(div().min_w_0().truncate().child(words)),
+            )
+            .children(background.map(|count| {
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_1p5()
+                    .child(icon(IconName::Layers, 13.))
+                    .child(format!("{count} in the background"))
+            }))
+            .when(tasks.1 > 0, |this| {
+                this.child(
+                    h_flex()
+                        .id("tasks")
+                        .flex_shrink_0()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(ink.text))
+                        .child(icon(IconName::ListTodo, 13.))
+                        .child(format!("{} of {}", tasks.0, tasks.1))
+                        .on_click(cx.listener(|this, _, _, cx| this.turn_details(cx))),
+                )
+            })
+            .children(
+                cost.filter(|cost| *cost > 0.)
+                    .map(|cost| div().flex_shrink_0().child(dollars(cost))),
+            )
+            .children(fill.map(|fill| context::mark(fill, "status-context", cx)))
+    }
+
+    pub(super) fn turn_details(&mut self, cx: &mut Context<Self>) {
+        self.details = match (self.details.take(), &self.id) {
+            (None, Some(id)) => {
+                let (hub, id) = (self.hub.clone(), id.clone());
+                Some(cx.new(|cx| SessionDetails::new(hub, id, cx)))
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    pub(super) fn talk(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let situation = self.situation(cx)?;
+        self.composer
+            .update(cx, |composer, cx| composer.meet(situation, cx));
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(ink.outline)
+                .bg(ink.surface)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(self.look.0 * 54.))
+                        .mx_auto()
+                        .px_4()
+                        .pt_3()
+                        .pb_2()
+                        .gap_1p5()
+                        .children(self.above(cx))
+                        .child(self.composer.clone())
+                        .child(self.status_line(cx)),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_turn_tells_its_minutes_and_not_its_seconds() {
+        let ago = |minutes: u64| so_far(now_ms() - minutes * 60_000 - 500);
+        assert_eq!(ago(0), None);
+        assert_eq!(ago(4).as_deref(), Some("4m"));
+        assert_eq!(ago(61).as_deref(), Some("1h 1m"));
+        assert_eq!(beside("Working", ago(4)), "Working · 4m");
+        assert_eq!(beside("Working", None), "Working");
+    }
+}
