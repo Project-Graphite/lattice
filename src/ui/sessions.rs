@@ -15,6 +15,7 @@ use crate::custom;
 use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::settings::State;
+use crate::terminal::Launch;
 use crate::theme::ink;
 use crate::wsl;
 use beacon_core::Request;
@@ -57,14 +58,28 @@ fn list_of(state: &State, session: &SessionRecord) -> Option<List> {
 }
 
 impl Hub {
+    pub(super) fn leave_deleted_folder(
+        &mut self,
+        launch: &mut Launch,
+        agent: Agent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(told) = launch::leave_deleted_folder(launch, agent, &self.paths.home) {
+            self.say(told, cx);
+        }
+    }
+
     fn open_in_windows_terminal(
         &mut self,
         wt: &Path,
         record: &SessionRecord,
         cx: &mut Context<Self>,
     ) {
-        let opened = launch::resume(record, &self.settings, &self.paths.home)
-            .and_then(|launch| launch::open_in_windows_terminal(wt, launch));
+        let opened =
+            launch::resume(record, &self.settings, &self.paths.home).and_then(|mut launch| {
+                self.leave_deleted_folder(&mut launch, record.agent, cx);
+                launch::open_in_windows_terminal(wt, launch)
+            });
         if let Err(problem) = opened {
             self.fail(problem, cx);
         }
