@@ -3,10 +3,10 @@ use super::{EVERY, ROW, SourceEvent, SourcePanel};
 use crate::git::{self, Status};
 use crate::system::REVEAL;
 use crate::theme::ink;
+use crate::ui::parts::{HubExt, quiet, tip};
 use crate::ui::{Open, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -69,13 +69,13 @@ impl SourcePanel {
         self.look_around(cx);
     }
 
-    pub(super) fn look_around(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_around(&mut self, cx: &mut Context<Self>) -> bool {
         let waits = self.nearby.due.is_some_and(|due| Instant::now() < due);
         let Some(folder) = self.folder.clone() else {
-            return;
+            return false;
         };
         if waits || self.nearby.reading.is_some() {
-            return;
+            return false;
         }
         let mut folders = self.desk.read(cx).here();
         if !folders.contains(&folder) {
@@ -126,6 +126,7 @@ impl SourcePanel {
                 })
                 .ok();
         }));
+        true
     }
 
     fn pick_repository(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -166,10 +167,7 @@ impl SourcePanel {
             };
             let open = |label, open: Open| {
                 let hub = hub.clone();
-                entry(&this, label, move |_, _, cx| {
-                    let open = open.clone();
-                    hub.update(cx, |hub, cx| hub.open(open, cx));
-                })
+                entry(&this, label, move |_, _, cx| hub.open(open.clone(), cx))
             };
             let revealed = root.clone();
             menu.min_w(px(200.))
@@ -202,7 +200,7 @@ impl SourcePanel {
             return None;
         }
         let ink = ink(cx);
-        let mut quiet = 0;
+        let mut hidden = 0;
         let shown = known
             .iter()
             .enumerate()
@@ -211,7 +209,7 @@ impl SourcePanel {
                     && Some(root) != self.own.as_ref()
                     && Some(root) != self.root.as_ref()
                     && self.status_of(root).is_some_and(is_quiet);
-                quiet += usize::from(hides);
+                hidden += usize::from(hides);
                 !hides || self.nearby.all
             })
             .map(|(at, (root, _))| self.repository_row(at, root.clone(), cx))
@@ -227,12 +225,7 @@ impl SourcePanel {
                         .px_3()
                         .gap_1p5()
                         .child(heading("Repositories", cx))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(ink.muted)
-                                .child(count.to_string()),
-                        ),
+                        .child(quiet(11.5, count.to_string(), cx)),
                 )
                 .child(
                     v_flex()
@@ -240,7 +233,7 @@ impl SourcePanel {
                         .max_h(ROW * ROWS)
                         .overflow_y_scroll()
                         .children(shown)
-                        .when(quiet > 0, |this| {
+                        .when(hidden > 0, |this| {
                             this.child(
                                 row("quiet-repositories", false, cx)
                                     .h(ROW)
@@ -251,7 +244,7 @@ impl SourcePanel {
                                     .child(if self.nearby.all {
                                         "Show only those with changes".to_owned()
                                     } else {
-                                        format!("{quiet} more without changes")
+                                        format!("{hidden} more without changes")
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.nearby.all = !this.nearby.all;
@@ -266,18 +259,12 @@ impl SourcePanel {
     fn repository_row(&self, at: usize, root: PathBuf, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
         let status = self.status_of(&root);
-        let aside = |text: String| {
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(ink.muted)
-                .child(text)
-        };
+        let aside = |text: String| quiet(11.5, text, cx);
         let counts = status.map(|status| {
             [("↑", status.ahead as usize), ("↓", status.behind as usize)]
                 .into_iter()
                 .filter(|(_, count)| *count > 0)
-                .map(|(arrow, count)| aside(format!("{arrow}{count}")))
+                .map(|(arrow, count)| aside(format!("{arrow}{count}")).flex_shrink_0())
                 .collect::<Vec<_>>()
         });
         let changed = status.map(changes).filter(|count| *count > 0);
@@ -287,7 +274,6 @@ impl SourcePanel {
             None if shown => "",
             None => "cannot be read",
         };
-        let told = root.display().to_string();
         let (picked, asked) = (root.clone(), root.clone());
         row(("repository", at), shown, cx)
             .h(ROW)
@@ -302,15 +288,7 @@ impl SourcePanel {
                     .truncate()
                     .child(crate::files::name(&root)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.5))
-                    .text_color(ink.muted)
-                    .child(branch.to_owned()),
-            )
+            .child(aside(branch.to_owned()).flex_1().min_w_0().truncate())
             .children(counts.into_iter().flatten())
             .children(changed.map(|count| {
                 div()
@@ -321,7 +299,7 @@ impl SourcePanel {
                     .text_size(px(11.))
                     .child(count.to_string())
             }))
-            .tooltip(move |window, cx| Tooltip::new(told.clone()).build(window, cx))
+            .tooltip(tip(root.display().to_string()))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -341,11 +319,51 @@ mod tests {
     use super::*;
     use crate::settings::{Settings, State};
     use crate::ui::desk::Desk;
+    use crate::ui::source::has_moved;
     use crate::ui::{Hub, Paths};
+    use crate::watch;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
     use std::fs;
     use std::prelude::v1::test;
+
+    #[test]
+    fn a_folder_tells_once_that_something_changed_and_always_when_it_cannot_be_watched() {
+        let folder = std::env::temp_dir().join(format!("lattice-watched-{}", std::process::id()));
+        fs::create_dir_all(folder.join("inside")).unwrap();
+        let watch = watch::folder(&folder);
+        std::thread::sleep(EVERY / 25);
+        assert!(!watch.has_changed());
+        fs::write(folder.join("inside").join("new.md"), "# New").unwrap();
+        let started = Instant::now();
+        while !watch.has_changed() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+        drop(watch);
+        fs::remove_dir_all(&folder).unwrap();
+        let watch = watch::folder(&folder);
+        while !watch.has_changed() {
+            assert!(started.elapsed() < EVERY * 2);
+        }
+        assert!(watch.has_changed());
+    }
+
+    #[test]
+    fn a_repository_whose_git_folder_is_elsewhere_is_always_looked_at() {
+        let folder = std::env::temp_dir().join(format!("lattice-outside-{}", std::process::id()));
+        let [inside, outside] = ["inside", "outside"].map(|name| folder.join(name));
+        fs::create_dir_all(inside.join(".git")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(".git"), "gitdir: ../.git/modules/outside").unwrap();
+        for (root, always) in [(inside, false), (outside, true)] {
+            let mut watches = Vec::new();
+            let folders = [root.clone()];
+            assert!(has_moved(Some(&root), &folders, &mut watches));
+            assert_eq!(has_moved(Some(&root), &folders, &mut watches), always);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[gpui_kit::test]
     fn each_repository_in_a_folder_keeps_its_own_changes_and_message(cx: &mut TestAppContext) {

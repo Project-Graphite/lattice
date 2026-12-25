@@ -29,10 +29,6 @@ pub fn name(_: &Path, random: &str) -> String {
     format!(r"\\.\pipe\lattice-{random}")
 }
 
-pub fn of_session(data: &Path, random: &str) -> String {
-    name(data, random)
-}
-
 impl Listener {
     pub fn new(name: &str) -> io::Result<Self> {
         Ok(Self {

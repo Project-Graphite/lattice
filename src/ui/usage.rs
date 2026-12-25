@@ -1,12 +1,13 @@
+use super::parts::{choice_button, headline, quiet};
 use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
-use crate::theme::{DISPLAY_FONT, Ink, MONO_FONT, ink};
+use crate::theme::{Ink, MONO_FONT, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{StyledExt, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -228,14 +229,12 @@ impl UsageTab {
             .map(|(_, _, usage)| usage.total())
             .sum::<u64>()
             .max(1);
-        let number = |text: String| {
-            div()
-                .w(px(84.))
-                .flex_shrink_0()
-                .text_right()
+        let cell = || div().w(px(84.)).flex_shrink_0().text_right();
+        let number = |count| {
+            cell()
                 .font_family(MONO_FONT)
                 .text_size(px(12.))
-                .child(text)
+                .child(tokens(count))
         };
         let line = || {
             h_flex()
@@ -249,13 +248,10 @@ impl UsageTab {
                 line()
                     .text_color(ink.muted)
                     .child(div().flex_1().child(heading("Model", cx)))
-                    .children(["New input", "Cached", "Output", "Total"].map(|name| {
-                        div()
-                            .w(px(84.))
-                            .flex_shrink_0()
-                            .text_right()
-                            .child(heading(name, cx))
-                    }))
+                    .children(
+                        ["New input", "Cached", "Output", "Total"]
+                            .map(|name| cell().child(heading(name, cx))),
+                    )
                     .child(div().w(px(120.)).flex_shrink_0()),
             )
             .children(shown.models.iter().map(|(agent, model, usage)| {
@@ -269,10 +265,10 @@ impl UsageTab {
                             .child(agent_icon(Some(*agent), 13.).text_color(ink.muted))
                             .child(div().truncate().child(model.clone())),
                     )
-                    .child(number(tokens(usage.input + usage.cache_write)))
-                    .child(number(tokens(usage.cache_read)))
-                    .child(number(tokens(usage.output)))
-                    .child(number(tokens(usage.total())))
+                    .child(number(usage.input + usage.cache_write))
+                    .child(number(usage.cache_read))
+                    .child(number(usage.output))
+                    .child(number(usage.total()))
                     .child(
                         div()
                             .w(px(120.))
@@ -337,11 +333,13 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
                             this.child(div().text_color(ink.muted).child(account))
                         })
                         .child(div().flex_1())
-                        .child(div().text_size(px(11.5)).text_color(ink.muted).child(
+                        .child(quiet(
+                            11.5,
                             match ago(limits.at_ms).as_str() {
                                 "now" => "Just now".to_owned(),
                                 ago => format!("{ago} ago"),
                             },
+                            cx,
                         )),
                 )
                 .children(limits.windows.iter().map(|window| {
@@ -398,37 +396,18 @@ impl Render for UsageTab {
                         .justify_between()
                         .child(
                             v_flex()
-                                .child(
-                                    div()
-                                        .font_family(DISPLAY_FONT)
-                                        .font_semibold()
-                                        .text_size(px(22.))
-                                        .child(format!("{} tokens", tokens(total))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(ink.muted)
-                                        .child(format!(
-                                            "{} of them read from cache",
-                                            tokens(cached)
-                                        )),
-                                ),
+                                .child(headline(22., format!("{} tokens", tokens(total))))
+                                .child(quiet(
+                                    12.5,
+                                    format!("{} of them read from cache", tokens(cached)),
+                                    cx,
+                                )),
                         )
                         .child(h_flex().gap_1().children(RANGES.map(|(days, label)| {
-                            let on = self.days == days;
-                            div()
-                                .id(label)
+                            choice_button(label, self.days == days, cx)
                                 .h(px(26.))
                                 .px_2p5()
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .cursor_pointer()
                                 .text_size(px(12.5))
-                                .text_color(if on { ink.text } else { ink.muted })
-                                .when(on, |this| this.bg(ink.overlay))
-                                .hover(|style| style.text_color(ink.text))
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.days = days;
@@ -476,19 +455,12 @@ impl Render for UsageTab {
                                                 )
                                                 .child(agent.name()),
                                         )
-                                        .child(
-                                            div()
-                                                .font_family(DISPLAY_FONT)
-                                                .font_semibold()
-                                                .text_size(px(20.))
-                                                .child(tokens(usage.total())),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(ink.muted)
-                                                .child(format!("{} written", tokens(usage.output))),
-                                        )
+                                        .child(headline(20., tokens(usage.total())))
+                                        .child(quiet(
+                                            11.5,
+                                            format!("{} written", tokens(usage.output)),
+                                            cx,
+                                        ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.agent =
                                                 (this.agent != Some(agent)).then_some(agent);

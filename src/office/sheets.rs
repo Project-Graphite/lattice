@@ -3,11 +3,11 @@ mod marks;
 
 use super::color::Theme;
 use super::numbers;
-use super::package::{Links, Package, linked};
-use super::shapes::{Art, pixels};
+use super::package::{Links, Package, followed, linked};
+use super::shapes::{Art, pair, pixels};
 use super::slides;
 use super::xml::{
-    self, Node, attr, escape, escaped, find, inner_text, is_on, kid, kids, link, name, numeric,
+    self, Node, attr, escape, escaped, find, inner_text, is_on, is_set, kid, kids, name, numeric,
     parse,
 };
 use looks::Looks;
@@ -166,10 +166,9 @@ fn moved(formula: &str, down: i64, across: i64) -> String {
 
 fn string(node: Node) -> String {
     kids(node)
-        .into_iter()
         .map(|part| match name(part) {
             "t" => inner_text(part),
-            "r" => kid(part, "t").map(inner_text).unwrap_or_default(),
+            "r" => inner_text(kid(part, "t")),
             _ => String::new(),
         })
         .collect()
@@ -182,32 +181,21 @@ impl Book {
         let document = parse(&text)?;
         let root = document.root_element();
         let theme = Theme::read(package, linked(&links, "theme"));
-        let since_1904 = kid(root, "workbookPr")
-            .and_then(|set| attr(set, "date1904"))
-            .is_some_and(|on| is_on(Some(on)));
-        let strings = linked(&links, "sharedStrings")
-            .and_then(|part| package.text(part))
+        let since_1904 = is_set(kid(root, "workbookPr"), "date1904");
+        let strings = package
+            .linked_text(&links, "sharedStrings")
             .and_then(|text| {
                 Some(
                     kids(parse(&text)?.root_element())
-                        .into_iter()
                         .map(string)
                         .collect::<Vec<_>>(),
                 )
             })
             .unwrap_or_default();
-        let looks = Looks::read(
-            linked(&links, "styles")
-                .and_then(|part| package.text(part))
-                .as_deref(),
-            &theme,
-        );
-        let sheets = kid(root, "sheets")
-            .map(kids)
-            .unwrap_or_default()
-            .into_iter()
+        let looks = Looks::read(package.linked_text(&links, "styles").as_deref(), &theme);
+        let sheets = kids(kid(root, "sheets"))
             .filter_map(|sheet| {
-                let part = &links.get(link(sheet, "id")?)?.target;
+                let part = &followed(&links, Some(sheet))?.target;
                 let mut read = Sheet::read(package, part, &strings, &looks, &theme, since_1904)
                     .unwrap_or_default();
                 read.name = attr(sheet, "name").unwrap_or("Sheet").to_owned();
@@ -215,8 +203,7 @@ impl Book {
                 Some(read)
             })
             .collect::<Vec<_>>();
-        let shown = find(root, "workbookView")
-            .and_then(|view| numeric::<usize>(view, "activeTab"))
+        let shown = numeric::<usize>(find(root, "workbookView"), "activeTab")
             .filter(|at| sheets.get(*at).is_some_and(|sheet| !sheet.hidden))
             .or_else(|| sheets.iter().position(|sheet| !sheet.hidden))
             .unwrap_or(0);
@@ -303,18 +290,15 @@ impl Sheet {
         let root = document.root_element();
         let links = package.links(part);
         let format = kid(root, "sheetFormatPr");
-        let usual = format
-            .and_then(|format| numeric::<f32>(format, "defaultColWidth"))
-            .map_or(64., wide);
+        let usual = numeric::<f32>(format, "defaultColWidth").map_or(64., wide);
         let mut sheet = Self {
-            height: format
-                .and_then(|format| numeric::<f32>(format, "defaultRowHeight"))
+            height: numeric::<f32>(format, "defaultRowHeight")
                 .map_or(20., |points| (points * 96. / 72.).round()),
             lined: true,
             ..Self::default()
         };
-        if let Some(view) = kid(root, "sheetViews").and_then(|views| kid(views, "sheetView")) {
-            sheet.lined = attr(view, "showGridLines").is_none_or(|on| is_on(Some(on)));
+        if let Some(view) = kid(kid(root, "sheetViews"), "sheetView") {
+            sheet.lined = is_on(attr(view, "showGridLines"));
             if let Some(pane) = kid(view, "pane").filter(|pane| {
                 attr(*pane, "state").is_some_and(|state| state.starts_with("frozen"))
             }) {
@@ -327,17 +311,17 @@ impl Sheet {
         let mut last = (0, 0);
         let mut shared = HashMap::<&str, (String, usize, usize)>::new();
         let mut next_row = 0;
-        for row in kid(root, "sheetData").map(kids).unwrap_or_default() {
+        for row in kids(kid(root, "sheetData")) {
             let at = numeric::<usize>(row, "r")
                 .and_then(|row| row.checked_sub(1))
                 .unwrap_or(next_row);
             next_row = at + 1;
-            if attr(row, "hidden").is_some_and(|on| is_on(Some(on))) {
+            if is_set(row, "hidden") {
                 sheet.heights.insert(at, 0.);
             } else if let Some(points) = numeric::<f32>(row, "ht") {
                 sheet.heights.insert(at, (points * 96. / 72.).round());
             }
-            if attr(row, "customFormat").is_some_and(|on| is_on(Some(on)))
+            if is_set(row, "customFormat")
                 && let Some(look) = numeric::<usize>(row, "s")
             {
                 sheet.row_looks.insert(at, look);
@@ -430,7 +414,7 @@ impl Sheet {
                 sheet.rows.insert(at, cells);
             }
         }
-        for joined in kid(root, "mergeCells").map(kids).unwrap_or_default() {
+        for joined in kids(kid(root, "mergeCells")) {
             let Some([top, left, bottom, right]) = attr(joined, "ref").and_then(area) else {
                 continue;
             };
@@ -447,14 +431,14 @@ impl Sheet {
         sheet.count = (last.0 + 6).max(SHORTEST).max(sheet.frozen.0 + 1);
         sheet.widths = vec![usual; columns];
         sheet.column_looks = vec![0; columns];
-        for set in kid(root, "cols").map(kids).unwrap_or_default() {
+        for set in kids(kid(root, "cols")) {
             let (Some(from), Some(to)) =
                 (numeric::<usize>(set, "min"), numeric::<usize>(set, "max"))
             else {
                 continue;
             };
             for column in from.max(1) - 1..to.min(columns) {
-                sheet.widths[column] = if attr(set, "hidden").is_some_and(|on| is_on(Some(on))) {
+                sheet.widths[column] = if is_set(set, "hidden") {
                     0.
                 } else {
                     numeric::<f32>(set, "width").map_or(usual, wide)
@@ -477,10 +461,9 @@ impl Sheet {
             }
         }
         sheet.frozen.1 = sheet.frozen.1.min(columns);
-        for node in kid(root, "hyperlinks").map(kids).unwrap_or_default() {
+        for node in kids(kid(root, "hyperlinks")) {
             if let Some([row, column, ..]) = attr(node, "ref").and_then(area)
-                && let Some(address) = link(node, "id")
-                    .and_then(|id| links.get(id))
+                && let Some(address) = followed(&links, Some(node))
                     .filter(|link| link.outside)
                     .and_then(|link| xml::safe_link(&link.target))
             {
@@ -494,16 +477,11 @@ impl Sheet {
     }
 
     fn read_notes(&mut self, package: &Package, links: &Links) {
-        let Some(text) = linked(links, "comments").and_then(|part| package.text(part)) else {
-            return;
-        };
+        let text = package.linked_text(links, "comments").unwrap_or_default();
         let Some(document) = parse(&text) else {
             return;
         };
-        for note in kid(document.root_element(), "commentList")
-            .map(kids)
-            .unwrap_or_default()
-        {
+        for note in kids(kid(document.root_element(), "commentList")) {
             if let (Some(at), Some(text)) = (attr(note, "ref").and_then(place), kid(note, "text")) {
                 self.notes.insert(at, string(text));
             }
@@ -511,19 +489,14 @@ impl Sheet {
     }
 
     fn draw(&mut self, root: Node, package: &Package, links: &Links, theme: &Theme) {
-        let Some(part) = kid(root, "drawing")
-            .and_then(|drawing| links.get(link(drawing, "id")?))
-            .map(|link| link.target.clone())
-        else {
+        let Some(link) = followed(links, kid(root, "drawing")) else {
             return;
         };
-        let Some(text) = package.text(&part) else {
-            return;
-        };
+        let text = package.text(&link.target).unwrap_or_default();
         let Some(document) = parse(&text) else {
             return;
         };
-        let links = package.links(&part);
+        let links = package.links(&link.target);
         let ids = Count::new(1_000_000);
         for anchor in kids(document.root_element()) {
             let corner = |which: &str| {
@@ -535,28 +508,19 @@ impl Sheet {
                 ))
             };
             let from = corner("from")
-                .or_else(|| {
-                    let at = kid(anchor, "pos")?;
-                    Some((pixels(numeric(at, "x")?), pixels(numeric(at, "y")?)))
-                })
+                .or_else(|| pair(anchor, "pos", ["x", "y"]))
                 .unwrap_or_default();
             let size = corner("to")
                 .map(|to| (to.0 - from.0, to.1 - from.1))
-                .or_else(|| {
-                    let size = kid(anchor, "ext")?;
-                    Some((pixels(numeric(size, "cx")?), pixels(numeric(size, "cy")?)))
-                })
+                .or_else(|| pair(anchor, "ext", ["cx", "cy"]))
                 .unwrap_or((400., 300.));
             let size = (size.0.max(1.), size.1.max(1.));
-            let nodes = kids(anchor)
-                .into_iter()
-                .filter(|node| {
-                    matches!(
-                        name(*node),
-                        "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp"
-                    )
-                })
-                .collect::<Vec<_>>();
+            let nodes = kids(anchor).filter(|node| {
+                matches!(
+                    name(*node),
+                    "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp"
+                )
+            });
             let art = Art {
                 package,
                 theme,
@@ -720,8 +684,8 @@ impl Sheet {
                     write!(
                         out,
                         r#"<td{spans}{}{}></td>"#,
-                        class(&classes),
-                        styled(&css)
+                        set("class", classes.trim_end()),
+                        set("style", &css)
                     )
                     .ok();
                     continue;
@@ -766,7 +730,13 @@ impl Sheet {
                         write!(inside, r#"<div style="width:{:.0}px">"#, room - 6.).ok();
                     }
                 }
-                write!(out, r#"<td{spans}{}{}"#, class(&classes), styled(&css)).ok();
+                write!(
+                    out,
+                    r#"<td{spans}{}{}"#,
+                    set("class", classes.trim_end()),
+                    set("style", &css)
+                )
+                .ok();
                 if let Some(note) = note {
                     write!(out, r#" title="{}""#, escaped(note)).ok();
                 }
@@ -796,19 +766,11 @@ fn wide(letters: f32) -> f32 {
     ((256. * letters + 18.) / 256. * 7.).floor().max(0.)
 }
 
-fn class(classes: &str) -> String {
-    if classes.is_empty() {
+fn set(attribute: &str, value: &str) -> String {
+    if value.is_empty() {
         String::new()
     } else {
-        format!(r#" class="{}""#, classes.trim_end())
-    }
-}
-
-fn styled(css: &str) -> String {
-    if css.is_empty() {
-        String::new()
-    } else {
-        format!(r#" style="{css}""#)
+        format!(r#" {attribute}="{value}""#)
     }
 }
 

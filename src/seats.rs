@@ -1,4 +1,5 @@
 use crate::agents::{Agent, Origin, SessionRecord};
+use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::mods::{Gathering, Sitter};
 use serde::Deserialize;
@@ -22,8 +23,9 @@ pub struct Helper {
     pub task: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mood {
+    #[default]
     Thinking,
     Typing,
     Scribbling,
@@ -59,7 +61,7 @@ impl Mood {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seat {
     pub id: Option<String>,
     pub agent: Option<Agent>,
@@ -104,10 +106,7 @@ fn helpers_of(lead: &str, transcript: &Path) -> Vec<Helper> {
         description: Option<String>,
         model: Option<String>,
     }
-    let mut found = fs::read_dir(transcript.with_extension("").join("subagents"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut found = files::entries(&transcript.with_extension("").join("subagents"))
         .filter_map(|entry| {
             let path = entry.path();
             let quiet = entry.metadata().ok()?.modified().ok()?.elapsed().ok();
@@ -182,13 +181,10 @@ fn kept(record: &SessionRecord, mood: Mood) -> Seat {
         agent: Some(record.agent),
         model: record.model.clone(),
         title: record.title.clone(),
-        doing: None,
         mood,
-        account: None,
         folder: record.cwd.clone(),
         since_ms: record.updated_ms,
-        context_tokens: None,
-        helpers: Vec::new(),
+        ..Seat::default()
     }
 }
 
@@ -205,20 +201,12 @@ fn invited(
         None => record.map(|record| kept(record, Mood::Thinking)),
     };
     let mut seat = known.unwrap_or_else(|| Seat {
-        id: None,
         agent: sitter.agent,
-        model: None,
         title: sitter
             .agent
             .map_or("An agent", |agent| agent.name())
             .to_owned(),
-        doing: None,
-        mood: Mood::Thinking,
-        account: None,
-        folder: None,
-        since_ms: 0,
-        context_tokens: None,
-        helpers: Vec::new(),
+        ..Seat::default()
     });
     if let Some(title) = &sitter.title {
         seat.title = title.clone();

@@ -1,4 +1,6 @@
+use crate::agents::text;
 use crate::git::{self, manage};
+use crate::mailbox::locked;
 use crate::system::Quietly;
 use crate::wsl;
 use serde_json::Value;
@@ -143,15 +145,12 @@ fn asked(program: &Path, root: &Path, args: &[&str]) -> Option<Result<Value, Str
 }
 
 fn text(value: &Value, key: &str) -> String {
-    value[key].as_str().unwrap_or_default().to_owned()
+    text::of(&value[key]).to_owned()
 }
 
 fn check(value: &Value) -> Check {
     let ran = value["name"].is_string();
-    let outcome = match value[if ran { "conclusion" } else { "state" }]
-        .as_str()
-        .unwrap_or_default()
-    {
+    let outcome = match text::of(&value[if ran { "conclusion" } else { "state" }]) {
         "SUCCESS" => Outcome::Passed,
         "SKIPPED" | "NEUTRAL" => Outcome::Skipped,
         "" | "PENDING" | "EXPECTED" => Outcome::Running,
@@ -165,7 +164,7 @@ fn check(value: &Value) -> Check {
 }
 
 fn pull(value: &Value) -> Option<Pull> {
-    let written = |key: &str| value[key].as_array().into_iter().flatten();
+    let written = |key: &str| text::each(&value[key]);
     Some(Pull {
         number: value["number"].as_u64()?,
         title: text(value, "title"),
@@ -225,12 +224,7 @@ fn board(program: &Path, root: &Path, branch: Option<&str>) -> Read {
     Some(open.and_then(|open| {
         Ok(Board {
             current: pull(&current?),
-            open: open
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(listed)
-                .collect(),
+            open: text::each(&open).filter_map(listed).collect(),
         })
     }))
 }
@@ -240,11 +234,9 @@ type Kept = HashMap<(PathBuf, Option<String>), (Instant, Read)>;
 pub fn remembered(program: &Path, root: &Path, branch: Option<&str>, fresh: bool) -> Read {
     static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
     let key = (root.to_owned(), branch.map(str::to_owned));
-    let kept = || KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     {
-        let mut kept = kept();
-        let entry = kept.get_mut(&key);
-        match entry {
+        let mut kept = locked(&KEPT);
+        match kept.get_mut(&key) {
             Some((at, read)) if !fresh && at.elapsed() < EVERY => return read.clone(),
             Some((at, _)) => *at = Instant::now(),
             None => {
@@ -253,7 +245,7 @@ pub fn remembered(program: &Path, root: &Path, branch: Option<&str>, fresh: bool
         }
     }
     let read = board(program, root, branch);
-    kept().insert(key, (Instant::now(), read.clone()));
+    locked(&KEPT).insert(key, (Instant::now(), read.clone()));
     read
 }
 

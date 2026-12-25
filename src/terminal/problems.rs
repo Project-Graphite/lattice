@@ -1,9 +1,8 @@
-use super::{Terminal, TerminalEvent};
+use super::{Terminal, TerminalEvent, text_of};
 use crate::build_output::{Reported, reported};
 use crate::ui::asker::About;
 use crate::ui::list::{Kind, List, Picked, Row, Spot};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point as GridPoint};
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -14,10 +13,7 @@ impl Terminal {
         let number = number.or_else(|| self.tags.latest(&term));
         let printed = match number {
             Some(number) => self.tags.output(&term, number).unwrap_or_default(),
-            None => term.bounds_to_string(
-                GridPoint::new(term.topmost_line(), Column(0)),
-                GridPoint::new(term.bottommost_line(), term.last_column()),
-            ),
+            None => text_of(&term, term.topmost_line(), term.bottommost_line()),
         };
         let folder = number
             .and_then(|number| self.tags.folder_of(&term, number))

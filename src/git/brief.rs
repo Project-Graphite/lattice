@@ -1,4 +1,5 @@
 use super::{Change, FileChange, run, status, untracked_diff};
+use crate::files;
 use std::path::Path;
 
 const ROOM: usize = 60_000;
@@ -110,8 +111,7 @@ fn messages(root: &Path, which: &[&str]) -> String {
 fn template(root: &Path) -> Option<String> {
     [root.join(".github"), root.to_owned(), root.join("docs")]
         .iter()
-        .filter_map(|folder| std::fs::read_dir(folder).ok())
-        .flat_map(|entries| entries.flatten())
+        .flat_map(|folder| files::entries(folder))
         .find(|entry| {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             name.strip_prefix(TEMPLATE)

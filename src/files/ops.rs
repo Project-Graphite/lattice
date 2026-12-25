@@ -33,12 +33,7 @@ impl Done {
 pub fn edited_since(path: &Path, when: SystemTime) -> bool {
     fs::symlink_metadata(path).is_ok_and(|about| {
         about.modified().is_ok_and(|edited| edited > when)
-            || about.is_dir()
-                && fs::read_dir(path).is_ok_and(|inside| {
-                    inside
-                        .flatten()
-                        .any(|entry| edited_since(&entry.path(), when))
-                })
+            || about.is_dir() && super::entries(path).any(|entry| edited_since(&entry.path(), when))
     })
 }
 

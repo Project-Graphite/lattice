@@ -9,6 +9,7 @@ use crate::panes::{Rect, Tree};
 use crate::scopes::lead;
 use crate::theme::{Ink, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
+use crate::ui::parts::{one_line, plural};
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -240,17 +241,9 @@ impl Workspace {
             .iter()
             .filter(|opened| opened.member.same(member))
             .map(|opened| opened.tab)
-            .chain(
-                self.tabs
-                    .iter()
-                    .filter(|tab| match (member, &tab.view) {
-                        (Member::Session { id, .. }, View::Session(view)) => {
-                            view.read(cx).id.as_ref() == Some(id)
-                        }
-                        _ => false,
-                    })
-                    .map(|tab| tab.id),
-            )
+            .chain(self.tabs_where(|tab| {
+                matches!(member, Member::Session { id, .. } if tab.view.session_id(cx) == Some(id.as_str()))
+            }))
             .find(|&tab| elsewhere(tab))
     }
 
@@ -272,15 +265,6 @@ impl Workspace {
             return;
         };
         let split = hub.on("panes");
-        let opens = |members: &[Member], known: &[Member]| {
-            members
-                .iter()
-                .filter(|member| !matches!(member, Member::Folder { .. }))
-                .filter(|member| !hub.member_gone(member))
-                .filter(|member| !known.iter().any(|known| known.same(member)))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
         let open = self.spaces.iter().position(|space| space.group == Some(id));
         let kept = hub
             .screens
@@ -288,11 +272,19 @@ impl Workspace {
             .iter()
             .find(|space| space.group == Some(id))
             .map(|space| (space.id, space.members.clone()));
-        let waiting = match (open, &kept) {
-            (Some(at), _) => opens(&group.members, &self.spaces[at].members),
-            (None, Some((_, known))) => opens(&group.members, known),
-            (None, None) => opens(&group.members, &[]),
+        let known = match (open, &kept) {
+            (Some(at), _) => self.spaces[at].members.as_slice(),
+            (None, Some((_, known))) => known,
+            (None, None) => &[],
         };
+        let waiting = group
+            .members
+            .iter()
+            .filter(|member| !matches!(member, Member::Folder { .. }))
+            .filter(|member| !hub.member_gone(member))
+            .filter(|member| !known.iter().any(|known| known.same(member)))
+            .cloned()
+            .collect::<Vec<_>>();
         let placed = match (open, kept) {
             (Some(at), _) => {
                 self.show_space(at, window, cx);
@@ -370,12 +362,7 @@ impl Workspace {
         let shown = self.spaces[self.shown].group;
         self.hub.update(cx, |hub, _| {
             for space in &mut hub.screens.recent {
-                if space
-                    .group
-                    .is_some_and(|id| hub.state.groups.get(id).is_none())
-                {
-                    space.group = None;
-                }
+                space.group = space.group.filter(|&id| hub.state.groups.get(id).is_some());
             }
         });
         self.desk.update(cx, |desk, _| desk.group = shown);
@@ -390,19 +377,9 @@ impl Workspace {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let sight = self.desk.read(cx).sight(hub);
-        let height = self
-            .rects(window)
-            .into_iter()
-            .find(|(known, _)| *known == pane)
-            .map_or(0., |(_, rect)| rect.h);
-        let open = self
-            .tabs
-            .iter()
-            .filter_map(|tab| match &tab.view {
-                View::Session(view) => view.read(cx).id.clone(),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let height = self.rect_of(pane, window).h;
+        let open = self.tabs.iter().filter_map(|tab| tab.view.session_id(cx));
+        let open = open.collect::<Vec<_>>();
         let sessions = hub
             .index
             .sessions
@@ -411,7 +388,7 @@ impl Workspace {
                 session.origin != Origin::Headless
                     && !session.archived
                     && !hub.state.archived.contains(&session.id)
-                    && !open.contains(&session.id)
+                    && !open.contains(&session.id.as_str())
                     && sight.has(&session.id, session.cwd.as_deref())
             })
             .take(((height - 170.) / LINE).clamp(0., LISTED) as usize)
@@ -424,7 +401,7 @@ impl Workspace {
                 )
             })
             .collect::<Vec<_>>();
-        let start = |id: &'static str, glyph, label: &'static str, action: Box<dyn Action>| {
+        let start = |id: &'static str, glyph, label: &'static str, action: &'static dyn Action| {
             Button::new((id, pane))
                 .small()
                 .icon(icon(glyph, 13.))
@@ -449,17 +426,12 @@ impl Workspace {
                     .flex_wrap()
                     .justify_center()
                     .gap_2()
-                    .child(start(
-                        "vacant-new",
-                        IconName::Plus,
-                        "New tab",
-                        Box::new(NewSession),
-                    ))
+                    .child(start("vacant-new", IconName::Plus, "New tab", &NewSession))
                     .child(start(
                         "vacant-terminal",
                         IconName::SquareTerminal,
                         "Terminal",
-                        Box::new(NewTerminal),
+                        &NewTerminal,
                     ))
                     .child(
                         Button::new(("vacant-close", pane))
@@ -486,7 +458,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                                 .child(agent_icon(Some(agent), 14.))
-                                .child(div().flex_1().min_w_0().truncate().child(title))
+                                .child(one_line(title))
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -530,23 +502,21 @@ impl Workspace {
             })
         };
         let tabs = self.tabs_of(at).len();
+        let group = space.group.and_then(|id| hub.state.groups.get(id));
+        let detail = match self.space_activity(at, cx) {
+            Some((_, said)) => said,
+            None => plural(tabs, "tab"),
+        };
         Choice {
-            section: Section::Open,
-            glyph: Glyph::Named(
-                space
-                    .group
-                    .and_then(|id| hub.state.groups.get(id))
-                    .map_or(IconName::AppWindow, |group| group.mark.icon()),
-            ),
-            name: space.name().into(),
-            detail: match self.space_activity(at, cx) {
-                Some((_, said)) => said.into(),
-                None if tabs == 1 => "1 tab".into(),
-                None => format!("{tabs} tabs").into(),
-            },
             shown: at == self.shown,
             tree: self.panes_of(at).filter_map(&mut |pane| pictured(pane)),
-            act: Act::Dispatch(Box::new(ShowWorkspace(space.id))),
+            ..Choice::new(
+                Section::Open,
+                group.map_or(IconName::AppWindow, |group| group.mark.icon()),
+                space.name(),
+                detail,
+                Act::Dispatch(Box::new(ShowWorkspace(space.id))),
+            )
         }
     }
 
@@ -565,30 +535,22 @@ impl Workspace {
         for scope in &hub.scopes {
             if !scope.closed && scope.space != here && lead(&hub.scopes, scope.space) == scope.space
             {
-                let folder = scope.folders.first();
-                choices.push(Choice {
-                    section: Section::Beside,
-                    glyph: Glyph::Named(IconName::AppWindow),
-                    name: scope.name.clone().into(),
-                    detail: folder
-                        .map(|folder| hub.short(folder).into())
-                        .unwrap_or_default(),
-                    shown: false,
-                    tree: None,
-                    act: Act::Dispatch(Box::new(ShowWorkspace(scope.space))),
-                });
+                let folder = scope.folders.first().map(|folder| hub.short(folder));
+                choices.push(Choice::new(
+                    Section::Beside,
+                    IconName::AppWindow,
+                    scope.name.clone(),
+                    folder.unwrap_or_default(),
+                    Act::Dispatch(Box::new(ShowWorkspace(scope.space))),
+                ));
             }
         }
         for (shape, name) in Shape::ALL {
             if shape == Shape::One || hub.on("panes") {
+                let act = Act::Dispatch(Box::new(NewLayout(shape)));
                 choices.push(Choice {
-                    section: Section::New,
-                    glyph: Glyph::Named(IconName::Plus),
-                    name: name.into(),
-                    detail: SharedString::default(),
-                    shown: false,
                     tree: shape.tree().filter_map(&mut |_| Some(Pictured::default())),
-                    act: Act::Dispatch(Box::new(NewLayout(shape))),
+                    ..Choice::new(Section::New, IconName::Plus, name, "", act)
                 });
             }
         }
@@ -597,22 +559,13 @@ impl Workspace {
             .iter()
             .filter_map(|space| space.group)
             .collect::<Vec<_>>();
-        let plain = |section, glyph, name: String, detail: String, act| Choice {
-            section,
-            glyph: Glyph::Named(glyph),
-            name: name.into(),
-            detail: detail.into(),
-            shown: false,
-            tree: None,
-            act,
-        };
         if hub.on("groups") {
             let groups = self.desk.read(cx).groups(hub);
             choices.extend(
                 groups
                     .filter(|group| !bound.contains(&group.id) && !group.members.is_empty())
                     .map(|group| {
-                        plain(
+                        Choice::new(
                             Section::Other,
                             group.mark.icon(),
                             group.name.clone(),
@@ -622,18 +575,18 @@ impl Workspace {
                     }),
             );
         }
-        choices.push(plain(
+        choices.push(Choice::new(
             Section::Other,
             IconName::FolderOpen,
-            "Another folder".to_owned(),
-            "Open it as a workspace, or reopen a closed one".to_owned(),
+            "Another folder",
+            "Open it as a workspace, or reopen a closed one",
             Act::Dispatch(Box::new(NewWorkspace)),
         ));
-        choices.push(plain(
+        choices.push(Choice::new(
             Section::Other,
             IconName::FlaskConical,
-            "Scratch".to_owned(),
-            "A new empty folder to try things in".to_owned(),
+            "Scratch",
+            "A new empty folder to try things in",
             Act::Dispatch(Box::new(NewScratch)),
         ));
         let aimed = choices
@@ -677,12 +630,32 @@ struct Pictured {
 
 struct Choice {
     section: Section,
-    glyph: Glyph,
+    glyph: IconName,
     name: SharedString,
     detail: SharedString,
     shown: bool,
     tree: Option<Tree<Pictured>>,
     act: Act,
+}
+
+impl Choice {
+    fn new(
+        section: Section,
+        glyph: IconName,
+        name: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        act: Act,
+    ) -> Self {
+        Self {
+            section,
+            glyph,
+            name: name.into(),
+            detail: detail.into(),
+            shown: false,
+            tree: None,
+            act,
+        }
+    }
 }
 
 struct Picker {
@@ -846,7 +819,7 @@ impl Picker {
                         .child(
                             h_flex()
                                 .gap_1p5()
-                                .child(choice.glyph.icon(13.))
+                                .child(icon(choice.glyph, 13.))
                                 .child(
                                     div()
                                         .flex_1()

@@ -67,27 +67,22 @@ pub fn position_in(rope: &Rope, offset: usize) -> Position {
     )
 }
 
+pub fn alike(old: impl Iterator<Item = u8>, new: impl Iterator<Item = u8>) -> usize {
+    old.zip(new).take_while(|(old, new)| old == new).count()
+}
+
 pub fn change(old: &str, new: &str) -> Option<(Range, String)> {
     if old == new {
         return None;
     }
-    let mut start = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let mut start = alike(old.bytes(), new.bytes());
     while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
         start -= 1;
     }
     if old[..start].ends_with('\r') {
         start -= 1;
     }
-    let mut kept = old[start..]
-        .bytes()
-        .rev()
-        .zip(new[start..].bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let mut kept = alike(old[start..].bytes().rev(), new[start..].bytes().rev());
     while !old.is_char_boundary(old.len() - kept) || !new.is_char_boundary(new.len() - kept) {
         kept -= 1;
     }

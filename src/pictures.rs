@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const ICON: i32 = 32;
 
-fn header(width: i32, height: i32) -> BITMAPINFOHEADER {
+pub fn header(width: i32, height: i32) -> BITMAPINFOHEADER {
     BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: width,
@@ -53,7 +53,7 @@ fn bytes(header: BITMAPINFOHEADER) -> [u8; size_of::<BITMAPINFOHEADER>()] {
     unsafe { std::mem::transmute(header) }
 }
 
-fn bmp(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
+pub fn bmp(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
     let start = 14 + size_of::<BITMAPINFOHEADER>();
     let mut file = b"BM".to_vec();
     file.extend(((start + pixels.len()) as u32).to_le_bytes());

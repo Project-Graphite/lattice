@@ -136,7 +136,7 @@ impl FileTab {
         };
         let selected = editor.read(cx).selected_text().to_string();
         let seed = (!selected.is_empty() && !selected.contains('\n')).then_some(selected);
-        if !matches!(self.bar, Some(Bar::Find(_))) {
+        if !self.finding() {
             let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
             let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
             let changes = cx.subscribe_in(&query, window, |this, _, event, _, cx| match event {
@@ -327,15 +327,11 @@ impl FileTab {
             let text = editor.read(cx).value();
             every(&found, &text, finder.options.word, finder.within.as_ref()).collect()
         } else {
-            let selected = Some(editor.read(cx).selected_range());
-            match finder
-                .matches
-                .iter()
-                .find(|range| Some((*range).clone()) == selected)
-            {
-                Some(range) => vec![range.clone()],
-                None => return self.step(true, cx),
+            let selected = editor.read(cx).selected_range();
+            if !finder.matches.contains(&selected) {
+                return self.step(true, cx);
             }
+            vec![selected]
         };
         let replacement = finder.replacement.read(cx).value();
         let expand = finder.options.regex;
@@ -365,9 +361,10 @@ impl FileTab {
         }
     }
 
-    fn switch(&mut self, change: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
+    fn switch(&mut self, flag: fn(&mut Options) -> &mut bool, cx: &mut Context<Self>) {
         if let Some(Bar::Find(finder)) = &mut self.bar {
-            change(&mut finder.options);
+            let flag = flag(&mut finder.options);
+            *flag = !*flag;
             self.find_again(cx);
         }
     }
@@ -463,24 +460,24 @@ impl FileTab {
                 .tooltip(tip)
                 .selected(on)
         };
+        let switch = |button: Button, flag: fn(&mut Options) -> &mut bool| {
+            button.on_click(cx.listener(move |this, _, _, cx| this.switch(flag, cx)))
+        };
         let find_row = h_flex()
             .gap_1()
             .child(div().w(px(260.)).child(Input::new(&finder.query).xsmall()))
-            .child(
-                toggle("case", "Aa", "Match case", options.case).on_click(cx.listener(
-                    |this, _, _, cx| this.switch(|options| options.case = !options.case, cx),
-                )),
-            )
-            .child(
-                toggle("word", "Ab", "Whole words", options.word).on_click(cx.listener(
-                    |this, _, _, cx| this.switch(|options| options.word = !options.word, cx),
-                )),
-            )
-            .child(
-                toggle("regex", ".*", "Regular expression", options.regex).on_click(cx.listener(
-                    |this, _, _, cx| this.switch(|options| options.regex = !options.regex, cx),
-                )),
-            )
+            .child(switch(
+                toggle("case", "Aa", "Match case", options.case),
+                |options| &mut options.case,
+            ))
+            .child(switch(
+                toggle("word", "Ab", "Whole words", options.word),
+                |options| &mut options.word,
+            ))
+            .child(switch(
+                toggle("regex", ".*", "Regular expression", options.regex),
+                |options| &mut options.regex,
+            ))
             .child(
                 toggle(
                     "within",

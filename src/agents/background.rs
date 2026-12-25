@@ -5,7 +5,7 @@ use crate::mailbox::Mailbox;
 use crate::settings::Settings;
 use crate::system::{Quietly, is_running};
 use crate::terminal::Launch;
-use crate::wsl;
+use crate::{files, wsl};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -150,14 +150,9 @@ pub fn sort(jobs: &mut [Job]) {
 }
 
 fn read_folder(folder: &Path, account: Option<&PathBuf>, distro: Option<&str>) -> Vec<Job> {
-    let roster = fs::read(folder.join("daemon").join("roster.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Roster>(&bytes).ok())
-        .unwrap_or_default();
-    fs::read_dir(folder.join("jobs"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let roster: Roster =
+        files::json(&folder.join("daemon").join("roster.json")).unwrap_or_default();
+    files::entries(&folder.join("jobs"))
         .filter_map(|entry| {
             let id = entry.file_name().into_string().ok()?;
             let running = roster.workers.get(&id).is_some_and(|worker| match distro {

@@ -1,23 +1,22 @@
 pub mod drive;
 
 use crate::agents::background::{self, Job};
+use crate::files;
 use crate::live::{self, Activity, LiveSession};
-use crate::mailbox::Mailbox;
-use crate::system::Quietly;
+use crate::mailbox::{Mailbox, locked};
+use crate::system::{self, Quietly};
 use drive::Drive;
 use std::collections::BTreeMap;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOOK: Duration = Duration::from_secs(15);
-const LOOK_FOR_A_FIRST: Duration = Duration::from_secs(60);
 const LOOK_WHILE_AWAY: Duration = Duration::from_secs(120);
 const FOLLOW: Duration = Duration::from_secs(2);
 const START: Duration = Duration::from_secs(20);
@@ -26,6 +25,7 @@ const READ_AT_WORK: Duration = Duration::from_secs(5);
 const READ_ON_FOCUS: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(10);
 const STARTED: usize = 19;
+const PROGRAMS: &str = "wsl";
 const SHARES: [&str; 2] = ["wsl.localhost", "wsl$"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,9 +283,7 @@ pub fn readable(database: &Path) -> PathBuf {
     else {
         return database.to_owned();
     };
-    let mut hasher = DefaultHasher::new();
-    database.hash(&mut hasher);
-    let folder = copies.join(format!("{:016x}", hasher.finish()));
+    let folder = copies.join(format!("{:016x}", files::hashed(database)));
     let copy = folder.join(name);
     let beside = |path: &Path| {
         let mut path = path.as_os_str().to_owned();
@@ -364,9 +362,9 @@ fn names(said: &str) -> Vec<String> {
         .collect()
 }
 
-fn list(which: &[&str]) -> std::io::Result<Vec<String>> {
+fn running() -> std::io::Result<Vec<String>> {
     let mut command = Command::new("wsl.exe");
-    command.arg("--list").arg("--quiet").args(which);
+    command.args(["--list", "--quiet", "--running"]);
     Ok(said(command)?.map(|said| names(&said)).unwrap_or_default())
 }
 
@@ -377,12 +375,16 @@ fn home(distro: &str) -> Option<String> {
     home.starts_with('/').then_some(home)
 }
 
-fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Vec<Distro>> {
-    let all = list(&[])?;
-    let running = if all.is_empty() {
-        Vec::new()
+fn look(
+    read: &mut Vec<(String, Instant)>,
+    wait: Duration,
+    asks: bool,
+) -> std::io::Result<Vec<Distro>> {
+    let all = names(&system::distributions().join("\n"));
+    let running = if asks && !all.is_empty() {
+        running()?
     } else {
-        list(&["--running"])?
+        Vec::new()
     };
     Ok(all
         .into_iter()
@@ -482,29 +484,36 @@ pub fn watch(copies: PathBuf) -> Watched {
             let mut followed = BTreeMap::<String, Followed>::new();
             let mut told = None;
             let mut looked_at = None::<Instant>;
+            let mut asked_at = None::<Instant>;
+            let mut programs = Vec::new();
             loop {
                 let nudged = NUDGED.swap(false, Ordering::Relaxed);
                 let every = if AWAY.load(Ordering::Relaxed) {
                     LOOK_WHILE_AWAY
-                } else if distros().is_empty() {
-                    LOOK_FOR_A_FIRST
                 } else {
                     LOOK
                 };
-                let expecting = EXPECTED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some_and(|since| since.elapsed() < START);
-                let looks = nudged
+                let expecting = locked(&EXPECTED).is_some_and(|since| since.elapsed() < START);
+                let is_due = nudged
                     || expecting
                     || looked_at.is_none_or(|at| at.elapsed() >= every)
                     || followed.values_mut().any(Followed::was_left_alone);
-                if looks {
+                if is_due {
+                    looked_at = Some(Instant::now());
+                    let started = system::named(PROGRAMS);
+                    let asks = nudged
+                        || expecting
+                        || started != programs
+                        || asked_at.is_none_or(|at| at.elapsed() >= LOOK_WHILE_AWAY)
+                        || distros().iter().any(|distro| distro.running);
+                    programs = started;
+                    if asks {
+                        asked_at = looked_at;
+                    }
                     let wait = if nudged { READ_ON_FOCUS } else { READ };
-                    let Ok(found) = look(&mut read, wait) else {
+                    let Ok(found) = look(&mut read, wait, asks) else {
                         return outbox.replace(Agents::default());
                     };
-                    looked_at = Some(Instant::now());
                     if found != distros() {
                         if let Ok(mut known) = DISTROS.write() {
                             *known = found;
@@ -512,7 +521,7 @@ pub fn watch(copies: PathBuf) -> Watched {
                         changes.replace(());
                     }
                 }
-                let (agents, turned) = follow(&mut followed, looks);
+                let (agents, turned) = follow(&mut followed, is_due);
                 if turned {
                     changes.replace(());
                 }
@@ -538,7 +547,7 @@ pub fn set_away(away: bool) {
 }
 
 pub fn expect_a_session() {
-    *EXPECTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    *locked(&EXPECTED) = Some(Instant::now());
     nudge();
 }
 

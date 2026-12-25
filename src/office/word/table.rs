@@ -1,16 +1,7 @@
-use super::look::{Para, Run, border, pixels, shade};
+use super::look::{Para, Run, SIDES, borders, pixels, shade};
 use super::{DEEPEST, Word};
-use crate::office::xml::{Node, attr, flag, is_on, kid, kids, name, numeric, under, val};
+use crate::office::xml::{Node, attr, flag, is_on, kid, kids, name, named, numeric, val, valued};
 use std::fmt::Write as _;
-
-const SIDES: [[&str; 2]; 6] = [
-    ["top", "top"],
-    ["right", "end"],
-    ["bottom", "bottom"],
-    ["left", "start"],
-    ["insideH", "insideH"],
-    ["insideV", "insideV"],
-];
 
 type Lines = [Option<String>; 6];
 
@@ -21,48 +12,33 @@ struct Cell<'a> {
     joins: bool,
 }
 
-fn lines(holder: Option<Node>) -> Lines {
-    SIDES.map(|names| {
-        holder.and_then(|holder| {
-            names
-                .iter()
-                .find_map(|side| kid(holder, side))
-                .and_then(border)
+fn over(top: Lines, below: Lines) -> Lines {
+    let mut below = below.into_iter();
+    top.map(|line| line.or(below.next().flatten()))
+}
+
+fn gap(holder: Option<Node>, side: usize) -> Option<f32> {
+    SIDES[side]
+        .iter()
+        .find_map(|name| numeric(kid(holder, name), "w"))
+}
+
+fn flat<'a>(node: Option<Node<'a>>, wanted: &str) -> Vec<Node<'a>> {
+    kids(node)
+        .flat_map(|part| match name(part) {
+            kind if kind == wanted => vec![part],
+            "sdt" => flat(kid(part, "sdtContent"), wanted),
+            "customXml" | "ins" | "del" => flat(Some(part), wanted),
+            _ => Vec::new(),
         })
-    })
+        .collect()
 }
 
-fn over(top: Lines, below: &Lines) -> Lines {
-    let mut merged = top;
-    for (line, below) in merged.iter_mut().zip(below) {
-        if line.is_none() {
-            line.clone_from(below);
-        }
-    }
-    merged
-}
-
-fn flat<'a>(node: Node<'a>, wanted: &str, found: &mut Vec<Node<'a>>) {
-    for part in kids(node) {
-        match name(part) {
-            kind if kind == wanted => found.push(part),
-            "sdt" => {
-                if let Some(content) = kid(part, "sdtContent") {
-                    flat(content, wanted, found);
-                }
-            }
-            "customXml" | "ins" | "del" => flat(part, wanted, found),
-            _ => {}
-        }
-    }
-}
-
-fn wide(node: Node) -> Option<String> {
+fn wide(node: Option<Node>) -> Option<String> {
     let size = numeric::<f32>(node, "w").filter(|size| *size > 0.);
     match attr(node, "type") {
         Some("pct") => {
-            let part = attr(node, "w")?;
-            let part = part
+            let part = attr(node, "w")?
                 .strip_suffix('%')
                 .and_then(|part| part.parse::<f32>().ok())
                 .or_else(|| Some(size? / 50.))?;
@@ -79,88 +55,63 @@ impl<'a> Word<'a> {
             return;
         }
         let set = kid(node, "tblPr");
-        let style = set
-            .and_then(|set| val(set, "tblStyle"))
+        let style = val(set, "tblStyle")
             .or_else(|| self.styles.usual.get("table").copied())
             .map(|id| self.styles.style(id, self.art.theme))
             .unwrap_or_default();
-        let mut whole = lines(set.and_then(|set| kid(set, "tblBorders")));
-        let mut padding = [None; 4];
-        let mut pad = |holder: Option<Node>| {
-            for (kept, names) in padding.iter_mut().zip(SIDES) {
-                *kept = kept.or_else(|| {
-                    names
-                        .iter()
-                        .find_map(|side| numeric::<f32>(kid(holder?, side)?, "w"))
-                });
-            }
-        };
-        pad(set.and_then(|set| kid(set, "tblCellMar")));
+        let mut whole: Lines = borders(kid(set, "tblBorders"));
+        let mut padding = [0, 1, 2, 3].map(|side| gap(kid(set, "tblCellMar"), side));
         for part in &style.chain {
             let set = kid(*part, "tblPr");
-            whole = over(whole, &lines(set.and_then(|set| kid(set, "tblBorders"))));
-            pad(set.and_then(|set| kid(set, "tblCellMar")));
+            whole = over(whole, borders(kid(set, "tblBorders")));
+            for (side, kept) in padding.iter_mut().enumerate() {
+                *kept = kept.or_else(|| gap(kid(set, "tblCellMar"), side));
+            }
         }
-        let padding = [
-            padding[0].unwrap_or(0.),
-            padding[1].unwrap_or(108.),
-            padding[2].unwrap_or(0.),
-            padding[3].unwrap_or(108.),
-        ];
-        let look = set.and_then(|set| kid(set, "tblLook"));
-        let bits = look
-            .and_then(|look| attr(look, "val"))
-            .and_then(|bits| u32::from_str_radix(bits, 16).ok());
-        let wants = |which: &str, bit: u32| {
-            look.and_then(|look| attr(look, which))
-                .map(|on| is_on(Some(on)))
-                .or_else(|| Some(bits? & bit != 0))
-                .unwrap_or(false)
-        };
-        let (first_row, last_row, first_column, last_column, no_rows, no_columns) = (
-            wants("firstRow", 0x20),
-            wants("lastRow", 0x40),
-            wants("firstColumn", 0x80),
-            wants("lastColumn", 0x100),
-            wants("noHBand", 0x200),
-            wants("noVBand", 0x400),
-        );
-        let grid = kid(node, "tblGrid")
-            .map(kids)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|column| name(*column) == "gridCol")
+        let look = kid(set, "tblLook");
+        let bits = attr(look, "val").and_then(|bits| u32::from_str_radix(bits, 16).ok());
+        let [
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+            no_rows,
+            no_columns,
+        ] = [
+            ("firstRow", 0x20),
+            ("lastRow", 0x40),
+            ("firstColumn", 0x80),
+            ("lastColumn", 0x100),
+            ("noHBand", 0x200),
+            ("noVBand", 0x400),
+        ]
+        .map(|(which, bit)| {
+            attr(look, which).map_or(bits.is_some_and(|bits| bits & bit != 0), |on| {
+                is_on(Some(on))
+            })
+        });
+        let grid = named(kid(node, "tblGrid"), "gridCol")
             .map(|column| numeric::<f32>(column, "w").map_or(0., pixels))
             .collect::<Vec<_>>();
-        let mut rows = Vec::new();
-        flat(node, "tr", &mut rows);
-        let rows = rows
+        let rows = flat(Some(node), "tr")
             .into_iter()
             .map(|row| {
-                let mut cells = Vec::new();
-                flat(row, "tc", &mut cells);
-                let mut column = under(row, &["trPr", "gridBefore"])
-                    .and_then(|before| numeric::<usize>(before, "val"))
+                let mut column = valued::<usize>(kid(row, "trPr"), "gridBefore")
                     .unwrap_or(0)
                     .min(200);
                 let before = column;
-                let cells = cells
+                let cells = flat(Some(row), "tc")
                     .into_iter()
                     .map(|cell| {
                         let set = kid(cell, "tcPr");
-                        let span = set
-                            .and_then(|set| val(set, "gridSpan"))
-                            .and_then(|span| span.parse::<usize>().ok())
-                            .unwrap_or(1)
-                            .clamp(1, 200);
+                        let span = valued::<usize>(set, "gridSpan").unwrap_or(1).clamp(1, 200);
                         let at = column;
                         column += span;
                         Cell {
                             node: cell,
                             column: at,
                             span,
-                            joins: set
-                                .and_then(|set| kid(set, "vMerge"))
+                            joins: kid(set, "vMerge")
                                 .is_some_and(|merge| attr(merge, "val") != Some("restart")),
                         }
                     })
@@ -177,7 +128,7 @@ impl<'a> Word<'a> {
         let sized = grid.iter().sum::<f32>();
         let fixed = sized > 0. && grid.len() == columns;
         let mut css = String::new();
-        let asked = set.and_then(|set| kid(set, "tblW")).and_then(wide);
+        let asked = wide(kid(set, "tblW"));
         match (&asked, fixed) {
             (Some(asked), _) if asked.ends_with('%') => write!(css, "width:{asked};"),
             (_, true) => write!(css, "width:{sized:.1}px;table-layout:fixed;"),
@@ -185,13 +136,11 @@ impl<'a> Word<'a> {
             _ => Ok(()),
         }
         .ok();
-        match set.and_then(|set| val(set, "jc")) {
+        match val(set, "jc") {
             Some("center") => css.push_str("margin-left:auto;margin-right:auto;"),
             Some("right" | "end") => css.push_str("margin-left:auto;"),
             _ => {
-                let indent = set
-                    .and_then(|set| numeric::<f32>(kid(set, "tblInd")?, "w"))
-                    .unwrap_or_default();
+                let indent = numeric::<f32>(kid(set, "tblInd"), "w").unwrap_or_default();
                 if indent != 0. {
                     write!(css, "margin-left:{:.1}px;", pixels(indent)).ok();
                 }
@@ -209,12 +158,10 @@ impl<'a> Word<'a> {
         let (usual_run, usual_para) = (self.inside.clone(), self.around.clone());
         for (at, (row, before, cells, _)) in rows.iter().enumerate() {
             let set = kid(*row, "trPr");
-            let height = set
-                .and_then(|set| numeric::<f32>(kid(set, "trHeight")?, "val"))
+            let height = valued::<f32>(set, "trHeight")
                 .map(|height| format!(r#" style="height:{:.1}px""#, pixels(height)))
                 .unwrap_or_default();
-            let gone = set.is_some_and(|set| kid(set, "del").is_some());
-            let new = set.is_some_and(|set| kid(set, "ins").is_some());
+            let (gone, new) = (kid(set, "del").is_some(), kid(set, "ins").is_some());
             self.changes |= gone || new;
             write!(
                 self.out,
@@ -258,19 +205,19 @@ impl<'a> Word<'a> {
                 ];
                 let starts = cell.column;
                 let set = kid(cell.node, "tcPr");
-                let mut own = lines(set.and_then(|set| kid(set, "tcBorders")));
-                let mut back = set.and_then(shade);
+                let mut own: Lines = borders(kid(set, "tcBorders"));
+                let mut back = shade(set);
                 let (mut run, mut para) = (Run::default(), Para::default());
                 for (_, kind) in conditions.iter().filter(|(on, _)| *on) {
                     for part in &style.chain {
-                        let found = kids(*part).into_iter().find(|part| {
+                        let found = kids(*part).find(|part| {
                             name(*part) == "tblStylePr" && attr(*part, "type") == Some(kind)
                         });
                         let Some(found) = found else {
                             continue;
                         };
                         let cell = kid(found, "tcPr");
-                        let mut named = lines(cell.and_then(|cell| kid(cell, "tcBorders")));
+                        let mut named: Lines = borders(kid(cell, "tcBorders"));
                         if named[5].is_some() && matches!(*kind, "firstRow" | "lastRow") {
                             if starts > 0 {
                                 named[3] = named[5].clone();
@@ -279,70 +226,50 @@ impl<'a> Word<'a> {
                                 named[1] = named[5].clone();
                             }
                         }
-                        own = over(own, &named);
-                        back = back.or_else(|| cell.and_then(shade));
-                        if let Some(set) = kid(found, "rPr") {
-                            run = run.over(&Run::read(set, self.art.theme));
-                        }
-                        if let Some(set) = kid(found, "pPr") {
-                            para = para.over(&Para::read(set));
-                        }
+                        own = over(own, named);
+                        back = back.or_else(|| shade(cell));
+                        run = run.over(&Run::read(kid(found, "rPr"), self.art.theme));
+                        para = para.over(&Para::read(kid(found, "pPr")));
                     }
                 }
                 for part in &style.chain {
-                    back = back.or_else(|| kid(*part, "tcPr").and_then(shade));
+                    back = back.or_else(|| shade(kid(*part, "tcPr")));
                 }
                 self.inside = run.over(&style.run).over(&usual_run);
                 self.around = para.over(&style.para).over(&usual_para);
                 let mut css = String::new();
                 let table = [
-                    if at == 0 { &whole[0] } else { &whole[4] },
-                    if end >= columns { &whole[1] } else { &whole[5] },
-                    if at + deep >= count {
-                        &whole[2]
-                    } else {
-                        &whole[4]
-                    },
-                    if cell.column == 0 {
-                        &whole[3]
-                    } else {
-                        &whole[5]
-                    },
+                    if at == 0 { 0 } else { 4 },
+                    if end >= columns { 1 } else { 5 },
+                    if at + deep >= count { 2 } else { 4 },
+                    if cell.column == 0 { 3 } else { 5 },
                 ];
-                for (side, (own, table)) in own.iter().zip(table).enumerate() {
-                    if let Some(line) = own.as_ref().or(table.as_ref()) {
-                        write!(css, "border-{}:{line};", SIDES[side][0]).ok();
+                for (([side, _], own), table) in SIDES.iter().zip(&own).zip(table) {
+                    if let Some(line) = own.as_ref().or(whole[table].as_ref()) {
+                        write!(css, "border-{side}:{line};").ok();
                     }
                 }
-                let around = set.and_then(|set| kid(set, "tcMar"));
-                let padded = [0, 1, 2, 3].map(|side| {
-                    pixels(
-                        SIDES[side]
-                            .iter()
-                            .find_map(|name| numeric::<f32>(kid(around?, name)?, "w"))
-                            .unwrap_or(padding[side]),
-                    )
-                });
-                write!(
-                    css,
-                    "padding:{:.1}px {:.1}px {:.1}px {:.1}px;",
-                    padded[0], padded[1], padded[2], padded[3]
-                )
-                .ok();
+                css.push_str("padding:");
+                for (side, usual) in [0., 108., 0., 108.].into_iter().enumerate() {
+                    let own = gap(kid(set, "tcMar"), side).or(padding[side]);
+                    let space = if side == 0 { "" } else { " " };
+                    write!(css, "{space}{:.1}px", pixels(own.unwrap_or(usual))).ok();
+                }
+                css.push(';');
                 if let Some(back) = back {
                     write!(css, "background:{back};").ok();
                 }
-                match set.and_then(|set| val(set, "vAlign")) {
+                match val(set, "vAlign") {
                     Some("center") => css.push_str("vertical-align:middle;"),
                     Some("bottom") => css.push_str("vertical-align:bottom;"),
                     _ => {}
                 }
-                match set.and_then(|set| val(set, "textDirection")) {
+                match val(set, "textDirection") {
                     Some("btLr") => css.push_str("writing-mode:sideways-lr;"),
                     Some("tbRl") => css.push_str("writing-mode:vertical-rl;"),
                     _ => {}
                 }
-                if set.and_then(|set| flag(set, "noWrap")) == Some(true) {
+                if flag(set, "noWrap") == Some(true) {
                     css.push_str("white-space:nowrap;");
                 }
                 css.push_str(&self.inside.css(&usual_run));
@@ -353,7 +280,7 @@ impl<'a> Word<'a> {
                     }
                 }
                 write!(self.out, r#" style="{}">"#, css.replace('"', "'")).ok();
-                self.blocks(&kids(cell.node));
+                self.inner(cell.node);
                 self.out.push_str("</td>");
             }
             self.out.push_str("</tr>");

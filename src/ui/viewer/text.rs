@@ -13,7 +13,7 @@ use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, ink};
 use crate::ui::workspace::AskAgent;
-use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
+use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, Position, RangeDecoration, RangeDecorationCollection,
     RangeDecorationStyle, Rope, RopeExt, TabSize,
@@ -230,6 +230,20 @@ pub fn reveal(editor: &mut EditorState, line: usize, cx: &mut Context<EditorStat
     }
 }
 
+pub fn popover(top: Pixels, ink: &Ink) -> Div {
+    div()
+        .absolute()
+        .top(top)
+        .left(px(48.))
+        .right(px(24.))
+        .occlude()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(ink.outline_strong)
+        .bg(ink.overlay)
+        .shadow_lg()
+}
+
 fn menu(
     menu: NativeMenu,
     language: &str,
@@ -302,11 +316,8 @@ impl FileTab {
                 converted = shape != theirs;
                 chosen = draft.chosen;
                 if draft.stamp() != stamp {
-                    let name = crate::files::name(&self.path);
-                    let patch = super::lines::patch(&name, &text, &draft.text);
-                    let files = DiffFile::parse(&patch).unwrap_or_default();
                     conflict = Some(Conflict {
-                        compare: cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split)),
+                        compare: self.compared(&text, &draft.text, cx),
                         theirs: text.clone(),
                         shape: theirs,
                         stamp,
@@ -317,9 +328,7 @@ impl FileTab {
             }
             Some(draft) => {
                 chosen = draft.chosen;
-                if let Err(error) = self.drafts.put_now(None) {
-                    self.unkept(&error, cx);
-                }
+                self.has_kept(self.drafts.put_now(None), cx);
                 text
             }
             None => text,
@@ -344,14 +353,12 @@ impl FileTab {
         let colours = Brackets::new(&editor, cx);
         let help = language::attach(&editor, &self.path, &self.desk, window, cx);
         let changes = [
-            cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-                InputEvent::Change => this.edited(window, cx),
+            cx.subscribe(&editor, |this, _, event, cx| match event {
+                InputEvent::Change => this.edited(cx),
                 InputEvent::Blur => this.leave(cx),
                 _ => {}
             }),
-            cx.observe_in(&editor, window, |this, _, window, cx| {
-                this.moved(window, cx)
-            }),
+            cx.observe(&editor, |this, _, cx| this.moved(cx)),
             cx.observe_global::<Theme>(Self::draw_minimap),
         ];
         let preview = Rich::of(&self.path)
@@ -387,13 +394,13 @@ impl FileTab {
             area: Rc::default(),
             _changes: changes,
         }));
-        self.load_history(window, cx);
+        self.load_history(cx);
         self.colour_brackets(cx);
         self.draw_minimap(cx);
         std::mem::replace(&mut self.body, Body::Waiting)
     }
 
-    fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn moved(&mut self, cx: &mut Context<Self>) {
         let color = ink(cx).muted;
         let Some(code) = self.code_mut() else {
             return;
@@ -418,7 +425,7 @@ impl FileTab {
                 .flatten()
                 .collect();
             code.brackets.set(marks, cx);
-            self.blame(window, cx);
+            self.blame(cx);
             cx.emit(FileEvent::Moved);
         }
         self.follow_preview(cx);
@@ -598,7 +605,7 @@ impl FileTab {
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
         let debugs = self.hub.read(cx).on("debug");
-        let offered = code.help.read(cx).offered(cx);
+        let help = code.help.downgrade();
         let text = div()
             .id("code")
             .key_context("FileEditor")
@@ -624,8 +631,9 @@ impl FileTab {
                     .h_full()
                     .appearance(false)
                     .text_size(px(size))
-                    .context_menu(move |empty, _, _| {
-                        menu(empty, language, in_git, debugs, offered)
+                    .context_menu(move |empty, _, cx| {
+                        let offered = help.read_with(cx, |help, cx| help.offered(cx));
+                        menu(empty, language, in_git, debugs, offered.unwrap_or_default())
                     }),
             )
             .children(self.paused_strip(code, cx))

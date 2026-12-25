@@ -1,5 +1,5 @@
 use super::answers::{self, range};
-use super::pool::{Link, within};
+use super::pool::Link;
 use super::{ANSWER, Language, OUTLINE_AFTER};
 use crate::lsp::text;
 use gpui_kit::*;
@@ -27,31 +27,22 @@ impl Lens {
     }
 
     fn unresolved(&self) -> bool {
-        self.raw["command"].is_null()
-            && self.link.capabilities["codeLensProvider"]["resolveProvider"] == true
+        self.raw["command"].is_null() && self.link.resolves("codeLens")
     }
 }
 
-async fn resolved(
-    lenses: &[Lens],
-    rows: &Range<usize>,
-    executor: &BackgroundExecutor,
-) -> Vec<(Value, Value)> {
+async fn resolved(lenses: &[Lens], rows: &Range<usize>) -> Vec<(Value, Value)> {
     let asked = lenses
         .iter()
         .filter(|lens| rows.contains(&lens.line) && lens.unresolved())
         .map(|lens| {
             let raw = lens.raw.clone();
-            let reply = lens
-                .link
-                .connection
-                .request("codeLens/resolve", raw.clone());
-            (raw, reply)
+            (raw.clone(), lens.link.request("codeLens/resolve", raw))
         })
         .collect::<Vec<_>>();
     let mut answers = Vec::new();
     for (raw, reply) in asked {
-        if let Ok(answer) = within(reply.receive(), ANSWER, executor.clone()).await {
+        if let Ok(answer) = reply.within(ANSWER).await {
             answers.push((raw, answer));
         }
     }
@@ -82,24 +73,17 @@ impl Language {
             self._lenses = None;
             return;
         }
-        let executor = cx.background_executor().clone();
         self._lenses = Some(cx.spawn(async move |this, cx| {
-            executor.timer(OUTLINE_AFTER).await;
+            cx.background_executor().timer(OUTLINE_AFTER).await;
             let Ok((asked, rows)) = this.update(cx, |this, cx| {
-                let asked = this.provide.ask(
-                    "codeLensProvider",
-                    "textDocument/codeLens",
-                    |uri| json!({ "textDocument": { "uri": uri } }),
-                );
+                let asked = this.provide.ask("codeLens", json!({}));
                 (asked, this.lines_in_view(cx))
             }) else {
                 return;
             };
             let mut lenses = Vec::new();
             for (link, reply) in asked {
-                if let Ok(Value::Array(found)) =
-                    within(reply.receive(), ANSWER, executor.clone()).await
-                {
+                if let Ok(Value::Array(found)) = reply.within(ANSWER).await {
                     lenses.extend(found.into_iter().map(|raw| Lens {
                         line: range(&raw["range"]).start.line as usize,
                         link: link.clone(),
@@ -107,7 +91,7 @@ impl Language {
                     }));
                 }
             }
-            let answers = resolved(&lenses, &rows, &executor).await;
+            let answers = resolved(&lenses, &rows).await;
             settle(&mut lenses, answers);
             this.update(cx, |this, cx| {
                 this.lenses = lenses;
@@ -125,13 +109,12 @@ impl Language {
             return;
         }
         self.looked_at = rows.clone();
-        let executor = cx.background_executor().clone();
         self._resolving = Some(cx.spawn(async move |this, cx| {
-            executor.timer(SCROLLED).await;
+            cx.background_executor().timer(SCROLLED).await;
             let Ok(lenses) = this.update(cx, |this, _| this.lenses.clone()) else {
                 return;
             };
-            let answers = resolved(&lenses, &rows, &executor).await;
+            let answers = resolved(&lenses, &rows).await;
             this.update(cx, |this, cx| {
                 settle(&mut this.lenses, answers);
                 cx.notify();
@@ -181,16 +164,5 @@ impl Language {
             Ok((places, texts))
         });
         self.peek_when(line, found, window, cx);
-    }
-
-    pub(super) fn toggle_code_lens(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(|settings| settings.language.code_lens ^= true, cx);
-            let on = hub.settings.language.code_lens;
-            hub.say(
-                format!("Code lens is {}", if on { "on" } else { "off" }),
-                cx,
-            );
-        });
     }
 }

@@ -1,4 +1,4 @@
-use super::{Answer, Asked, Event, Offer, Offers, Status};
+use super::{Answer, Asked, Event, Offer, Offers, Status, list, offer, text};
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
 use crate::ui::now_ms;
@@ -45,19 +45,18 @@ pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> 
             path.to_string_lossy().into_owned()
         }
     };
-    let given = [
-        ("LATTICE_BRIDGE", address.to_owned()),
-        ("LATTICE_PROGRAM", seen(&program()?)),
-        ("CLAUDE_CODE_PLUGIN_DIRS", seen(&folder)),
-    ];
+    launch.env.extend([
+        ("LATTICE_BRIDGE".to_owned(), address.to_owned()),
+        ("CLAUDE_CODE_PLUGIN_DIRS".to_owned(), seen(&folder)),
+    ]);
     if is_inside {
-        let names = given.iter().map(|(name, _)| (*name).to_owned());
-        let names = std::env::var("WSLENV").into_iter().chain(names);
-        let names = names.collect::<Vec<_>>().join(":");
-        launch.env.insert("WSLENV".to_owned(), names);
+        let names = "LATTICE_BRIDGE:LATTICE_PROGRAM:CLAUDE_CODE_PLUGIN_DIRS".to_owned();
+        let names = std::env::var("WSLENV").into_iter().chain([names]);
+        launch.env.extend([
+            ("LATTICE_PROGRAM".to_owned(), seen(&program()?)),
+            ("WSLENV".to_owned(), names.collect::<Vec<_>>().join(":")),
+        ]);
     }
-    let given = given.map(|(name, value)| (name.to_owned(), value));
-    launch.env.extend(given);
     Ok(())
 }
 
@@ -82,7 +81,7 @@ impl Told {
     }
 
     pub fn hear(&mut self, said: &Value) -> Vec<Event> {
-        let text = |name: &str| said[name].as_str().unwrap_or_default().to_owned();
+        let text = |name: &str| text(&said[name]);
         if !said["agent"].is_null() {
             return Vec::new();
         }
@@ -156,15 +155,11 @@ impl Told {
                 ..Status::default()
             })],
             Some("commands") => {
-                let known = said["list"].as_array().into_iter().flatten();
-                let known = known.filter_map(|one| {
-                    let name = one["name"].as_str()?.to_owned();
+                let known = list(&said["list"]).filter_map(|one| {
+                    let name = one["name"].as_str()?;
                     Some(Offer {
-                        opens_terminal: one["source"] == "builtin"
-                            && !STAYS.contains(&name.as_str()),
-                        key: name.clone(),
-                        name,
-                        about: one["description"].as_str().unwrap_or_default().to_owned(),
+                        opens_terminal: one["source"] == "builtin" && !STAYS.contains(&name),
+                        ..offer(name, name, &super::text(&one["description"]))
                     })
                 });
                 vec![Event::Offers(Offers {
@@ -204,23 +199,21 @@ fn lasting(key: &str, name: &str) -> Vec<(String, String)> {
 pub fn asked(said: &Value) -> Asked {
     static ASKED: AtomicU64 = AtomicU64::new(0);
     let tool = said["tool"].as_str().unwrap_or_default();
+    let kind = if tool == "AskUserQuestion" {
+        PermissionKind::Question
+    } else {
+        PermissionKind::Tool
+    };
+    let key = ASKED.fetch_add(1, Ordering::Relaxed).to_string();
     Asked {
-        key: ASKED.fetch_add(1, Ordering::Relaxed).to_string(),
-        kind: if tool == "AskUserQuestion" {
-            PermissionKind::Question
-        } else {
-            PermissionKind::Tool
-        },
-        tool: tool.to_owned(),
-        input: said["input"].clone(),
         why: said["why"].as_str().map(str::to_owned),
-        plan: None,
         lasting: match tool {
             "AskUserQuestion" => Vec::new(),
             "Edit" | "Write" | "NotebookEdit" => lasting(ACCEPT_EDITS, "Accept all edits"),
             tool if tool.starts_with("mcp__") => lasting("tool", "Always allow this tool"),
             _ => lasting("same", "Always allow exactly this"),
         },
+        ..Asked::new(&key, kind, tool, said["input"].clone())
     }
 }
 

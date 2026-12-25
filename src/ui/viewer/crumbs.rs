@@ -1,6 +1,7 @@
 use super::FileTab;
 use crate::snippets;
 use crate::theme::ink;
+use crate::ui::parts::HubExt;
 use crate::ui::{Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -92,7 +93,7 @@ impl FileTab {
                                             } else {
                                                 Open::File(path.clone())
                                             };
-                                            hub.update(cx, |hub, cx| hub.open(open, cx));
+                                            hub.open(open, cx);
                                         });
                                     menu = menu.item(item);
                                 }

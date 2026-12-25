@@ -22,12 +22,13 @@ mod text;
 
 use super::asker::About;
 use super::desk::Desk;
+use super::parts::{HubExt, after, after_in};
 use super::workspace::DebugFile;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::debug::adapters::for_file;
 use crate::files;
 use crate::local_history::{self, Why};
-use crate::office::{Office, is_office};
+use crate::office::{Office, ending, is_office};
 use crate::settings::{Autosave, EditorSettings};
 use crate::system::REVEAL;
 use crate::theme::ink;
@@ -40,7 +41,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{EditorState, Escape, Position, Rope, RopeExt};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -48,6 +49,7 @@ use media::Picture;
 use paged::Paged;
 use preview::{Preview, Rich};
 use safety::{Draft, Drafts, Stamp};
+use status::item;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -146,12 +148,6 @@ impl Focusable for FileTab {
     }
 }
 
-fn extension(path: &Path) -> String {
-    path.extension()
-        .map(|end| end.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
-}
-
 fn read(path: &Path, draft: Option<Draft>) -> io::Result<Read> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -168,7 +164,7 @@ fn read(path: &Path, draft: Option<Draft>) -> io::Result<Read> {
             })));
         }
     };
-    if PICTURES.contains(&extension(path).as_str()) {
+    if PICTURES.contains(&ending(path).as_str()) {
         return Ok(Read::Picture);
     }
     if is_office(path) {
@@ -312,10 +308,8 @@ impl FileTab {
     }
 
     pub fn moved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = self.drafts.put_now(None) {
-            self.unkept(&error, cx);
-        }
-        let reads_the_same = self.unsaved || extension(&path) == extension(&self.path);
+        self.has_kept(self.drafts.put_now(None), cx);
+        let reads_the_same = self.unsaved || ending(&path) == ending(&self.path);
         self.drafts = Drafts::new(&self.hub.read(cx).paths.data, &path);
         self.path = path;
         if reads_the_same {
@@ -325,7 +319,7 @@ impl FileTab {
             }
             self.show_breakpoints(cx);
             self.keep_draft(cx);
-            self.load_history(window, cx);
+            self.load_history(cx);
             self.watch(window, cx);
             cx.notify();
         } else {
@@ -362,8 +356,7 @@ impl FileTab {
 
     fn ask(&self, cx: &mut Context<Self>) {
         let about = self.about(cx);
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+        self.hub.open(Open::About(about), cx);
     }
 
     fn load(&mut self, drafted: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,42 +370,32 @@ impl FileTab {
             };
             (found, kept)
         });
-        self._working = Some(cx.spawn_in(window, async move |this, cx| {
-            let (read, kept) = reading.await;
-            this.update_in(cx, |this, window, cx| {
-                this.not_copied(kept, cx);
-                this.conflict = None;
-                this.bar = None;
-                this.unsaved = false;
-                this.gone = false;
-                this.body = match read {
-                    Ok(Read::Text(loaded)) => this.open_text(*loaded, window, cx),
-                    Ok(Read::Picture) => {
-                        let path = this.path.clone();
-                        Body::Picture(cx.new(|cx| Picture::new(path, cx)))
-                    }
-                    Ok(Read::Paged { bytes }) => {
-                        let path = this.path.clone();
-                        Body::Paged(cx.new(|cx| Paged::new(path, bytes, cx)))
-                    }
-                    Ok(Read::Office(Ok(office), stamp)) => {
-                        this.open_office(office, stamp, window, cx)
-                    }
-                    Ok(Read::Office(Err(problem), _)) => {
-                        Body::Other("This document could not be opened", problem)
-                    }
-                    Err(error) => Body::Other("This file could not be read", error.to_string()),
-                };
-                if this.focus.is_focused(window) {
-                    this.focus(window, cx);
+        let opening = after_in(reading, window, cx, |this, (read, kept), window, cx| {
+            this.not_copied(kept, cx);
+            this.conflict = None;
+            this.bar = None;
+            this.unsaved = false;
+            this.gone = false;
+            let path = this.path.clone();
+            this.body = match read {
+                Ok(Read::Text(loaded)) => this.open_text(*loaded, window, cx),
+                Ok(Read::Picture) => Body::Picture(cx.new(|cx| Picture::new(path, cx))),
+                Ok(Read::Paged { bytes }) => Body::Paged(cx.new(|cx| Paged::new(path, bytes, cx))),
+                Ok(Read::Office(Ok(office), stamp)) => this.open_office(office, stamp, window, cx),
+                Ok(Read::Office(Err(problem), _)) => {
+                    Body::Other("This document could not be opened", problem)
                 }
-                this.watch(window, cx);
-                this.put_back_waiting(window, cx);
-                cx.emit(FileEvent::Changed);
-                cx.notify();
-            })
-            .ok();
-        }));
+                Err(error) => Body::Other("This file could not be read", error.to_string()),
+            };
+            if this.focus.is_focused(window) {
+                this.focus(window, cx);
+            }
+            this.watch(window, cx);
+            this.put_back_waiting(window, cx);
+            cx.emit(FileEvent::Changed);
+            cx.notify();
+        });
+        self._working = Some(opening);
     }
 
     fn open_office(
@@ -501,7 +484,7 @@ impl FileTab {
             }
             if shown {
                 self.watch(window, cx);
-                self.load_history(window, cx);
+                self.load_history(cx);
             } else {
                 self._watching = None;
                 self.leave(cx);
@@ -588,17 +571,38 @@ impl FileTab {
             let kept = local_history::keep_bytes(&data, &path, &bytes, Why::Outside);
             Some((theirs, shape, kept))
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some((theirs, shape, kept)) = reading.await else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
+        after_in(reading, window, cx, move |this, read, window, cx| {
+            if let Some((theirs, shape, kept)) = read {
                 this.not_copied(kept, cx);
                 this.changed_on_disk(theirs, shape, found, window, cx);
-            })
-            .ok();
+            }
         })
         .detach();
+    }
+
+    fn compared(&self, old: &str, new: &str, cx: &mut Context<Self>) -> Entity<DiffState> {
+        let patch = lines::patch(&files::name(&self.path), old, new);
+        let files = DiffFile::parse(&patch).unwrap_or_default();
+        cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split))
+    }
+
+    fn adopt(
+        &mut self,
+        theirs: &str,
+        shape: Shape,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(code) = self.code_mut() {
+            code.stamp = stamp;
+            code.shape = shape;
+            code.converted = false;
+            code.saved = Rope::from(theirs);
+            let editor = code.editor.clone();
+            text::replace_text(&editor, theirs, window, cx);
+            self.settle(cx);
+        }
     }
 
     fn changed_on_disk(
@@ -619,21 +623,12 @@ impl FileTab {
             code.stamp = stamp;
             self.conflict = None;
         } else if !unsaved || mine.as_ref() == theirs {
-            code.stamp = stamp;
-            code.shape = shape;
-            code.converted = false;
-            code.saved = Rope::from(theirs.as_str());
-            let editor = code.editor.clone();
             self.conflict = None;
-            text::replace_text(&editor, &theirs, window, cx);
-            self.settle(cx);
-            self.load_history(window, cx);
+            self.adopt(&theirs, shape, stamp, window, cx);
+            self.load_history(cx);
         } else {
-            let name = files::name(&self.path);
-            let files = DiffFile::parse(&lines::patch(&name, &theirs, &mine)).unwrap_or_default();
-            let compare = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
             self.conflict = Some(Conflict {
-                compare,
+                compare: self.compared(&theirs, &mine, cx),
                 theirs,
                 shape,
                 stamp,
@@ -643,20 +638,11 @@ impl FileTab {
     }
 
     fn take_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(conflict) = self.conflict.take() else {
-            return;
-        };
-        if let Some(code) = self.code_mut() {
-            code.stamp = conflict.stamp;
-            code.shape = conflict.shape;
-            code.converted = false;
-            code.saved = Rope::from(conflict.theirs.as_str());
-            let editor = code.editor.clone();
-            text::replace_text(&editor, &conflict.theirs, window, cx);
-            self.settle(cx);
+        if let Some(conflict) = self.conflict.take() {
+            self.adopt(&conflict.theirs, conflict.shape, conflict.stamp, window, cx);
+            self.focus(window, cx);
+            cx.notify();
         }
-        self.focus(window, cx);
-        cx.notify();
     }
 
     fn keep_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -683,11 +669,11 @@ impl FileTab {
         }
     }
 
-    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edited(&mut self, cx: &mut Context<Self>) {
         self.settle(cx);
         self.follow_lines(cx);
         self.find_again(cx);
-        self.mark_changes(window, cx);
+        self.mark_changes(cx);
         self.update_preview(cx);
         self.colour_brackets(cx);
         self.draw_minimap(cx);
@@ -738,23 +724,14 @@ impl FileTab {
         if self.code().is_none() {
             return;
         }
-        let kept = self.drafts.put(self.draft(cx), cx);
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = kept.await {
-                this.update(cx, |this, cx| this.unkept(&error, cx)).ok();
-            }
+        after(self.drafts.put(self.draft(cx), cx), cx, |this, kept, cx| {
+            this.has_kept(kept, cx);
         })
         .detach();
     }
 
     pub fn keep_draft_now(&self, cx: &mut Context<Self>) -> bool {
-        if self.code().is_some()
-            && let Err(error) = self.drafts.put_now(self.draft(cx).as_ref())
-        {
-            self.unkept(&error, cx);
-            return false;
-        }
-        true
+        self.code().is_none() || self.has_kept(self.drafts.put_now(self.draft(cx).as_ref()), cx)
     }
 
     pub fn clashes_with(&self, twin: &Self, cx: &App) -> bool {
@@ -771,9 +748,18 @@ impl FileTab {
         }
     }
 
-    fn unkept(&self, error: &io::Error, cx: &mut Context<Self>) {
-        let message = format!("Could not keep a copy of your unsaved text: {error}");
-        self.hub.update(cx, |hub, cx| hub.fail(message, cx));
+    fn fail(&self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.hub.fail(message, cx);
+    }
+
+    fn has_kept(&self, kept: io::Result<()>, cx: &mut Context<Self>) -> bool {
+        if let Err(error) = &kept {
+            self.fail(
+                format!("Could not keep a copy of your unsaved text: {error}"),
+                cx,
+            );
+        }
+        kept.is_ok()
     }
 
     pub fn loses_text(&self, cx: &App) -> bool {
@@ -790,47 +776,20 @@ impl FileTab {
         if autosaved && let Err(problem) = self.write_now(cx) {
             self.keep_draft_now(cx);
             let name = files::name(&self.path);
-            let message = format!("{name} was not saved, your text is kept: {problem}");
-            self.hub.update(cx, |hub, cx| hub.fail(message, cx));
-            return;
+            return self.fail(
+                format!("{name} was not saved, your text is kept: {problem}"),
+                cx,
+            );
         }
         self.unsaved = false;
-        if let Err(error) = self.drafts.put_now(None) {
-            self.unkept(&error, cx);
-        }
-    }
-
-    fn outgoing(&self, code: &Code, by: By, cx: &App) -> Result<Outgoing, String> {
-        let editor = code.editor.read(cx);
-        let before = editor.value();
-        let tidied = if by == By::Pause {
-            let row = |(range, _): (std::ops::Range<usize>, bool)| {
-                editor.text().offset_to_position(range.end).line as usize
-            };
-            let being_typed = editor.selections().into_iter().map(row).collect::<Vec<_>>();
-            code.rules.tidy_around(&before, &being_typed)
-        } else {
-            code.rules.tidy(&before)
-        };
-        let mut shape = code.shape;
-        if !code.chosen {
-            shape.encoding = code.rules.encoding.unwrap_or(shape.encoding);
-            shape.windows_lines = code.rules.windows_lines.unwrap_or(shape.windows_lines);
-        }
-        let bytes = shape.write(&tidied)?;
-        Ok(Outgoing {
-            before,
-            tidied,
-            shape,
-            bytes,
-        })
+        self.has_kept(self.drafts.put_now(None), cx);
     }
 
     fn write_now(&self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(code) = self.code() else {
             return Ok(());
         };
-        let outgoing = self.outgoing(code, By::Leaving, cx)?;
+        let outgoing = code.outgoing(By::Leaving, cx)?;
         safety::save(&code.disk, &self.path, &outgoing.bytes, code.stamp, true)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "the file changed on disk".to_owned())?;
@@ -846,9 +805,8 @@ impl FileTab {
             .and_then(|(help, indent)| help.update(cx, |help, cx| help.before_save(indent, cx)))
         {
             Some(formatting) => {
-                self._formatting = Some(cx.spawn(async move |this, cx| {
-                    formatting.await;
-                    this.update(cx, |this, cx| this.write(By::Hand, cx)).ok();
+                self._formatting = Some(after(formatting, cx, |this, (), cx| {
+                    this.write(By::Hand, cx);
                 }));
             }
             None => self.write(By::Hand, cx),
@@ -864,32 +822,24 @@ impl FileTab {
         if !wanted || self.conflict.is_some() {
             return;
         }
-        let path = self.path.clone();
-        if let Some(code) = self.code_mut().filter(|code| code.writing) {
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        if code.writing {
             code.save_again |= by == By::Hand;
             return;
         }
-        let Some(code) = self.code() else {
-            return;
-        };
         let Outgoing {
             before,
             tidied,
             shape,
             bytes,
-        } = match self.outgoing(code, by, cx) {
+        } = match code.outgoing(by, cx) {
             Ok(outgoing) => outgoing,
-            Err(problem) => {
-                self.hub
-                    .update(cx, |hub, cx| hub.fail(format!("Not saved: {problem}"), cx));
-                return;
-            }
-        };
-        let Some(code) = self.code_mut() else {
-            return;
+            Err(problem) => return self.fail(format!("Not saved: {problem}"), cx),
         };
         code.writing = true;
-        let (known, disk) = (code.stamp, code.disk.clone());
+        let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
         let writing = cx.background_spawn(async move {
             let written = safety::save(&disk, &path, &bytes, known, false);
@@ -899,83 +849,63 @@ impl FileTab {
             };
             (written, kept)
         });
-        self._working = Some(cx.spawn(async move |this, cx| {
-            let (written, kept) = writing.await;
-            this.update(cx, |this, cx| {
-                this.not_copied(kept, cx);
-                let name = files::name(&this.path);
-                let Some(code) = this.code_mut() else {
-                    return;
-                };
-                code.writing = false;
-                let again = std::mem::take(&mut code.save_again);
-                match written {
-                    Ok(Some(stamp)) => {
-                        code.stamp = stamp;
-                        code.shape = shape;
-                        code.converted = false;
-                        code.saved = Rope::from(tidied.as_str());
-                        code.help.update(cx, |help, _| help.saved());
-                        if tidied != before.as_ref() && code.editor.read(cx).value() == before {
-                            code.tidied = Some(tidied);
+        self._working = Some(after(writing, cx, move |this, (written, kept), cx| {
+            this.not_copied(kept, cx);
+            let name = files::name(&this.path);
+            let Some(code) = this.code_mut() else {
+                return;
+            };
+            code.writing = false;
+            let again = std::mem::take(&mut code.save_again);
+            match written {
+                Ok(Some(stamp)) => {
+                    code.stamp = stamp;
+                    code.shape = shape;
+                    code.converted = false;
+                    code.saved = Rope::from(tidied.as_str());
+                    code.help.update(cx, |help, _| help.saved());
+                    if tidied != before.as_ref() && code.editor.read(cx).value() == before {
+                        code.tidied = Some(tidied);
+                    }
+                    this.gone = false;
+                    this.settle(cx);
+                    this.keep_draft(cx);
+                    this.hub.update(cx, |hub, cx| {
+                        if by == By::Hand {
+                            hub.say(format!("Saved {name}"), cx);
                         }
-                        this.gone = false;
-                        this.settle(cx);
-                        this.keep_draft(cx);
-                        this.hub.update(cx, |hub, cx| {
-                            if by == By::Hand {
-                                hub.say(format!("Saved {name}"), cx);
-                            }
-                            hub.reread_settings(cx);
-                        });
-                        cx.emit(FileEvent::Changed);
-                    }
-                    Ok(None) if by == By::Hand && !again => this.hub.update(cx, |hub, cx| {
-                        hub.fail(format!("Not saved: something else changed {name}"), cx);
-                    }),
-                    Ok(None) => {}
-                    Err(error) => {
-                        this.hub
-                            .update(cx, |hub, cx| hub.fail(format!("Not saved: {error}"), cx));
-                    }
+                        hub.reread_settings(cx);
+                    });
+                    cx.emit(FileEvent::Changed);
                 }
-                if again {
-                    this.write(By::Hand, cx);
+                Ok(None) if by == By::Hand && !again => {
+                    this.fail(format!("Not saved: something else changed {name}"), cx);
                 }
-                cx.notify();
-            })
-            .ok();
+                Ok(None) => {}
+                Err(error) => this.fail(format!("Not saved: {error}"), cx),
+            }
+            if again {
+                this.write(By::Hand, cx);
+            }
+            cx.notify();
         }));
     }
 
     fn reopen_as(&mut self, encoding: Encoding, window: &mut Window, cx: &mut Context<Self>) {
         if self.unsaved {
-            self.hub.update(cx, |hub, cx| {
-                hub.fail("Save or undo your changes before reading it again", cx);
-            });
-            return;
+            return self.fail("Save or undo your changes before reading it again", cx);
         }
-        let path = self.path.clone();
-        let Some(code) = self.code_mut() else {
+        let Some(stamp) = self.code().map(|code| code.stamp) else {
             return;
         };
-        match fs::read(path)
+        match fs::read(&self.path)
             .ok()
             .and_then(|bytes| Shape::read_as(&bytes, encoding))
         {
-            Some((theirs, shape)) => {
-                code.shape = shape;
-                code.converted = false;
-                code.saved = Rope::from(theirs.as_str());
-                let editor = code.editor.clone();
-                text::replace_text(&editor, &theirs, window, cx);
-                self.settle(cx);
-            }
+            Some((theirs, shape)) => self.adopt(&theirs, shape, stamp, window, cx),
             None => {
                 let name = encoding.name();
-                self.hub.update(cx, |hub, cx| {
-                    hub.fail(format!("This file cannot be read as {name}"), cx);
-                });
+                self.fail(format!("This file cannot be read as {name}"), cx);
             }
         }
         cx.notify();
@@ -1000,9 +930,8 @@ impl FileTab {
         change: impl FnOnce(&mut EditorSettings) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(|settings| change(&mut settings.editor), cx);
-        });
+        self.hub
+            .change_settings(|settings| change(&mut settings.editor), cx);
     }
 
     fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1010,7 +939,7 @@ impl FileTab {
         if let Some(editor) = self.editor() {
             text::apply(&editor, &settings, window, cx);
         }
-        self.mark_changes(window, cx);
+        self.mark_changes(cx);
         self.show_breakpoints(cx);
         cx.notify();
         self.colour_brackets(cx);
@@ -1139,6 +1068,7 @@ impl FileTab {
 
     fn conflict_view(&self, conflict: &Conflict, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
+        let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1154,27 +1084,17 @@ impl FileTab {
                         "Something else changed this file. On the left is the file, on the right yours.",
                     ))
                     .child(
-                        Button::new("ask-about-both")
-                            .xsmall()
-                            .label("Ask an agent")
+                        button("ask-about-both", "Ask an agent")
                             .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
                     )
                     .child(
-                        Button::new("theirs")
-                            .xsmall()
-                            .label("Load the new version")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.take_theirs(window, cx);
-                            })),
+                        button("theirs", "Load the new version")
+                            .on_click(cx.listener(|this, _, window, cx| this.take_theirs(window, cx))),
                     )
                     .child(
-                        Button::new("mine")
-                            .xsmall()
+                        button("mine", "Save mine over it")
                             .danger()
-                            .label("Save mine over it")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.keep_mine(window, cx);
-                            })),
+                            .on_click(cx.listener(|this, _, window, cx| this.keep_mine(window, cx))),
                     ),
             )
             .child(
@@ -1191,43 +1111,26 @@ fn options_menu(
     settings: &EditorSettings,
 ) -> PopupMenu {
     let mut now = settings.clone();
-    let item = |label: &str, checked: bool, change: Box<dyn Fn(&mut EditorSettings)>| {
-        let this = this.clone();
-        let change = std::rc::Rc::new(change);
-        PopupMenuItem::new(label.to_owned())
-            .checked(checked)
-            .on_click(move |_, _, cx| {
-                let change = change.clone();
-                this.update(cx, |this, cx| {
-                    this.change_editor(move |settings| change(settings), cx);
-                })
-                .ok();
-            })
-    };
     let mut menu = menu.min_w(px(230.));
     for (label, flag) in EditorSettings::FLAGS {
         let on = *flag(&mut now);
-        menu = menu.item(item(
-            label,
-            on,
-            Box::new(move |settings| *flag(settings) = !on),
-        ));
+        menu = menu.item(item(this, label, on, move |this, _, cx| {
+            this.change_editor(move |settings| *flag(settings) = !on, cx);
+        }));
     }
     menu = menu.separator();
     for (label, autosave) in Autosave::CHOICES {
-        menu = menu.item(item(
-            label,
-            settings.autosave == autosave,
-            Box::new(move |settings| settings.autosave = autosave),
-        ));
+        let chosen = settings.autosave == autosave;
+        menu = menu.item(item(this, label, chosen, move |this, _, cx| {
+            this.change_editor(move |settings| settings.autosave = autosave, cx);
+        }));
     }
-    let history = this.clone();
-    menu = menu.separator().item(
-        PopupMenuItem::new("File history").on_click(move |_, _, cx| {
-            history.update(cx, |this, cx| this.show_history(cx)).ok();
-        }),
-    );
-    menu = menu.separator();
+    menu = menu
+        .separator()
+        .item(item(this, "File history", false, |this, _, cx| {
+            this.show_history(cx);
+        }))
+        .separator();
     for (label, step) in [
         ("Bigger text", 1.),
         ("Smaller text", -1.),
@@ -1236,13 +1139,39 @@ fn options_menu(
             EditorSettings::default().text_size - settings.text_size,
         ),
     ] {
-        menu = menu.item(item(
-            label,
-            false,
-            Box::new(move |settings| settings.text_size_by(step)),
-        ));
+        menu = menu.item(item(this, label, false, move |this, _, cx| {
+            this.change_editor(move |settings| settings.text_size_by(step), cx);
+        }));
     }
     menu
+}
+
+impl Code {
+    fn outgoing(&self, by: By, cx: &App) -> Result<Outgoing, String> {
+        let editor = self.editor.read(cx);
+        let before = editor.value();
+        let tidied = if by == By::Pause {
+            let row = |(range, _): (std::ops::Range<usize>, bool)| {
+                editor.text().offset_to_position(range.end).line as usize
+            };
+            let being_typed = editor.selections().into_iter().map(row).collect::<Vec<_>>();
+            self.rules.tidy_around(&before, &being_typed)
+        } else {
+            self.rules.tidy(&before)
+        };
+        let mut shape = self.shape;
+        if !self.chosen {
+            shape.encoding = self.rules.encoding.unwrap_or(shape.encoding);
+            shape.windows_lines = self.rules.windows_lines.unwrap_or(shape.windows_lines);
+        }
+        let bytes = shape.write(&tidied)?;
+        Ok(Outgoing {
+            before,
+            tidied,
+            shape,
+            bytes,
+        })
+    }
 }
 
 impl Render for FileTab {

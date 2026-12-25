@@ -206,14 +206,14 @@ pub fn named(name: &str) -> String {
     }
 }
 
+fn written(value: &Value) -> Option<Value> {
+    serde_json::from_str(value.as_str()?).ok()
+}
+
 pub fn detail(input: &Value) -> String {
-    let parsed = input
-        .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let parsed = written(input);
     let input = parsed.as_ref().unwrap_or(input);
-    let questions = input["questions"]
-        .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let questions = written(&input["questions"]);
     let questions = questions.as_ref().unwrap_or(&input["questions"]);
     let detail = [
         "command",
@@ -297,7 +297,7 @@ pub fn picture(block: &Value) -> Option<Picture> {
 }
 
 fn pictures(content: &Value) -> Vec<Picture> {
-    let blocks = content.as_array().into_iter().flatten();
+    let blocks = text::each(content);
     blocks.filter_map(picture).collect()
 }
 
@@ -326,10 +326,7 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         let after = said.split_once("Exit code ")?.1;
         after.split_whitespace().next()?.parse().ok()
     });
-    let mut changes = result["bashEditDiff"]["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut changes = text::each(&result["bashEditDiff"]["files"])
         .filter_map(|file| {
             Some(Change::new(
                 file["filePath"].as_str()?,
@@ -384,7 +381,7 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         },
         code: code.flatten(),
         took_ms: result["totalDurationMs"].as_u64(),
-        at_ms: line["timestamp"].as_str().and_then(text::iso_ms),
+        at_ms: text::at_ms(line),
         summary,
         output,
         left_out,
@@ -395,22 +392,17 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
 }
 
 fn hunks(patch: &Value) -> Did {
-    let parts = patch.as_array().into_iter().flatten();
+    let parts = text::each(patch);
     Did::Changed(parts.map(edits::part).collect())
 }
 
 pub fn codex_output(line: &Value) -> Outcome {
     let output = &line["payload"]["output"];
-    let parsed = output
+    let parsed = written(output).unwrap_or_default();
+    let code = parsed["metadata"]["exit_code"].as_i64();
+    let said = parsed["output"]
         .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok());
-    let code = parsed
-        .as_ref()
-        .and_then(|parsed| parsed["metadata"]["exit_code"].as_i64());
-    let said = parsed
-        .as_ref()
-        .and_then(|parsed| parsed["output"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| texts(output));
+        .map_or_else(|| texts(output), str::to_owned);
     let (head, said) = match said.split_once("\nOutput:\n") {
         Some((head, said)) if head.starts_with("Chunk ID: ") => (head, said),
         _ => ("", said.as_str()),
@@ -423,7 +415,7 @@ pub fn codex_output(line: &Value) -> Outcome {
             Ending::Done
         },
         code: code.filter(|code| *code != 0),
-        at_ms: line["timestamp"].as_str().and_then(text::iso_ms),
+        at_ms: text::at_ms(line),
         summary: head
             .contains("\nProcess running with session ID ")
             .then(|| "runs in the background".to_owned()),
@@ -456,7 +448,7 @@ fn asked(item: &Value) -> (String, String) {
     let only = |kinds: &[&str]| {
         !actions.is_empty()
             && actions.iter().all(|action| {
-                let kind = action["type"].as_str().unwrap_or_default();
+                let kind = text::of(&action["type"]);
                 kinds.contains(&kind)
             })
     };
@@ -527,7 +519,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
             let code = first(item, ["exit_code", "exitCode"]).as_i64();
             let outcome = Outcome {
                 code: code.filter(|code| *code != 0),
-                ..said(printed.as_str().unwrap_or_default())
+                ..said(text::of(printed))
             };
             (name, detail, outcome)
         }
@@ -537,10 +529,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
                     .iter()
                     .filter_map(|(path, change)| codex_change(path, change))
                     .collect::<Vec<_>>(),
-                changes => changes
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                changes => text::each(changes)
                     .filter_map(|change| codex_change(change["path"].as_str()?, change))
                     .collect(),
             };
@@ -549,7 +538,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
             let detail = paths.collect::<Vec<_>>().join(", ");
             let outcome = Outcome {
                 changes,
-                ..said(item["stderr"].as_str().unwrap_or_default())
+                ..said(text::of(&item["stderr"]))
             };
             ("Edit".to_owned(), detail, outcome)
         }
@@ -560,11 +549,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
                 pictures: pictures(result),
                 ..said(problem.unwrap_or(&texts(result)))
             };
-            let name = format!(
-                "{}: {}",
-                item["server"].as_str().unwrap_or_default(),
-                item["tool"].as_str().unwrap_or_default()
-            );
+            let name = format!("{}: {}", text::of(&item["server"]), text::of(&item["tool"]));
             (name, self::detail(&item["arguments"]), outcome)
         }
         "WebSearch" => ("Web search".to_owned(), self::detail(item), said("")),
@@ -592,7 +577,7 @@ pub fn codex_item(item: &Value) -> Option<Step> {
         _ => return None,
     };
     let mut step = Step {
-        id: item["id"].as_str().unwrap_or_default().to_owned(),
+        id: text::of(&item["id"]).to_owned(),
         name,
         detail: detail.chars().take(DETAIL_CHARS).collect(),
         ..Step::default()
@@ -653,7 +638,7 @@ pub fn antigravity(call: &Value, id: u64) -> Step {
 }
 
 pub fn antigravity_output(line: &Value) -> Outcome {
-    let mut said = line["content"].as_str().unwrap_or_default();
+    let mut said = text::of(&line["content"]);
     let mut at = |name: &str| {
         let (first, rest) = said.split_once('\n').unwrap_or((said, ""));
         let when = first.strip_prefix(name)?;

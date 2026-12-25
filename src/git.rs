@@ -5,7 +5,7 @@ pub mod history;
 pub mod manage;
 pub mod part;
 
-use crate::files::ops;
+use crate::files::{self, ops};
 use crate::system::Quietly;
 use crate::wsl;
 use std::io::Write as _;
@@ -107,10 +107,7 @@ pub fn root(folder: &Path) -> Option<PathBuf> {
 pub fn repositories(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for folder in folders {
-        let mut inside = std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
+        let mut inside = files::entries(folder)
             .map(|entry| entry.path())
             .filter(|path| path.join(".git").exists())
             .collect::<Vec<_>>();

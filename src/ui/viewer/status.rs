@@ -1,4 +1,4 @@
-use super::format::{Encoding, Indent};
+use super::format::{Encoding, Indent, Shape};
 use super::text::{self, Code};
 use super::{Body, FileTab};
 use crate::theme::ink;
@@ -48,7 +48,7 @@ fn language_name(language: &str) -> &'static str {
     }
 }
 
-fn item(
+pub fn item(
     this: &WeakEntity<FileTab>,
     label: impl Into<SharedString>,
     checked: bool,
@@ -163,9 +163,7 @@ impl FileTab {
                                     format!("Save as {}", encoding.name()),
                                     encoding == shape.encoding,
                                     move |this, _, cx| {
-                                        let mut next = shape;
-                                        next.encoding = encoding;
-                                        this.convert(next, cx);
+                                        this.convert(Shape { encoding, ..shape }, cx);
                                     },
                                 ));
                             }
@@ -186,17 +184,18 @@ impl FileTab {
                         Anchor::BottomRight,
                         move |menu: PopupMenu, _, _| {
                             let mut menu = menu;
-                            for (label, windows) in [("LF (Unix)", false), ("CRLF (Windows)", true)]
+                            for (label, windows_lines) in
+                                [("LF (Unix)", false), ("CRLF (Windows)", true)]
                             {
+                                let next = Shape {
+                                    windows_lines,
+                                    ..shape
+                                };
                                 menu = menu.item(item(
                                     &lines,
                                     label,
-                                    windows == shape.windows_lines,
-                                    move |this, _, cx| {
-                                        let mut next = shape;
-                                        next.windows_lines = windows;
-                                        this.convert(next, cx);
-                                    },
+                                    next == shape,
+                                    move |this, _, cx| this.convert(next, cx),
                                 ));
                             }
                             menu

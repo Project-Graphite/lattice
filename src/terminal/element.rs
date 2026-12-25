@@ -4,17 +4,11 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{TermMode, point_to_viewport};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::*;
 
 pub struct TerminalElement {
     terminal: Entity<Terminal>,
-}
-
-struct Batch {
-    column: usize,
-    row: usize,
-    line: ShapedLine,
 }
 
 struct Block {
@@ -32,8 +26,9 @@ struct Cursor {
 pub struct Frame {
     origin: Point<Pixels>,
     cell: Size<Pixels>,
+    font_size: Pixels,
     blocks: Vec<Block>,
-    batches: Vec<Batch>,
+    stretches: Vec<Stretch>,
     cursor: Option<Cursor>,
     marked: Option<(Point<Pixels>, ShapedLine)>,
     thumb: Option<Bounds<Pixels>>,
@@ -44,12 +39,13 @@ struct Style {
     bg: Option<Hsla>,
 }
 
-struct Pending {
+struct Stretch {
     row: usize,
     column: usize,
     next: usize,
     text: String,
     runs: Vec<TextRun>,
+    drawn: Flags,
 }
 
 pub fn indexed_color(index: usize, ink: &Ink) -> Hsla {
@@ -73,18 +69,17 @@ pub fn indexed_color(index: usize, ink: &Ink) -> Hsla {
     }
 }
 
+fn solid(color: Rgb) -> Hsla {
+    rgb((color.r as u32) << 16 | (color.g as u32) << 8 | color.b as u32).into()
+}
+
 fn resolve(color: Color, colors: &Colors, ink: &Ink) -> Hsla {
     let index = match color {
-        Color::Spec(color) => {
-            return rgb((color.r as u32) << 16 | (color.g as u32) << 8 | color.b as u32).into();
-        }
+        Color::Spec(color) => return solid(color),
         Color::Named(name) => name as usize,
         Color::Indexed(index) => index as usize,
     };
-    match colors[index] {
-        Some(color) => rgb((color.r as u32) << 16 | (color.g as u32) << 8 | color.b as u32).into(),
-        None => indexed_color(index, ink),
-    }
+    colors[index].map_or_else(|| indexed_color(index, ink), solid)
 }
 
 fn style(cell: &Cell, colors: &Colors, ink: &Ink) -> Style {
@@ -105,16 +100,25 @@ fn style(cell: &Cell, colors: &Colors, ink: &Ink) -> Style {
     Style { fg, bg }
 }
 
-fn run(cell: &Cell, color: Hsla, linked: bool, len: usize) -> TextRun {
+fn drawn(flags: Flags, linked: bool) -> Flags {
+    let mut drawn = flags & (Flags::BOLD_ITALIC | Flags::UNDERCURL | Flags::STRIKEOUT);
+    drawn.set(
+        Flags::UNDERLINE,
+        linked || flags.intersects(Flags::ALL_UNDERLINES),
+    );
+    drawn
+}
+
+fn run(drawn: Flags, color: Hsla, len: usize) -> TextRun {
     TextRun {
         len,
         font: Font {
-            weight: if cell.flags.contains(Flags::BOLD) {
+            weight: if drawn.contains(Flags::BOLD) {
                 FontWeight::BOLD
             } else {
                 FontWeight::NORMAL
             },
-            style: if cell.flags.contains(Flags::ITALIC) {
+            style: if drawn.contains(Flags::ITALIC) {
                 FontStyle::Italic
             } else {
                 FontStyle::Normal
@@ -123,15 +127,12 @@ fn run(cell: &Cell, color: Hsla, linked: bool, len: usize) -> TextRun {
         },
         color,
         background_color: None,
-        underline: (linked || cell.flags.intersects(Flags::ALL_UNDERLINES)).then(|| {
-            UnderlineStyle {
-                thickness: px(1.),
-                color: Some(color),
-                wavy: cell.flags.contains(Flags::UNDERCURL),
-            }
+        underline: drawn.contains(Flags::UNDERLINE).then(|| UnderlineStyle {
+            thickness: px(1.),
+            color: Some(color),
+            wavy: drawn.contains(Flags::UNDERCURL),
         }),
-        strikethrough: cell
-            .flags
+        strikethrough: drawn
             .contains(Flags::STRIKEOUT)
             .then(|| StrikethroughStyle {
                 thickness: px(1.),
@@ -213,8 +214,8 @@ impl Element for TerminalElement {
         let content = term.renderable_content();
         let offset = content.display_offset;
         let mut blocks: Vec<Block> = Vec::new();
-        let mut batches = Vec::new();
-        let mut pending: Option<Pending> = None;
+        let mut stretches = Vec::new();
+        let mut pending: Option<Stretch> = None;
         let first = -(offset as i32);
         let chosen = terminal.chosen_cells(&term);
         let mut matches = terminal
@@ -224,28 +225,17 @@ impl Element for TerminalElement {
             .unwrap_or_default()
             .into_iter()
             .peekable();
-        let flush = |pending: &mut Option<Pending>, batches: &mut Vec<Batch>| {
-            if let Some(ready) = pending.take() {
-                batches.push(Batch {
-                    column: ready.column,
-                    row: ready.row,
-                    line: text.shape_line(
-                        ready.text.into(),
-                        font_size,
-                        &ready.runs,
-                        Some(cell.width),
-                    ),
-                });
-            }
+        let at = |row: usize, column: usize| {
+            bounds.origin + point(cell.width * column as f32, cell.height * row as f32)
         };
         for item in content.display_iter {
-            let Some(at) = point_to_viewport(offset, item.point) else {
+            let Some(place) = point_to_viewport(offset, item.point) else {
                 continue;
             };
-            if at.line >= grid.lines {
+            if place.line >= grid.lines {
                 break;
             }
-            let (row, column) = (at.line, at.column.0);
+            let (row, column) = (place.line, place.column.0);
             let current = item.cell;
             if current.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
@@ -309,14 +299,15 @@ impl Element for TerminalElement {
                     .as_ref()
                     .is_some_and(|ready| ready.row == row && ready.next == column);
             if !extends {
-                flush(&mut pending, &mut batches);
+                stretches.extend(pending.take());
             }
-            let ready = pending.get_or_insert_with(|| Pending {
+            let ready = pending.get_or_insert_with(|| Stretch {
                 row,
                 column,
                 next: column,
                 text: String::new(),
                 runs: Vec::new(),
+                drawn: Flags::empty(),
             });
             ready.text.push(current.c);
             let combining = current.zerowidth();
@@ -324,28 +315,19 @@ impl Element for TerminalElement {
                 ready.text.push(mark);
                 len += mark.len_utf8();
             }
-            let next = run(current, look.fg, linked, len);
+            let drawn = drawn(current.flags, linked);
             match ready.runs.last_mut() {
-                Some(last)
-                    if last.font == next.font
-                        && last.color == next.color
-                        && last.underline == next.underline
-                        && last.strikethrough == next.strikethrough =>
-                {
-                    last.len += len;
-                }
-                _ => ready.runs.push(next),
+                Some(last) if ready.drawn == drawn && last.color == look.fg => last.len += len,
+                _ => ready.runs.push(run(drawn, look.fg, len)),
             }
+            ready.drawn = drawn;
             ready.next = column + width;
             if width == 2 || combining.is_some() {
-                flush(&mut pending, &mut batches);
+                stretches.extend(pending.take());
             }
         }
-        flush(&mut pending, &mut batches);
+        stretches.extend(pending.take());
 
-        let at = |row: usize, column: usize| {
-            bounds.origin + point(cell.width * column as f32, cell.height * row as f32)
-        };
         let shown = content.mode.contains(TermMode::SHOW_CURSOR) && terminal.exit_code.is_none();
         let place =
             point_to_viewport(offset, content.cursor.point).filter(|at| at.line < grid.lines);
@@ -369,7 +351,11 @@ impl Element for TerminalElement {
                         text.shape_line(
                             under.c.to_string().into(),
                             font_size,
-                            &[run(under, ink.background, false, under.c.len_utf8())],
+                            &[run(
+                                drawn(under.flags, false),
+                                ink.background,
+                                under.c.len_utf8(),
+                            )],
                             None,
                         )
                     }),
@@ -380,16 +366,8 @@ impl Element for TerminalElement {
                 marked.clone().into(),
                 font_size,
                 &[TextRun {
-                    len: marked.len(),
-                    font: font(MONO_FONT),
-                    color: ink.text,
                     background_color: Some(ink.overlay),
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.),
-                        color: Some(ink.text),
-                        wavy: false,
-                    }),
-                    strikethrough: None,
+                    ..run(Flags::UNDERLINE, ink.text, marked.len())
                 }],
                 None,
             );
@@ -408,8 +386,9 @@ impl Element for TerminalElement {
         Frame {
             origin: bounds.origin,
             cell,
+            font_size,
             blocks,
-            batches,
+            stretches,
             cursor,
             marked,
             thumb,
@@ -433,14 +412,14 @@ impl Element for TerminalElement {
             ElementInputHandler::new(bounds, self.terminal.clone()),
             cx,
         );
-        let cell = frame.cell;
-        let place = |row: usize, column: usize| {
-            frame.origin + point(cell.width * column as f32, cell.height * row as f32)
+        let (origin, cell) = (frame.origin, frame.cell);
+        let at = |row: usize, column: usize| {
+            origin + point(cell.width * column as f32, cell.height * row as f32)
         };
         for block in &frame.blocks {
             window.paint_quad(fill(
                 Bounds::new(
-                    place(block.row, block.columns.start),
+                    at(block.row, block.columns.start),
                     size(cell.width * block.columns.len() as f32, cell.height),
                 ),
                 block.color,
@@ -450,8 +429,11 @@ impl Element for TerminalElement {
             let _ = line.paint_background(origin, cell.height, TextAlign::Left, None, window, cx);
             let _ = line.paint(origin, cell.height, TextAlign::Left, None, window, cx);
         };
-        for batch in &frame.batches {
-            paint(&batch.line, place(batch.row, batch.column), window, cx);
+        let text = window.text_system().clone();
+        for one in &frame.stretches {
+            let words = one.text.clone().into();
+            let line = text.shape_line(words, frame.font_size, &one.runs, Some(cell.width));
+            paint(&line, at(one.row, one.column), window, cx);
         }
         if let Some(cursor) = &frame.cursor {
             let body = match cursor.shape {

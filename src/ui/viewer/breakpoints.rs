@@ -251,19 +251,8 @@ impl FileTab {
     pub(super) fn condition_popover(&self, code: &Code, cx: &App) -> Option<Div> {
         let (line, input, _) = code.breakpoints.asking.as_ref()?;
         let top = code.editor.read(cx).row_bounds(*line)?.bottom() - code.area.get().origin.y;
-        let ink = ink(cx);
         Some(
-            div()
-                .absolute()
-                .top(top)
-                .left(px(48.))
-                .right(px(24.))
-                .occlude()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(ink.outline_strong)
-                .bg(ink.overlay)
-                .shadow_lg()
+            text::popover(top, ink(cx))
                 .p_1()
                 .font_family(MONO_FONT)
                 .child(Input::new(input).small().appearance(false)),

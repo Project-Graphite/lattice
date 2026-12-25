@@ -1,7 +1,7 @@
+use super::parts::tip;
 use super::{Hub, tokens};
 use crate::theme::ink;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -85,7 +85,7 @@ pub fn mark(fill: Fill, id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
                 .child(format!("{percent}%")),
             None => this.child(tokens(fill.tokens)),
         })
-        .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+        .tooltip(tip(words))
 }
 
 #[cfg(test)]

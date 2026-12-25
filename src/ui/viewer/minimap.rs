@@ -3,6 +3,7 @@ use super::brackets::LARGEST;
 use super::history::tint;
 use super::text::Code;
 use crate::theme::ink;
+use crate::ui::parts::after;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{DiagnosticSeverity, HighlightTheme, SyntaxHighlighter};
 use gpui_kit::component::input::{EditorState, Rope, RopeExt};
@@ -201,18 +202,16 @@ impl FileTab {
             return;
         }
         let (language, tab) = (code.language, code.indent.width);
-        code.minimap._drawing = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(AFTER).await;
-            let lines = cx
-                .background_spawn(async move { drawn(language, &text, &theme, plain, tab) })
-                .await;
-            this.update(cx, |this, cx| {
-                if let Some(code) = this.code_mut() {
-                    code.minimap.lines = lines;
-                    cx.notify();
-                }
-            })
-            .ok();
+        let pause = cx.background_executor().timer(AFTER);
+        let drawing = cx.background_spawn(async move {
+            pause.await;
+            drawn(language, &text, &theme, plain, tab)
+        });
+        code.minimap._drawing = Some(after(drawing, cx, |this, lines, cx| {
+            if let Some(code) = this.code_mut() {
+                code.minimap.lines = lines;
+                cx.notify();
+            }
         }));
     }
 

@@ -8,7 +8,13 @@ const SETTLE: Duration = Duration::from_millis(300);
 
 pub struct Watch {
     pub changes: Mailbox<()>,
-    _stop: Option<Stop>,
+    stop: Option<Stop>,
+}
+
+impl Watch {
+    pub fn has_changed(&self) -> bool {
+        !self.changes.empty().is_empty() || self.stop.is_none()
+    }
 }
 
 fn skipped(path: &Path) -> bool {
@@ -33,7 +39,7 @@ pub fn folder(folder: &Path) -> Watch {
     });
     Watch {
         changes,
-        _stop: watching
+        stop: watching
             .map_err(|error| eprintln!("A folder is not watched: {error}"))
             .ok(),
     }

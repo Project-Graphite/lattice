@@ -1,4 +1,4 @@
-use super::xml::{Node, attr, escape, inner_text, kid, kids, name, val};
+use super::xml::{Node, attr, escape, inner_text, kid, kids, name, named, val};
 use std::fmt::Write as _;
 
 pub fn shown(node: Node) -> String {
@@ -37,11 +37,7 @@ fn write(node: Node, out: &mut String) {
     for part in kids(node) {
         match name(part) {
             "r" => {
-                let text = kids(part)
-                    .into_iter()
-                    .filter(|node| name(*node) == "t")
-                    .map(inner_text)
-                    .collect::<String>();
+                let text = named(part, "t").map(inner_text).collect::<String>();
                 let mut word = String::new();
                 let flush = |word: &mut String, out: &mut String| {
                     if !word.is_empty() {
@@ -97,10 +93,7 @@ fn write(node: Node, out: &mut String) {
             "d" => {
                 out.push_str("<mrow>");
                 sign(property(part, "dPr", "begChr").unwrap_or("("), out);
-                let inside = kids(part)
-                    .into_iter()
-                    .filter(|node| name(*node) == "e")
-                    .collect::<Vec<_>>();
+                let inside = named(part, "e").collect::<Vec<_>>();
                 for (at, node) in inside.into_iter().enumerate() {
                     if at > 0 {
                         sign(property(part, "dPr", "sepChr").unwrap_or("|"), out);
@@ -125,7 +118,7 @@ fn write(node: Node, out: &mut String) {
             "limUpp" => piece("mover", part, &["e", "lim"], out),
             "m" if kid(part, "mr").is_some() => {
                 out.push_str("<mtable>");
-                for line in kids(part).into_iter().filter(|node| name(*node) == "mr") {
+                for line in named(part, "mr") {
                     out.push_str("<mtr>");
                     for cell in kids(line) {
                         out.push_str("<mtd>");
@@ -138,7 +131,7 @@ fn write(node: Node, out: &mut String) {
             }
             "eqArr" => {
                 out.push_str("<mtable>");
-                for line in kids(part).into_iter().filter(|node| name(*node) == "e") {
+                for line in named(part, "e") {
                     out.push_str("<mtr><mtd>");
                     write(line, out);
                     out.push_str("</mtd></mtr>");

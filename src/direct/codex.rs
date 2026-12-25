@@ -1,5 +1,8 @@
 use super::rpc::{Out, Protocol};
-use super::{Answer, Asked, Command, Event, Model, Offer, Offers, Status, refused, unnamed};
+use super::{
+    Answer, Asked, Command, Event, Model, Offer, Offers, Status, list, offer, questions, refused,
+    text, unnamed,
+};
 use crate::agents::edits::Kind;
 use crate::agents::steps::{self, Ending};
 use crate::agents::{Agent, options};
@@ -89,6 +92,7 @@ enum Reply {
 
 type Request = (String, Value, Option<String>, Reply);
 
+#[derive(Default)]
 pub struct Codex {
     id: String,
     folder: String,
@@ -109,23 +113,6 @@ pub struct Codex {
     files: HashMap<String, Value>,
     plan: Option<String>,
     said: Option<String>,
-}
-
-fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
-}
-
-fn list(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
-}
-
-fn offer(key: &str, name: &str, about: &str) -> Offer {
-    Offer {
-        key: key.to_owned(),
-        name: name.to_owned(),
-        about: about.to_owned(),
-        opens_terminal: false,
-    }
 }
 
 fn settings(said: &Value) -> Status {
@@ -168,15 +155,13 @@ fn given(answers: &Map<String, Value>, question: &str) -> String {
     answers.get(question).map(text).unwrap_or_default()
 }
 
-fn questions(asked: impl Iterator<Item = (String, String, bool, Vec<(String, String)>)>) -> Value {
-    let questions = asked.map(|(question, header, several, options)| {
-        let options = options
-            .iter()
-            .map(|(label, about)| json!({"label": label, "description": about}))
-            .collect::<Vec<_>>();
-        json!({"question": question, "header": header, "multiSelect": several, "options": options})
-    });
-    json!({"questions": questions.collect::<Vec<_>>()})
+fn decision(lasting: Vec<(String, String, Value)>) -> Reply {
+    Reply::Choice {
+        allow: json!({"decision": "accept"}),
+        lasting,
+        deny: json!({"decision": "decline"}),
+        stop: json!({"decision": "cancel"}),
+    }
 }
 
 fn command(params: &Value) -> Request {
@@ -227,14 +212,8 @@ fn command(params: &Value) -> Request {
         };
         Some((key.to_owned(), label, json!({"decision": decision})))
     });
-    let reply = Reply::Choice {
-        allow: json!({"decision": "accept"}),
-        lasting: lasting.collect(),
-        deny: json!({"decision": "decline"}),
-        stop: json!({"decision": "cancel"}),
-    };
     let why = params["reason"].as_str().map(str::to_owned);
-    (tool.to_owned(), input, why, reply)
+    (tool.to_owned(), input, why, decision(lasting.collect()))
 }
 
 fn permissions(params: &Value) -> Request {
@@ -390,23 +369,7 @@ impl Codex {
         Self {
             id,
             folder,
-            now: Status::default(),
-            wants: None,
-            is_ready: false,
-            asked: HashMap::new(),
-            open: HashMap::new(),
-            models: Vec::new(),
-            skills: None,
-            later: VecDeque::new(),
-            background: 0,
-            turn: None,
-            is_busy: false,
-            is_stopping: false,
-            over: None,
-            text: None,
-            files: HashMap::new(),
-            plan: None,
-            said: None,
+            ..Self::default()
         }
     }
 
@@ -561,13 +524,7 @@ impl Codex {
                 }
             }
             Asking::Message(_) => {
-                if self
-                    .over
-                    .as_ref()
-                    .is_some_and(|(turn, _)| *turn != result["turn"]["id"])
-                {
-                    self.over = None;
-                }
+                self.over.take_if(|(turn, _)| *turn != result["turn"]["id"]);
                 self.rest(out);
             }
             Asking::Order { id, begins } => {
@@ -821,13 +778,8 @@ impl Codex {
             self.open
                 .insert(PLAN.to_owned(), (Value::Null, Reply::Plan));
             out.tell(Event::Asks(Asked {
-                key: PLAN.to_owned(),
-                kind: PermissionKind::Plan,
-                tool: "ExitPlanMode".to_owned(),
-                input: json!({}),
-                why: None,
                 plan: Some(plan),
-                lasting: Vec::new(),
+                ..Asked::new(PLAN, PermissionKind::Plan, "ExitPlanMode", json!({}))
             }));
         }
     }
@@ -902,17 +854,13 @@ impl Codex {
             let options = list(&one["options"]).map(|label| (text(label), String::new()));
             (text(&one["title"]), String::new(), false, options.collect())
         }));
-        self.open
-            .insert(key.clone(), (Value::Null, Reply::Later(titles)));
-        out.tell(Event::Asks(Asked {
-            key,
-            kind: PermissionKind::Question,
-            tool: "AskUserQuestion".to_owned(),
+        out.tell(Event::Asks(Asked::new(
+            &key,
+            PermissionKind::Question,
+            "AskUserQuestion",
             input,
-            why: None,
-            plan: None,
-            lasting: Vec::new(),
-        }));
+        )));
+        self.open.insert(key, (Value::Null, Reply::Later(titles)));
     }
 
     fn asks(&mut self, method: &str, id: &Value, params: &Value, out: &mut Out) {
@@ -934,15 +882,11 @@ impl Codex {
         };
         let lasting = lasting.iter();
         out.tell(Event::Asks(Asked {
-            key: id.to_string(),
-            kind,
-            tool,
-            input,
             why,
-            plan: None,
             lasting: lasting
                 .map(|(key, label, _)| (key.clone(), label.clone()))
                 .collect(),
+            ..Asked::new(&id.to_string(), kind, &tool, input)
         }));
         self.open.insert(id.to_string(), (id.clone(), reply));
     }
@@ -982,20 +926,17 @@ impl Codex {
             Some([only]) if only["kind"]["type"] == "add" => {
                 ("Write", json!({"file_path": path, "content": only["diff"]}))
             }
-            Some([only]) => {
-                let (old, new) = sides(only);
-                (
-                    "Edit",
-                    json!({"file_path": path, "old_string": old, "new_string": new}),
-                )
-            }
-            _ => {
-                let (old, new) = list(changes)
-                    .map(|change| {
-                        let ((old, new), does) = (sides(change), does(change).unwrap_or_default());
-                        (format!("{does}\n{old}\n"), format!("{does}\n{new}\n"))
-                    })
-                    .unzip::<_, _, String, String>();
+            changed => {
+                let (old, new) = match changed {
+                    Some([only]) => sides(only),
+                    _ => list(changes)
+                        .map(|change| {
+                            let does = does(change).unwrap_or_default();
+                            let (old, new) = sides(change);
+                            (format!("{does}\n{old}\n"), format!("{does}\n{new}\n"))
+                        })
+                        .unzip(),
+                };
                 (
                     "Edit",
                     json!({"file_path": path, "old_string": old, "new_string": new}),
@@ -1005,22 +946,13 @@ impl Codex {
         let why = params["reason"].as_str().map(str::to_owned);
         let why = why.into_iter().chain(list(changes).filter_map(does));
         let why = why.collect::<Vec<_>>().join("\n");
-        let reply = Reply::Choice {
-            allow: json!({"decision": "accept"}),
-            lasting: vec![(
-                "session".to_owned(),
-                "Allow changes to these files for the rest of the session".to_owned(),
-                json!({"decision": "acceptForSession"}),
-            )],
-            deny: json!({"decision": "decline"}),
-            stop: json!({"decision": "cancel"}),
-        };
-        (
-            tool.to_owned(),
-            input,
-            Some(why).filter(|why| !why.is_empty()),
-            reply,
-        )
+        let lasting = vec![(
+            "session".to_owned(),
+            "Allow changes to these files for the rest of the session".to_owned(),
+            json!({"decision": "acceptForSession"}),
+        )];
+        let why = Some(why).filter(|why| !why.is_empty());
+        (tool.to_owned(), input, why, decision(lasting))
     }
 
     fn reply(&mut self, key: &str, answer: Answer, out: &mut Out) {

@@ -346,9 +346,9 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | Path | What it is |
 |---|---|
 | `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
-| `src/direct/`, `assets/claude/` | The live connection of a conversation: Claude Code's plugin, and the Codex and Antigravity protocols |
+| `src/direct/`, `src/socket.rs`, `assets/claude/` | The live connection of a conversation: Claude Code's plugin and the socket it talks through, and the Codex and Antigravity protocols |
 | `src/terminal/` | The terminal: ConPTY, screen, keys, links, the marks beside commands, selecting in an agent's prompt and reading what it asks |
-| `src/ui/` | The window, panels and tabs |
+| `src/ui/`, `src/ui/parts.rs` | The window, panels and tabs, and the small pieces they share |
 | `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
 | `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
 | `src/lsp/` | Finds language servers and a project's own Prettier, starts them and talks to them |

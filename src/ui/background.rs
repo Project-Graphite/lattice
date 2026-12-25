@@ -1,9 +1,9 @@
 use super::Hub;
 use super::desk::{Desk, DeskEvent};
+use super::parts::{spawn_then, spawn_then_in};
 use crate::agents::SessionRecord;
 use crate::agents::background::{self, Job, Removal, Start};
 use crate::live::Activity;
-use crate::theme::ink;
 use crate::wsl;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::ButtonVariant;
@@ -70,26 +70,21 @@ impl Hub {
     ) {
         let space = desk.read(cx).space;
         let (home, settings) = (self.paths.home.clone(), self.settings.clone());
-        let starting =
-            cx.background_spawn(async move { background::start(&home, &start, &settings) });
         self.say("Starting it in the background", cx);
-        cx.spawn(async move |this, cx| {
-            let started = starting.await;
-            this.update(cx, |this, cx| match started {
-                Ok(job) => {
-                    this.indexer.refresh();
-                    wsl::nudge();
-                    if let Some(job) = job {
-                        let session = job.session_id.clone();
-                        if this.job(&session).is_none() {
-                            this.jobs.insert(0, job);
-                        }
-                        desk.update(cx, |_, cx| cx.emit(DeskEvent::Started(space, session)));
+        let starting = async move { background::start(&home, &start, &settings) };
+        spawn_then(cx, starting, move |this, started, cx| match started {
+            Ok(job) => {
+                this.indexer.refresh();
+                wsl::nudge();
+                if let Some(job) = job {
+                    let session = job.session_id.clone();
+                    if this.job(&session).is_none() {
+                        this.jobs.insert(0, job);
                     }
+                    desk.update(cx, |_, cx| cx.emit(DeskEvent::Started(space, session)));
                 }
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
+            }
+            Err(problem) => this.fail(problem, cx),
         })
         .detach();
     }
@@ -125,13 +120,13 @@ impl Hub {
         cx: &mut Context<Self>,
     ) {
         let home = self.paths.home.clone();
-        let removing = cx.background_spawn({
-            let job = job.clone();
-            async move { background::remove(&home, &job, discard.as_ref()) }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let removal = removing.await;
-            this.update_in(cx, |this, window, cx| match removal {
+        let removed = job.clone();
+        let removing = async move { background::remove(&home, &removed, discard.as_ref()) };
+        spawn_then_in(
+            window,
+            cx,
+            removing,
+            move |this, removal, window, cx| match removal {
                 Removal::Removed => match then_delete {
                     Some(session) => this.delete_session(session, cx),
                     None => this.say("Removed. The conversation is kept", cx),
@@ -160,9 +155,8 @@ impl Hub {
                     window,
                     cx,
                 ),
-            })
-            .ok();
-        })
+            },
+        )
         .detach();
     }
 }
@@ -192,18 +186,6 @@ pub(super) fn ask(
                 true
             })
     });
-}
-
-pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
-    let ink = ink(cx);
-    div()
-        .flex_shrink_0()
-        .px_1p5()
-        .rounded(px(4.))
-        .bg(ink.overlay)
-        .text_size(px(11.))
-        .text_color(ink.muted)
-        .child(text.into())
 }
 
 pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mut App) {

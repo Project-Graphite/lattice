@@ -2,6 +2,7 @@ use super::{Here, NotesPanel, SEARCH_AFTER};
 use crate::settings;
 use crate::strata::{Branch, Leaf, Note, Page, Pins, Written, toggle_pin, tree};
 use crate::theme::ink;
+use crate::ui::parts::{HubExt, chevron, one_line, quiet, spawn_then};
 use crate::ui::{Open, empty, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::v_flex;
@@ -16,29 +17,46 @@ fn titled(title: &str) -> String {
     }
 }
 
+pub(super) fn listed(id: &'static str, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .children(rows)
+}
+
+pub(super) fn as_page(note: &Note, quick: bool) -> Page {
+    Page {
+        id: note.id.clone(),
+        slug: Some(note.slug.clone()),
+        title: note.title.clone(),
+        kind: "note".to_owned(),
+        quick,
+        has_children: false,
+        space_name: None,
+    }
+}
+
 impl NotesPanel {
     pub(super) fn load_pins(&mut self, cx: &mut Context<Self>) {
         let data = self.hub.read(cx).paths.data.clone();
-        let loading = cx.background_spawn(async move {
+        let loading = async move {
             (
                 settings::load::<Pins>(&data.join("strata_pins.json")),
                 settings::load::<Written>(&data.join("strata_written.json")),
             )
-        });
-        cx.spawn(async move |this, cx| {
-            let (pins, written) = loading.await;
-            this.update(cx, |this, cx| {
-                match pins {
-                    Ok(pins) => this.pins = pins,
-                    Err(error) => this.problem = Some(error.to_string()),
-                }
-                match written {
-                    Ok(written) => this.written.extend(written),
-                    Err(error) => this.problem = Some(error.to_string()),
-                }
-                cx.notify();
-            })
-            .ok();
+        };
+        spawn_then(cx, loading, |this, (pins, written), cx| {
+            match pins {
+                Ok(pins) => this.pins = pins,
+                Err(error) => this.problem = Some(error.to_string()),
+            }
+            match written {
+                Ok(written) => this.written.extend(written),
+                Err(error) => this.problem = Some(error.to_string()),
+            }
+            cx.notify();
         })
         .detach();
     }
@@ -100,9 +118,7 @@ impl NotesPanel {
         if page.kind == "note" {
             self.edit(page.id.clone(), window, cx);
         } else {
-            let address = page.address();
-            self.hub
-                .update(cx, |hub, cx| hub.open(Open::StrataPage(address), cx));
+            self.hub.open(Open::StrataPage(page.address()), cx);
         }
     }
 
@@ -131,18 +147,8 @@ impl NotesPanel {
                 )
                 .text_color(ink.muted),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(titled(&page.title)),
-            )
-            .children(
-                page.space_name
-                    .clone()
-                    .map(|space| div().text_size(px(11.5)).text_color(ink.muted).child(space)),
-            )
+            .child(one_line(titled(&page.title)))
+            .children(page.space_name.clone().map(|space| quiet(11.5, space, cx)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_page(&opened, window, cx)))
     }
 
@@ -188,13 +194,8 @@ impl NotesPanel {
             .enumerate()
             .map(|(at, note)| {
                 let page = Page {
-                    id: note.id.clone(),
-                    slug: Some(note.slug.clone()),
-                    title: note.title.clone(),
-                    kind: "note".to_owned(),
-                    quick: true,
-                    has_children: false,
                     space_name: note.pinned_at.as_ref().map(|_| "Pinned".to_owned()),
+                    ..as_page(note, true)
                 };
                 self.page_row("note", at, &page, cx)
             })
@@ -203,14 +204,7 @@ impl NotesPanel {
             .flex_1()
             .min_h_0()
             .children(self.kept(cx))
-            .child(
-                v_flex()
-                    .id("notes")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .child(listed("notes", rows))
             .into_any_element()
     }
 
@@ -219,17 +213,13 @@ impl NotesPanel {
             return;
         };
         let asked = branch.clone();
-        let loading = cx.background_spawn(async move { client.pages(&asked) });
-        cx.spawn(async move |this, cx| {
-            let pages = loading.await;
-            this.update(cx, |this, cx| match pages {
-                Ok(pages) => {
-                    this.pages.insert(branch, pages);
-                    cx.notify();
-                }
-                Err(problem) => this.failed(problem, cx),
-            })
-            .ok();
+        let loading = async move { client.pages(&asked) };
+        spawn_then(cx, loading, |this, pages, cx| match pages {
+            Ok(pages) => {
+                this.pages.insert(branch, pages);
+                cx.notify();
+            }
+            Err(problem) => this.failed(problem, cx),
         })
         .detach();
     }
@@ -257,17 +247,7 @@ impl NotesPanel {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(
-                        icon(
-                            if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                            12.,
-                        )
-                        .text_color(ink.muted),
-                    )
+                    .child(chevron(open, 12.).text_color(ink.muted))
                     .on_click(cx.listener({
                         let branch = branch.clone();
                         move |this, _, _, cx| {
@@ -295,13 +275,7 @@ impl NotesPanel {
                             true => line.child(arrow),
                             false => line.child(div().size(px(18.)).flex_shrink_0()),
                         })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(titled(&page.title)),
-                        )
+                        .child(one_line(titled(&page.title)))
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.open_page(&opened, window, cx),
                         ))
@@ -313,14 +287,7 @@ impl NotesPanel {
             .flex_1()
             .min_h_0()
             .children(self.kept(cx))
-            .child(
-                v_flex()
-                    .id("pages")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .child(listed("pages", rows))
             .into_any_element()
     }
 
@@ -349,27 +316,15 @@ impl NotesPanel {
     }
 
     pub(super) fn found(&self, results: &[Page], cx: &mut Context<Self>) -> AnyElement {
-        let ink = ink(cx);
         let rows = results
             .iter()
             .enumerate()
             .map(|(at, page)| self.page_row("result", at, page, cx))
             .collect::<Vec<_>>();
-        v_flex()
-            .id("results")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .when(rows.is_empty(), |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .text_size(px(12.5))
-                        .text_color(ink.muted)
-                        .child("Nothing matches."),
-                )
+        listed("results", rows)
+            .when(results.is_empty(), |this| {
+                this.child(quiet(12.5, "Nothing matches.", cx).px_3())
             })
-            .children(rows)
             .into_any_element()
     }
 }

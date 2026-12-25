@@ -1,6 +1,6 @@
 use super::answers::{self, Place, Texts};
 use super::list::{Kind, Row};
-use super::pool::{Link, within};
+use super::pool::Link;
 use super::{ANSWER, LONG_ANSWER, Language, inside};
 use crate::lsp::text;
 use crate::theme::ink;
@@ -28,53 +28,9 @@ fn organises(link: &Link) -> bool {
 }
 
 impl Language {
-    pub(super) fn references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.places(
-            Kind::References,
-            "referencesProvider",
-            "textDocument/references",
-            window,
-            cx,
-        );
-    }
-
-    pub(super) fn type_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.places(
-            Kind::Types,
-            "typeDefinitionProvider",
-            "textDocument/typeDefinition",
-            window,
-            cx,
-        );
-    }
-
-    pub(super) fn implementation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.places(
-            Kind::Implementations,
-            "implementationProvider",
-            "textDocument/implementation",
-            window,
-            cx,
-        );
-    }
-
-    pub(super) fn peek_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.peek_places("definitionProvider", "textDocument/definition", window, cx);
-    }
-
-    pub(super) fn peek_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.peek_places("referencesProvider", "textDocument/references", window, cx);
-    }
-
-    fn peek_places(
-        &mut self,
-        provider: &str,
-        method: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn peek_places(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         let line = self.editor.read(cx).cursor_position().line as usize;
-        if let Some(found) = self.found(provider, method, cx) {
+        if let Some(found) = self.found(what, cx) {
             self.peek_when(line, found, window, cx);
         }
     }
@@ -86,88 +42,62 @@ impl Language {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = found.await;
-            this.update_in(cx, |this, window, cx| match found {
-                Ok((places, texts)) => this.peek(line, places, texts, window, cx),
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
-        }));
+        self.when_found(
+            found,
+            window,
+            cx,
+            move |this, (places, texts), window, cx| {
+                this.peek(line, places, texts, window, cx);
+            },
+        );
     }
 
-    fn found(&mut self, provider: &str, method: &str, cx: &mut Context<Self>) -> Option<Found> {
-        self.tell_servers(cx);
-        let position = text::position(
-            &self.provide.document.borrow().text,
-            self.editor.read(cx).cursor(),
-        );
-        let (link, reply) = self
-            .provide
-            .ask(provider, method, |uri| {
-                let mut params = json!({
-                    "textDocument": { "uri": uri },
-                    "position": position,
-                });
-                if provider == "referencesProvider" {
-                    params["context"] = json!({ "includeDeclaration": true });
-                }
-                params
-            })
-            .into_iter()
-            .next()?;
+    fn found(&mut self, what: &str, cx: &mut Context<Self>) -> Option<Found> {
+        let mut params = json!({ "position": self.here(cx) });
+        if what == "references" {
+            params["context"] = json!({ "includeDeclaration": true });
+        }
+        let (link, reply) = self.provide.ask(what, params).next()?;
         let mut texts = link.texts();
-        let executor = cx.background_executor().clone();
         Some(cx.background_spawn(async move {
-            let result = within(reply.receive(), LONG_ANSWER, executor).await?;
-            let places = answers::places(&result, &mut texts);
+            let places = answers::places(&reply.within(LONG_ANSWER).await?, &mut texts);
             Ok((places, texts))
         }))
     }
 
-    fn places(
+    pub(super) fn places(
         &mut self,
         kind: Kind,
-        provider: &str,
-        method: &str,
+        what: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(found) = self.found(provider, method, cx) else {
+        let Some(found) = self.found(what, cx) else {
             return;
         };
         let folder = self.folder.clone().unwrap_or_default();
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = found.await.map(|(places, _)| {
-                places
-                    .into_iter()
-                    .map(|place| Row {
-                        label: format!("{}:{}", inside(&place.spot.path, &folder), place.spot.line),
-                        detail: place.preview,
-                        depth: 0,
-                        spot: Some(place.spot),
-                    })
-                    .collect::<Vec<_>>()
-            });
-            this.update_in(cx, |this, window, cx| match found {
-                Ok(rows) => match rows.as_slice() {
-                    [
-                        Row {
-                            spot: Some(only), ..
-                        },
-                    ] if kind != Kind::References => this.go(only.clone(), cx),
-                    _ => this.show(kind, rows, window, cx),
-                },
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
-        }));
+        self.when_found(found, window, cx, move |this, (places, _), window, cx| {
+            if let [only] = places.as_slice()
+                && kind != Kind::References
+            {
+                return this.go(only.spot.clone(), cx);
+            }
+            let rows = places
+                .into_iter()
+                .map(|place| Row {
+                    label: format!("{}:{}", inside(&place.spot.path, &folder), place.spot.line),
+                    detail: place.preview,
+                    depth: 0,
+                    spot: Some(place.spot),
+                })
+                .collect();
+            this.show(kind, rows, window, cx);
+        });
     }
 
     pub(super) fn mark_same(&mut self, cx: &mut Context<Self>) {
         self._marking = Some(cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            executor.timer(MARKED_AFTER).await;
+            cx.background_executor().timer(MARKED_AFTER).await;
             let Ok(asked) = this.update(cx, |this, cx| {
                 let editor = this.editor.read(cx);
                 let selections = editor.selections();
@@ -177,14 +107,7 @@ impl Language {
                 }
                 let reply = if held.is_empty() {
                     this.tell_servers(cx);
-                    this.provide
-                        .at(
-                            "documentHighlightProvider",
-                            "textDocument/documentHighlight",
-                            held.start,
-                        )
-                        .into_iter()
-                        .next()
+                    this.provide.at("documentHighlight", held.start).next()
                 } else {
                     None
                 };
@@ -194,8 +117,7 @@ impl Language {
             };
             let found = match asked {
                 Some((text, selections, reply)) => {
-                    executor
-                        .clone()
+                    cx.background_executor()
                         .spawn(async move {
                             let Some((_, reply)) = reply else {
                                 let held = text.slice(selections[0].0.clone()).to_string();
@@ -207,7 +129,8 @@ impl Language {
                                     .map(|(range, _)| range)
                                     .collect();
                             };
-                            within(reply.receive(), ANSWER, executor)
+                            reply
+                                .within(ANSWER)
                                 .await
                                 .unwrap_or_default()
                                 .as_array()
@@ -259,7 +182,7 @@ impl Language {
                 .links
                 .iter()
                 .find(|link| organises(link) && link.shows(&document))?;
-            let reply = link.connection.request(
+            let reply = link.request(
                 "textDocument/codeAction",
                 json!({
                     "textDocument": { "uri": document.uri },
@@ -273,10 +196,9 @@ impl Language {
             (link.clone(), reply)
         };
         let texts = link.texts();
-        let executor = cx.background_executor().clone();
         Some(cx.spawn(async move |this, cx| {
             let done = async {
-                let found = within(reply.receive(), ANSWER, executor).await?;
+                let found = reply.within(ANSWER).await?;
                 let Some(action) = found.get(0).cloned() else {
                     return Ok(());
                 };
@@ -309,19 +231,5 @@ impl Language {
                 formatting.await;
             }
         }))
-    }
-
-    pub(super) fn toggle_organise_on_save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| {
-            hub.change_settings(|settings| settings.language.organise_on_save ^= true, cx);
-            let on = hub.settings.language.organise_on_save;
-            hub.say(
-                format!(
-                    "Organise imports on save is {}",
-                    if on { "on" } else { "off" }
-                ),
-                cx,
-            );
-        });
     }
 }

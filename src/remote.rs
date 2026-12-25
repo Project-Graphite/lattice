@@ -1,6 +1,6 @@
 use crate::agents::Agent;
 use crate::live;
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use crate::pipe::{self, Listener, Pipe};
 use crate::system;
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -151,10 +151,6 @@ impl Drop for Remote {
         let _latest = locked(&self.0.latest);
         self.0.changed.notify_all();
     }
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {

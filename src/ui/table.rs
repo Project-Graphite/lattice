@@ -1,5 +1,6 @@
 use super::cast::{self, Pen, Persona, Tones, along, model_name};
 use super::desk::Desk;
+use super::parts::{HubExt, after, one_line, tip};
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::files;
@@ -12,7 +13,6 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -24,6 +24,9 @@ const BUBBLE: f32 = 50.;
 const PLATE: f32 = 38.;
 const DEPTH: f32 = 82.;
 const RIM: f32 = 30.;
+const SURFACE: f32 = BUBBLE + FIGURE;
+const HEIGHT: f32 = SURFACE + 2. * DEPTH + RIM;
+const ROW: f32 = SURFACE + PLATE;
 const BUSY_FRAME: Duration = Duration::from_millis(90);
 const QUIET_FRAME: Duration = Duration::from_millis(400);
 const LOOK_EVERY: Duration = Duration::from_secs(3);
@@ -65,20 +68,6 @@ impl Places {
             half,
         }
     }
-
-    fn surface(&self) -> f32 {
-        BUBBLE + FIGURE
-    }
-
-    fn height(&self) -> f32 {
-        self.surface() + 2. * DEPTH + RIM
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Furniture {
-    Armchair,
-    Stool,
 }
 
 struct Figure {
@@ -89,18 +78,13 @@ struct Figure {
     helpers: Vec<Persona>,
 }
 
-fn phase(seat: &Seat) -> f32 {
-    let mut hasher = DefaultHasher::new();
-    (&seat.id, &seat.title).hash(&mut hasher);
-    (hasher.finish() % 977) as f32 / 100.
-}
-
 fn figure(seat: &Seat, at: (f32, f32)) -> Figure {
+    let look = files::hashed((&seat.id, &seat.title));
     Figure {
         at,
         persona: Persona::of(seat.agent, seat.model.as_deref()),
         mood: seat.mood,
-        phase: phase(seat),
+        phase: (look % 977) as f32 / 100.,
         helpers: seat
             .helpers
             .iter()
@@ -114,16 +98,20 @@ fn floats(seat: &Seat) -> bool {
     seat.agent == Some(Agent::Antigravity)
 }
 
-fn put(window: &mut Window, origin: Point<Pixels>, figure: &Figure, time: f32, tones: Tones) {
-    let time = if time == 0. { 0. } else { time + figure.phase };
+fn put(pen: &mut Pen, figure: &Figure, shades: &Shades) {
+    let time = if shades.time == 0. {
+        0.
+    } else {
+        shades.time + figure.phase
+    };
     let (x, top) = figure.at;
     for (order, &helper) in figure.helpers.iter().enumerate() {
         let side = if order % 2 == 0 { -1. } else { 1. };
         let height = FIGURE * 0.52;
         let left = x + side * (FIGURE * 0.5 + 4. + (order / 2) as f32 * 8.) - height / 2.;
         cast::draw(
-            window,
-            origin + point(px(left), px(top + FIGURE - height - 2.)),
+            pen.window,
+            pen.origin + point(px(left), px(top + FIGURE - height - 2.)),
             height,
             helper,
             if figure.mood.busy() {
@@ -136,41 +124,27 @@ fn put(window: &mut Window, origin: Point<Pixels>, figure: &Figure, time: f32, t
             } else {
                 time + order as f32 * 1.7
             },
-            tones,
+            shades.tones,
         );
     }
     cast::draw(
-        window,
-        origin + point(px(x - FIGURE / 2.), px(top)),
+        pen.window,
+        pen.origin + point(px(x - FIGURE / 2.), px(top)),
         FIGURE,
         figure.persona,
         figure.mood,
         time,
-        tones,
+        shades.tones,
     );
 }
 
-#[derive(Clone)]
 struct Shades {
     back: Hsla,
-    edge: Hsla,
     top: Hsla,
     side: Hsla,
     line: Hsla,
-}
-
-impl Shades {
-    fn of(cx: &App) -> Self {
-        let ink = ink(cx);
-        let dark = cx.theme().is_dark();
-        Self {
-            back: if dark { ink.raised } else { ink.surface },
-            edge: ink.outline_strong,
-            top: if dark { ink.overlay } else { ink.surface },
-            side: ink.outline_strong,
-            line: ink.faint.opacity(0.5),
-        }
-    }
+    tones: Tones,
+    time: f32,
 }
 
 fn chair(pen: &mut Pen, x: f32, top: f32, head: bool, shades: &Shades) {
@@ -193,7 +167,6 @@ fn chair(pen: &mut Pen, x: f32, top: f32, head: bool, shades: &Shades) {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Paper {
     from: (f32, f32),
     to: (f32, f32),
@@ -201,23 +174,16 @@ struct Paper {
     back: bool,
 }
 
-fn table(
-    pen: &mut Pen,
-    (x, y): (f32, f32),
-    half: f32,
-    shades: &Shades,
-    papers: &[Paper],
-    time: f32,
-    tones: Tones,
-) {
+fn table(pen: &mut Pen, x: f32, half: f32, shades: &Shades, papers: &[Paper]) {
+    let (y, tones, time) = (SURFACE, shades.tones, shades.time);
     pen.oval(
         (x, y + DEPTH + RIM + 6.),
         (half * 0.86, 16.),
         0.,
         shades.side.opacity(0.35),
     );
-    for (lift, color) in [(14., shades.side), (0., shades.edge)] {
-        pen.oval((x, y + DEPTH + lift), (half, DEPTH), 0., color);
+    for lift in [14., 0.] {
+        pen.oval((x, y + DEPTH + lift), (half, DEPTH), 0., shades.side);
     }
     pen.oval((x, y + DEPTH), (half - 1.5, DEPTH - 1.5), 0., shades.top);
     pen.arc(
@@ -226,7 +192,7 @@ fn table(
         0.,
         (0., std::f32::consts::TAU),
         1.,
-        shades.edge.opacity(0.6),
+        shades.side.opacity(0.6),
     );
     for (order, paper) in papers.iter().enumerate() {
         let over = ((paper.from.0 + paper.to.0) / 2., y + DEPTH + 14.);
@@ -271,14 +237,16 @@ fn table(
     }
 }
 
-fn scenery(
-    width: f32,
-    height: f32,
-    paint: impl FnOnce(&mut Window, Point<Pixels>) + 'static,
-) -> impl IntoElement {
+fn scenery(width: f32, height: f32, paint: impl FnOnce(&mut Pen) + 'static) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| paint(window, bounds.origin),
+        move |bounds, _, window, _| {
+            paint(&mut Pen {
+                window,
+                origin: bounds.origin,
+                scale: 1.,
+            });
+        },
     )
     .absolute()
     .left_0()
@@ -294,6 +262,7 @@ pub struct TableTab {
     time: Duration,
     width: f32,
     helpers: Vec<Helper>,
+    is_lively: bool,
     looking: Option<Task<()>>,
     ticking: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
@@ -313,6 +282,7 @@ impl TableTab {
             time: Duration::ZERO,
             width: 0.,
             helpers: Vec::new(),
+            is_lively: true,
             looking: None,
             ticking: None,
         }
@@ -346,7 +316,7 @@ impl TableTab {
                     }
                     this.time += waited;
                     cx.notify();
-                    if this.scene(cx).lively() {
+                    if this.is_lively {
                         BUSY_FRAME
                     } else {
                         QUIET_FRAME
@@ -379,16 +349,12 @@ impl TableTab {
             })
             .collect::<Vec<(String, PathBuf)>>();
         let found = cx.background_spawn(async move { seats::helpers(&leads) });
-        self.looking = Some(cx.spawn(async move |this, cx| {
-            let helpers = found.await;
-            this.update(cx, |this, cx| {
-                this.looking = None;
-                if this.helpers != helpers {
-                    this.helpers = helpers;
-                    cx.notify();
-                }
-            })
-            .ok();
+        self.looking = Some(after(found, cx, |this, helpers, cx| {
+            this.looking = None;
+            if this.helpers != helpers {
+                this.helpers = helpers;
+                cx.notify();
+            }
         }));
     }
 
@@ -413,17 +379,25 @@ impl TableTab {
         )
     }
 
-    fn clock(&self, cx: &App) -> f32 {
-        if cx.reduce_motion() {
-            0.
-        } else {
-            self.time.as_secs_f32()
+    fn shades(&self, cx: &App) -> Shades {
+        let ink = ink(cx);
+        let dark = cx.theme().is_dark();
+        Shades {
+            back: if dark { ink.raised } else { ink.surface },
+            top: if dark { ink.overlay } else { ink.surface },
+            side: ink.outline_strong,
+            line: ink.faint.opacity(0.5),
+            tones: Tones::of(ink, dark),
+            time: if cx.reduce_motion() {
+                0.
+            } else {
+                self.time.as_secs_f32()
+            },
         }
     }
 
     fn open(&self, id: String, cx: &mut Context<Self>) {
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::Session(id), cx));
+        self.hub.open(Open::Session(id), cx);
     }
 
     fn bubble(&self, seat: &Seat, width: f32, cx: &App) -> Div {
@@ -522,7 +496,7 @@ impl TableTab {
             .left(px(x - width / 2.))
             .top(px(top - BUBBLE))
             .w(px(width))
-            .h(px(BUBBLE + FIGURE))
+            .h(px(SURFACE))
             .flex()
             .justify_center()
             .items_start()
@@ -585,10 +559,7 @@ impl TableTab {
         cx: &mut Context<Self>,
     ) -> Div {
         let places = Places::around(seats.len(), width);
-        let tones = Tones::of(ink(cx), cx.theme().is_dark());
-        let shades = Shades::of(cx);
-        let time = self.clock(cx);
-        let surface = places.surface();
+        let shades = self.shades(cx);
         let mut figures = Vec::new();
         let mut chairs = Vec::new();
         let mut papers = Vec::new();
@@ -612,21 +583,20 @@ impl TableTab {
                 && let Some((head_x, head_drop)) = head
             {
                 papers.push(Paper {
-                    from: (head_x, surface + head_drop + 54.),
-                    to: (x, surface + drop + 54.),
+                    from: (head_x, SURFACE + head_drop + 54.),
+                    to: (x, SURFACE + drop + 54.),
                     moves: seat.mood.busy() || seat.mood == Mood::LeaningBack,
                     back: seat.mood == Mood::LeaningBack,
                 });
             }
         }
-        let below = places.height();
         let per_row = ((width / SLOT) as usize).max(1);
         let rows = places.front.div_ceil(per_row);
         for (order, &(seat, _)) in seats[places.behind.len()..].iter().enumerate() {
             let row = order / per_row;
             let in_row = per_row.min(places.front - row * per_row);
             let x = width / 2. + ((order % per_row) as f32 - (in_row - 1) as f32 / 2.) * SLOT;
-            let top = below + row as f32 * (BUBBLE + FIGURE + PLATE) + BUBBLE;
+            let top = HEIGHT + row as f32 * ROW + BUBBLE;
             if !floats(seat) {
                 chairs.push((x, top, false));
             }
@@ -640,33 +610,22 @@ impl TableTab {
                 cx,
             ));
         }
-        let height = below + rows as f32 * (BUBBLE + FIGURE + PLATE);
-        let (middle, half) = (width / 2., places.half);
+        let height = HEIGHT + rows as f32 * ROW;
         div()
             .relative()
             .w(px(width))
             .h(px(height))
-            .child(scenery(width, height, move |window, origin| {
-                let pen = &mut Pen {
-                    window,
-                    origin,
-                    scale: 1.,
-                };
+            .child(scenery(width, height, move |pen| {
                 for &(x, top, leads) in &chairs {
                     chair(pen, x, top, leads, &shades);
                 }
                 let (behind, front) = figures.split_at(figures.len() - places.front);
                 for figure in behind {
-                    put(window, origin, figure, time, tones);
+                    put(pen, figure, &shades);
                 }
-                let pen = &mut Pen {
-                    window,
-                    origin,
-                    scale: 1.,
-                };
-                table(pen, (middle, surface), half, &shades, &papers, time, tones);
+                table(pen, width / 2., places.half, &shades, &papers);
                 for figure in front {
-                    put(window, origin, figure, time, tones);
+                    put(pen, figure, &shades);
                 }
             }))
             .children(children)
@@ -676,22 +635,20 @@ impl TableTab {
         &self,
         kind: &'static str,
         seats: &[Seat],
-        furniture: Furniture,
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let per_row = ((width / SLOT) as usize).max(1).min(seats.len().max(1));
         let cell = (width / ((width / SLOT).floor().max(1.))).min(SLOT + 24.);
-        let row_height = BUBBLE + FIGURE + PLATE;
-        let height = seats.len().div_ceil(per_row) as f32 * row_height;
-        let tones = Tones::of(ink(cx), cx.theme().is_dark());
-        let shades = Shades::of(cx);
-        let time = self.clock(cx);
+        let count = seats.len();
+        let rows = count.div_ceil(per_row);
+        let height = rows as f32 * ROW;
+        let shades = self.shades(cx);
         let mut figures = Vec::new();
         let mut children = Vec::new();
         for (order, seat) in seats.iter().enumerate() {
             let x = (order % per_row) as f32 * cell + cell / 2.;
-            let top = (order / per_row) as f32 * row_height + BUBBLE;
+            let top = (order / per_row) as f32 * ROW + BUBBLE;
             figures.push(figure(seat, (x, top)));
             children.extend(self.person(
                 format!("{kind}-{order}").into(),
@@ -702,23 +659,16 @@ impl TableTab {
                 cx,
             ));
         }
-        let rows = seats.len().div_ceil(per_row);
-        let count = seats.len();
         div()
             .relative()
             .w(px(width))
             .h(px(height))
-            .child(scenery(width, height, move |window, origin| {
-                let floor = |row: usize| row as f32 * row_height + BUBBLE + FIGURE;
+            .child(scenery(width, height, move |pen| {
+                let has_armchairs = kind == "lounge";
                 for figure in &figures {
                     let (x, top) = figure.at;
-                    let pen = &mut Pen {
-                        window,
-                        origin,
-                        scale: 1.,
-                    };
-                    if matches!(furniture, Furniture::Armchair) {
-                        pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.edge);
+                    if has_armchairs {
+                        pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.side);
                         pen.block(
                             (x - 52.5, top + 31.5),
                             (105., FIGURE - 23.),
@@ -726,13 +676,8 @@ impl TableTab {
                             shades.back,
                         );
                     }
-                    put(window, origin, figure, time, tones);
-                    let pen = &mut Pen {
-                        window,
-                        origin,
-                        scale: 1.,
-                    };
-                    if matches!(furniture, Furniture::Armchair) {
+                    put(pen, figure, &shades);
+                    if has_armchairs {
                         let seat = top + FIGURE - 6.;
                         for side in [-1., 1.] {
                             pen.block(
@@ -745,23 +690,19 @@ impl TableTab {
                         pen.block((x - 58., seat + 2.), (116., 14.), 7., shades.side);
                     }
                 }
-                if matches!(furniture, Furniture::Stool) {
-                    let pen = &mut Pen {
-                        window,
-                        origin,
-                        scale: 1.,
-                    };
+                if !has_armchairs {
                     for row in 0..rows {
+                        let floor = row as f32 * ROW + SURFACE;
                         let in_row = per_row.min(count - row * per_row) as f32;
                         pen.block(
-                            (8., floor(row) - 1.),
+                            (8., floor - 1.),
                             (in_row * cell - 16., 9.),
                             4.5,
                             shades.side,
                         );
                         for post in 0..in_row as usize {
                             let x = post as f32 * cell + cell / 2.;
-                            pen.block((x - 2., floor(row) + 8.), (4., 4.), 1., shades.edge);
+                            pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.side);
                         }
                     }
                 }
@@ -771,39 +712,30 @@ impl TableTab {
 
     fn vacant(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let tones = Tones::of(ink, cx.theme().is_dark());
-        let shades = Shades::of(cx);
-        let time = self.clock(cx);
-        let surface = BUBBLE + FIGURE;
-        let height = surface + 2. * DEPTH + RIM;
+        let shades = self.shades(cx);
         let half = (width / 2.).min(300.);
         let middle = width / 2.;
         v_flex()
             .items_center()
             .gap_2()
-            .child(div().relative().w(px(width)).h(px(height)).child(scenery(
+            .child(div().relative().w(px(width)).h(px(HEIGHT)).child(scenery(
                 width,
-                height,
-                move |window, origin| {
-                    let pen = &mut Pen {
-                        window,
-                        origin,
-                        scale: 1.,
-                    };
+                HEIGHT,
+                move |pen| {
                     for (side, head) in [(-1., false), (0., true), (1., false)] {
                         let x = middle + side * half * 0.56;
                         chair(pen, x, BUBBLE + side * side * 16., head, &shades);
                     }
-                    table(pen, (middle, surface), half, &shades, &[], 0., tones);
-                    pen.oval((middle, surface + DEPTH + 10.), (58., 17.), 0., shades.side);
+                    table(pen, middle, half, &shades, &[]);
+                    pen.oval((middle, SURFACE + DEPTH + 10.), (58., 17.), 0., shades.side);
                     cast::draw(
-                        window,
-                        origin + point(px(middle - 45.), px(surface + DEPTH - 72.)),
+                        pen.window,
+                        pen.origin + point(px(middle - 45.), px(SURFACE + DEPTH - 72.)),
                         90.,
                         Persona::Haiku,
                         Mood::Dozing,
-                        time,
-                        tones,
+                        shades.time,
+                        shades.tones,
                     );
                 },
             )))
@@ -838,14 +770,13 @@ impl TableTab {
                     .rounded(px(6.))
                     .text_size(px(13.))
                     .child(agent_icon(first.and_then(|seat| seat.agent), 13.).text_color(ink.muted))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(one_line(title))
                     .child(icon(IconName::ArrowRight, 12.).text_color(ink.faint))
                     .child(
                         h_flex()
                             .gap_1()
                             .children(party.guests.iter().take(6).enumerate().map(
                                 |(guest, seat)| {
-                                    let (id, title) = (seat.id.clone(), seat.title.clone());
                                     div()
                                         .id(("guest", at * 8 + guest))
                                         .size(px(24.))
@@ -856,10 +787,8 @@ impl TableTab {
                                         .bg(ink.raised)
                                         .hover(|style| style.bg(ink.outline_strong))
                                         .child(agent_icon(seat.agent, 13.))
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(title.clone()).build(window, cx)
-                                        })
-                                        .when_some(id, |this, id| {
+                                        .tooltip(tip(seat.title.clone()))
+                                        .when_some(seat.id.clone(), |this, id| {
                                             this.cursor_pointer().on_click(cx.listener(
                                                 move |this, _, _, cx| {
                                                     cx.stop_propagation();
@@ -944,6 +873,7 @@ impl Render for TableTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let scene = self.scene(cx);
+        self.is_lively = scene.lively();
         let width = if self.width > 0. {
             self.width
         } else {
@@ -954,7 +884,6 @@ impl Render for TableTab {
         let section = |title: String, content: Div, cx: &App| {
             v_flex().gap_3().child(heading(title, cx)).child(content)
         };
-        let empty = scene.parties.is_empty() && scene.lounge.is_empty();
         let mut content = v_flex().w_full().gap_8().child(
             canvas(
                 move |bounds, _, cx| {
@@ -986,16 +915,17 @@ impl Render for TableTab {
             let table = self.gathering(at, seats, width, cx);
             content = content.child(section(party.title.clone(), table, cx));
         }
-        if empty {
+        if scene.parties.is_empty() && scene.lounge.is_empty() {
             content = content.child(self.vacant(width, cx));
         }
-        if !scene.lounge.is_empty() {
-            let corner = self.corner("lounge", &scene.lounge, Furniture::Armchair, width, cx);
-            content = content.child(section("In the lounge".to_owned(), corner, cx));
-        }
-        if !scene.bar.is_empty() {
-            let corner = self.corner("bar", &scene.bar, Furniture::Stool, width, cx);
-            content = content.child(section("At the bar".to_owned(), corner, cx));
+        for (kind, title, seats) in [
+            ("lounge", "In the lounge", &scene.lounge),
+            ("bar", "At the bar", &scene.bar),
+        ] {
+            if !seats.is_empty() {
+                let corner = self.corner(kind, seats, width, cx);
+                content = content.child(section(title.to_owned(), corner, cx));
+            }
         }
         if !scene.over.is_empty() {
             content = content.child(self.earlier(&scene.over, cx));

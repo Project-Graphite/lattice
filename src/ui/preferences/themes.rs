@@ -1,8 +1,9 @@
-use super::Preferences;
+use super::{Preferences, SettingsExt};
 use crate::settings::{Appearance, ThemeName};
 use crate::system;
-use crate::theme::{self, Ink, ink};
+use crate::theme::{self, Ink};
 use crate::ui::controls::{choice, pictured, small_window};
+use crate::ui::parts::{HubExt, quiet};
 use crate::ui::{setting, settings_section};
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::*;
@@ -71,7 +72,6 @@ impl Preferences {
                 .overflow_hidden()
                 .child(small_window(ink, &["Code"], None).w(px(130.)).h_full())
         };
-        let hub = self.hub.clone();
         settings_section("Themes", cx)
             .child(setting("Appearance").items_start().child(pictured(
                 [
@@ -93,11 +93,7 @@ impl Preferences {
                 ],
                 appearance,
                 cx,
-                move |appearance, cx| {
-                    hub.update(cx, |hub, cx| {
-                        hub.change_settings(|now| now.appearance = appearance, cx);
-                    });
-                },
+                self.hub.set(|now| &mut now.appearance),
             )))
             .child(
                 h_flex()
@@ -119,17 +115,10 @@ impl Preferences {
                                 .w(px(212.))
                                 .px_1()
                                 .child(div().font_medium().child(theme.name.as_str()))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(ink(cx).muted)
-                                        .child(side.about.as_str()),
-                                ),
+                                .child(quiet(12., side.about.as_str(), cx)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.update(cx, |hub, cx| {
-                                hub.change_settings(|now| now.theme = name, cx);
-                            });
+                            this.hub.change_settings(|now| now.theme = name, cx);
                         }))
                     })),
             )

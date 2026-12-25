@@ -1,0 +1,262 @@
+use super::{Hub, Open, dialogs, icon};
+use crate::custom::Custom;
+use crate::mailbox::Mailbox;
+use crate::settings::Settings;
+use crate::theme::{DISPLAY_FONT, Ink, ink};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+pub fn on_mail<T: 'static, V: 'static>(
+    mailbox: Mailbox<T>,
+    cx: &mut Context<V>,
+    hear: impl Fn(&mut V, VecDeque<T>, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            let mail = mailbox.receive().await;
+            if this.update(cx, |this, cx| hear(this, mail, cx)).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+pub fn after<T: 'static, V: 'static>(
+    work: impl Future<Output = T> + 'static,
+    cx: &Context<V>,
+    then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        let done = work.await;
+        this.update(cx, |this, cx| then(this, done, cx)).ok();
+    })
+}
+
+pub fn after_in<T: 'static, V: 'static>(
+    work: impl Future<Output = T> + 'static,
+    window: &Window,
+    cx: &Context<V>,
+    then: impl FnOnce(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn_in(window, async move |this, cx| {
+        let done = work.await;
+        this.update_in(cx, |this, window, cx| then(this, done, window, cx))
+            .ok();
+    })
+}
+
+pub fn spawn_then<T: 'static, R: Send + 'static>(
+    cx: &mut Context<T>,
+    work: impl Future<Output = R> + Send + 'static,
+    then: impl FnOnce(&mut T, R, &mut Context<T>) + 'static,
+) -> Task<()> {
+    after(cx.background_spawn(work), cx, then)
+}
+
+pub fn spawn_then_in<T: 'static, R: Send + 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    work: impl Future<Output = R> + Send + 'static,
+    then: impl FnOnce(&mut T, R, &mut Window, &mut Context<T>) + 'static,
+) -> Task<()> {
+    after_in(cx.background_spawn(work), window, cx, then)
+}
+
+pub fn ask_for_folders<T: 'static>(
+    cx: &mut Context<T>,
+    prompt: &'static str,
+    multiple: bool,
+    then: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
+) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple,
+        prompt: Some(prompt.into()),
+    });
+    cx.spawn(async move |this, cx| {
+        if let Ok(Ok(Some(folders))) = chosen.await {
+            this.update(cx, |this, cx| then(this, folders, cx)).ok();
+        }
+    })
+    .detach();
+}
+
+pub fn picks<T: 'static, V, F: Fn(&mut T, V, &mut Context<T>) + Clone + 'static>(
+    cx: &Context<T>,
+    pick: F,
+) -> impl Fn(V, &mut App) + Clone + use<T, V, F> {
+    let this = cx.weak_entity();
+    move |picked, cx| {
+        this.update(cx, |this, cx| pick(this, picked, cx)).ok();
+    }
+}
+
+pub trait HubExt {
+    fn open(&self, open: Open, cx: &mut App);
+    fn say(&self, text: impl Into<SharedString>, cx: &mut App);
+    fn fail(&self, text: impl Into<SharedString>, cx: &mut App);
+    fn change_settings(&self, change: impl FnOnce(&mut Settings), cx: &mut App);
+    fn change_custom(&self, change: impl FnOnce(&mut Custom), cx: &mut App);
+}
+
+impl HubExt for Entity<Hub> {
+    fn open(&self, open: Open, cx: &mut App) {
+        self.update(cx, |hub, cx| hub.open(open, cx));
+    }
+
+    fn say(&self, text: impl Into<SharedString>, cx: &mut App) {
+        self.update(cx, |hub, cx| hub.say(text, cx));
+    }
+
+    fn fail(&self, text: impl Into<SharedString>, cx: &mut App) {
+        self.update(cx, |hub, cx| hub.fail(text, cx));
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings), cx: &mut App) {
+        self.update(cx, |hub, cx| hub.change_settings(change, cx));
+    }
+
+    fn change_custom(&self, change: impl FnOnce(&mut Custom), cx: &mut App) {
+        self.update(cx, |hub, cx| hub.change_custom(change, cx));
+    }
+}
+
+pub fn confirm<T: 'static>(
+    this: &Entity<T>,
+    title: &'static str,
+    told: String,
+    ok: &'static str,
+    then: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let this = this.clone();
+    dialogs::confirm(
+        title,
+        told,
+        ok,
+        move |window, cx| this.update(cx, |this, cx| then(this, window, cx)),
+        window,
+        cx,
+    );
+}
+
+pub fn menu_item<T: 'static>(
+    this: &WeakEntity<T>,
+    label: impl Into<SharedString>,
+    glyph: IconName,
+    act: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    let this = this.clone();
+    PopupMenuItem::new(label)
+        .icon(icon(glyph, 14.))
+        .on_click(move |_, window, cx| {
+            this.update(cx, |this, cx| act(this, window, cx)).ok();
+        })
+}
+
+pub fn entry<T: 'static>(
+    this: &Entity<T>,
+    label: impl Into<SharedString>,
+    glyph: IconName,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    menu_item(&this.downgrade(), label, glyph, run)
+}
+
+pub fn dispatches(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
+}
+
+pub fn opens(hub: &Entity<Hub>, open: Open) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+    let hub = hub.clone();
+    move |_, _, cx| hub.update(cx, |hub, cx| hub.open(open.clone(), cx))
+}
+
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).small().label(label)
+}
+
+pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).xsmall().label(label)
+}
+
+pub fn choice_button(id: &'static str, on: bool, cx: &App) -> Stateful<Div> {
+    let ink = ink(cx);
+    h_flex()
+        .id(id)
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(if on { ink.text } else { ink.muted })
+        .when(on, |this| this.bg(ink.overlay))
+        .hover(|style| style.text_color(ink.text))
+}
+
+pub fn one_line(child: impl IntoElement) -> Div {
+    div().flex_1().min_w_0().truncate().child(child)
+}
+
+pub fn tinted(size: f32, color: Hsla, child: impl IntoElement) -> Div {
+    div().text_size(px(size)).text_color(color).child(child)
+}
+
+pub fn headline(size: f32, text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(DISPLAY_FONT)
+        .font_semibold()
+        .text_size(px(size))
+        .child(text.into())
+}
+
+pub fn quiet(size: f32, child: impl IntoElement, cx: &App) -> Div {
+    tinted(size, ink(cx).muted, child)
+}
+
+pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
+    quiet(11., text.into(), cx)
+        .flex_shrink_0()
+        .px_1p5()
+        .rounded(px(4.))
+        .bg(ink(cx).overlay)
+}
+
+pub fn chevron(open: bool, size: f32) -> Icon {
+    let glyph = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    icon(glyph, size)
+}
+
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+}
+
+pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|style| style.bg(ink.outline_strong))
+        .child(icon(IconName::Close, 12.))
+}
+
+pub fn plural(count: usize, one: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {one}s")
+    }
+}

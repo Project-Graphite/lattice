@@ -1,3 +1,4 @@
+use super::parts::one_line;
 use super::{FOLDERS_KEPT, Hub};
 use crate::groups::Group;
 use crate::scopes::Sight;
@@ -127,13 +128,7 @@ pub fn elsewhere(count: usize, desk: &Entity<Desk>, cx: &App) -> Option<Stateful
             .text_color(ink.muted)
             .cursor_pointer()
             .hover(|style| style.text_color(ink.text))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("{count} more outside this workspace")),
-            )
+            .child(one_line(format!("{count} more outside this workspace")))
             .child(div().flex_shrink_0().underline().child("Show all"))
             .on_click(move |_, _, cx| desk.update(cx, |desk, cx| desk.show_everything(true, cx)))
     })

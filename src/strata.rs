@@ -1,5 +1,5 @@
 use crate::browsers::encoded;
-use crate::{credentials, system};
+use crate::{credentials, system, updates};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -230,11 +230,7 @@ fn base(url: &str) -> String {
 impl Client {
     pub fn new(url: &str, token: &str) -> Self {
         Self {
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(15)))
-                .http_status_as_error(false)
-                .build()
-                .into(),
+            agent: updates::agent(Duration::from_secs(15)),
             base: base(url),
             token: token.to_owned(),
         }
@@ -244,9 +240,15 @@ impl Client {
         self.base == base(url)
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer<Value> {
+    fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Answer<T> {
         let failed =
             |error: ureq::Error| Problem::Failed(format!("Strata is out of reach: {error}"));
+        let wrong = |error: ureq::http::Error| Problem::Failed(error.to_string());
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.base))
@@ -256,20 +258,16 @@ impl Client {
                 request
                     .header("Content-Type", "application/json")
                     .body(body.to_string())
-                    .map_err(|error| Problem::Failed(error.to_string()))?,
+                    .map_err(wrong)?,
             ),
-            None => self.agent.run(
-                request
-                    .body(())
-                    .map_err(|error| Problem::Failed(error.to_string()))?,
-            ),
+            None => self.agent.run(request.body(()).map_err(wrong)?),
         }
         .map_err(failed)?;
         let status = response.status().as_u16();
         let text = response.body_mut().read_to_string().map_err(failed)?;
         let body = serde_json::from_str::<Value>(&text).unwrap_or_default();
         match status {
-            200..300 => Ok(body),
+            200..300 => Self::parse(body),
             401 => Err(Problem::SignedOut),
             _ => Err(Problem::Failed(match &body["message"] {
                 Value::String(message) => message.clone(),
@@ -283,17 +281,8 @@ impl Client {
         }
     }
 
-    fn read<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-    ) -> Answer<T> {
-        Self::parse(self.call(method, path, body)?)
-    }
-
     pub fn notes(&self) -> Answer<Vec<Note>> {
-        let mut notes: Vec<Note> = self.read("GET", "/me/notes?kind=quick", None)?;
+        let mut notes: Vec<Note> = self.call("GET", "/me/notes?kind=quick", None)?;
         notes.sort_by(|a, b| {
             (b.pinned_at.is_some(), &b.updated_at).cmp(&(a.pinned_at.is_some(), &a.updated_at))
         });
@@ -301,16 +290,16 @@ impl Client {
     }
 
     pub fn note(&self, id: &str) -> Answer<Note> {
-        self.read("GET", &format!("/notes/{id}"), None)
+        self.call("GET", &format!("/notes/{id}"), None)
     }
 
     pub fn text(&self, id: &str) -> Answer<String> {
-        let content = self.call("GET", &format!("/notes/{id}/content"), None)?;
+        let content: Value = self.call("GET", &format!("/notes/{id}/content"), None)?;
         Ok(content["text"].as_str().unwrap_or_default().to_owned())
     }
 
     pub fn create_note(&self, text: &str) -> Answer<Note> {
-        self.read(
+        self.call(
             "POST",
             "/me/notes",
             Some(json!({"title": title_of(text), "text": text, "quick": true})),
@@ -322,7 +311,7 @@ impl Client {
         if current.updated_at != note.updated_at {
             return Err(Problem::Changed);
         }
-        self.call(
+        self.call::<Value>(
             "PUT",
             &format!("/notes/{}/content", note.id),
             Some(json!({ "text": text })),
@@ -339,7 +328,7 @@ impl Client {
         let current = self.write_content(note, text)?;
         let title = title_of(text);
         if title != current.title && current.title == title_of(before) {
-            self.call(
+            self.call::<Value>(
                 "PATCH",
                 &format!("/notes/{}", note.id),
                 Some(json!({"title": title, "expectedTitle": current.title})),
@@ -349,12 +338,12 @@ impl Client {
     }
 
     pub fn trash(&self, id: &str) -> Answer<()> {
-        self.call("POST", &format!("/items/{id}/trash"), None)
+        self.call::<Value>("POST", &format!("/items/{id}/trash"), None)
             .map(drop)
     }
 
     pub fn spaces(&self) -> Answer<Vec<Space>> {
-        let mut spaces: Vec<Space> = self.read("GET", "/spaces", None)?;
+        let mut spaces: Vec<Space> = self.call("GET", "/spaces", None)?;
         spaces.retain(|space| !space.archived);
         Ok(spaces)
     }
@@ -377,7 +366,8 @@ impl Client {
                 .chain(cursor.map(|cursor| format!("cursor={cursor}")))
                 .collect::<Vec<_>>()
                 .join("&");
-            let mut answer = self.call("GET", &format!("{home}/page-children?{query}"), None)?;
+            let mut answer: Value =
+                self.call("GET", &format!("{home}/page-children?{query}"), None)?;
             found.append(&mut Self::parse(answer["pages"].take())?);
             cursor = answer["nextCursor"].as_str().map(str::to_owned);
             if cursor.is_none() {
@@ -387,7 +377,7 @@ impl Client {
     }
 
     pub fn search(&self, text: &str) -> Answer<Vec<Page>> {
-        let mut answer = self.call("GET", &format!("/search?q={}", encoded(text)), None)?;
+        let mut answer: Value = self.call("GET", &format!("/search?q={}", encoded(text)), None)?;
         let mut found: Vec<Page> = Self::parse(answer["items"].take())?;
         found.retain(|page| matches!(page.kind.as_str(), "note" | "board" | "task"));
         Ok(found)
@@ -401,7 +391,7 @@ impl Client {
     pub fn tasks(&self) -> Answer<Vec<Task>> {
         let mut tasks: Vec<Task> = Vec::new();
         for page in 1.. {
-            let mut answer = self.call("GET", &format!("/me/tasks?page={page}"), None)?;
+            let mut answer: Value = self.call("GET", &format!("/me/tasks?page={page}"), None)?;
             tasks.append(&mut Self::parse(answer["results"].take())?);
             if answer["totalPages"]
                 .as_u64()
@@ -418,11 +408,11 @@ impl Client {
     }
 
     pub fn today(&self) -> Answer<Vec<Task>> {
-        self.read("GET", "/tasks/today", None)
+        self.call("GET", "/tasks/today", None)
     }
 
     pub fn create_task(&self, title: &str, due: Option<&str>) -> Answer<Task> {
-        self.read(
+        self.call(
             "POST",
             "/me/tasks",
             Some(match due {
@@ -433,7 +423,7 @@ impl Client {
     }
 
     pub fn set_due(&self, id: &str, due: Option<&str>) -> Answer<()> {
-        self.call(
+        self.call::<Value>(
             "PATCH",
             &format!("/tasks/{id}"),
             Some(json!({ "dueDate": due })),
@@ -442,7 +432,7 @@ impl Client {
     }
 
     pub fn complete_task(&self, id: &str) -> Answer<()> {
-        self.call("POST", &format!("/tasks/{id}/complete"), None)
+        self.call::<Value>("POST", &format!("/tasks/{id}/complete"), None)
             .map(drop)
     }
 }

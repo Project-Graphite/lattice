@@ -6,7 +6,9 @@ pub mod ops;
 mod write;
 
 use crate::wsl;
-use std::fs;
+use serde::de::DeserializeOwned;
+use std::fs::{self, DirEntry};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 use std::io;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -23,8 +25,29 @@ pub struct Item {
     pub quiet: bool,
 }
 
+pub fn json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+pub fn hashed(of: impl Hash) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::new().hash_one(of)
+}
+
+pub fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> + use<> {
+    fs::read_dir(folder).into_iter().flatten().flatten()
+}
+
+pub fn with_ending(folder: &Path, ending: &str) -> Vec<PathBuf> {
+    let mut files = entries(folder)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|end| end == ending))
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
 pub fn forget_older(folder: &Path, kept: Duration) {
-    for old in fs::read_dir(folder).into_iter().flatten().flatten() {
+    for old in entries(folder) {
         let written = old.metadata().and_then(|about| about.modified());
         let age = written.map(|written| SystemTime::now().duration_since(written));
         if matches!(age, Ok(Ok(age)) if age > kept) {
@@ -77,7 +100,7 @@ pub fn stem_end(name: &str, folder: bool) -> usize {
 }
 
 pub fn only_folder(folder: &Path) -> Option<PathBuf> {
-    let mut entries = fs::read_dir(folder).ok()?.flatten();
+    let mut entries = entries(folder);
     let only = entries.next()?;
     (entries.next().is_none() && only.file_type().is_ok_and(|kind| kind.is_dir()))
         .then(|| only.path())
@@ -89,7 +112,7 @@ pub fn hubs(folder: &Path) -> Vec<PathBuf> {
         .ancestors()
         .filter(|folder| folder.parent().is_some())
     {
-        for entry in fs::read_dir(ancestor).into_iter().flatten().flatten() {
+        for entry in entries(ancestor) {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if HUBS.contains(&name.as_str()) && entry.path().is_dir() {
                 found.push(entry.path());

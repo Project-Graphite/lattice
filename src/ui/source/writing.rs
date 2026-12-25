@@ -1,5 +1,6 @@
 use crate::agents::words::{self, Asked};
 use crate::agents::{Agent, launch};
+use crate::ui::parts::{HubExt, spawn_then_in};
 use crate::ui::{Hub, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
@@ -53,26 +54,26 @@ impl Writer {
             .filter(|&agent| words::can_write(agent) && hub.on(agent.key()))
             .find_map(|agent| Some((agent, launch::binary(agent, &hub.paths.home)?)));
         let Some((agent, program)) = found else {
-            return self.hub.update(cx, |hub, cx| {
-                hub.fail("Install Claude Code or Codex to have this written", cx);
-            });
+            return self
+                .hub
+                .fail("Install Claude Code or Codex to have this written", cx);
         };
         let asked = Asked::default();
         self.asked = Some(asked.clone());
-        let asking =
-            cx.background_spawn(async move { words::answer(agent, &program, &brief()?, &asked) });
-        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let answer = asking.await;
-            this.update_in(cx, |this, window, cx| {
+        let asking = async move { words::answer(agent, &program, &brief()?, &asked) };
+        self._asking = Some(spawn_then_in(
+            window,
+            cx,
+            asking,
+            |this, answer, window, cx| {
                 this.asked = None;
                 match answer {
                     Ok(text) => then(&text, window, cx),
-                    Err(problem) => this.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                    Err(problem) => this.hub.fail(problem, cx),
                 }
                 window.refresh();
-            })
-            .ok();
-        }));
+            },
+        ));
     }
 }
 

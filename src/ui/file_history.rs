@@ -1,7 +1,9 @@
 use super::asker::About;
+use super::parts::{HubExt, after_in, one_line};
 use super::viewer::{Shape, language_of as language};
 use super::{Hub, Open, ago, empty, heading, icon, row, segments, tool};
 use crate::files;
+use crate::finder;
 use crate::git::{self, history::Entry};
 use crate::local_history::{self, Version};
 use crate::theme::{MONO_FONT, ink};
@@ -78,22 +80,13 @@ enum Body {
     Nothing(&'static str),
 }
 
-fn inside_of(root: &Path, path: &Path) -> Option<String> {
-    Some(
-        path.strip_prefix(root)
-            .ok()?
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/"),
-    )
-}
-
 fn timeline(data: &Path, path: &Path, lines: Option<(usize, usize)>, limit: usize) -> Timeline {
     let mut found = Timeline {
         root: path.ancestors().skip(1).find_map(git::root),
         ..Timeline::default()
     };
     if let Some(root) = &found.root
-        && let Some(inside) = inside_of(root, path)
+        && let Some(inside) = finder::relative(root, path)
         && git::run(root, &["rev-parse", "-q", "--verify", "HEAD"]).is_ok()
     {
         let read = match lines {
@@ -122,6 +115,13 @@ fn timeline(data: &Path, path: &Path, lines: Option<(usize, usize)>, limit: usiz
             .sort_by_key(|item| std::cmp::Reverse(item.at_ms()));
     }
     found
+}
+
+pub fn when(at_ms: u64) -> String {
+    match ago(at_ms).as_str() {
+        "now" => "just now".to_owned(),
+        past => format!("{past} ago"),
+    }
 }
 
 fn decoded(bytes: &[u8]) -> Option<String> {
@@ -154,27 +154,21 @@ fn pick(root: Option<&Path>, path: &Path, item: &Item, older: Option<&Item>, loo
     let Some(text) = decoded(&bytes) else {
         return none("This version is not text");
     };
+    let changed = |before: Option<Vec<u8>>| match before
+        .map_or(Some(String::new()), |bytes| decoded(&bytes))
+    {
+        Some(before) => patch(&name, &before, &text),
+        None => Err("The version before it is not text"),
+    };
     let patch = match (look, item) {
         (Look::Whole, _) => Err(""),
-        (Look::Change, Item::Commit(entry)) if entry.patch.is_some() => {
-            Ok(entry.patch.clone().unwrap_or_default())
-        }
-        (Look::Change, Item::Commit(entry)) => {
-            let before = root.and_then(|root| {
+        (Look::Change, Item::Commit(entry)) => match &entry.patch {
+            Some(patch) => Ok(patch.clone()),
+            None => changed(root.and_then(|root| {
                 git::history::content(root, &format!("{}^", entry.hash), &entry.before)
-            });
-            match before.map_or(Some(String::new()), |bytes| decoded(&bytes)) {
-                Some(before) => patch(&name, &before, &text),
-                None => Err("The version before it is not text"),
-            }
-        }
-        (Look::Change, Item::Copy(_)) => {
-            let before = older.and_then(|older| older.bytes(root));
-            match before.map_or(Some(String::new()), |bytes| decoded(&bytes)) {
-                Some(before) => patch(&name, &before, &text),
-                None => Err("The version before it is not text"),
-            }
-        }
+            })),
+        },
+        (Look::Change, Item::Copy(_)) => changed(older.and_then(|older| older.bytes(root))),
         (Look::Now, _) => match fs::read(path) {
             Ok(now) if now.len() > COMPARED => Err("The file is now too large to compare"),
             Ok(now) => match decoded(&now) {
@@ -264,30 +258,28 @@ impl HistoryTab {
         let data = self.hub.read(cx).paths.data.clone();
         let (path, lines, limit) = (self.path.clone(), self.lines, self.limit);
         let reading = cx.background_spawn(async move { timeline(&data, &path, lines, limit) });
-        self._reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = reading.await;
-            this.update_in(cx, |this, window, cx| {
-                let kept = this
-                    .timeline
-                    .items
-                    .get(this.chosen)
-                    .and_then(|chosen| found.items.iter().position(|item| item.same(chosen)));
-                let again = kept.is_none() || this.look == Look::Now || !this.read;
-                this.chosen = kept.unwrap_or(0);
-                this.timeline = found;
-                this.read = true;
-                if again {
-                    this.open_chosen(window, cx);
-                }
-                cx.notify();
-            })
-            .ok();
+        self._reading = Some(after_in(reading, window, cx, |this, found, window, cx| {
+            let kept = this
+                .chosen()
+                .and_then(|chosen| found.items.iter().position(|item| item.same(chosen)));
+            let again = kept.is_none() || this.look == Look::Now || !this.read;
+            this.chosen = kept.unwrap_or(0);
+            this.timeline = found;
+            this.read = true;
+            if again {
+                this.open_chosen(window, cx);
+            }
+            cx.notify();
         }));
+    }
+
+    fn chosen(&self) -> Option<&Item> {
+        self.timeline.items.get(self.chosen)
     }
 
     fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text = None;
-        let Some(item) = self.timeline.items.get(self.chosen).cloned() else {
+        let Some(item) = self.chosen().cloned() else {
             self.body = Body::Waiting;
             return;
         };
@@ -304,9 +296,11 @@ impl HistoryTab {
             let language = language(&path, picked.text.as_deref().unwrap_or_default());
             (files, picked.text, language)
         });
-        self._picking = Some(cx.spawn_in(window, async move |this, cx| {
-            let (files, text, language) = picking.await;
-            this.update_in(cx, |this, window, cx| {
+        self._picking = Some(after_in(
+            picking,
+            window,
+            cx,
+            |this, (files, text, language), window, cx| {
                 this.body = match (files, &text) {
                     (Ok(files), _) => Body::Diff(cx.new(|cx| DiffState::new(files, cx))),
                     (Err(""), Some(text)) => Body::Text(cx.new(|cx| {
@@ -318,9 +312,8 @@ impl HistoryTab {
                 };
                 this.text = text;
                 cx.notify();
-            })
-            .ok();
-        }));
+            },
+        ));
         cx.notify();
     }
 
@@ -366,7 +359,7 @@ impl HistoryTab {
 
     fn open_file(&self, cx: &mut Context<Self>) {
         let open = Open::File(self.path.clone());
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     fn put_back(&self, cx: &mut Context<Self>) {
@@ -376,26 +369,22 @@ impl HistoryTab {
         let path = self.path.clone();
         if !path.exists() {
             let bytes = self
-                .timeline
-                .items
-                .get(self.chosen)
+                .chosen()
                 .and_then(|item| item.bytes(self.timeline.root.as_deref()));
             let Some(bytes) = bytes else {
                 return;
             };
             if let Err(error) = files::write(&path, &bytes) {
-                self.hub.update(cx, |hub, cx| {
-                    hub.fail(format!("Not put back: {error}"), cx);
-                });
+                self.hub.fail(format!("Not put back: {error}"), cx);
                 return;
             }
         }
         let open = Open::Restore { path, text };
-        self.hub.update(cx, |hub, cx| hub.open(open, cx));
+        self.hub.open(open, cx);
     }
 
     pub fn about(&self) -> About {
-        let Some(item) = self.timeline.items.get(self.chosen) else {
+        let Some(item) = self.chosen() else {
             return About::file(&self.path, None);
         };
         let path = self.path.display();
@@ -415,7 +404,7 @@ impl HistoryTab {
             Item::Copy(version) => {
                 let mut text = format!(
                     "This is about {path} and an earlier version of it, kept {} ({}).",
-                    self.when(version.at_ms),
+                    when(version.at_ms),
                     version.why.told().to_lowercase()
                 );
                 let now = fs::read(&self.path).ok().and_then(|now| decoded(&now));
@@ -427,7 +416,7 @@ impl HistoryTab {
                         &changes[..changes.floor_char_boundary(TOLD)]
                     );
                 }
-                (format!("{name}, {}", self.when(version.at_ms)), text)
+                (format!("{name}, {}", when(version.at_ms)), text)
             }
         };
         About {
@@ -438,13 +427,6 @@ impl HistoryTab {
                 .root
                 .clone()
                 .or_else(|| self.path.parent().map(Path::to_path_buf)),
-        }
-    }
-
-    fn when(&self, at_ms: u64) -> String {
-        match ago(at_ms).as_str() {
-            "now" => "just now".to_owned(),
-            past => format!("{past} ago"),
         }
     }
 
@@ -464,21 +446,19 @@ impl HistoryTab {
                 }))
                 .into_any_element();
         };
-        let (glyph, told, who) = match item {
+        let (glyph, told, who, counts) = match item {
             Item::Commit(entry) => (
                 IconName::GitCommitHorizontal,
                 entry.subject.clone(),
-                format!("{}, {}", entry.author, self.when(entry.at_ms)),
+                format!("{}, {}", entry.author, when(entry.at_ms)),
+                entry.added.zip(entry.removed),
             ),
             Item::Copy(version) => (
                 IconName::RotateCcwClock,
                 version.why.told().to_owned(),
-                self.when(version.at_ms),
+                when(version.at_ms),
+                None,
             ),
-        };
-        let counts = match item {
-            Item::Commit(entry) => entry.added.zip(entry.removed),
-            Item::Copy(_) => None,
         };
         row(("version", at), at == self.chosen, cx)
             .h(ROW)
@@ -496,7 +476,7 @@ impl HistoryTab {
                             .gap_2()
                             .text_size(px(11.5))
                             .text_color(ink.muted)
-                            .child(div().flex_1().min_w_0().truncate().child(who))
+                            .child(one_line(who))
                             .when_some(counts, |this, (added, removed)| {
                                 this.child(
                                     h_flex()
@@ -604,8 +584,7 @@ impl HistoryTab {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(text) = this.text.clone() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.hub
-                                .update(cx, |hub, cx| hub.say("Copied this version", cx));
+                            this.hub.say("Copied this version", cx);
                         }
                     })),
             )
@@ -613,8 +592,7 @@ impl HistoryTab {
                 tool("history-ask", IconName::BotMessageSquare, "Ask an agent").on_click(
                     cx.listener(|this, _, _, cx| {
                         let about = this.about();
-                        this.hub
-                            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+                        this.hub.open(Open::About(about), cx);
                     }),
                 ),
             )

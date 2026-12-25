@@ -1,25 +1,27 @@
 use super::Language;
 use super::answers::{Texts, range};
 use crate::local_history::{self, Why};
-use crate::lsp::client::{Connection, Event};
+use crate::lsp::client::{Answer, Connection, Event, Reply};
 use crate::lsp::servers::{self, Places, Wanted};
 use crate::lsp::watch::{self, What};
 use crate::lsp::{process, text};
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use crate::system::folded;
 use crate::ui::Hub;
+use crate::ui::parts::after;
 use crate::ui::viewer::format::Shape;
 use gpui_kit::*;
 use lsp_types::TextEdit;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Display;
 use std::fs;
 use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -52,16 +54,55 @@ struct Shown {
     text: Arc<str>,
 }
 
+pub struct Asked {
+    reply: Reply,
+    executor: BackgroundExecutor,
+}
+
+impl Asked {
+    pub async fn within(self, limit: Duration) -> Answer {
+        within(self.reply.receive(), limit, self.executor).await
+    }
+}
+
 pub struct Link {
     pub id: String,
     pub connection: Connection,
     pub capabilities: Value,
+    executor: BackgroundExecutor,
     shown: Mutex<HashMap<String, Shown>>,
 }
 
 impl Link {
+    pub fn request(&self, method: &str, params: Value) -> Asked {
+        Asked {
+            reply: self.connection.request(method, params),
+            executor: self.executor.clone(),
+        }
+    }
+
+    fn provider(&self, what: &str) -> &Value {
+        &self.capabilities[format!("{what}Provider")]
+    }
+
+    pub fn can(&self, what: &str) -> bool {
+        !matches!(self.provider(what), Value::Null | Value::Bool(false))
+    }
+
+    pub fn resolves(&self, what: &str) -> bool {
+        self.provider(what)["resolveProvider"] == true
+    }
+
+    pub fn triggers(&self, what: &str, list: &str, letter: char) -> bool {
+        self.provider(what)[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|trigger| trigger.as_str() == Some(letter.encode_utf8(&mut [0; 4])))
+    }
+
     fn shown(&self) -> MutexGuard<'_, HashMap<String, Shown>> {
-        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.shown)
     }
 
     pub fn shows(&self, document: &Document) -> bool {
@@ -148,13 +189,6 @@ impl Link {
         true
     }
 
-    pub fn can(&self, provider: &str) -> bool {
-        !matches!(
-            self.capabilities[provider],
-            Value::Null | Value::Bool(false)
-        )
-    }
-
     fn close(&self, uri: &str) {
         self.shown().remove(uri);
         self.connection.notify(
@@ -186,6 +220,10 @@ impl Document {
             links: Vec::new(),
             inlay_hints,
         }
+    }
+
+    pub fn can(&self, what: &str) -> bool {
+        self.links.iter().any(|link| link.can(what))
     }
 
     pub fn sync(&mut self, text: &str) -> bool {
@@ -221,8 +259,18 @@ pub struct Key {
     pub root: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl From<&Wanted> for Key {
+    fn from(wanted: &Wanted) -> Self {
+        Self {
+            id: wanted.id.clone(),
+            root: wanted.root.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Status {
+    #[default]
     Starting,
     Ready,
     Missing,
@@ -236,6 +284,7 @@ struct User {
     language: String,
 }
 
+#[derive(Default)]
 struct Server {
     folder: PathBuf,
     wanted: Wanted,
@@ -258,7 +307,8 @@ pub enum PoolEvent {
 
 pub struct Problem {
     pub path: PathBuf,
-    pub server: Key,
+    folded: String,
+    server: Key,
     pub raw: Value,
 }
 
@@ -276,15 +326,19 @@ impl Problem {
     }
 }
 
+fn folded_path(path: &Path) -> String {
+    folded(&path.to_string_lossy())
+}
+
 pub fn same(a: &Path, b: &Path) -> bool {
-    folded(&a.to_string_lossy()) == folded(&b.to_string_lossy())
+    folded_path(a) == folded_path(b)
 }
 
 pub struct Pool {
     hub: WeakEntity<Hub>,
     pub places: Places,
     servers: BTreeMap<Key, Server>,
-    pub problems: Vec<Problem>,
+    problems: Vec<Problem>,
     pub reached: HashMap<PathBuf, Key>,
     _quit: Subscription,
 }
@@ -321,15 +375,13 @@ impl Pool {
         document: Rc<RefCell<Document>>,
         cx: &mut Context<Self>,
     ) {
-        let key = Key {
-            id: wanted.id.clone(),
-            root: wanted.root.clone(),
-        };
+        let key = Key::from(&wanted);
         let fresh = !self.servers.contains_key(&key);
-        let server = self
-            .servers
-            .entry(key.clone())
-            .or_insert_with(|| Server::new(wanted.clone(), folder));
+        let server = self.servers.entry(key.clone()).or_insert_with(|| Server {
+            folder,
+            wanted: wanted.clone(),
+            ..Server::default()
+        });
         server.idle = None;
         if server.users.iter().any(|user| user.id == view.entity_id()) {
             return;
@@ -374,10 +426,8 @@ impl Pool {
                     forgotten.push(key.clone());
                 } else {
                     let key = key.clone();
-                    server.idle = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(IDLE).await;
-                        this.update(cx, |this, cx| this.stop(&key, cx)).ok();
-                    }));
+                    let idle = cx.background_executor().timer(IDLE);
+                    server.idle = Some(after(idle, cx, move |this, (), cx| this.stop(&key, cx)));
                 }
             }
         }
@@ -434,27 +484,29 @@ impl Pool {
             let connection = Connection::new(
                 output,
                 input,
-                json!({ "uri": text::uri(&wanted.root), "name": crate::files::name(&wanted.root) }),
+                workspace_folder(&wanted.root),
                 servers::configuration(&wanted.id, &wanted.root),
                 events.clone(),
             )?;
             Ok::<_, std::io::Error>(Some((connection, running, events)))
         });
-        server._starting = Some(cx.spawn(async move |this, cx| {
-            let spawned = spawning.await;
-            this.update(cx, |this, cx| match spawned {
+        server._starting = Some(after(
+            spawning,
+            cx,
+            move |this, spawned, cx| match spawned {
                 Ok(Some((connection, running, events))) => {
                     this.connected(&key, connection, Some(running), events, cx);
                 }
                 Ok(None) => this.give_up(&key, Status::Missing, cx),
-                Err(error) => {
-                    let problem = format!("{} did not start: {error}", key.id);
-                    this.give_up(&key, Status::Off(problem), cx);
-                }
-            })
-            .ok();
-        }));
+                Err(error) => this.not_started(&key, &error, cx),
+            },
+        ));
         cx.emit(PoolEvent::Status);
+    }
+
+    fn not_started(&mut self, key: &Key, error: &dyn Display, cx: &mut Context<Self>) {
+        let problem = format!("{} did not start: {error}", key.id);
+        self.give_up(key, Status::Off(problem), cx);
     }
 
     fn give_up(&mut self, key: &Key, status: Status, cx: &mut Context<Self>) {
@@ -494,20 +546,16 @@ impl Pool {
                 }
             }
         }));
-        let root = json!({ "uri": text::uri(&key.root), "name": crate::files::name(&key.root) });
-        let initialize = connection.request("initialize", initialize_params(&root));
+        let initialize = connection.request(
+            "initialize",
+            initialize_params(&workspace_folder(&key.root)),
+        );
         let executor = cx.background_executor().clone();
+        let answering = within(initialize.receive(), STARTING, executor);
         let key = key.clone();
-        server._starting = Some(cx.spawn(async move |this, cx| {
-            let answer = within(initialize.receive(), STARTING, executor).await;
-            this.update(cx, |this, cx| match answer {
-                Ok(answer) => this.ready(&key, connection, &answer, cx),
-                Err(error) => {
-                    let problem = format!("{} did not start: {error}", key.id);
-                    this.give_up(&key, Status::Off(problem), cx);
-                }
-            })
-            .ok();
+        server._starting = Some(after(answering, cx, move |this, answer, cx| match answer {
+            Ok(answer) => this.ready(&key, connection, &answer, cx),
+            Err(error) => this.not_started(&key, &error, cx),
         }));
     }
 
@@ -524,6 +572,7 @@ impl Pool {
             id: key.id.clone(),
             connection,
             capabilities: answer["capabilities"].clone(),
+            executor: cx.background_executor().clone(),
             shown: Mutex::default(),
         });
         for user in &server.users {
@@ -563,10 +612,8 @@ impl Pool {
         } else {
             let key = key.clone();
             server.status = Status::Starting;
-            server._starting = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                this.update(cx, |this, cx| this.start(key, cx)).ok();
-            }));
+            let rested = cx.background_executor().timer(Duration::from_secs(1));
+            server._starting = Some(after(rested, cx, |this, (), cx| this.start(key, cx)));
         }
         cx.emit(PoolEvent::Status);
     }
@@ -577,8 +624,9 @@ impl Pool {
                 let Some(path) = params["uri"].as_str().and_then(text::path) else {
                     return;
                 };
+                let folded = folded_path(&path);
                 self.problems
-                    .retain(|known| known.server != *key || !same(&known.path, &path));
+                    .retain(|known| known.server != *key || known.folded != folded);
                 self.problems
                     .extend(
                         params["diagnostics"]
@@ -587,6 +635,7 @@ impl Pool {
                             .flatten()
                             .map(|raw| Problem {
                                 path: path.clone(),
+                                folded: folded.clone(),
                                 server: key.clone(),
                                 raw: raw.clone(),
                             }),
@@ -764,10 +813,19 @@ impl Pool {
             .collect()
     }
 
-    pub fn problems<'a>(&'a self, folder: &'a Path) -> impl Iterator<Item = &'a Problem> {
+    pub fn problems_in<'a>(&'a self, folders: &'a [PathBuf]) -> impl Iterator<Item = &'a Problem> {
+        self.problems.iter().filter(|problem| {
+            folders
+                .iter()
+                .any(|folder| problem.path.starts_with(folder))
+        })
+    }
+
+    pub fn problems_at(&self, path: &Path) -> impl Iterator<Item = &Problem> + use<'_> {
+        let path = folded_path(path);
         self.problems
             .iter()
-            .filter(move |problem| problem.path.starts_with(folder))
+            .filter(move |problem| problem.folded == path)
     }
 
     pub fn links_in(&self, folder: &Path) -> Vec<(Key, Arc<Link>)> {
@@ -787,31 +845,14 @@ impl Pool {
         events: Mailbox<Event>,
         cx: &mut Context<Self>,
     ) {
-        let key = Key {
-            id: wanted.id.clone(),
-            root: wanted.root.clone(),
-        };
-        self.servers
-            .insert(key.clone(), Server::new(wanted, folder));
-        self.connected(&key, connection, None, events, cx);
-    }
-}
-
-impl Server {
-    fn new(wanted: Wanted, folder: PathBuf) -> Self {
-        Self {
+        let key = Key::from(&wanted);
+        let server = Server {
             folder,
             wanted,
-            status: Status::Starting,
-            link: None,
-            running: None,
-            users: Vec::new(),
-            crashes: Vec::new(),
-            watch: None,
-            idle: None,
-            _starting: None,
-            _events: None,
-        }
+            ..Server::default()
+        };
+        self.servers.insert(key.clone(), server);
+        self.connected(&key, connection, None, events, cx);
     }
 }
 
@@ -842,6 +883,10 @@ fn rewrite(path: PathBuf, edits: &[TextEdit], basis: &Texts) -> Result<Rewritten
         before,
         after,
     })
+}
+
+fn workspace_folder(root: &Path) -> Value {
+    json!({ "uri": text::uri(root), "name": crate::files::name(root) })
 }
 
 fn initialize_params(root: &Value) -> Value {

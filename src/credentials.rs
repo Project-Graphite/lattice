@@ -1,3 +1,4 @@
+use crate::system::wide;
 use std::io;
 use std::ptr;
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
@@ -5,10 +6,6 @@ use windows_sys::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
 };
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
 
 pub fn read(target: &str) -> io::Result<Option<(String, String)>> {
     let mut found = ptr::null_mut();

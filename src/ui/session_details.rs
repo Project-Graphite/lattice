@@ -1,4 +1,5 @@
 use super::context::{self, Fill};
+use super::parts::{HubExt, spawn_then};
 use super::{Hub, Open, ago, empty, heading, icon, tokens};
 use crate::agents::{Agent, Tally};
 use crate::beacon;
@@ -72,16 +73,12 @@ impl SessionDetails {
             session_id: known.key.clone(),
         };
         let home = hub.paths.beacon.clone();
-        let asking = cx.background_spawn(async move { beacon::ask(&home, &request) });
-        self._asking = Some(cx.spawn(async move |this, cx| {
-            let answer = asking.await;
-            this.update(cx, |this, cx| {
-                if let Ok(reply) = answer {
-                    this.detail = reply.detail;
-                }
-                cx.notify();
-            })
-            .ok();
+        let asking = async move { beacon::ask(&home, &request) };
+        self._asking = Some(spawn_then(cx, asking, |this, answer, cx| {
+            if let Ok(reply) = answer {
+                this.detail = reply.detail;
+            }
+            cx.notify();
         }));
     }
 
@@ -197,9 +194,7 @@ impl SessionDetails {
                                 .underline()
                                 .child(format!("#{number}"))
                                 .on_click(move |_, _, cx| {
-                                    hub.update(cx, |hub, cx| {
-                                        hub.open(Open::Web(url.clone()), cx);
-                                    });
+                                    hub.open(Open::Web(url.clone()), cx);
                                 }),
                         ),
                 )

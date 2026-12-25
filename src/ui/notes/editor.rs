@@ -1,11 +1,13 @@
+use super::lists::as_page;
 use super::{Editing, NotesPanel, SAVE_AFTER, Sending, View};
-use crate::strata::{Note, Page, Problem};
+use crate::strata::{Note, Problem};
 use crate::theme::ink;
+use crate::ui::parts::{HubExt, quiet, small_button, spawn_then};
 use crate::ui::{Open, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Selectable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -24,19 +26,6 @@ fn joined(copied: &[(u64, String)]) -> String {
 impl Editing {
     pub(super) fn unsaved(&self, text: &str) -> bool {
         text != self.saved && !text.trim().is_empty()
-    }
-
-    fn shown_as_page(&self) -> Option<Page> {
-        let note = self.note.as_ref()?;
-        Some(Page {
-            id: note.id.clone(),
-            slug: Some(note.slug.clone()),
-            title: note.title.clone(),
-            kind: "note".to_owned(),
-            quick: !self.page,
-            has_children: false,
-            space_name: None,
-        })
     }
 }
 
@@ -137,9 +126,7 @@ impl NotesPanel {
                 } else {
                     copy_away(text, cx);
                 }
-                self.hub.update(cx, |hub, cx| {
-                    hub.say("Your unsaved text is on the clipboard", cx)
-                });
+                self.hub.say("Your unsaved text is on the clipboard", cx);
             }
         }
         self.turn += 1;
@@ -192,54 +179,49 @@ impl NotesPanel {
             text: text.clone(),
         });
         cx.notify();
-        let saving = cx.background_spawn(async move {
+        let saving = async move {
             match note {
                 Some(note) if page => client.save_page(&note, &text),
                 Some(note) => client.save_note(&note, &before, &text),
                 None => client.create_note(&text),
             }
-        });
-        self._saving = Some(cx.spawn(async move |this, cx| {
-            let result = saving.await;
-            this.update(cx, |this, cx| {
-                let Some(Sending {
-                    turn, page, text, ..
-                }) = this.sending.take()
-                else {
-                    return;
-                };
-                let mut copied = std::mem::take(&mut this.copied);
-                let still_open = this.turn == turn;
-                match result {
-                    Ok(note) => {
-                        if !page {
-                            this.notes.retain(|known| known.id != note.id);
-                            this.notes.insert(0, note.clone());
-                            this.remember_written(&note, cx);
+        };
+        self._saving = Some(spawn_then(cx, saving, |this, result, cx| {
+            let Some(Sending {
+                turn, page, text, ..
+            }) = this.sending.take()
+            else {
+                return;
+            };
+            let mut copied = std::mem::take(&mut this.copied);
+            let still_open = this.turn == turn;
+            match result {
+                Ok(note) => {
+                    if !page {
+                        this.notes.retain(|known| known.id != note.id);
+                        this.notes.insert(0, note.clone());
+                        this.remember_written(&note, cx);
+                    }
+                    if let Some(editing) = this.editing.as_mut().filter(|_| still_open) {
+                        editing.note = Some(note);
+                        editing.saved = text;
+                    }
+                    this.save_soon(cx);
+                }
+                Err(problem) => match this.editing.as_mut().filter(|_| still_open) {
+                    Some(editing) => editing.problem = Some(problem),
+                    None => {
+                        if !copied.iter().any(|(newer, _)| *newer == turn) {
+                            copied.insert(0, (turn, text));
                         }
-                        if let Some(editing) = this.editing.as_mut().filter(|_| still_open) {
-                            editing.note = Some(note);
-                            editing.saved = text;
-                        }
+                        copy_away(joined(&copied), cx);
+                        this.hub
+                            .fail(format!("{problem}. Your text is on the clipboard"), cx);
                         this.save_soon(cx);
                     }
-                    Err(problem) => match this.editing.as_mut().filter(|_| still_open) {
-                        Some(editing) => editing.problem = Some(problem),
-                        None => {
-                            if !copied.iter().any(|(newer, _)| *newer == turn) {
-                                copied.insert(0, (turn, text));
-                            }
-                            copy_away(joined(&copied), cx);
-                            this.hub.update(cx, |hub, cx| {
-                                hub.fail(format!("{problem}. Your text is on the clipboard"), cx)
-                            });
-                            this.save_soon(cx);
-                        }
-                    },
-                }
-                cx.notify();
-            })
-            .ok();
+                },
+            }
+            cx.notify();
         }));
     }
 
@@ -282,8 +264,7 @@ impl NotesPanel {
         self.ask(
             move |client| client.trash(&id),
             |this, (), _, cx| {
-                this.hub
-                    .update(cx, |hub, cx| hub.say("Moved to Strata's trash", cx));
+                this.hub.say("Moved to Strata's trash", cx);
                 this.refresh(cx);
             },
             window,
@@ -310,9 +291,7 @@ impl NotesPanel {
             .map(|this| match id {
                 None => this.child(
                     h_flex().child(
-                        Button::new("retry-note")
-                            .xsmall()
-                            .label("Try again")
+                        small_button("retry-note", "Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.try_again(cx))),
                     ),
                 ),
@@ -320,22 +299,17 @@ impl NotesPanel {
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("reload-note")
-                                .xsmall()
-                                .label("Load theirs")
+                            small_button("reload-note", "Load theirs")
                                 .tooltip("Your text goes to the clipboard")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.edit(id.clone(), window, cx);
                                 })),
                         )
-                        .child(
-                            Button::new("keep-mine")
-                                .xsmall()
-                                .label("Save mine")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.keep_mine(window, cx);
-                                })),
-                        ),
+                        .child(small_button("keep-mine", "Save mine").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.keep_mine(window, cx);
+                            },
+                        ))),
                 ),
             })
     }
@@ -363,25 +337,16 @@ impl NotesPanel {
                         tool("back", IconName::ArrowLeft, "Back to the list")
                             .on_click(cx.listener(|this, _, _, cx| this.close_note(cx))),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .px_1()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .text_color(ink.muted)
-                            .child(state),
-                    )
+                    .child(quiet(11.5, state, cx).flex_1().px_1().truncate())
                     .when(page && !editing.locked, |this| {
                         this.child(
-                            Button::new("save-page")
-                                .xsmall()
+                            small_button("save-page", "Save")
                                 .primary()
-                                .label("Save")
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         )
                     })
-                    .when_some(editing.shown_as_page(), |this, shown| {
+                    .when_some(editing.note.as_ref(), |this, note| {
+                        let shown = as_page(note, !page);
                         let (address, id) = (shown.address(), shown.id.clone());
                         let kept = self.kept_with().is_some_and(|here| {
                             self.pins
@@ -408,9 +373,7 @@ impl NotesPanel {
                         .child(
                             tool("open-note", IconName::ExternalLink, "Open in Strata").on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    let page = address.clone();
-                                    this.hub
-                                        .update(cx, |hub, cx| hub.open(Open::StrataPage(page), cx));
+                                    this.hub.open(Open::StrataPage(address.clone()), cx);
                                 }),
                             ),
                         )
@@ -425,14 +388,11 @@ impl NotesPanel {
                         })
                     })
                     .when(editing.note.is_none(), |this| {
-                        this.child(
-                            Button::new("as-todo")
-                                .xsmall()
-                                .label("Make it a to-do")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.draft_as_todo(window, cx);
-                                })),
-                        )
+                        this.child(small_button("as-todo", "Make it a to-do").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.draft_as_todo(window, cx);
+                            }),
+                        ))
                     }),
             )
             .when_some(editing.problem.clone(), |this, problem| {
@@ -453,21 +413,17 @@ impl NotesPanel {
                              and tables when you save.",
                             if page { "page" } else { "note" }
                         ))
-                        .child(
-                            h_flex().child(
-                                Button::new("unlock-page")
-                                    .xsmall()
-                                    .label("Edit as text")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(editing) = &mut this.editing {
-                                            editing.locked = false;
-                                            this.text
-                                                .update(cx, |state, cx| state.focus(window, cx));
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                        ),
+                        .child(h_flex().child(
+                            small_button("unlock-page", "Edit as text").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    if let Some(editing) = &mut this.editing {
+                                        editing.locked = false;
+                                        this.text.update(cx, |state, cx| state.focus(window, cx));
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )),
                 )
             })
             .child(

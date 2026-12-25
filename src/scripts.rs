@@ -1,11 +1,11 @@
-use crate::agents::launch::{on_path, powershell_quoted};
+use crate::agents::launch::{in_wsl, on_path, powershell_quoted};
+use crate::agents::text;
 use crate::finder;
 use crate::system::{SHELL_RUN, quoted};
 use crate::terminal::Launch;
 use crate::wsl;
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::LazyLock;
@@ -74,13 +74,7 @@ impl Script {
                 args.extend(given.iter().cloned());
             }
         }
-        Launch {
-            program: "wsl.exe".to_owned(),
-            args,
-            cwd: None,
-            env: HashMap::new(),
-            image_paste: b"",
-        }
+        in_wsl(args, b"")
     }
 
     pub fn launch(&self, shell: &Launch) -> Launch {
@@ -119,8 +113,8 @@ impl Script {
             program,
             args,
             cwd: Some(self.folder.clone()),
-            env: self.env.iter().cloned().collect::<HashMap<_, _>>(),
-            image_paste: b"",
+            env: self.env.iter().cloned().collect(),
+            ..Launch::default()
         }
     }
 }
@@ -356,14 +350,8 @@ fn named(pattern: &Regex, text: &str) -> Vec<String> {
 
 fn powershell(name: &str, folder: &str, root: &Path) -> Script {
     let path = join(folder, name).replace('/', MAIN_SEPARATOR_STR);
+    let quoted = powershell_quoted(&format!(".{MAIN_SEPARATOR_STR}{path}"));
     Script {
-        name: name.to_owned(),
-        line: format!(
-            "& {}",
-            powershell_quoted(&format!(".{MAIN_SEPARATOR_STR}{path}"))
-        ),
-        does: String::new(),
-        folder: root.to_owned(),
         how: How::Program(
             if on_path("pwsh").is_some() {
                 "pwsh"
@@ -375,7 +363,7 @@ fn powershell(name: &str, folder: &str, root: &Path) -> Script {
                 .map(str::to_owned)
                 .to_vec(),
         ),
-        env: Vec::new(),
+        ..Script::command(name, format!("& {quoted}"), "", root)
     }
 }
 
@@ -401,10 +389,7 @@ fn tasks(text: &str, folder: &Path) -> Option<Vec<Script>> {
             filled(value.as_str()?)
         };
         let command = written(get("command"))?;
-        let args = get("args")
-            .as_array()
-            .into_iter()
-            .flatten()
+        let args = text::each(get("args"))
             .map(written)
             .collect::<Option<Vec<_>>>()?;
         let options = get("options");
@@ -430,16 +415,13 @@ fn tasks(text: &str, folder: &Path) -> Option<Vec<Script>> {
             .collect::<Vec<_>>()
             .join(" ");
         Some(Script {
-            name: label.to_owned(),
-            does: line.clone(),
-            line,
-            folder: within,
             how: match task["type"].as_str()? {
                 "process" => How::Program(command, args),
                 "shell" => How::Shell,
                 _ => return None,
             },
             env,
+            ..Script::command(label, line.clone(), &line, &within)
         })
     };
     Some(file["tasks"].as_array()?.iter().filter_map(read).collect())
@@ -468,6 +450,7 @@ pub fn without_comments(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn lines(scripts: &[Script]) -> Vec<&str> {
         scripts.iter().map(|script| script.line.as_str()).collect()

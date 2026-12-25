@@ -271,8 +271,7 @@ impl Language {
             if let Picked::Row(spot) = picked {
                 this.go(spot.clone(), cx);
             }
-            this.editor
-                .update(cx, |editor, cx| editor.focus(window, cx));
+            this.focus(window, cx);
             cx.notify();
         });
         (self.list, self.renaming) = (None, None);

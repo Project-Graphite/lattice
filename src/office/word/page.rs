@@ -1,6 +1,7 @@
 use super::look::pixels;
 use super::{Word, emu};
-use crate::office::xml::{Node, attr, flag, inner_text, kid, kids, link, name, numeric};
+use crate::office::package::followed;
+use crate::office::xml::{Node, attr, flag, inner_text, kid, kids, name, numeric};
 use std::fmt::Write as _;
 
 pub const BREAK: char = '\0';
@@ -18,26 +19,28 @@ pub struct Sheet<'a> {
     edges: [f32; 4],
 }
 
-struct Spot {
-    from: String,
+struct Spot<'a> {
+    from: &'a str,
     far: Option<f32>,
     side: Option<String>,
 }
 
-impl Spot {
-    fn read(holder: Node, which: &str) -> Option<Self> {
+impl<'a> Spot<'a> {
+    fn read(holder: Node<'a>, which: &str) -> Option<Self> {
         let held = kid(holder, which)?;
         Some(Self {
-            from: attr(held, "relativeFrom").unwrap_or_default().to_owned(),
-            far: kid(held, "posOffset")
-                .and_then(|far| inner_text(far).trim().parse::<f32>().ok())
+            from: attr(held, "relativeFrom").unwrap_or_default(),
+            far: inner_text(kid(held, "posOffset"))
+                .trim()
+                .parse()
+                .ok()
                 .map(emu),
             side: kid(held, "align").map(inner_text),
         })
     }
 
     fn at(&self, page: f32, before: f32, after: f32, size: f32) -> f32 {
-        let (start, room) = match self.from.as_str() {
+        let (start, room) = match self.from {
             "page" => (0., page),
             "leftMargin" | "topMargin" | "insideMargin" => (0., before),
             "rightMargin" | "bottomMargin" | "outsideMargin" => (page - after, after),
@@ -105,8 +108,7 @@ fn kind(tag: &str) -> &str {
 impl<'a> Word<'a> {
     pub fn page(&mut self, edge: Option<Node<'a>>) {
         let size = |which: &str, name: &str, usual: f32| {
-            edge.and_then(|edge| numeric::<f32>(kid(edge, which)?, name))
-                .map_or(usual, |size| pixels(size.abs()))
+            numeric::<f32>(kid(edge, which), name).map_or(usual, |size| pixels(size.abs()))
         };
         let edges = ["top", "right", "bottom", "left"].map(|side| size("pgMar", side, 96.));
         let away = [
@@ -115,7 +117,7 @@ impl<'a> Word<'a> {
         ];
         let (width, height) = (size("pgSz", "w", 794.), size("pgSz", "h", 1_123.));
         let mut parts = self.sheet.parts;
-        for node in edge.map(kids).unwrap_or_default() {
+        for node in kids(edge) {
             let side = match name(node) {
                 "headerReference" => 0,
                 "footerReference" => 1,
@@ -126,12 +128,10 @@ impl<'a> Word<'a> {
                 Some("even") => continue,
                 _ => 1,
             };
-            parts[side][which] = link(node, "id")
-                .and_then(|id| self.art.links.get(id))
-                .map(|link| link.target.as_str());
+            parts[side][which] =
+                followed(self.art.links, Some(node)).map(|link| link.target.as_str());
         }
-        if let Some(start) = edge.and_then(|edge| numeric::<i64>(kid(edge, "pgNumType")?, "start"))
-        {
+        if let Some(start) = numeric::<i64>(kid(edge, "pgNumType"), "start") {
             self.shift = start - self.pages as i64;
         }
         self.sheet = Sheet {
@@ -143,7 +143,7 @@ impl<'a> Word<'a> {
             height,
             edges,
             edge_room: [edges[0] - away[0], edges[2] - away[1]],
-            titled: edge.and_then(|edge| flag(edge, "titlePg")).unwrap_or(false),
+            titled: flag(edge, "titlePg").unwrap_or(false),
             parts,
             ..Sheet::default()
         };
@@ -181,7 +181,7 @@ impl<'a> Word<'a> {
             let usual = std::mem::replace(&mut self.art.links, links);
             self.in_edge = true;
             self.out.push_str("<div>");
-            self.blocks(&kids(document.root_element()));
+            self.inner(document.root_element());
             self.out.push_str("</div>");
             self.in_edge = false;
             self.art.links = usual;
@@ -208,9 +208,7 @@ impl<'a> Word<'a> {
                 r##"<div class="note" id="n-{kind}{at}"><a class="back" href="#r-{kind}{at}">{label}</a><div>"##
             )
             .ok();
-            if let Some(note) = self.notes.get(&(kind, id)).copied() {
-                self.blocks(&kids(note));
-            }
+            self.inner(self.notes.get(&(kind, id)).copied());
             self.out.push_str("</div></div>");
         }
         if open {
@@ -273,7 +271,6 @@ impl<'a> Word<'a> {
             Spot::read(holder, "positionV"),
         );
         let wraps = kids(holder)
-            .into_iter()
             .map(name)
             .find(|name| name.starts_with("wrap"))
             .unwrap_or("wrapNone");
@@ -299,7 +296,7 @@ impl<'a> Word<'a> {
         if wraps == "wrapNone"
             && let Some(down) = &down
         {
-            if matches!(down.from.as_str(), "paragraph" | "line" | "character") {
+            if matches!(down.from, "paragraph" | "line" | "character") {
                 let x = if self.whole {
                     x - left - self.indent
                 } else {

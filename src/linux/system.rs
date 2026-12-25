@@ -1,3 +1,4 @@
+use crate::files;
 use gpui_kit::SharedString;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -159,11 +160,7 @@ pub fn stat(pid: u32) -> Option<Stat> {
 }
 
 pub fn processes() -> impl Iterator<Item = u32> {
-    fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+    files::entries("/proc".as_ref()).filter_map(|entry| entry.file_name().to_str()?.parse().ok())
 }
 
 pub fn is_running(pid: u32) -> bool {
@@ -206,6 +203,15 @@ pub fn lineage(pid: u32) -> Vec<(u32, String)> {
 
 pub fn has_children(pid: u32) -> bool {
     processes().any(|other| stat(other).is_some_and(|stat| stat.parent == pid && !stat.ended))
+}
+
+pub fn distributions() -> Vec<String> {
+    Vec::new()
+}
+
+pub fn named(start: &str) -> Vec<u32> {
+    let is_named = |pid: &u32| stat(*pid).is_some_and(|stat| stat.name.starts_with(start));
+    processes().filter(is_named).collect()
 }
 
 pub fn random(bytes: &mut [u8]) -> io::Result<()> {

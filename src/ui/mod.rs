@@ -34,6 +34,7 @@ mod motion;
 mod notes;
 mod notifier;
 mod palette;
+mod parts;
 mod picker;
 mod pill;
 mod preferences;
@@ -93,6 +94,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use parts::{after, on_mail};
 use preferences::wanted;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -402,39 +404,23 @@ impl Hub {
             debugger: None,
             grouping: Default::default(),
             _tasks: [
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        let update = indexed.receive().await.pop_back();
-                        let applied = this.update(cx, |this, cx| {
-                            this.index = update.unwrap_or_default();
-                            this.leave_out_deleted();
-                            if let Some(problem) = this.index.problem.clone() {
-                                this.fail(format!("Session history: {problem}"), cx);
-                            }
-                            this.publish(cx);
-                            this.show_on_discord(cx);
-                            cx.notify();
-                            this.meet_started(cx);
-                        });
-                        if applied.is_err() {
-                            break;
-                        }
+                on_mail(indexed, cx, |this, mut updates, cx| {
+                    this.index = updates.pop_back().unwrap_or_default();
+                    this.leave_out_deleted();
+                    if let Some(problem) = this.index.problem.clone() {
+                        this.fail(format!("Session history: {problem}"), cx);
                     }
+                    this.publish(cx);
+                    this.show_on_discord(cx);
+                    cx.notify();
+                    this.meet_started(cx);
                 }),
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        let update = watched.receive().await.pop_back();
-                        let applied = this.update(cx, |this, cx| {
-                            let mut next = update.unwrap_or_default();
-                            let inside = this.live.sessions.iter();
-                            let inside = inside.filter(|session| session.wsl.is_some());
-                            next.sessions.extend(inside.cloned());
-                            this.hear(next, cx);
-                        });
-                        if applied.is_err() {
-                            break;
-                        }
-                    }
+                on_mail(watched, cx, |this, mut updates, cx| {
+                    let mut next = updates.pop_back().unwrap_or_default();
+                    let inside = this.live.sessions.iter();
+                    let inside = inside.filter(|session| session.wsl.is_some());
+                    next.sessions.extend(inside.cloned());
+                    this.hear(next, cx);
                 }),
             ],
         };
@@ -536,27 +522,13 @@ impl Hub {
 
     fn follow_wsl(&mut self, cx: &mut Context<Self>) {
         let wsl::Watched { changes, agents } = wsl::watch(self.paths.data.join("wsl"));
-        cx.spawn(async move |this, cx| {
-            loop {
-                let agents = agents.receive().await.pop_back().unwrap_or_default();
-                let applied = this.update(cx, |this, cx| this.hear_from_wsl(agents, cx));
-                if applied.is_err() {
-                    break;
-                }
-            }
+        on_mail(agents, cx, |this, mut agents, cx| {
+            this.hear_from_wsl(agents.pop_back().unwrap_or_default(), cx);
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                changes.receive().await;
-                let applied = this.update(cx, |this, cx| {
-                    this.indexer.refresh();
-                    cx.notify();
-                });
-                if applied.is_err() {
-                    break;
-                }
-            }
+        on_mail(changes, cx, |this, _, cx| {
+            this.indexer.refresh();
+            cx.notify();
         })
         .detach();
     }
@@ -752,19 +724,15 @@ impl Hub {
                     .collect::<Vec<_>>()
             })
         });
-        self._asking_claude = Some(cx.spawn(async move |this, cx| {
-            let answers = asking.await;
-            this.update(cx, |this, cx| {
-                this._asking_claude = None;
-                if answers.is_empty() && older_than_ms == 0 {
-                    this.fail("Claude Code did not say what is left of your plan", cx);
-                }
-                this.claude_limits
-                    .retain(|old| answers.iter().all(|new| new.account != old.account));
-                this.claude_limits.extend(answers);
-                cx.notify();
-            })
-            .ok();
+        self._asking_claude = Some(after(asking, cx, move |this, answers, cx| {
+            this._asking_claude = None;
+            if answers.is_empty() && older_than_ms == 0 {
+                this.fail("Claude Code did not say what is left of your plan", cx);
+            }
+            this.claude_limits
+                .retain(|old| answers.iter().all(|new| new.account != old.account));
+            this.claude_limits.extend(answers);
+            cx.notify();
         }));
         cx.notify();
     }
@@ -785,14 +753,11 @@ impl Hub {
         self.asked_for_limits_ms = now;
         let home = self.paths.home.clone();
         let asking = cx.background_spawn(async move { limits::antigravity(&home, now_ms()) });
-        cx.spawn(async move |this, cx| {
-            if let Some(limits) = asking.await {
-                this.update(cx, |this, cx| {
-                    this.state.antigravity_limits = Some((limits.at_ms, limits.windows));
-                    this.save_state(cx);
-                    cx.notify();
-                })
-                .ok();
+        after(asking, cx, |this, limits, cx| {
+            if let Some(limits) = limits {
+                this.state.antigravity_limits = Some((limits.at_ms, limits.windows));
+                this.save_state(cx);
+                cx.notify();
             }
         })
         .detach();
@@ -803,17 +768,13 @@ impl Hub {
         let reading = cx.background_spawn(async move {
             beacon::ask(&home, &Request::History { limit: usize::MAX })
         });
-        cx.spawn(async move |this, cx| {
-            let read = reading.await.ok().and_then(|reply| reply.history);
-            this.update(cx, |this, cx| {
-                if let Some(history) = read
-                    && history != this.history
-                {
-                    this.history = history;
-                    cx.notify();
-                }
-            })
-            .ok();
+        after(reading, cx, |this, read, cx| {
+            if let Some(history) = read.ok().and_then(|reply| reply.history)
+                && history != this.history
+            {
+                this.history = history;
+                cx.notify();
+            }
         })
         .detach();
     }
@@ -886,9 +847,9 @@ impl Hub {
         cx: &mut Context<Self>,
     ) {
         let working = cx.background_spawn(async move { work() });
-        cx.spawn(async move |this, cx| {
-            if let Err(problem) = working.await {
-                this.update(cx, |this, cx| this.fail(problem, cx)).ok();
+        after(working, cx, |this, worked, cx| {
+            if let Err(problem) = worked {
+                this.fail(problem, cx);
             }
         })
         .detach();
@@ -910,10 +871,8 @@ impl Hub {
         } else {
             self.state.drafts.insert(id.to_owned(), text);
         }
-        self._keeping_drafts = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DRAFT_RESTS).await;
-            this.update(cx, |this, cx| this.save_state(cx)).ok();
-        }));
+        let rests = cx.background_executor().timer(DRAFT_RESTS);
+        self._keeping_drafts = Some(after(rests, cx, |this, (), cx| this.save_state(cx)));
     }
 
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
@@ -1079,32 +1038,23 @@ impl Hub {
 
     pub fn folders(&self) -> Vec<PathBuf> {
         let shares = wsl::folders();
-        let mut folders: Vec<PathBuf> = Vec::new();
-        for folder in (self
-            .state
-            .folders_used
-            .iter()
-            .filter(|folder| wsl::is_dir(folder)))
-        .chain(&self.state.folder)
-        .chain(&self.settings.folders)
-        {
-            if !folders.contains(folder) {
+        let mut folders = Vec::new();
+        let mut add = |folder: &PathBuf, most: usize| {
+            if folders.len() < most && !folders.contains(folder) {
                 folders.push(folder.clone());
             }
+        };
+        let used = self.state.folders_used.iter();
+        let used = used.filter(|folder| wsl::is_dir(folder));
+        for folder in used.chain(&self.state.folder).chain(&self.settings.folders) {
+            add(folder, usize::MAX);
         }
         for folder in &self.index.folders {
-            if folders.len() + shares.len() >= FOLDERS_KEPT {
-                break;
-            }
-            if !folders.contains(folder) {
-                folders.push(folder.clone());
-            }
+            add(folder, FOLDERS_KEPT.saturating_sub(shares.len()));
         }
-        let new = shares
-            .into_iter()
-            .filter(|share| !folders.contains(share))
-            .collect::<Vec<_>>();
-        folders.extend(new);
+        for share in &shares {
+            add(share, usize::MAX);
+        }
         folders
     }
 

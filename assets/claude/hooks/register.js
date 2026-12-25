@@ -1,15 +1,21 @@
-const ANSWER_WITHIN = 600000
+const LONGEST_WAIT = 600000
 const MOST_WAITING = 5000
+const GATHERED_IN_FRONT = 33
+const GATHERED_BEHIND = 250
 
-let program = ''
+const me = String(Math.random())
+const allowed = new Set()
+const answers = new Map()
 let address = ''
+let helper = ''
+let posts = 0
 let isConnected = false
 let waiting = []
+let sent = Promise.resolve()
 let wake = () => {}
 let isInFront = false
 let running = ''
 let mode = ''
-const allowed = new Set()
 
 const exactly = ({ tool, input }) => JSON.stringify([tool, { ...input, description: undefined }])
 
@@ -43,57 +49,81 @@ async function introduce($) {
   await measure($)
 }
 
-async function write($, token) {
-  while (isConnected) {
-    if (waiting.length === 0) await new Promise((resolve) => (wake = resolve))
-    const lines = waiting.splice(0).map((said) => `${JSON.stringify(said)}\n`)
-    if (lines.length > 0) await $.process.send({ token, text: lines.join('') })
-  }
+async function post($, said) {
+  const body = JSON.stringify({ me, ...said })
+  if (!helper) return JSON.parse((await $.http.fetch('http://lattice/', { socketPath: address, method: 'POST', body, timeoutMs: LONGEST_WAIT })).text)
+  const number = String(++posts)
+  const answer = new Promise((resolve) => answers.set(number, resolve))
+  await $.process.send({ token: helper, text: `${number} ${body}\n` })
+  return JSON.parse(await answer)
 }
 
-async function obey($, asked) {
-  if (asked.k === 'front') isInFront = asked.on
-  if (asked.k === 'stop' && running) await $.turn.abort({ turnId: running })
-}
-
-async function read($, token) {
+async function relay($) {
   let left = ''
-  while (isConnected) {
-    const piece = await $.process.read({ token })
+  while (true) {
+    const piece = await $.process.read({ token: helper })
     if ('exit' in piece) return
     if (piece.stream !== 'stdout') continue
     const lines = (left + piece.text).split('\n')
     left = lines.pop()
-    for (const line of lines.filter((line) => line.trim())) await obey($, JSON.parse(line)).catch(() => {})
+    for (const line of lines) {
+      const [number] = line.split(' ', 1)
+      answers.get(number)?.(line.slice(number.length))
+      answers.delete(number)
+    }
+  }
+}
+
+function send($) {
+  sent = sent.then(async () => {
+    const list = waiting.splice(0)
+    if (list.length > 0) await post($, { role: 'tell', list })
+  })
+  return sent
+}
+
+async function write($) {
+  while (isConnected) {
+    if (waiting.length === 0) await new Promise((resolve) => (wake = resolve))
+    await $.clock.sleep(isInFront ? GATHERED_IN_FRONT : GATHERED_BEHIND)
+    await send($)
+  }
+}
+
+async function listen($) {
+  while (isConnected) {
+    const { front, stop } = await post($, { role: 'hear', front: isInFront })
+    isInFront = front
+    if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
   }
 }
 
 async function connect($) {
   address = (await $.env.get('LATTICE_BRIDGE')) ?? ''
-  program = (await $.env.get('LATTICE_PROGRAM')) ?? ''
-  const isInside = await $.env.get('CLAUDECODE')
-  if (!address || !program || isInside) return
-  let token
+  if (!address || (await $.env.get('CLAUDECODE'))) return
+  const program = await $.env.get('LATTICE_PROGRAM')
   try {
-    token = (await $.process.open({ argv: [program, '--bridge'] })).token
+    if (program) helper = (await $.process.open({ argv: [program, '--bridge', address] })).token
     isConnected = true
-    waiting = [{ address, role: 'tell' }]
     void introduce($).catch(() => {})
-    await Promise.race([read($, token), write($, token)])
+    await Promise.race([listen($), write($), ...(helper ? [relay($)] : [])])
   } catch {
   } finally {
     isConnected = false
     isInFront = false
     waiting = []
+    sent = Promise.resolve()
     wake()
-    if (token) await $.process.close({ token }).catch(() => {})
+    await (helper ? $.process.close({ token: helper }) : post($, { role: 'leave' })).catch(() => {})
+    answers.forEach((resolve) => resolve(''))
+    answers.clear()
+    helper = ''
   }
 }
 
 async function ask($, asked) {
-  const stdin = `${JSON.stringify({ address, role: 'ask', ...asked })}\n`
-  const { exitCode, stdout } = await $.process.run([program, '--bridge'], { stdin, timeoutMs: ANSWER_WITHIN })
-  return exitCode === 0 && stdout ? JSON.parse(stdout) : undefined
+  await send($)
+  return post($, { role: 'ask', ...asked })
 }
 
 export function register(on) {

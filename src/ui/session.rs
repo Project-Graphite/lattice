@@ -3,18 +3,19 @@ use super::changes::review;
 use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
+use super::parts::HubExt;
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{
-    Hub, HubEvent, Open, agent_icon, ago, background, context, empty, icon, now_ms, state_mark,
-    tool,
+    Hub, HubEvent, Open, agent_icon, ago, background, context, empty, icon, now_ms, parts,
+    state_mark, tool,
 };
 use crate::agents::background::{self as jobs, Job};
 use crate::agents::conversation::Conversation;
 use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
-use crate::agents::{Agent, Origin, launch};
+use crate::agents::{Agent, Origin, SessionRecord, launch};
 use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
@@ -31,7 +32,7 @@ use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_f
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod entries;
@@ -344,8 +345,7 @@ impl SessionTab {
             &terminal.last_lines(LINES_SENT),
             launch.cwd.clone(),
         );
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+        self.hub.open(Open::About(about), cx);
     }
 
     fn note_run(&self, window: &Window, cx: &mut Context<Self>) {
@@ -421,13 +421,12 @@ impl SessionTab {
     }
 
     pub fn title(&self, cx: &App) -> String {
-        let hub = self.hub.read(cx);
-        let known = self.id.as_ref().and_then(|id| {
-            hub.session(id)
-                .map(|session| session.title.clone())
-                .or_else(|| hub.live_session(id).map(|session| session.title.clone()))
-                .or_else(|| hub.job(id).map(|job| job.name.clone()))
-        });
+        let known = self
+            .record(cx)
+            .map(|session| &session.title)
+            .or_else(|| self.live(cx).map(|session| &session.title))
+            .or_else(|| self.job(cx).map(|job| &job.name))
+            .cloned();
         let folder = || self.cwd.as_deref().map(files::name);
         if let Some((title, _)) = &self.program {
             return title.clone();
@@ -453,14 +452,9 @@ impl SessionTab {
     }
 
     fn state(&self, of: fn(&LiveSession) -> Activity, cx: &App) -> Option<Activity> {
-        let hub = self.hub.read(cx);
-        self.id
-            .as_ref()
-            .and_then(|id| {
-                hub.live_session(id)
-                    .map(of)
-                    .or_else(|| hub.job(id).map(|job| hub.job_activity(job)))
-            })
+        self.live(cx)
+            .map(of)
+            .or_else(|| Some(self.hub.read(cx).job_activity(self.job(cx)?)))
             .or_else(|| self.rang.then_some(Activity::NeedsYou))
     }
 
@@ -499,6 +493,14 @@ impl SessionTab {
 
     fn job<'a>(&self, cx: &'a App) -> Option<&'a Job> {
         self.hub.read(cx).job(self.id.as_ref()?)
+    }
+
+    fn record<'a>(&self, cx: &'a App) -> Option<&'a SessionRecord> {
+        self.hub.read(cx).session(self.id.as_ref()?)
+    }
+
+    fn live<'a>(&self, cx: &'a App) -> Option<&'a LiveSession> {
+        self.hub.read(cx).live_session(self.id.as_ref()?)
     }
 
     pub fn stays(&self, cx: &App) -> Option<String> {
@@ -736,7 +738,7 @@ impl SessionTab {
             }
             TerminalEvent::OpenFile(..) | TerminalEvent::Asked(_) => {
                 if let Some(open) = Open::from_terminal(event) {
-                    self.hub.update(cx, |hub, cx| hub.open(open, cx));
+                    self.hub.open(open, cx);
                 }
             }
             TerminalEvent::Bell => {
@@ -764,8 +766,7 @@ impl SessionTab {
                 }
             }
             TerminalEvent::OpenUrl(url) => {
-                let open = open_link(url, self.cwd.as_deref());
-                self.hub.update(cx, |hub, cx| hub.open(open, cx));
+                self.hub.open(open_link(url, self.cwd.as_deref()), cx);
             }
         }
         cx.notify();
@@ -798,11 +799,10 @@ impl SessionTab {
             self.unqueue(window, cx);
         }
         if self.agent.is_none() || self.cwd.is_none() {
-            let hub = self.hub.read(cx);
-            if let Some(record) = hub.session(&id) {
+            if let Some(record) = self.record(cx) {
                 self.agent = Some(record.agent);
                 self.cwd = record.cwd.clone();
-            } else if let Some(job) = hub.job(&id) {
+            } else if let Some(job) = self.job(cx) {
                 self.agent = Some(Agent::Claude);
                 self.cwd = Some(job.cwd.clone());
             }
@@ -949,28 +949,18 @@ impl SessionTab {
 
     fn adopt(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let mine = |id: &str, agent: Option<Agent>, cwd: Option<&Path>| {
-            agent == self.agent
-                && !self.known.contains(id)
-                && !hub.claimed.contains(id)
-                && cwd
-                    .zip(self.cwd.as_deref())
-                    .is_some_and(|(theirs, mine)| theirs == mine)
-        };
-        let found = hub
-            .live
-            .sessions
-            .iter()
-            .find(|session| mine(&session.id, session.agent, session.cwd.as_deref()))
-            .map(|session| session.id.clone())
-            .or_else(|| {
-                hub.index
-                    .sessions
-                    .iter()
-                    .find(|session| mine(&session.id, Some(session.agent), session.cwd.as_deref()))
-                    .map(|session| session.id.clone())
-            });
-        if let Some(id) = found {
+        let live = hub.live.sessions.iter();
+        let live = live.map(|live| (&live.id, live.agent, &live.cwd));
+        let saved = hub.index.sessions.iter();
+        let saved = saved.map(|saved| (&saved.id, Some(saved.agent), &saved.cwd));
+        let found = live.chain(saved).find(|(id, agent, cwd)| {
+            *agent == self.agent
+                && cwd.is_some()
+                && **cwd == self.cwd
+                && !self.known.contains(*id)
+                && !hub.claimed.contains(*id)
+        });
+        if let Some(id) = found.map(|(id, ..)| id.clone()) {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
             self.id = Some(id);
             self.offer(cx);
@@ -979,22 +969,16 @@ impl SessionTab {
     }
 
     fn transcript(&self, cx: &App) -> Option<(Agent, PathBuf, u64)> {
-        let hub = self.hub.read(cx);
-        let id = self.id.as_ref()?;
-        let job = hub.job(id);
-        hub.session(id)
-            .map(|record| {
-                let written = job.map_or(0, |job| job.written_ms);
-                (
-                    record.agent,
-                    record.transcript.clone(),
-                    record.updated_ms.max(written),
-                )
-            })
-            .or_else(|| {
-                let job = job?;
-                Some((Agent::Claude, job.transcript.clone()?, job.written_ms))
-            })
+        let job = self.job(cx);
+        let written_ms = job.map_or(0, |job| job.written_ms);
+        Some(match self.record(cx) {
+            Some(record) => (
+                record.agent,
+                record.transcript.clone(),
+                record.updated_ms.max(written_ms),
+            ),
+            None => (Agent::Claude, job?.transcript.clone()?, written_ms),
+        })
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -1132,8 +1116,7 @@ impl SessionTab {
     fn header(&self, agent: Agent, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let record = self.id.as_ref().and_then(|id| hub.session(id));
-        let live = self.id.as_ref().and_then(|id| hub.live_session(id));
+        let (record, live) = (self.record(cx), self.live(cx));
         let job = self.job(cx).cloned();
         let elsewhere = live.is_some() && job.is_none() && !self.is_open_here();
         let tally = record.map(|record| &record.tally);
@@ -1202,9 +1185,9 @@ impl SessionTab {
                     }),
             )
             .when(job.is_some(), |this| {
-                this.child(background::chip("Background", cx))
+                this.child(parts::chip("Background", cx))
             })
-            .children(open_in.map(|place| background::chip(place, cx)))
+            .children(open_in.map(|place| parts::chip(place, cx)))
             .child(
                 div()
                     .flex_1()
@@ -1221,8 +1204,7 @@ impl SessionTab {
                     .label(format!("#{number}"))
                     .tooltip("Open its pull request")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let open = Open::Web(url.clone());
-                        this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                        this.hub.open(Open::Web(url.clone()), cx);
                     }))
             }))
             .children(fill.map(|fill| context::mark(fill, "context", cx)))
@@ -1315,12 +1297,8 @@ impl SessionTab {
     }
 
     fn in_beacon<'a>(&self, cx: &'a App) -> Option<&'a InBeacon> {
-        self.hub
-            .read(cx)
-            .live_session(self.id.as_ref()?)?
-            .beacon
-            .as_ref()
-            .filter(|_| !self.is_open_here() && self.job(cx).is_none())
+        let beacon = self.live(cx)?.beacon.as_ref();
+        beacon.filter(|_| !self.is_open_here() && self.job(cx).is_none())
     }
 
     fn ending(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -1413,15 +1391,8 @@ impl Render for SessionTab {
         let is_asking = !self.cards.is_empty() || !self.asks_here().is_empty();
         let ending = self.ending(cx);
         let talk = self.talk(cx);
-        let asks = self.id.as_ref().and_then(|id| {
-            self.hub
-                .read(cx)
-                .live_session(id)?
-                .beacon
-                .as_ref()?
-                .asks
-                .clone()
-        });
+        let live = self.live(cx);
+        let asks = live.and_then(|live| live.beacon.as_ref()?.asks.clone());
         let elsewhere = asks.is_none() && self.asks_in_terminal(cx);
         v_flex()
             .size_full()

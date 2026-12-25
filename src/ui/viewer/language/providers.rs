@@ -1,7 +1,6 @@
-use super::Language;
 use super::answers::{self, Spot, Stop, Texts};
-use super::pool::{Document, Link, Pool, within};
-use crate::lsp::client::Reply;
+use super::pool::{Asked, Document, Link, Pool};
+use super::{ANSWER, Language};
 use crate::lsp::text;
 use crate::snippets;
 use crate::ui::Hub;
@@ -26,7 +25,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-const ANSWER: Duration = Duration::from_secs(10);
 const RESOLVE: Duration = Duration::from_millis(800);
 const SUGGESTED: usize = 60;
 const RESOLVED: usize = 12;
@@ -106,40 +104,27 @@ fn word_start(text: &str, offset: usize) -> usize {
         .map_or(offset, |(at, _)| at)
 }
 
-pub fn triggers(capabilities: &Value, provider: &str, list: &str, letter: char) -> bool {
-    capabilities[provider][list]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|trigger| trigger.as_str() == Some(letter.encode_utf8(&mut [0; 4])))
-}
-
 impl Provide {
-    pub fn ask(
-        &self,
-        provider: &str,
-        method: &str,
-        params: impl Fn(&str) -> Value,
-    ) -> Vec<(Arc<Link>, Reply)> {
+    pub fn ask(&self, what: &str, mut params: Value) -> std::vec::IntoIter<(Arc<Link>, Asked)> {
         let document = self.document.borrow();
+        params["textDocument"] = json!({ "uri": document.uri });
         document
             .links
             .iter()
-            .filter(|link| link.can(provider) && link.shows(&document))
-            .map(|link| {
-                let reply = link.connection.request(method, params(&document.uri));
-                (link.clone(), reply)
+            .filter(|link| {
+                link.can(what.split('/').next().unwrap_or_default()) && link.shows(&document)
             })
-            .collect()
+            .map(|link| {
+                let asked = link.request(&format!("textDocument/{what}"), params.clone());
+                (link.clone(), asked)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
-    pub fn at(&self, provider: &str, method: &str, offset: usize) -> Vec<(Arc<Link>, Reply)> {
+    pub fn at(&self, what: &str, offset: usize) -> std::vec::IntoIter<(Arc<Link>, Asked)> {
         let position = text::position(&self.document.borrow().text, offset);
-        self.ask(
-            provider,
-            method,
-            |uri| json!({ "textDocument": { "uri": uri }, "position": position }),
-        )
+        self.ask(what, json!({ "position": position }))
     }
 
     fn sync(&self, rope: &Rope) -> String {
@@ -164,22 +149,16 @@ impl CompletionProvider for Provide {
         let position = text::position(&text, offset);
         let mut asked = Vec::new();
         for link in &self.document.borrow().links {
-            let trigger = before.filter(|letter| {
-                triggers(
-                    &link.capabilities,
-                    "completionProvider",
-                    "triggerCharacters",
-                    *letter,
-                )
-            });
-            if !link.can("completionProvider") || (word == offset && trigger.is_none()) {
+            let trigger =
+                before.filter(|letter| link.triggers("completion", "triggerCharacters", *letter));
+            if !link.can("completion") || (word == offset && trigger.is_none()) {
                 continue;
             }
             let context = match trigger.filter(|_| word == offset) {
                 Some(letter) => json!({ "triggerKind": 2, "triggerCharacter": letter.to_string() }),
                 None => json!({ "triggerKind": 1 }),
             };
-            let reply = link.connection.request(
+            let reply = link.request(
                 "textDocument/completion",
                 json!({
                     "textDocument": { "uri": self.document.borrow().uri },
@@ -201,14 +180,7 @@ impl CompletionProvider for Provide {
                 .offered(path, text.clone(), word, typed.to_owned(), cx)
         };
         let (links, replies): (Vec<_>, Vec<_>) = asked.into_iter().unzip();
-        let connections = links
-            .iter()
-            .map(|link| {
-                let resolves = link.capabilities["completionProvider"]["resolveProvider"] == true;
-                (link.connection.clone(), resolves)
-            })
-            .collect::<Vec<_>>();
-        let executor = cx.background_executor().clone();
+
         let made = cx.background_spawn(async move {
             let mut items = own
                 .await
@@ -216,7 +188,7 @@ impl CompletionProvider for Provide {
                 .map(|item| (usize::MAX, item))
                 .collect::<Vec<_>>();
             for (at, reply) in replies.into_iter().enumerate() {
-                let Ok(mut result) = within(reply.receive(), ANSWER, executor.clone()).await else {
+                let Ok(mut result) = reply.within(ANSWER).await else {
                     continue;
                 };
                 let list = match result.get_mut("items") {
@@ -234,15 +206,19 @@ impl CompletionProvider for Provide {
                 .iter()
                 .take(RESOLVED)
                 .enumerate()
-                .filter(|(_, (at, _))| connections.get(*at).is_some_and(|(_, resolves)| *resolves))
+                .filter(|(_, (at, _))| {
+                    links
+                        .get(*at)
+                        .is_some_and(|link| link.resolves("completion"))
+                })
                 .map(|(index, (at, item))| {
                     let params = serde_json::to_value(item).unwrap_or_default();
-                    let reply = connections[*at].0.request("completionItem/resolve", params);
+                    let reply = links[*at].request("completionItem/resolve", params);
                     (index, reply)
                 })
                 .collect::<Vec<_>>();
             for (index, reply) in resolving {
-                if let Ok(result) = within(reply.receive(), RESOLVE, executor.clone()).await
+                if let Ok(result) = reply.within(RESOLVE).await
                     && let Ok(resolved) = serde_json::from_value(result)
                 {
                     items[index].1 = resolved;
@@ -283,7 +259,7 @@ impl HoverProvider for Provide {
         cx: &mut App,
     ) -> Task<Result<Option<Hover>>> {
         let text = self.sync(rope);
-        let asked = self.at("hoverProvider", "textDocument/hover", offset);
+        let asked = self.at("hover", offset);
         let value = self
             .snippets
             .hub
@@ -295,7 +271,6 @@ impl HoverProvider for Provide {
                     .read(cx)
                     .explain(&self.document.borrow().path, &text, offset)
             });
-        let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             let mut said = Vec::new();
             if let Some((expression, value)) = value
@@ -305,7 +280,7 @@ impl HoverProvider for Provide {
                 said.push(format!("```\n{expression} = {value}\n```"));
             }
             for (_, reply) in asked {
-                let Ok(result) = within(reply.receive(), ANSWER, executor.clone()).await else {
+                let Ok(result) = reply.within(ANSWER).await else {
                     continue;
                 };
                 match &result["contents"] {
@@ -334,13 +309,12 @@ impl DefinitionProvider for Provide {
         cx: &mut App,
     ) -> Task<Result<Vec<LocationLink>>> {
         let text = self.sync(rope);
-        let asked = self.at("definitionProvider", "textDocument/definition", offset);
+        let asked = self.at("definition", offset);
         let path = self.document.borrow().path.clone();
-        let executor = cx.background_executor().clone();
         let found = cx.background_spawn(async move {
             let mut texts = Texts::with(&path, &text);
             for (_, reply) in asked {
-                if let Ok(result) = within(reply.receive(), ANSWER, executor.clone()).await {
+                if let Ok(result) = reply.within(ANSWER).await {
                     let places = answers::places(&result, &mut texts);
                     if !places.is_empty() {
                         return places;
@@ -389,7 +363,7 @@ impl CodeActionProvider for Provide {
         let diagnostics = self
             .pool
             .read(cx)
-            .problems(&path)
+            .problems_in(std::slice::from_ref(&path))
             .filter(|problem| {
                 let found = problem.range();
                 found.start <= range.end && range.start <= found.end
@@ -397,23 +371,18 @@ impl CodeActionProvider for Provide {
             .map(|problem| problem.raw.clone())
             .collect::<Vec<_>>();
         let asked = self
-            .ask("codeActionProvider", "textDocument/codeAction", |uri| {
-                json!({
-                    "textDocument": { "uri": uri },
-                    "range": range,
-                    "context": { "diagnostics": diagnostics },
-                })
-            })
-            .into_iter()
+            .ask(
+                "codeAction",
+                json!({ "range": range, "context": { "diagnostics": diagnostics } }),
+            )
             .map(|(link, reply)| (link.texts(), link, reply))
             .collect::<Vec<_>>();
-        let executor = cx.background_executor().clone();
         let actions = self.actions.clone();
         cx.spawn(async move |_| {
             let mut kept = Vec::new();
             let mut listed = Vec::new();
             for (texts, link, reply) in asked {
-                let result = within(reply.receive(), ANSWER, executor.clone()).await;
+                let result = reply.within(ANSWER).await;
                 let Ok(Value::Array(found)) = result else {
                     continue;
                 };
@@ -459,7 +428,7 @@ impl DocumentRangeSemanticTokensProvider for Provide {
             .borrow()
             .links
             .iter()
-            .find(|link| link.can("semanticTokensProvider"))
+            .find(|link| link.can("semanticTokens"))
             .map(|link| answers::legend(&link.capabilities))
             .unwrap_or_default()
             .into_iter()
@@ -479,18 +448,11 @@ impl DocumentRangeSemanticTokensProvider for Provide {
         cx: &mut App,
     ) -> Task<Result<SemanticTokens>> {
         let text = self.document.borrow().text.clone();
-        let asked = self
-            .ask(
-                "semanticTokensProvider",
-                "textDocument/semanticTokens/full",
-                |uri| json!({ "textDocument": { "uri": uri } }),
-            )
-            .into_iter()
-            .next();
-        let executor = cx.background_executor().clone();
+        let asked = self.ask("semanticTokens/full", json!({})).next();
         cx.background_spawn(async move {
             let data = match asked {
-                Some((_, reply)) => within(reply.receive(), ANSWER, executor)
+                Some((_, reply)) => reply
+                    .within(ANSWER)
                     .await
                     .map(|result| answers::tokens(&result, &text))
                     .unwrap_or_default(),
@@ -530,18 +492,13 @@ impl InlayHintProvider for Provide {
             return Task::ready(Ok(Vec::new()));
         }
         let range = lsp_types::Range::new(Position::new(0, 0), text::position(&text, text.len()));
-        let asked = self.ask(
-            "inlayHintProvider",
-            "textDocument/inlayHint",
-            |uri| json!({ "textDocument": { "uri": uri }, "range": range }),
-        );
-        let executor = cx.background_executor().clone();
+        let asked = self.ask("inlayHint", json!({ "range": range }));
         let ends = self.ends.clone();
         let made = cx.background_spawn(async move {
             let mut hints = Vec::new();
             let mut ends = HashMap::new();
             for (_, reply) in asked {
-                let result = within(reply.receive(), ANSWER, executor.clone()).await;
+                let result = reply.within(ANSWER).await;
                 let Ok(Value::Array(found)) = result else {
                     continue;
                 };

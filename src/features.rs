@@ -26,6 +26,18 @@ pub struct Feature {
     pub actions: &'static [&'static str],
 }
 
+const PLAIN: Feature = Feature {
+    id: "",
+    name: "",
+    about: "",
+    icon: IconName::Boxes,
+    needs: "Nothing",
+    check: Check::Nothing,
+    get: None,
+    is_mod: false,
+    actions: &[],
+};
+
 const fn sessions(
     agent: Agent,
     id: &'static str,
@@ -41,8 +53,7 @@ const fn sessions(
         needs: "The agent installed on this PC",
         check: Check::Agent(agent),
         get: Some(get),
-        is_mod: false,
-        actions: &[],
+        ..PLAIN
     }
 }
 
@@ -73,10 +84,6 @@ pub const FEATURES: &[Feature] = &[
         name: "Files",
         about: "Browse, search and edit the files of the folder you work in.",
         icon: IconName::FolderTree,
-        needs: "Nothing",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &[
             "lattice::ShowFiles",
             "lattice::Save",
@@ -85,6 +92,7 @@ pub const FEATURES: &[Feature] = &[
             "lattice::NextResult",
             "lattice::PreviousResult",
         ],
+        ..PLAIN
     },
     Feature {
         id: "git",
@@ -102,11 +110,8 @@ pub const FEATURES: &[Feature] = &[
         name: "Scripts",
         about: "Run the scripts and tests of the current folder, and ask an agent when one fails.",
         icon: IconName::Play,
-        needs: "Nothing",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &["lattice::ShowScripts"],
+        ..PLAIN
     },
     Feature {
         id: "debug",
@@ -114,9 +119,6 @@ pub const FEATURES: &[Feature] = &[
         about: "Breakpoints, stepping, variables and a console, with the debuggers on this PC.",
         icon: IconName::Bug,
         needs: "A debugger for the language, such as debugpy",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &[
             "lattice::ShowDebug",
             "lattice::DebugStart",
@@ -130,16 +132,13 @@ pub const FEATURES: &[Feature] = &[
             "editor::ToggleBreakpoint",
             "editor::BreakpointCondition",
         ],
+        ..PLAIN
     },
     Feature {
         id: "panes",
         name: "Split panes",
         about: "Drag tabs to the edges of the window to see several at once.",
         icon: IconName::Columns2,
-        needs: "Nothing",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &[
             "lattice::SplitRight",
             "lattice::SplitDown",
@@ -150,33 +149,28 @@ pub const FEATURES: &[Feature] = &[
             "lattice::FocusUp",
             "lattice::FocusDown",
         ],
+        ..PLAIN
     },
     Feature {
         id: "groups",
         name: "Groups",
         about: "Keep sessions, terminals, files and pages together and open them in one go.",
         icon: IconName::Boxes,
-        needs: "Nothing",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &[
             "lattice::ShowGroups",
             "lattice::NewGroup",
             "lattice::GroupOpenTabs",
             "lattice::ImportGroups",
         ],
+        ..PLAIN
     },
     Feature {
         id: "table",
         name: "Round table",
         about: "Your agents as characters that work, wait for you and rest.",
         icon: IconName::Users,
-        needs: "Nothing",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &["lattice::ShowTable"],
+        ..PLAIN
     },
     Feature {
         id: "web",
@@ -184,10 +178,8 @@ pub const FEATURES: &[Feature] = &[
         about: "Web pages inside Lattice. When off, links open in your browser.",
         icon: IconName::Globe,
         needs: system::WEB_ENGINE,
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &["lattice::NewWebTab"],
+        ..PLAIN
     },
     Feature {
         id: "strata",
@@ -210,11 +202,8 @@ pub const FEATURES: &[Feature] = &[
         name: "Usage and limits",
         about: "Tokens per day and model, and how much of each plan limit is left.",
         icon: IconName::ChartColumn,
-        needs: "Nothing",
-        check: Check::Nothing,
-        get: None,
-        is_mod: false,
         actions: &["lattice::ShowUsage"],
+        ..PLAIN
     },
     Feature {
         id: "beacon",
@@ -223,9 +212,7 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::RadioTower,
         needs: "Agents connected in Settings",
         check: Check::Beacon,
-        get: None,
-        is_mod: false,
-        actions: &[],
+        ..PLAIN
     },
     Feature {
         id: "slate",
@@ -256,9 +243,8 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::Gamepad2,
         needs: "The Discord app on this PC",
         check: Check::Discord,
-        get: None,
         is_mod: true,
-        actions: &[],
+        ..PLAIN
     },
 ];
 

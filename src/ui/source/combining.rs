@@ -1,15 +1,17 @@
 use super::SourcePanel;
-use super::manage::{entry, plural};
+use super::manage::entry;
 use super::picker::pick;
 use crate::git::combine::{self, Underway};
 use crate::git::{self, Change, Repository};
 use crate::theme::ink;
-use crate::ui::{dialogs, icon};
+use crate::ui::icon;
+use crate::ui::parts::{confirm, one_line, plural, small_button, spawn_then};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Disableable, Sizable, h_flex};
+use gpui_kit::component::{Disableable, h_flex};
 use gpui_kit::*;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const FETCH_EVERY: Duration = Duration::from_secs(180);
@@ -90,12 +92,8 @@ impl SourcePanel {
             "Merge a branch into this one",
             true,
             |this, branch, cx| {
-                this.work(
-                    "Merging",
-                    "Branch merged",
-                    move |root| combine::merge(&root, &branch),
-                    cx,
-                );
+                let job = move |root: PathBuf| combine::merge(&root, &branch);
+                this.work("Merging", "Branch merged", job, cx);
             },
             window,
             cx,
@@ -107,12 +105,8 @@ impl SourcePanel {
             "Put this branch's commits on top of",
             true,
             |this, branch, cx| {
-                this.work(
-                    "Rebasing",
-                    "Branch rebased",
-                    move |root| combine::rebase(&root, &branch),
-                    cx,
-                );
+                let job = move |root: PathBuf| combine::rebase(&root, &branch);
+                this.work("Rebasing", "Branch rebased", job, cx);
             },
             window,
             cx,
@@ -153,25 +147,17 @@ impl SourcePanel {
         let (Some(root), Some((_, behind))) = (self.root.clone(), self.both_sides()) else {
             return;
         };
-        let this = cx.entity();
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Replace the remote branch?",
             format!(
                 "The remote branch has {} that yours does not, and loses them. Git refuses if someone pushed since your last fetch.",
                 plural(behind as usize, "commit")
             ),
             "Replace it",
-            move |_, cx| {
-                let root = root.clone();
-                this.update(cx, |this, cx| {
-                    this.work_at(
-                        root,
-                        "Pushing",
-                        "Pushed",
-                        |root| combine::push_over(&root),
-                        cx,
-                    );
-                });
+            move |this, _, cx| {
+                let job = |root: PathBuf| combine::push_over(&root);
+                this.work_at(root.clone(), "Pushing", "Pushed", job, cx);
             },
             window,
             cx,
@@ -194,10 +180,10 @@ impl SourcePanel {
             return;
         }
         self.fetched = Some((root.clone(), Instant::now()));
-        let fetching = cx.background_spawn(async move { combine::fetch_quietly(&root) });
-        cx.spawn(async move |this, cx| {
-            if fetching.await {
-                this.update(cx, |this, cx| this.refresh(cx)).ok();
+        let fetching = async move { combine::fetch_quietly(&root) };
+        spawn_then(cx, fetching, |this, fetched, cx| {
+            if fetched {
+                this.refresh(cx);
             }
         })
         .detach();
@@ -224,26 +210,22 @@ impl SourcePanel {
             .bg(ink.raised)
             .text_size(px(12.))
             .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
-            .child(div().flex_1().min_w_0().truncate().child(if left == 0 {
+            .child(one_line(if left == 0 {
                 format!("{} is ready to go on", underway.name())
             } else {
                 format!("{}: {} to solve", underway.name(), plural(left, "file"))
             }))
             .child(
-                Button::new("give-up")
+                small_button("give-up", "Give up")
                     .ghost()
-                    .xsmall()
-                    .label("Give up")
                     .disabled(self.busy.is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.give_up(underway, window, cx);
                     })),
             )
             .child(
-                Button::new("go-on")
+                small_button("go-on", "Continue")
                     .primary()
-                    .xsmall()
-                    .label("Continue")
                     .disabled(self.busy.is_some() || left > 0)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.work(
@@ -260,22 +242,19 @@ impl SourcePanel {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let this = cx.entity();
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Give up and go back?",
             "The branch goes back to how it was before. What you solved so far is lost.".to_owned(),
             "Go back",
-            move |_, cx| {
-                let root = root.clone();
-                this.update(cx, |this, cx| {
-                    this.work_at(
-                        root,
-                        "Going back",
-                        "The branch is back to how it was",
-                        move |root| combine::abort(&root, underway),
-                        cx,
-                    );
-                });
+            move |this, _, cx| {
+                this.work_at(
+                    root.clone(),
+                    "Going back",
+                    "The branch is back to how it was",
+                    move |root| combine::abort(&root, underway),
+                    cx,
+                );
             },
             window,
             cx,

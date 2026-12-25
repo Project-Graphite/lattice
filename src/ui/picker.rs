@@ -1,5 +1,6 @@
 use super::icon;
 use super::kinds::file_icon;
+use super::parts::{spawn_then, tinted};
 use crate::agents::Agent;
 use crate::agents::options::{self, Choice, What};
 use crate::files;
@@ -110,13 +111,10 @@ impl<K> List<K> {
                     .child(icon(item.glyph, 14.))
                     .child(div().flex_shrink_0().child(item.text.clone()))
                     .child(
-                        div()
+                        tinted(12., ink.faint, item.detail.clone())
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(ink.faint)
-                            .child(item.detail.clone()),
+                            .truncate(),
                     )
                     .on_click(move |_, window, cx| choose(at, window, cx))
             }))
@@ -163,23 +161,16 @@ impl Files {
         self.query = query;
         if let Some(trees) = self.trees.clone() {
             let query = self.query.clone();
-            let finding = cx.background_spawn(async move { found(&trees, &query, &recent) });
-            self.finding = Some(cx.spawn(async move |this, cx| {
-                let items = finding.await;
-                this.update(cx, |_, cx| cx.emit(Found(items))).ok();
+            let finding = async move { found(&trees, &query, &recent) };
+            self.finding = Some(spawn_then(cx, finding, |_, items, cx| {
+                cx.emit(Found(items));
             }));
         } else if self.reading.is_none() {
             let roots = roots();
-            let reading = cx.background_spawn(async move {
-                roots.into_iter().map(Tree::read).collect::<Vec<_>>()
-            });
-            self.reading = Some(cx.spawn(async move |this, cx| {
-                let trees = reading.await;
-                this.update(cx, |this, cx| {
-                    this.trees = Some(Arc::new(trees));
-                    this.find(this.query.clone(), Vec::new, recent, cx);
-                })
-                .ok();
+            let reading = async move { roots.into_iter().map(Tree::read).collect::<Vec<_>>() };
+            self.reading = Some(spawn_then(cx, reading, |this, trees, cx| {
+                this.trees = Some(Arc::new(trees));
+                this.find(this.query.clone(), Vec::new, recent, cx);
             }));
         }
     }

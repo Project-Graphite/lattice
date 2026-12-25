@@ -5,13 +5,14 @@ use crate::gh::{self, Board, Check, Listed, Outcome};
 use crate::git::{Repository, brief};
 use crate::theme::ink;
 use crate::ui::asker::About;
+use crate::ui::parts::{HubExt, button, one_line, plural, quiet, spawn_then, tip};
 use crate::ui::{Open, icon, row, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -38,27 +39,22 @@ impl SourcePanel {
         }
         let branch = branch(repository);
         let (asked_root, asked) = (root.clone(), branch.clone());
-        let reading = cx.background_spawn(async move {
-            gh::remembered(&gh::program(), &asked_root, asked.as_deref(), fresh)
-        });
-        self.pulls.reading = Some(cx.spawn(async move |this, cx| {
-            let found = reading.await;
-            this.update(cx, |this, cx| {
-                this.pulls.reading = None;
-                let Some(repository) = this.repository.clone() else {
-                    return;
-                };
-                if this.root.as_ref() != Some(&root) || self::branch(&repository) != branch {
-                    return;
-                }
-                let found = found.map(|board| (branch, board));
-                if this.pulls.read != found {
-                    this.pulls.read = found;
-                    this.arrange(&repository);
-                    cx.notify();
-                }
-            })
-            .ok();
+        let reading =
+            async move { gh::remembered(&gh::program(), &asked_root, asked.as_deref(), fresh) };
+        self.pulls.reading = Some(spawn_then(cx, reading, move |this, found, cx| {
+            this.pulls.reading = None;
+            let Some(repository) = this.repository.clone() else {
+                return;
+            };
+            if this.root.as_ref() != Some(&root) || self::branch(&repository) != branch {
+                return;
+            }
+            let found = found.map(|board| (branch, board));
+            if this.pulls.read != found {
+                this.pulls.read = found;
+                this.arrange(&repository);
+                cx.notify();
+            }
         }));
     }
 
@@ -111,7 +107,7 @@ impl SourcePanel {
                 url,
                 private: false,
             };
-            self.hub.update(cx, |hub, cx| hub.open(open, cx));
+            self.hub.open(open, cx);
         }
     }
 
@@ -143,8 +139,7 @@ impl SourcePanel {
                     text,
                     folder: Some(folder),
                 };
-                this.hub
-                    .update(cx, |hub, cx| hub.open(Open::About(about), cx));
+                this.hub.open(Open::About(about), cx);
             },
             window,
             cx,
@@ -166,8 +161,7 @@ impl SourcePanel {
             "Creating worktree",
             move |root| gh::worktree(&gh::program(), &root, &main, &pull),
             |this, folder, _, cx| {
-                this.hub
-                    .update(cx, |hub, cx| hub.open(Open::Workspace(folder), cx));
+                this.hub.open(Open::Workspace(folder), cx);
             },
             window,
             cx,
@@ -224,19 +218,12 @@ impl SourcePanel {
             .text_size(px(12.5))
             .on_mouse_down(MouseButton::Right, asked)
             .on_click(Self::pressed(index, line.clone(), cx));
-        let title = |text: String| div().flex_1().min_w_0().truncate().child(text);
-        let aside = |text: String| {
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(ink.muted)
-                .child(text)
-        };
+        let aside = |text: String| quiet(11.5, text, cx).flex_shrink_0();
         let mark = |name: IconName| icon(name, 13.).text_color(ink.muted);
         match line {
             Line::NewPull => shown
                 .child(mark(IconName::Plus))
-                .child(title("Create a pull request…".to_owned())),
+                .child(one_line("Create a pull request…")),
             Line::PullNote => {
                 let told = self
                     .pulls
@@ -247,10 +234,8 @@ impl SourcePanel {
                     .unwrap_or_default();
                 shown
                     .child(mark(IconName::TriangleAlert))
-                    .child(title(told.clone()).text_color(ink.muted))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)
-                    })
+                    .child(one_line(told.clone()).text_color(ink.muted))
+                    .tooltip(tip(told))
             }
             Line::Pull | Line::Review => {
                 let Some(pull) = self.board().and_then(|board| board.current.as_ref()) else {
@@ -259,15 +244,12 @@ impl SourcePanel {
                 if line == Line::Pull {
                     shown
                         .child(mark(IconName::GitPullRequest))
-                        .child(title(format!("#{} {}", pull.number, pull.title)))
+                        .child(one_line(format!("#{} {}", pull.number, pull.title)))
                         .child(aside(pull.state.to_owned()))
                 } else {
-                    let comments = match pull.comments {
-                        1 => "1 comment".to_owned(),
-                        count => format!("{count} comments"),
-                    };
+                    let comments = plural(pull.comments, "comment");
                     shown.child(div().w(px(13.))).child(
-                        title(format!("{} · {comments}", pull.review))
+                        one_line(format!("{} · {comments}", pull.review))
                             .text_size(px(11.5))
                             .text_color(ink.muted),
                     )
@@ -285,7 +267,7 @@ impl SourcePanel {
                 };
                 shown
                     .child(icon(name, 13.).text_color(color))
-                    .child(title(check.name))
+                    .child(one_line(check.name))
                     .child(aside(word.to_owned()))
                     .when(check.outcome == Outcome::Failed, |this| {
                         this.child(
@@ -315,7 +297,7 @@ impl SourcePanel {
                 shown
                     .group("listed")
                     .child(mark(IconName::GitPullRequest))
-                    .child(title(format!("#{} {}", pull.number, pull.title)))
+                    .child(one_line(format!("#{} {}", pull.number, pull.title)))
                     .child(aside(by))
                     .child(
                         div()
@@ -405,8 +387,7 @@ impl SourcePanel {
                             "Creating pull request",
                             move |root| gh::create(&gh::program(), &root, &title, &body, draft),
                             |this, (), _, cx| {
-                                this.hub
-                                    .update(cx, |hub, cx| hub.say("Pull request created", cx));
+                                this.hub.say("Pull request created", cx);
                                 this.read_pulls(true, cx);
                             },
                             window,
@@ -452,18 +433,14 @@ impl SourcePanel {
                         ))
                         .child(div().flex_1())
                         .child(
-                            Button::new("cancel")
-                                .small()
-                                .label("Cancel")
+                            button("cancel", "Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("ok")
+                            button("ok", if writing { "Writing" } else { "Create" })
                                 .primary()
-                                .small()
                                 .loading(writing)
                                 .disabled(writing)
-                                .label(if writing { "Writing" } else { "Create" })
                                 .on_click(move |_, window, cx| done(window, cx)),
                         ),
                 )

@@ -1,9 +1,9 @@
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 const LARGEST_MESSAGE: usize = 64 * 1024 * 1024;
@@ -22,31 +22,116 @@ pub enum Event {
 pub type Answer = Result<Value, String>;
 
 #[derive(Default)]
-pub struct Pending {
-    pub waiting: HashMap<i64, Mailbox<Answer>>,
-    pub closed: bool,
+struct Pending {
+    waiting: HashMap<i64, Mailbox<Answer>>,
+    closed: bool,
 }
 
-struct Shared {
+pub struct Wire<E> {
+    gone: &'static str,
     next: AtomicI64,
     pending: Mutex<Pending>,
     out: Mutex<Option<mpsc::Sender<Value>>>,
-    events: Mailbox<Event>,
+    pub events: Mailbox<E>,
+}
+
+impl<E> Wire<E> {
+    pub fn new(
+        name: &str,
+        gone: &'static str,
+        mut writer: impl Write + Send + 'static,
+        events: Mailbox<E>,
+    ) -> io::Result<Self> {
+        let (out, outgoing) = mpsc::channel::<Value>();
+        thread::Builder::new()
+            .name(format!("{name}-write"))
+            .spawn(move || {
+                for message in outgoing {
+                    if write(&mut writer, &message).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            gone,
+            next: AtomicI64::new(1),
+            pending: Mutex::default(),
+            out: Mutex::new(Some(out)),
+            events,
+        })
+    }
+
+    pub fn number(&self) -> i64 {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn send(&self, message: Value) {
+        if let Some(out) = locked(&self.out).as_ref() {
+            let _ = out.send(message);
+        }
+    }
+
+    pub fn wait_for(&self, number: i64) -> Mailbox<Answer> {
+        let inbox = Mailbox::new();
+        let mut pending = locked(&self.pending);
+        if pending.closed {
+            inbox.send(Err(self.gone.to_owned()));
+        } else {
+            pending.waiting.insert(number, inbox.clone());
+        }
+        inbox
+    }
+
+    pub fn answer(&self, number: &Value, answer: Answer) {
+        let waiting = number
+            .as_i64()
+            .and_then(|number| locked(&self.pending).waiting.remove(&number));
+        if let Some(waiting) = waiting {
+            waiting.send(answer);
+        }
+    }
+
+    pub fn close(&self, exited: E) {
+        let mut pending = locked(&self.pending);
+        pending.closed = true;
+        for (_, waiting) in pending.waiting.drain() {
+            waiting.send(Err(self.gone.to_owned()));
+        }
+        drop(pending);
+        locked(&self.out).take();
+        self.events.send(exited);
+    }
+}
+
+pub fn listen(
+    name: &str,
+    reader: impl Read + Send + 'static,
+    heard: impl Fn(Option<Value>) + Send + 'static,
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name(format!("{name}-read"))
+        .spawn(move || {
+            let mut reader = BufReader::new(reader);
+            while let Ok(Some(message)) = read(&mut reader) {
+                heard(Some(message));
+            }
+            heard(None);
+        })?;
+    Ok(())
+}
+
+struct Shared {
+    wire: Wire<Event>,
     progress: Mutex<BTreeMap<String, String>>,
     watching: Mutex<BTreeSet<String>>,
     configuration: Value,
     folder: Value,
 }
 
-pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Shared {
-    fn send(&self, message: Value) {
-        if let Some(out) = lock(&self.out).as_ref() {
-            let _ = out.send(message);
-        }
+    fn send(&self, mut message: Value) {
+        message["jsonrpc"] = "2.0".into();
+        self.wire.send(message);
     }
 
     fn receive(&self, message: Value) {
@@ -54,27 +139,23 @@ impl Shared {
         let id = message.get("id").filter(|id| !id.is_null()).cloned();
         let params = &message["params"];
         match (method, id) {
-            (None, Some(id)) => {
-                let waiting = id
-                    .as_i64()
-                    .and_then(|id| lock(&self.pending).waiting.remove(&id));
-                if let Some(waiting) = waiting {
-                    waiting.send(match message.get("error") {
-                        Some(error) => Err(error["message"]
-                            .as_str()
-                            .unwrap_or("The language server refused")
-                            .to_owned()),
-                        None => Ok(message["result"].clone()),
-                    });
-                }
-            }
-            (Some("workspace/applyEdit"), Some(id)) => self.events.send(Event::Apply {
+            (None, Some(id)) => self.wire.answer(
+                &id,
+                match message.get("error") {
+                    Some(error) => Err(error["message"]
+                        .as_str()
+                        .unwrap_or("The language server refused")
+                        .to_owned()),
+                    None => Ok(message["result"].clone()),
+                },
+            ),
+            (Some("workspace/applyEdit"), Some(id)) => self.wire.events.send(Event::Apply {
                 id,
                 edit: params["edit"].clone(),
             }),
             (Some(method), Some(id)) => self.answer(method, id, params),
             (Some("textDocument/publishDiagnostics"), None) => {
-                self.events.send(Event::Diagnostics(params.clone()));
+                self.wire.events.send(Event::Diagnostics(params.clone()));
             }
             (Some("$/progress"), None) => self.progressed(params),
             _ => {}
@@ -108,26 +189,25 @@ impl Shared {
             | "workspace/inlayHint/refresh"
             | "workspace/codeLens/refresh"
             | "workspace/diagnostic/refresh" => {
-                self.events.send(Event::Refresh);
+                self.wire.events.send(Event::Refresh);
                 Value::Null
             }
             "window/workDoneProgress/create" | "window/showMessageRequest" => Value::Null,
             _ => {
                 return self.send(json!({
-                    "jsonrpc": "2.0",
                     "id": id,
                     "error": { "code": -32601, "message": "Not supported" },
                 }));
             }
         };
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        self.send(json!({ "id": id, "result": result }));
     }
 
     fn registered(&self, entries: &Value, adding: bool) {
         for entry in entries.as_array().into_iter().flatten() {
             if entry["method"] == "workspace/didChangeWatchedFiles" {
                 let id = entry["id"].to_string();
-                let mut watching = lock(&self.watching);
+                let mut watching = locked(&self.watching);
                 if adding {
                     watching.insert(id);
                 } else {
@@ -135,13 +215,13 @@ impl Shared {
                 }
             }
         }
-        self.events.send(Event::Watch);
+        self.wire.events.send(Event::Watch);
     }
 
     fn progressed(&self, params: &Value) {
         let token = params["token"].to_string();
         let value = &params["value"];
-        let mut progress = lock(&self.progress);
+        let mut progress = locked(&self.progress);
         match value["kind"].as_str() {
             Some("begin") => {
                 let title = value["title"].as_str().unwrap_or_default().to_owned();
@@ -153,19 +233,7 @@ impl Shared {
             _ => return,
         }
         drop(progress);
-        self.events.send(Event::Progress);
-    }
-
-    fn close(&self) {
-        let mut pending = lock(&self.pending);
-        pending.closed = true;
-        for (_, waiting) in pending.waiting.drain() {
-            waiting.send(Err(GONE.to_owned()));
-        }
-        drop(pending);
-        lock(&self.out).take();
-        lock(&self.progress).clear();
-        self.events.send(Event::Exited);
+        self.wire.events.send(Event::Progress);
     }
 }
 
@@ -180,23 +248,16 @@ impl Reply {
     pub async fn receive(mut self) -> Answer {
         let answer = self.inbox.receive().await.pop_front();
         self.answered = true;
-        answer.unwrap_or_else(|| Err(GONE.to_owned()))
+        answer.expect("a mailbox is never empty when it wakes")
     }
 }
 
 impl Drop for Reply {
     fn drop(&mut self) {
-        if !self.answered
-            && lock(&self.shared.pending)
-                .waiting
-                .remove(&self.id)
-                .is_some()
-        {
-            self.shared.send(json!({
-                "jsonrpc": "2.0",
-                "method": "$/cancelRequest",
-                "params": { "id": self.id },
-            }));
+        let pending = &self.shared.wire.pending;
+        if !self.answered && locked(pending).waiting.remove(&self.id).is_some() {
+            self.shared
+                .send(json!({ "method": "$/cancelRequest", "params": { "id": self.id } }));
         }
     }
 }
@@ -207,56 +268,34 @@ pub struct Connection(Arc<Shared>);
 impl Connection {
     pub fn new(
         reader: impl Read + Send + 'static,
-        mut writer: impl Write + Send + 'static,
+        writer: impl Write + Send + 'static,
         folder: Value,
         configuration: Value,
         events: Mailbox<Event>,
     ) -> io::Result<Self> {
-        let (out, outgoing) = mpsc::channel::<Value>();
         let shared = Arc::new(Shared {
-            next: AtomicI64::new(1),
-            pending: Mutex::default(),
-            out: Mutex::new(Some(out)),
-            events,
+            wire: Wire::new("language", GONE, writer, events)?,
             progress: Mutex::default(),
             watching: Mutex::default(),
             configuration,
             folder,
         });
-        thread::Builder::new()
-            .name("language-write".to_owned())
-            .spawn(move || {
-                for message in outgoing {
-                    if write(&mut writer, &message).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        let reading = shared.clone();
-        thread::Builder::new()
-            .name("language-read".to_owned())
-            .spawn(move || {
-                let mut reader = BufReader::new(reader);
-                while let Ok(Some(message)) = read(&mut reader) {
-                    reading.receive(message);
-                }
-                reading.close();
-            })?;
+        let hearing = shared.clone();
+        listen("language", reader, move |message| match message {
+            Some(message) => hearing.receive(message),
+            None => {
+                locked(&hearing.progress).clear();
+                hearing.wire.close(Event::Exited);
+            }
+        })?;
         Ok(Self(shared))
     }
 
     pub fn request(&self, method: &str, params: Value) -> Reply {
-        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
-        let inbox = Mailbox::new();
-        let mut pending = lock(&self.0.pending);
-        if pending.closed {
-            inbox.send(Err(GONE.to_owned()));
-        } else {
-            pending.waiting.insert(id, inbox.clone());
-        }
-        drop(pending);
+        let id = self.0.wire.number();
+        let inbox = self.0.wire.wait_for(id);
         self.0
-            .send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+            .send(json!({ "id": id, "method": method, "params": params }));
         Reply {
             id,
             inbox,
@@ -266,21 +305,19 @@ impl Connection {
     }
 
     pub fn notify(&self, method: &str, params: Value) {
-        self.0
-            .send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+        self.0.send(json!({ "method": method, "params": params }));
     }
 
     pub fn respond(&self, id: Value, result: Value) {
-        self.0
-            .send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        self.0.send(json!({ "id": id, "result": result }));
     }
 
     pub fn progress(&self) -> Option<String> {
-        lock(&self.0.progress).values().next().cloned()
+        locked(&self.0.progress).values().next().cloned()
     }
 
     pub fn watches(&self) -> bool {
-        !lock(&self.0.watching).is_empty()
+        !locked(&self.0.watching).is_empty()
     }
 }
 

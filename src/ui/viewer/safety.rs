@@ -1,13 +1,13 @@
 use super::format::{Encoding, Shape};
 use crate::files;
+use crate::mailbox::locked;
 use crate::system::folded;
 use gpui_kit::{App, AppContext as _};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -89,34 +89,27 @@ pub struct Drafts {
 
 impl Drafts {
     pub fn new(data: &Path, path: &Path) -> Self {
-        let mut hasher = DefaultHasher::new();
-        folded(&path.to_string_lossy()).hash(&mut hasher);
+        let name = files::hashed(folded(&path.to_string_lossy()));
         Self {
-            file: data
-                .join("drafts")
-                .join(format!("{:016x}.json", hasher.finish())),
+            file: data.join("drafts").join(format!("{name:016x}.json")),
             kept: Arc::default(),
         }
     }
 
-    fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub fn read(&self) -> Option<Draft> {
-        let draft = serde_json::from_slice(&fs::read(&self.file).ok()?).ok()?;
-        self.kept().own = true;
+        let draft = files::json(&self.file)?;
+        locked(&self.kept).own = true;
         Some(draft)
     }
 
     fn next(&self) -> u64 {
-        let mut kept = self.kept();
+        let mut kept = locked(&self.kept);
         kept.turn += 1;
         kept.turn
     }
 
     fn store(&self, turn: u64, draft: Option<&Draft>) -> io::Result<()> {
-        let mut kept = self.kept();
+        let mut kept = locked(&self.kept);
         if kept.turn != turn || (draft.is_none() && !kept.own) {
             return Ok(());
         }
@@ -155,7 +148,7 @@ pub fn save(
     known: Stamp,
     after_own: bool,
 ) -> io::Result<Option<Stamp>> {
-    let mut last = disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = locked(disk);
     let changed = fs::metadata(path).is_ok_and(|metadata| {
         let found = Stamp::of(&metadata);
         found != known && !(after_own && *last == Some(found))

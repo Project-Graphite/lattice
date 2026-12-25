@@ -56,7 +56,7 @@ fn number(version: &str) -> Option<[u64; 3]> {
         .ok()
 }
 
-fn agent(patience: Duration) -> ureq::Agent {
+pub fn agent(patience: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(patience))
         .http_status_as_error(false)

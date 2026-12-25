@@ -662,7 +662,9 @@ fn the_same_name_is_marked_and_its_only_implementation_opens(cx: &mut TestAppCon
         })
     });
     desktop.cx.update(|window, cx| {
-        language.update(cx, |language, cx| language.implementation(window, cx));
+        language.update(cx, |language, cx| {
+            language.places(Kind::Implementations, "implementation", window, cx)
+        });
     });
     until(desktop.cx, |_| *opened.borrow() == [(2, 8)]);
     desktop.done();

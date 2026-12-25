@@ -4,9 +4,11 @@ use crate::git::combine;
 use crate::git::manage::{self, Removal};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
+use crate::ui::parts::{HubExt, confirm, plural};
 use crate::ui::{Open, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
@@ -25,12 +27,17 @@ pub fn entry(
     })
 }
 
-pub fn plural(count: usize, one: &str) -> String {
-    if count == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{count} {one}s")
-    }
+pub fn act_on(
+    this: &Entity<SourcePanel>,
+    label: impl Into<SharedString>,
+    (doing, done): (&'static str, &'static str),
+    job: fn(&Path, &str) -> Result<(), String>,
+    target: String,
+) -> PopupMenuItem {
+    entry(this, label, move |this, _, cx| {
+        let target = target.clone();
+        this.work(doing, done, move |root| job(&root, &target), cx);
+    })
 }
 
 impl SourcePanel {
@@ -89,10 +96,7 @@ impl SourcePanel {
         let (this, hub) = (cx.entity(), self.hub.clone());
         let open = move |label: &'static str, open: Open| {
             let hub = hub.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                let open = open.clone();
-                hub.update(cx, |hub, cx| hub.open(open, cx));
-            })
+            PopupMenuItem::new(label).on_click(move |_, _, cx| hub.open(open.clone(), cx))
         };
         let shown = line.clone();
         let show = move |label: &'static str| {
@@ -125,31 +129,24 @@ impl SourcePanel {
                         },
                     ));
                     if staged || file.change == Change::Conflicted {
-                        menu
-                    } else {
-                        let menu = if file.change == Change::Untracked {
-                            let path = file.path.clone();
-                            menu.item(entry(&this, "Add to .gitignore", move |this, _, cx| {
-                                let path = path.clone();
-                                this.work(
-                                    "Ignoring",
-                                    "Added to .gitignore",
-                                    move |root| combine::ignore(&root, &path),
-                                    cx,
-                                );
-                            }))
-                        } else {
-                            menu
-                        };
-                        let file = file.clone();
-                        menu.item(entry(
-                            &this,
-                            "Discard change…",
-                            move |this, window, cx| {
-                                this.confirm_discard(file.clone(), window, cx);
-                            },
-                        ))
+                        return menu;
                     }
+                    menu.when(file.change == Change::Untracked, |menu| {
+                        menu.item(act_on(
+                            &this,
+                            "Add to .gitignore",
+                            ("Ignoring", "Added to .gitignore"),
+                            combine::ignore,
+                            file.path.clone(),
+                        ))
+                    })
+                    .item(entry(
+                        &this,
+                        "Discard change…",
+                        move |this, window, cx| {
+                            this.confirm_discard(file.clone(), window, cx);
+                        },
+                    ))
                 })
             }
             Line::Commit(at) => {
@@ -164,7 +161,6 @@ impl SourcePanel {
                         folder: Some(root.clone()),
                     };
                     let (hash, from) = (commit.hash.clone(), commit.hash.clone());
-                    let reverted = commit.hash.clone();
                     menu.min_w(px(200.))
                         .item(show("Open the commit"))
                         .item(open("Ask an agent", Open::About(about)))
@@ -178,41 +174,35 @@ impl SourcePanel {
                                 this.new_branch(Some(from.clone()), window, cx);
                             },
                         ))
-                        .item(entry(&this, "Revert this commit", move |this, _, cx| {
-                            let hash = reverted.clone();
-                            this.work(
-                                "Reverting",
-                                "Commit reverted",
-                                move |root| combine::revert(&root, &hash),
-                                cx,
-                            );
-                        }))
+                        .item(act_on(
+                            &this,
+                            "Revert this commit",
+                            ("Reverting", "Commit reverted"),
+                            combine::revert,
+                            commit.hash,
+                        ))
                 })
             }
             Line::Stash(at) => {
                 let hash = repository.stashes.get(at)?.hash.clone();
                 PopupMenu::build(window, cx, move |menu, _, _| {
-                    let (applied, popped, dropped) = (hash.clone(), hash.clone(), hash.clone());
+                    let dropped = hash.clone();
                     menu.min_w(px(200.))
                         .item(show("Open the changes"))
-                        .item(entry(&this, "Apply", move |this, _, cx| {
-                            let hash = applied.clone();
-                            this.work(
-                                "Applying",
-                                "Stash applied",
-                                move |root| manage::apply_stash(&root, &hash),
-                                cx,
-                            );
-                        }))
-                        .item(entry(&this, "Pop", move |this, _, cx| {
-                            let hash = popped.clone();
-                            this.work(
-                                "Applying",
-                                "Stash applied and dropped",
-                                move |root| manage::pop_stash(&root, &hash),
-                                cx,
-                            );
-                        }))
+                        .item(act_on(
+                            &this,
+                            "Apply",
+                            ("Applying", "Stash applied"),
+                            manage::apply_stash,
+                            hash.clone(),
+                        ))
+                        .item(act_on(
+                            &this,
+                            "Pop",
+                            ("Applying", "Stash applied and dropped"),
+                            manage::pop_stash,
+                            hash,
+                        ))
                         .separator()
                         .item(entry(&this, "Drop…", move |this, window, cx| {
                             this.drop_stash(dropped.clone(), window, cx);
@@ -224,25 +214,22 @@ impl SourcePanel {
                 let removable = at > 0 && root != folder;
                 PopupMenu::build(window, cx, move |menu, _, _| {
                     let revealed = folder.clone();
-                    let menu = menu
-                        .min_w(px(200.))
+                    menu.min_w(px(200.))
                         .item(show("Open as a workspace"))
                         .item(open("Terminal here", Open::Shell(Some(folder.clone()))))
                         .item(
                             PopupMenuItem::new(REVEAL)
                                 .on_click(move |_, _, cx| cx.reveal_path(&revealed)),
-                        );
-                    if !removable {
-                        return menu;
-                    }
-                    let folder = folder.clone();
-                    menu.separator().item(entry(
-                        &this,
-                        "Remove worktree…",
-                        move |this, window, cx| {
-                            this.remove_worktree(folder.clone(), window, cx);
-                        },
-                    ))
+                        )
+                        .when(removable, |menu| {
+                            menu.separator().item(entry(
+                                &this,
+                                "Remove worktree…",
+                                move |this, window, cx| {
+                                    this.remove_worktree(folder.clone(), window, cx);
+                                },
+                            ))
+                        })
                 })
             }
         })
@@ -262,8 +249,7 @@ impl SourcePanel {
         let fetches = self.hub.read(cx).settings.fetch_by_itself;
         let hub = self.hub.clone();
         PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = menu
-                .min_w(px(200.))
+            menu.min_w(px(200.))
                 .item(entry(&this, "Amend last commit", |this, window, cx| {
                     this.amend(window, cx);
                 }))
@@ -274,39 +260,34 @@ impl SourcePanel {
                 .item(entry(&this, "Stash changes…", |this, window, cx| {
                     this.stash(window, cx);
                 }))
-                .separator();
-            let menu = if free {
-                menu.item(entry(
-                    &this,
-                    "Merge a branch into this one…",
-                    |this, window, cx| this.merge(window, cx),
-                ))
-                .item(entry(
-                    &this,
-                    "Rebase onto a branch…",
-                    |this, window, cx| this.rebase(window, cx),
-                ))
-            } else {
-                menu
-            };
-            let menu = if both {
-                menu.item(entry(
-                    &this,
-                    "Replace the remote branch…",
-                    |this, window, cx| this.push_over(window, cx),
-                ))
-            } else {
-                menu
-            };
-            menu.separator().item(
-                PopupMenuItem::new("Fetch every 3 minutes")
-                    .checked(fetches)
-                    .on_click(move |_, _, cx| {
-                        hub.update(cx, |hub, cx| {
+                .separator()
+                .when(free, |menu| {
+                    menu.item(entry(
+                        &this,
+                        "Merge a branch into this one…",
+                        |this, window, cx| this.merge(window, cx),
+                    ))
+                    .item(entry(
+                        &this,
+                        "Rebase onto a branch…",
+                        |this, window, cx| this.rebase(window, cx),
+                    ))
+                })
+                .when(both, |menu| {
+                    menu.item(entry(
+                        &this,
+                        "Replace the remote branch…",
+                        |this, window, cx| this.push_over(window, cx),
+                    ))
+                })
+                .separator()
+                .item(
+                    PopupMenuItem::new("Fetch every 3 minutes")
+                        .checked(fetches)
+                        .on_click(move |_, _, cx| {
                             hub.change_settings(|now| now.fetch_by_itself = !fetches, cx);
-                        });
-                    }),
-            )
+                        }),
+                )
         })
     }
 
@@ -395,15 +376,13 @@ impl SourcePanel {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let this = cx.entity();
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Delete this branch?",
             format!("{name} is deleted from this repository, not from any remote."),
             "Delete",
-            move |window, cx| {
-                this.update(cx, |this, cx| {
-                    this.delete_checked(root.clone(), name.clone(), false, window, cx);
-                });
+            move |this, window, cx| {
+                this.delete_checked(root.clone(), name.clone(), false, window, cx);
             },
             window,
             cx,
@@ -424,26 +403,18 @@ impl SourcePanel {
             "Deleting",
             move |root| manage::delete_branch(&root, &branch, lose),
             move |this, removal, window, cx| match removal {
-                Removal::Done => this.say("Branch deleted", cx),
+                Removal::Done => this.hub.say("Branch deleted", cx),
                 Removal::WouldLose(count) | Removal::WouldLeave(count) => {
-                    let panel = cx.entity();
-                    dialogs::confirm(
+                    confirm(
+                        &cx.entity(),
                         "Lose unmerged work?",
                         format!(
                             "{name} has {} that the current branch does not have.",
                             plural(count, "commit")
                         ),
                         "Delete anyway",
-                        move |window, cx| {
-                            panel.update(cx, |this, cx| {
-                                this.delete_checked(
-                                    repository.clone(),
-                                    name.clone(),
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            });
+                        move |this, window, cx| {
+                            this.delete_checked(repository.clone(), name.clone(), true, window, cx);
                         },
                         window,
                         cx,
@@ -501,9 +472,8 @@ impl SourcePanel {
                         "Creating worktree",
                         move |root| manage::add_worktree(&root, &branch, &folder),
                         move |this, (), _, cx| {
-                            this.say("Worktree created", cx);
-                            this.hub
-                                .update(cx, |hub, cx| hub.open(Open::Workspace(made), cx));
+                            this.hub.say("Worktree created", cx);
+                            this.hub.open(Open::Workspace(made), cx);
                         },
                         window,
                         cx,
@@ -520,18 +490,16 @@ impl SourcePanel {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let this = cx.entity();
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Remove this worktree?",
             format!(
                 "The folder {} is deleted. Its branch stays.",
                 folder.display()
             ),
             "Remove",
-            move |window, cx| {
-                this.update(cx, |this, cx| {
-                    this.remove_checked(root.clone(), folder.clone(), false, window, cx);
-                });
+            move |this, window, cx| {
+                this.remove_checked(root.clone(), folder.clone(), false, window, cx);
             },
             window,
             cx,
@@ -553,7 +521,7 @@ impl SourcePanel {
             move |root| manage::remove_worktree(&root, &removed, lose),
             move |this, removal, window, cx| {
                 let (title, told) = match removal {
-                    Removal::Done => return this.say("Worktree removed", cx),
+                    Removal::Done => return this.hub.say("Worktree removed", cx),
                     Removal::WouldLose(count) => (
                         "Lose uncommitted changes?",
                         format!(
@@ -566,24 +534,16 @@ impl SourcePanel {
                         format!("{} that no branch or tag has", plural(count, "commit")),
                     ),
                 };
-                let panel = cx.entity();
-                dialogs::confirm(
+                confirm(
+                    &cx.entity(),
                     title,
                     format!(
                         "{} has {told}. They cannot be brought back.",
                         folder.display()
                     ),
                     "Remove anyway",
-                    move |window, cx| {
-                        panel.update(cx, |this, cx| {
-                            this.remove_checked(
-                                repository.clone(),
-                                folder.clone(),
-                                true,
-                                window,
-                                cx,
-                            );
-                        });
+                    move |this, window, cx| {
+                        this.remove_checked(repository.clone(), folder.clone(), true, window, cx);
                     },
                     window,
                     cx,
@@ -602,7 +562,7 @@ impl SourcePanel {
             !repository.status.staged.is_empty() || !repository.status.unstaged.is_empty()
         });
         if !changed {
-            self.fail("There is nothing to stash", cx);
+            self.hub.fail("There is nothing to stash", cx);
             return;
         }
         let this = cx.entity();
@@ -633,22 +593,20 @@ impl SourcePanel {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let this = cx.entity();
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Drop this stash?",
             "The changes it holds are thrown away.".to_owned(),
             "Drop",
-            move |_, cx| {
+            move |this, _, cx| {
                 let (hash, root) = (hash.clone(), root.clone());
-                this.update(cx, |this, cx| {
-                    this.work_at(
-                        root,
-                        "Dropping",
-                        "Stash dropped",
-                        move |root| manage::drop_stash(&root, &hash),
-                        cx,
-                    );
-                });
+                this.work_at(
+                    root,
+                    "Dropping",
+                    "Stash dropped",
+                    move |root| manage::drop_stash(&root, &hash),
+                    cx,
+                );
             },
             window,
             cx,
@@ -666,7 +624,7 @@ impl SourcePanel {
 
     fn amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(subject)) = (self.root.clone(), self.head_subject()) else {
-            self.fail("There is no commit to amend", cx);
+            self.hub.fail("There is no commit to amend", cx);
             return;
         };
         let message = self.message.read(cx).value().trim().to_owned();
@@ -674,7 +632,6 @@ impl SourcePanel {
             .repository
             .as_ref()
             .map_or(0, |repository| repository.status.staged.len());
-        let this = cx.entity();
         let told = format!(
             "\"{subject}\" takes in {} and {}.{}",
             plural(staged, "staged file"),
@@ -685,22 +642,21 @@ impl SourcePanel {
             },
             self.pushed()
         );
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Amend the last commit?",
             told,
             "Amend",
-            move |window, cx| {
+            move |this, window, cx| {
                 let (message, root) = (message.clone(), root.clone());
-                this.update(cx, |this, cx| {
-                    this.record(
-                        root,
-                        message,
-                        ("Amending", "Commit amended"),
-                        manage::amend,
-                        window,
-                        cx,
-                    );
-                });
+                this.record(
+                    root,
+                    message,
+                    ("Amending", "Commit amended"),
+                    manage::amend,
+                    window,
+                    cx,
+                );
             },
             window,
             cx,
@@ -709,28 +665,26 @@ impl SourcePanel {
 
     fn undo_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(subject)) = (self.root.clone(), self.head_subject()) else {
-            self.fail("There is no commit to undo", cx);
+            self.hub.fail("There is no commit to undo", cx);
             return;
         };
-        let this = cx.entity();
-        dialogs::confirm(
+        confirm(
+            &cx.entity(),
             "Undo the last commit?",
             format!(
                 "\"{subject}\" comes off the branch and its changes stay staged.{}",
                 self.pushed()
             ),
             "Undo commit",
-            move |_, cx| {
+            move |this, _, cx| {
                 let root = root.clone();
-                this.update(cx, |this, cx| {
-                    this.work_at(
-                        root,
-                        "Undoing",
-                        "Commit undone",
-                        |root| manage::undo_last_commit(&root),
-                        cx,
-                    );
-                });
+                this.work_at(
+                    root,
+                    "Undoing",
+                    "Commit undone",
+                    |root| manage::undo_last_commit(&root),
+                    cx,
+                );
             },
             window,
             cx,
@@ -759,18 +713,10 @@ impl SourcePanel {
                         state.set_value("", window, cx);
                     }
                 });
-                this.say(done, cx);
+                this.hub.say(done, cx);
             },
             window,
             cx,
         );
-    }
-
-    fn say(&self, text: &'static str, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.say(text, cx));
-    }
-
-    fn fail(&self, text: &'static str, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.fail(text, cx));
     }
 }

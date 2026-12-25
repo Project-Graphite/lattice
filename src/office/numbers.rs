@@ -254,13 +254,15 @@ fn read(code: &str) -> Section {
     section
 }
 
+fn dated(section: &Section) -> bool {
+    section
+        .pieces
+        .iter()
+        .any(|piece| matches!(piece, Piece::Date(_) | Piece::Elapsed(..)))
+}
+
 pub fn is_date(code: &str) -> bool {
-    sections(code).first().is_some_and(|first| {
-        read(first)
-            .pieces
-            .iter()
-            .any(|piece| matches!(piece, Piece::Date(_) | Piece::Elapsed(..)))
-    })
+    dated(&read(&sections(code)[0]))
 }
 
 fn fits(only: &(String, f64), value: f64) -> bool {
@@ -319,11 +321,7 @@ pub fn shown(value: f64, code: &str, since_1904: bool) -> Shown {
     };
     let signed = value < 0. && (at == 0 || conditional);
     let section = parts.swap_remove(at);
-    let dated = section
-        .pieces
-        .iter()
-        .any(|piece| matches!(piece, Piece::Date(_) | Piece::Elapsed(..)));
-    let text = if dated {
+    let text = if dated(&section) {
         date(value, &section.pieces, since_1904)
     } else {
         let mut value = value.abs();
@@ -498,23 +496,14 @@ fn date(value: f64, pieces: &[Piece], since_1904: bool) -> String {
     let (hour, minute, second) = (of_day / 3_600, of_day / 60 % 60, of_day % 60);
     let half = pieces.iter().any(|piece| matches!(piece, Piece::Half(_)));
     let hours = if half { (hour + 11) % 12 + 1 } else { hour };
-    let units = pieces
-        .iter()
-        .enumerate()
-        .filter_map(|(at, piece)| match piece {
-            Piece::Date(part) => part.chars().next().map(|unit| (at, unit)),
-            Piece::Elapsed(unit, _) => Some((at, *unit)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let unit = |piece: &Piece| match piece {
+        Piece::Date(part) => part.chars().next(),
+        Piece::Elapsed(unit, _) => Some(*unit),
+        _ => None,
+    };
     let is_minute = |at: usize| {
-        let Some(place) = units.iter().position(|(known, _)| *known == at) else {
-            return false;
-        };
-        place
-            .checked_sub(1)
-            .is_some_and(|before| units[before].1 == 'h')
-            || units.get(place + 1).is_some_and(|(_, unit)| *unit == 's')
+        pieces[..at].iter().rev().find_map(unit) == Some('h')
+            || pieces[at + 1..].iter().find_map(unit) == Some('s')
     };
     let mut out = String::new();
     for (at, piece) in pieces.iter().enumerate() {
@@ -540,26 +529,20 @@ fn date(value: f64, pieces: &[Piece], since_1904: bool) -> String {
             }
             Piece::Date(form) => {
                 let least = form.len().min(2);
-                match form.as_bytes()[0] {
-                    b'y' if form.len() <= 2 => {
-                        out.push_str(&format!("{:02}", year.rem_euclid(100)));
-                    }
-                    b'y' => out.push_str(&format!("{year:04}")),
-                    b'm' if is_minute(at) => out.push_str(&format!("{minute:0>least$}")),
-                    b'm' => match form.len() {
-                        1 | 2 => out.push_str(&format!("{month:0>least$}")),
-                        3 => out.push_str(&MONTHS[month - 1][..3]),
-                        5 => out.push_str(&MONTHS[month - 1][..1]),
-                        _ => out.push_str(MONTHS[month - 1]),
-                    },
-                    b'd' => match form.len() {
-                        1 | 2 => out.push_str(&format!("{day:0>least$}")),
-                        3 => out.push_str(&DAYS[weekday][..3]),
-                        _ => out.push_str(DAYS[weekday]),
-                    },
-                    b'h' => out.push_str(&format!("{hours:0>least$}")),
-                    _ => out.push_str(&format!("{second:0>least$}")),
-                }
+                out.push_str(&match (form.as_bytes()[0], form.len()) {
+                    (b'y', ..=2) => format!("{:02}", year.rem_euclid(100)),
+                    (b'y', _) => format!("{year:04}"),
+                    (b'm', _) if is_minute(at) => format!("{minute:0>least$}"),
+                    (b'm', ..=2) => format!("{month:0>least$}"),
+                    (b'm', 3) => MONTHS[month - 1][..3].to_owned(),
+                    (b'm', 5) => MONTHS[month - 1][..1].to_owned(),
+                    (b'm', _) => MONTHS[month - 1].to_owned(),
+                    (b'd', ..=2) => format!("{day:0>least$}"),
+                    (b'd', 3) => DAYS[weekday][..3].to_owned(),
+                    (b'd', _) => DAYS[weekday].to_owned(),
+                    (b'h', _) => format!("{hours:0>least$}"),
+                    _ => format!("{second:0>least$}"),
+                });
             }
             _ => {}
         }

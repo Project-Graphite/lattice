@@ -1,7 +1,8 @@
 use crate::agents::Agent;
 use crate::custom;
+use crate::files;
 use crate::system::{self, Quietly};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -464,7 +465,7 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
-    let run = |run: &Run| serde_json::json!([run.program, run.args, run.folder]);
+    let run = |run: &Run| json!([run.program, run.args, run.folder]);
     let scripts = files
         .iter()
         .filter(|(name, _)| name != MANIFEST)
@@ -476,12 +477,12 @@ fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
         + manifest.tables.len()
         + manifest.places.len()
         > 1;
-    let mut runs = serde_json::json!({
+    let mut runs = json!({
         "pages": manifest.pages.iter()
             .map(|page| (several.then_some(&page.title), &page.url))
             .collect::<Vec<_>>(),
         "commands": manifest.commands.iter()
-            .map(|command| serde_json::json!([
+            .map(|command| json!([
                 several.then_some(&command.title),
                 run(&command.run),
                 command.quietly,
@@ -489,7 +490,7 @@ fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
             ]))
             .collect::<Vec<_>>(),
         "panels": manifest.panels.iter()
-            .map(|panel| serde_json::json!([
+            .map(|panel| json!([
                 several.then_some(&panel.title),
                 run(&panel.run),
                 panel.every,
@@ -506,7 +507,7 @@ fn fingerprint(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> String {
             .tables
             .iter()
             .map(|table| {
-                serde_json::json!([
+                json!([
                     several.then_some(&table.title),
                     run(&table.run),
                     table.every
@@ -553,10 +554,7 @@ pub fn read(folder: &Path) -> Mod {
 }
 
 pub fn load(mods: &Path) -> Vec<Mod> {
-    let mut found = fs::read_dir(mods)
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut found = files::entries(mods)
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
         .map(|path| read(&path))
@@ -585,6 +583,11 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
         Some(folder) => format!(" in {folder}"),
         None => String::new(),
     };
+    let again = |every: Option<u64>, when: &str| {
+        every
+            .map(|every| format!(" and every {every} seconds while {when}"))
+            .unwrap_or_default()
+    };
     let mut lines = Vec::new();
     for command in &manifest.commands {
         let how = if command.quietly {
@@ -607,14 +610,11 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
         ));
     }
     for panel in &manifest.panels {
-        let again = panel
-            .every
-            .map(|every| format!(" and every {every} seconds while you see it"))
-            .unwrap_or_default();
         lines.push((
             format!(
-                "Runs when you open the panel \"{}\"{again}{}",
+                "Runs when you open the panel \"{}\"{}{}",
                 panel.title,
+                again(panel.every, "you see it"),
                 where_(&panel.run)
             ),
             words(&panel.run),
@@ -630,13 +630,10 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
         }
     }
     for table in &manifest.tables {
-        let again = table
-            .every
-            .map(|every| format!(" and every {every} seconds while an agent works"))
-            .unwrap_or_default();
         lines.push((
             format!(
-                "Runs when you open the round table{again}, to seat \"{}\"",
+                "Runs when you open the round table{}, to seat \"{}\"",
+                again(table.every, "an agent works"),
                 table.title
             ),
             words(&table.run),
@@ -702,11 +699,7 @@ fn printed(output: &str, field: &str) -> Result<Value, String> {
     let value = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}').trim())
         .map_err(|error| format!("The command did not print JSON: {error}"))?;
     Ok(match value {
-        Value::Array(items) => Value::Object(
-            [(field.to_owned(), Value::Array(items))]
-                .into_iter()
-                .collect(),
-        ),
+        Value::Array(items) => json!({ field: items }),
         other => other,
     })
 }

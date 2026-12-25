@@ -1,3 +1,4 @@
+use crate::files::with_ending;
 use crate::finder::split_position;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -80,15 +81,7 @@ pub fn leave(handed: &[Handed], data: &Path) -> io::Result<()> {
 }
 
 pub fn take(data: &Path) -> Vec<Handed> {
-    let mut notes = fs::read_dir(folder(data))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
-        .collect::<Vec<_>>();
-    notes.sort();
-    notes
+    with_ending(&folder(data), "json")
         .iter()
         .filter_map(|note| {
             let read = fs::read(note).ok()?;

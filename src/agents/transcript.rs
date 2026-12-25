@@ -158,10 +158,7 @@ pub fn said(agent: Agent, line: &str) -> Option<Said> {
         .join("\n\n");
     (!text.is_empty()).then(|| Said {
         by_you,
-        at_ms: line["timestamp"]
-            .as_str()
-            .or(line["created_at"].as_str())
-            .and_then(text::iso_ms),
+        at_ms: text::at_ms(&line),
         text,
     })
 }
@@ -208,16 +205,13 @@ fn thought(text: &str, entries: &mut Vec<Entry>) {
 
 fn step(step: Step, line: &Value, entries: &mut Vec<Entry>) {
     entries.push(Entry::Step(Box::new(Step {
-        at_ms: ["timestamp", "created_at"]
-            .iter()
-            .find_map(|key| line[key].as_str())
-            .and_then(text::iso_ms),
+        at_ms: text::at_ms(line),
         ..step
     })));
 }
 
 fn claude(line: &Value, read: &mut Found) {
-    let kind = line["type"].as_str().unwrap_or_default();
+    let kind = text::of(&line["type"]);
     if line["isSidechain"] == true || line["isMeta"] == true {
         return;
     }
@@ -234,7 +228,7 @@ fn claude(line: &Value, read: &mut Found) {
             }));
             for block in blocks {
                 match block["type"].as_str() {
-                    Some("text") => user(block["text"].as_str().unwrap_or_default(), entries),
+                    Some("text") => user(text::of(&block["text"]), entries),
                     Some("image") => entries.extend(steps::picture(block).map(Entry::Picture)),
                     _ => {}
                 }
@@ -244,17 +238,13 @@ fn claude(line: &Value, read: &mut Found) {
             let on_the_way = line["message"]["stop_reason"] == "tool_use";
             for block in blocks {
                 match block["type"].as_str() {
-                    Some("text") => reply(
-                        block["text"].as_str().unwrap_or_default(),
-                        on_the_way,
-                        entries,
-                    ),
+                    Some("text") => reply(text::of(&block["text"]), on_the_way, entries),
                     Some("thinking") => {
-                        thought(block["thinking"].as_str().unwrap_or_default(), entries);
+                        thought(text::of(&block["thinking"]), entries);
                     }
                     Some("tool_use") => step(
                         Step::new(
-                            block["id"].as_str().unwrap_or_default(),
+                            text::of(&block["id"]),
                             block["name"].as_str().unwrap_or("Tool"),
                             &block["input"],
                         ),
@@ -268,7 +258,7 @@ fn claude(line: &Value, read: &mut Found) {
         ("attachment", _) => {
             let said = &line["attachment"];
             if said["type"] == "queued_command" && said["origin"]["kind"] == "human" {
-                user(said["prompt"].as_str().unwrap_or_default(), entries);
+                user(text::of(&said["prompt"]), entries);
             }
         }
         ("system", _) if line["subtype"] == "compact_boundary" => {
@@ -283,9 +273,9 @@ fn codex(line: &Value, read: &mut Found) {
     let item = &line["payload"];
     match (line["type"].as_str(), item["type"].as_str()) {
         (Some("response_item"), Some("message")) => {
-            for part in item["content"].as_array().into_iter().flatten() {
+            for part in text::each(&item["content"]) {
                 entries.extend(steps::picture(part).map(Entry::Picture));
-                let text = part["text"].as_str().unwrap_or_default();
+                let text = text::of(&part["text"]);
                 match item["role"].as_str() {
                     Some("user") => user(text, entries),
                     Some("assistant") => {
@@ -313,7 +303,7 @@ fn codex(line: &Value, read: &mut Found) {
             ]
             .contains(&name)
             {
-                let id = item["call_id"].as_str().unwrap_or_default();
+                let id = text::of(&item["call_id"]);
                 step(Step::new(id, name, input), line, entries);
             }
         }
@@ -335,14 +325,14 @@ fn codex_item(line: &Value, read: &mut Found) {
     let item = &line["payload"]["item"];
     match item["type"].as_str() {
         Some("Reasoning") => {
-            let parts = item["summary_text"].as_array().into_iter().flatten();
+            let parts = text::each(&item["summary_text"]);
             let parts = parts.filter_map(Value::as_str).collect::<Vec<_>>();
             thought(&parts.join("\n\n"), &mut read.entries);
         }
         Some("ContextCompaction") => read.entries.push(Entry::Mark(SUMMARISED.to_owned())),
         Some("AgentMessage") if item["delivery"] == "async" => {
-            for part in item["content"].as_array().into_iter().flatten() {
-                let text = part["text"].as_str().unwrap_or_default();
+            for part in text::each(&item["content"]) {
+                let text = text::of(&part["text"]);
                 reply(text, item["phase"] == "commentary", &mut read.entries);
             }
         }
@@ -367,14 +357,14 @@ fn antigravity(line: &Value, read: &mut Found) {
     let at = line["step_index"].as_u64();
     match line["type"].as_str() {
         Some("USER_INPUT") => {
-            let said = line["content"].as_str().unwrap_or_default();
+            let said = text::of(&line["content"]);
             let said = text::spoken(said).unwrap_or(said);
             user(said.strip_prefix("/plan ").unwrap_or(said), entries);
         }
         Some("PLANNER_RESPONSE") => {
-            thought(line["thinking"].as_str().unwrap_or_default(), entries);
-            reply(line["content"].as_str().unwrap_or_default(), false, entries);
-            let calls = line["tool_calls"].as_array().into_iter().flatten();
+            thought(text::of(&line["thinking"]), entries);
+            reply(text::of(&line["content"]), false, entries);
+            let calls = text::each(&line["tool_calls"]);
             for (call, id) in calls.zip(at.unwrap_or_default() + 1..) {
                 step(steps::antigravity(call, id), line, entries);
             }

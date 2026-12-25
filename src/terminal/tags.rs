@@ -1,5 +1,5 @@
-use super::links::PROMPT_LOOKED_FOR;
-use super::{Launch, shell_name};
+use super::links::lines_above;
+use super::{Launch, shell_name, text_of};
 use crate::office::decoded;
 use crate::wsl;
 use alacritty_terminal::Term;
@@ -142,10 +142,8 @@ impl Tags {
     }
 
     pub fn folder_above<T>(&self, term: &Term<T>, line: Line) -> Option<PathBuf> {
-        (term.topmost_line().0..=line.0)
-            .rev()
-            .take(PROMPT_LOOKED_FOR)
-            .find_map(|line| self.prompt(term, Line(line)))
+        lines_above(term, line)
+            .find_map(|line| self.prompt(term, line))
             .map(|prompt| self.outside(&prompt.folder))
     }
 
@@ -198,12 +196,7 @@ impl Tags {
 
     pub fn output<T>(&self, term: &Term<T>, number: u32) -> Option<String> {
         let (_, typed, next) = self.lines(term, number)?;
-        let text = (typed + 1 < next).then(|| {
-            term.bounds_to_string(
-                Point::new(Line(typed + 1), Column(0)),
-                Point::new(Line(next - 1), term.last_column()),
-            )
-        });
+        let text = (typed + 1 < next).then(|| text_of(term, Line(typed + 1), Line(next - 1)));
         Some(text.unwrap_or_default().trim_end().to_owned())
     }
 

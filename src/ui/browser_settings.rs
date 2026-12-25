@@ -1,5 +1,6 @@
 use super::browser_links::{Target, labelled, targets};
 use super::controls::{ticks, toggle};
+use super::parts::HubExt;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
@@ -59,9 +60,7 @@ impl Render for BrowserSettings {
                 .child(labelled(&target))
                 .on_click(move |_, _, cx| {
                     let links = links.clone();
-                    hub.update(cx, |hub, cx| {
-                        hub.change_settings(|settings| settings.links_in = links, cx)
-                    });
+                    hub.change_settings(|settings| settings.links_in = links, cx);
                 })
         });
         let start = self.hub.clone();
@@ -111,18 +110,16 @@ impl Render for BrowserSettings {
                 let on = settings.suggest_from.contains(&folder);
                 toggle(("suggest-from", at), on, cx, move |on, cx| {
                     let folder = folder.clone();
-                    hub.update(cx, |hub, cx| {
-                        hub.change_settings(
-                            |settings| {
-                                if on {
-                                    settings.suggest_from.insert(folder);
-                                } else {
-                                    settings.suggest_from.remove(&folder);
-                                }
-                            },
-                            cx,
-                        )
-                    });
+                    hub.change_settings(
+                        |settings| {
+                            if on {
+                                settings.suggest_from.insert(folder);
+                            } else {
+                                settings.suggest_from.remove(&folder);
+                            }
+                        },
+                        cx,
+                    );
                 })
                 .child(labelled(&target))
                 .tooltip(target.label)

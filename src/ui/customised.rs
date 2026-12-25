@@ -1,3 +1,4 @@
+use super::parts::spawn_then;
 use super::{Hub, HubEvent, Open};
 use crate::agents::{Agent, launch};
 use crate::beacon::Source;
@@ -13,7 +14,7 @@ use crate::terminal::Launch;
 use crate::watch;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -51,16 +52,12 @@ impl Hub {
 
     pub fn look_for_agents(&mut self, cx: &mut Context<Self>) {
         let home = self.paths.home.clone();
-        let looking = cx.background_spawn(async move { launch::installed(&home) });
-        cx.spawn(async move |this, cx| {
-            let installed = looking.await;
-            this.update(cx, |this, cx| {
-                if this.installed != installed {
-                    this.installed = installed;
-                    cx.notify();
-                }
-            })
-            .ok();
+        let looking = async move { launch::installed(&home) };
+        spawn_then(cx, looking, |this, installed, cx| {
+            if this.installed != installed {
+                this.installed = installed;
+                cx.notify();
+            }
         })
         .detach();
     }
@@ -302,18 +299,14 @@ impl Hub {
 
     pub fn reload_mods(&mut self, cx: &mut Context<Self>) {
         let folder = self.mods_folder();
-        let loading = cx.background_spawn(async move { mods::load(&folder) });
-        self._mods_loading = Some(cx.spawn(async move |this, cx| {
-            let found = loading.await;
-            this.update(cx, |this, cx| {
-                if this.mods != found {
-                    this.mods = found;
-                    this.follow_tables(cx);
-                    cx.emit(HubEvent::Customised);
-                    cx.notify();
-                }
-            })
-            .ok();
+        let loading = async move { mods::load(&folder) };
+        self._mods_loading = Some(spawn_then(cx, loading, |this, found, cx| {
+            if this.mods != found {
+                this.mods = found;
+                this.follow_tables(cx);
+                cx.emit(HubEvent::Customised);
+                cx.notify();
+            }
         }));
     }
 
@@ -343,8 +336,8 @@ impl Hub {
                 program,
                 args,
                 cwd: Some(folder),
-                env: HashMap::new(),
                 image_paste: b"\x16",
+                ..Launch::default()
             };
             self.open(
                 Open::Run {
@@ -356,17 +349,13 @@ impl Hub {
             return;
         }
         let (run, title) = (run.clone(), title.to_owned());
-        let running = cx.background_spawn(async move { mods::run_quietly(&run, &folder) });
-        cx.spawn(async move |this, cx| {
-            let done = running.await;
-            this.update(cx, |this, cx| match done {
-                Ok(output) => {
-                    let first = output.lines().map(str::trim).find(|line| !line.is_empty());
-                    this.say(format!("{title}: {}", first.unwrap_or("done")), cx);
-                }
-                Err(problem) => this.fail(format!("{title}: {problem}"), cx),
-            })
-            .ok();
+        let running = async move { mods::run_quietly(&run, &folder) };
+        spawn_then(cx, running, move |this, done, cx| match done {
+            Ok(output) => {
+                let first = output.lines().map(str::trim).find(|line| !line.is_empty());
+                this.say(format!("{title}: {}", first.unwrap_or("done")), cx);
+            }
+            Err(problem) => this.fail(format!("{title}: {problem}"), cx),
         })
         .detach();
     }
@@ -464,45 +453,47 @@ impl Hub {
     pub fn mod_items(&self, wanted: ModPart) -> Vec<Item> {
         let mut items = Vec::new();
         for (found, manifest) in self.active_mods() {
-            let id = &found.id;
             let own = manifest.icon.as_deref();
+            let mut add = |at, icon, title: &String, feature| {
+                items.push(item(
+                    wanted.key(&found.id, at),
+                    icon,
+                    title.clone(),
+                    feature,
+                ));
+            };
             match wanted {
-                ModPart::Page if self.on("web") => {
-                    items.extend(manifest.pages.iter().enumerate().map(|(at, page)| {
-                        item(
-                            wanted.key(id, at),
+                ModPart::Page if !self.on("web") => {}
+                ModPart::Page => {
+                    for (at, page) in manifest.pages.iter().enumerate() {
+                        add(
+                            at,
                             mod_icon(page.icon.as_deref().or(own)),
-                            page.title.clone(),
+                            &page.title,
                             "web",
-                        )
-                    }));
+                        );
+                    }
                 }
                 ModPart::Panel => {
-                    items.extend(manifest.panels.iter().enumerate().map(|(at, panel)| {
-                        item(
-                            wanted.key(id, at),
+                    for (at, panel) in manifest.panels.iter().enumerate() {
+                        add(
+                            at,
                             mod_icon(panel.icon.as_deref().or(own)),
-                            panel.title.clone(),
+                            &panel.title,
                             "",
-                        )
-                    }));
+                        );
+                    }
                 }
                 ModPart::Command => {
-                    items.extend(manifest.commands.iter().enumerate().map(|(at, command)| {
-                        item(wanted.key(id, at), mod_icon(own), command.title.clone(), "")
-                    }));
+                    for (at, command) in manifest.commands.iter().enumerate() {
+                        add(at, mod_icon(own), &command.title, "");
+                    }
                 }
                 ModPart::Place => {
-                    items.extend(manifest.places.iter().enumerate().map(|(at, place)| {
-                        item(
-                            wanted.key(id, at),
-                            IconName::Folder,
-                            place.title.clone(),
-                            "",
-                        )
-                    }));
+                    for (at, place) in manifest.places.iter().enumerate() {
+                        add(at, IconName::Folder, &place.title, "");
+                    }
                 }
-                ModPart::Page => {}
             }
         }
         items
@@ -546,13 +537,17 @@ impl Hub {
         top.extend(self.mod_items(ModPart::Panel));
         top.push(item("notes", IconName::NotebookPen, "Notes", "strata"));
         top.retain(|item| self.on(item.feature));
-        let keys = top
+        self.in_rail_order(&top, place_of)
+    }
+
+    fn in_rail_order(&self, items: &[Item], place: fn(&str) -> &str) -> Vec<Item> {
+        let keys = items
             .iter()
-            .map(|item| place_of(&item.key))
+            .map(|item| place(&item.key))
             .collect::<Vec<_>>();
         custom::in_order(&keys, &self.custom().rail)
             .into_iter()
-            .filter_map(|key| top.iter().find(|item| place_of(&item.key) == key).cloned())
+            .filter_map(|key| items.iter().find(|item| place(&item.key) == key).cloned())
             .collect()
     }
 
@@ -572,14 +567,7 @@ impl Hub {
         ];
         tools.extend(self.mod_items(ModPart::Page));
         tools.retain(|item| self.on(item.feature));
-        let keys = tools
-            .iter()
-            .map(|item| item.key.as_ref())
-            .collect::<Vec<_>>();
-        custom::in_order(&keys, &self.custom().rail)
-            .into_iter()
-            .filter_map(|key| tools.iter().find(|item| item.key == key).cloned())
-            .collect()
+        self.in_rail_order(&tools, |key| key)
     }
 
     pub fn tools_in(&self, area: Area) -> Vec<Item> {
@@ -698,18 +686,14 @@ impl Hub {
 
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let looked = path.clone();
-        let looking = cx.background_spawn(async move { std::fs::metadata(looked) });
-        cx.spawn(async move |this, cx| {
-            let found = looking.await;
-            this.update(cx, |this, cx| match found {
-                Ok(found) if found.is_dir() => {
-                    this.set_folder(path, cx);
-                    this.open(Open::Folder, cx);
-                }
-                Ok(_) => this.open(Open::File(path), cx),
-                Err(error) => this.fail(format!("{}: {error}", path.display()), cx),
-            })
-            .ok();
+        let looking = async move { std::fs::metadata(looked) };
+        spawn_then(cx, looking, move |this, found, cx| match found {
+            Ok(found) if found.is_dir() => {
+                this.set_folder(path, cx);
+                this.open(Open::Folder, cx);
+            }
+            Ok(_) => this.open(Open::File(path), cx),
+            Err(error) => this.fail(format!("{}: {error}", path.display()), cx),
         })
         .detach();
     }

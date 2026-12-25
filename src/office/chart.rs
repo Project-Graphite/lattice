@@ -1,8 +1,10 @@
 use super::color::{Color, Theme};
 use super::numbers;
-use super::package::Package;
+use super::package::{Package, followed};
+use super::shapes::Art;
 use super::xml::{
-    self, Node, attr, escaped, find, inner_text, is_on, kid, kids, name, numeric, under, val,
+    self, Node, attr, escaped, find, inner_text, is_set, kid, kids, name, named, numeric, under,
+    val, valued,
 };
 use std::f32::consts::PI;
 use std::fmt::Write as _;
@@ -19,8 +21,9 @@ enum Kind {
     Points,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Pile {
+    #[default]
     No,
     Up,
     Full,
@@ -38,6 +41,7 @@ struct Series {
     format: String,
 }
 
+#[derive(Default)]
 struct Chart {
     title: Option<String>,
     names: Vec<String>,
@@ -54,6 +58,19 @@ struct Chart {
     format: Option<String>,
 }
 
+impl Series {
+    fn value(&self, at: usize) -> Option<f64> {
+        self.values.get(at).copied().flatten()
+    }
+
+    fn color_of(&self, at: usize, usual: Color) -> Color {
+        self.parts
+            .iter()
+            .find(|(point, _)| *point == at)
+            .map_or(usual, |(_, color)| *color)
+    }
+}
+
 fn cached(holder: Node) -> Vec<Option<String>> {
     let Some(cache) = holder.descendants().find(|node| {
         matches!(
@@ -63,13 +80,12 @@ fn cached(holder: Node) -> Vec<Option<String>> {
     }) else {
         return Vec::new();
     };
-    let count = val(cache, "ptCount")
-        .or_else(|| val(cache.parent_element()?, "ptCount"))
-        .and_then(|count| count.parse::<usize>().ok())
+    let count = valued::<usize>(cache, "ptCount")
+        .or_else(|| valued(cache.parent_element(), "ptCount"))
         .unwrap_or_default()
         .min(20_000);
     let mut points = vec![None; count];
-    for point in kids(cache).into_iter().filter(|node| name(*node) == "pt") {
+    for point in named(cache, "pt") {
         if let Some(at) = numeric::<usize>(point, "idx").filter(|at| *at < 20_000) {
             if at >= points.len() {
                 points.resize(at + 1, None);
@@ -82,9 +98,8 @@ fn cached(holder: Node) -> Vec<Option<String>> {
 
 fn values(holder: Option<Node>) -> Vec<Option<f64>> {
     holder
-        .map(cached)
-        .unwrap_or_default()
         .into_iter()
+        .flat_map(cached)
         .map(|value| value?.trim().parse().ok())
         .collect()
 }
@@ -101,9 +116,9 @@ fn words(holder: Node) -> Option<String> {
 fn painted(node: Node, theme: &Theme) -> Option<Color> {
     let looks = kid(node, "spPr")?;
     let solid = |node: Node| {
-        kids(node).into_iter().find_map(|fill| match name(fill) {
+        kids(node).find_map(|fill| match name(fill) {
             "solidFill" => theme.color_in(fill, None),
-            "gradFill" => find(fill, "gs").and_then(|stop| theme.color_in(stop, None)),
+            "gradFill" => theme.color_in(find(fill, "gs"), None),
             _ => None,
         })
     };
@@ -116,23 +131,13 @@ impl Chart {
         let area = kid(chart, "plotArea")?;
         let mut read = Self {
             title: kid(chart, "title").map(|title| words(title).unwrap_or_default()),
-            names: Vec::new(),
-            series: Vec::new(),
-            sideways: false,
-            pile: Pile::No,
             gap: 1.5,
-            overlap: 0.,
-            hole: 0.,
             legend: kid(chart, "legend").map(|legend| match val(legend, "legendPos") {
-                Some("r" | "tr") => "right",
-                Some("l") => "right",
+                Some("r" | "tr" | "l") => "right",
                 Some("t") => "top",
                 _ => "bottom",
             }),
-            lowest: None,
-            highest: None,
-            titles: [None, None],
-            format: None,
+            ..Self::default()
         };
         for part in kids(area) {
             let kind = match name(part) {
@@ -141,28 +146,21 @@ impl Chart {
                 "areaChart" | "area3DChart" => Kind::Area,
                 "pieChart" | "pie3DChart" | "ofPieChart" => Kind::Pie,
                 "doughnutChart" => {
-                    read.hole = val(part, "holeSize")
-                        .and_then(|size| size.parse::<f32>().ok())
-                        .unwrap_or(50.)
-                        / 100.;
+                    read.hole = valued(part, "holeSize").unwrap_or(50.) / 100.;
                     Kind::Pie
                 }
                 "scatterChart" | "bubbleChart" => Kind::Points,
                 "valAx" => {
                     let scale = kid(part, "scaling");
-                    let edge = |which| val(scale?, which)?.parse().ok();
+                    let edge = |which| valued(scale, which);
                     read.lowest = read.lowest.or_else(|| edge("min"));
                     read.highest = read.highest.or_else(|| edge("max"));
                     if read.titles[1].is_none() {
                         read.titles[1] = kid(part, "title").and_then(words);
                     }
-                    if read.format.is_none() {
-                        read.format = kid(part, "numFmt")
-                            .filter(|format| {
-                                !attr(*format, "sourceLinked").is_some_and(|on| is_on(Some(on)))
-                            })
-                            .and_then(|format| attr(format, "formatCode"))
-                            .map(str::to_owned);
+                    let format = kid(part, "numFmt");
+                    if read.format.is_none() && !is_set(format, "sourceLinked") {
+                        read.format = attr(format, "formatCode").map(str::to_owned);
                     }
                     continue;
                 }
@@ -193,14 +191,12 @@ impl Chart {
                 kid(holder, "dLbls").map(|labels| {
                     ["showVal", "showPercent", "showCatName"]
                         .iter()
-                        .any(|which| val(labels, which).is_some_and(|on| is_on(Some(on))))
+                        .any(|which| is_set(kid(labels, which), "val"))
                 })
             };
-            for node in kids(part).into_iter().filter(|node| name(*node) == "ser") {
+            for node in named(part, "ser") {
                 let at = read.series.len();
-                let place = val(node, "idx")
-                    .and_then(|at| at.parse().ok())
-                    .unwrap_or(at);
+                let place = valued(node, "idx").unwrap_or(at);
                 if let Some(categories) = kid(node, "cat").filter(|_| read.names.is_empty()) {
                     let format = find(categories, "formatCode").map(inner_text);
                     read.names = cached(categories)
@@ -225,21 +221,14 @@ impl Chart {
                     values: values(numbers),
                     across: values(kid(node, "xVal")),
                     color: painted(node, theme).unwrap_or_else(|| theme.accent(place)),
-                    parts: kids(node)
-                        .into_iter()
-                        .filter(|node| name(*node) == "dPt")
-                        .filter_map(|point| {
-                            Some((val(point, "idx")?.parse().ok()?, painted(point, theme)?))
-                        })
+                    parts: named(node, "dPt")
+                        .filter_map(|point| Some((valued(point, "idx")?, painted(point, theme)?)))
                         .collect(),
                     labelled: shows(node).or_else(|| shows(part)).unwrap_or(false),
                     lined: kind != Kind::Points
-                        || !matches!(
-                            under(node, &["spPr", "ln"]),
-                            Some(line) if kid(line, "noFill").is_some()
-                        ) && val(part, "scatterStyle") != Some("lineMarker"),
-                    format: numbers
-                        .and_then(|numbers| find(numbers, "formatCode"))
+                        || under(node, &["spPr", "ln", "noFill"]).is_none()
+                            && val(part, "scatterStyle") != Some("lineMarker"),
+                    format: find(numbers, "formatCode")
                         .map(inner_text)
                         .unwrap_or_else(|| "General".to_owned()),
                 });
@@ -273,7 +262,7 @@ impl Chart {
             for at in 0..self.count() {
                 let (mut up, mut down) = (0., 0.);
                 for series in &self.series {
-                    let value = series.values.get(at).copied().flatten().unwrap_or(0.);
+                    let value = series.value(at).unwrap_or(0.);
                     if value > 0. {
                         up += value;
                     } else {
@@ -354,13 +343,20 @@ fn cut(text: &str, width: f32) -> String {
         .collect()
 }
 
-pub fn drawn(
-    package: &Package,
-    part: &str,
-    theme: &Theme,
-    width: f32,
-    height: f32,
-) -> Option<String> {
+fn longest<T: AsRef<str>>(texts: impl Iterator<Item = T>) -> f32 {
+    texts
+        .map(|text| text.as_ref().chars().count())
+        .max()
+        .unwrap_or_default() as f32
+        * LETTER
+}
+
+pub fn linked(art: &Art, holder: Node, width: f32, height: f32) -> Option<String> {
+    let part = &followed(art.links, Some(holder))?.target;
+    drawn(art.package, part, art.theme, width, height)
+}
+
+fn drawn(package: &Package, part: &str, theme: &Theme, width: f32, height: f32) -> Option<String> {
     let text = package.text(part)?;
     let document = xml::parse(&text)?;
     let chart = Chart::read(document.root_element(), theme)?;
@@ -390,11 +386,7 @@ pub fn drawn(
                         .get(at)
                         .cloned()
                         .unwrap_or_else(|| (at + 1).to_string()),
-                    chart.series[0]
-                        .parts
-                        .iter()
-                        .find(|(point, _)| *point == at)
-                        .map_or_else(|| theme.accent(at), |(_, color)| *color),
+                    chart.series[0].color_of(at, theme.accent(at)),
                 )
             })
             .collect::<Vec<_>>()
@@ -407,13 +399,7 @@ pub fn drawn(
     };
     let mut space = [top, width - 12., height - 10., 12.];
     if let Some(place) = chart.legend {
-        let longest = entries
-            .iter()
-            .map(|(name, _)| name.chars().count())
-            .max()
-            .unwrap_or_default() as f32
-            * LETTER;
-        let each = (longest + 26.).min(width * 0.35);
+        let each = (longest(entries.iter().map(|(name, _)| name)) + 26.).min(width * 0.35);
         let swatch = |out: &mut String, x: f32, y: f32, name: &str, color: &Color| {
             std::write!(
                 out,
@@ -495,24 +481,16 @@ fn slices(out: &mut String, chart: &Chart, entries: &[(String, Color)], space: [
             let at_angle = |angle: f32, distance: f32| {
                 (x + angle.cos() * distance, y + angle.sin() * distance)
             };
-            let (a, b, c, d) = (
-                at_angle(from, far),
-                at_angle(to, far),
-                at_angle(to, near),
-                at_angle(from, near),
-            );
+            let [a, b, c, d] =
+                [(from, far), (to, far), (to, near), (from, near)].map(|(angle, distance)| {
+                    let (x, y) = at_angle(angle, distance);
+                    format!("{x:.1} {y:.1}")
+                });
+            let color = entries[at.min(entries.len() - 1)].1;
             std::write!(
                 out,
-                r#"<path d="M{:.1} {:.1}A{far:.1} {far:.1} 0 {large} 1 {:.1} {:.1}L{:.1} {:.1}A{near:.1} {near:.1} 0 {large} 0 {:.1} {:.1}z" fill="{}" stroke="var(--page)" stroke-width="1.5"/>"#,
-                a.0,
-                a.1,
-                b.0,
-                b.1,
-                c.0,
-                c.1,
-                d.0,
-                d.1,
-                entries[at.min(entries.len() - 1)].1.css()
+                r#"<path d="M{a}A{far:.1} {far:.1} 0 {large} 1 {b}L{c}A{near:.1} {near:.1} 0 {large} 0 {d}z" fill="{}" stroke="var(--page)" stroke-width="1.5"/>"#,
+                color.css()
             )
             .ok();
             if series.labelled && part > 0.03 {
@@ -523,7 +501,7 @@ fn slices(out: &mut String, chart: &Chart, entries: &[(String, Color)], space: [
                     middle.1 + 4.,
                     "middle",
                     &format!("{:.0}%", part * 100.),
-                    if entries[at.min(entries.len() - 1)].1.is_dark() {
+                    if color.is_dark() {
                         r##"style="fill:#fff""##
                     } else {
                         r##"style="fill:#000""##
@@ -554,13 +532,8 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
     let ticks = (0..=((last - first) / step).round().clamp(1., 40.) as usize)
         .map(|at| first + at as f64 * step)
         .collect::<Vec<_>>();
-    let longest = |texts: &mut dyn Iterator<Item = usize>| texts.max().unwrap_or(0) as f32 * LETTER;
-    let scale_wide = longest(
-        &mut ticks
-            .iter()
-            .map(|tick| short(*tick, format).chars().count()),
-    );
-    let names_wide = longest(&mut chart.names.iter().map(|name| name.chars().count()));
+    let scale_wide = longest(ticks.iter().map(|tick| short(*tick, format)));
+    let names_wide = longest(chart.names.iter());
     let turned = |text: &str, x: f32, y: f32, out: &mut String| {
         write(
             out,
@@ -597,9 +570,9 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
     top += 4.;
     right -= 4.;
     let (wide, tall) = ((right - left).max(1.), (bottom - top).max(1.));
-    let part = |value: f64| ((value - first) / (last - first)) as f32;
-    let up = |value: f64| bottom - part(value).clamp(-0.02, 1.02) * tall;
-    let along = |value: f64| left + part(value).clamp(-0.02, 1.02) * wide;
+    let part = |value: f64| (((value - first) / (last - first)) as f32).clamp(-0.02, 1.02);
+    let up = |value: f64| bottom - part(value) * tall;
+    let along = |value: f64| left + part(value) * wide;
     for tick in &ticks {
         let text = short(*tick, format);
         if chart.sideways {
@@ -676,7 +649,7 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
             chart
                 .series
                 .iter()
-                .filter_map(|series| series.values.get(at).copied().flatten())
+                .filter_map(|series| series.value(at))
                 .map(f64::abs)
                 .sum::<f64>()
                 .max(f64::MIN_POSITIVE)
@@ -689,7 +662,7 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
         let mut line = Vec::new();
         let mut floor = Vec::new();
         for at in 0..count {
-            let Some(value) = series.values.get(at).copied().flatten() else {
+            let Some(value) = series.value(at) else {
                 continue;
             };
             let shown = if chart.pile == Pile::Full {
@@ -715,11 +688,7 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
                 floor.push((left + (at as f32 + 0.5) * each, up(from)));
                 continue;
             }
-            let color = series
-                .parts
-                .iter()
-                .find(|(point, _)| *point == at)
-                .map_or(series.color, |(_, color)| *color);
+            let color = series.color_of(at, series.color);
             let side = at as f32 * each + (chart.gap / 2. + lane as f32 * pitch) * thick;
             let (x, y, w, h) = if chart.sideways {
                 let (a, b) = (along(from), along(to));
@@ -728,16 +697,16 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
                 let (a, b) = (up(from), up(to));
                 (left + side, a.min(b), thick, (a - b).abs())
             };
+            let text = short(value, Some(&series.format));
             std::write!(
                 out,
                 r#"<rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{h:.1}" fill="{}"><title>{}: {}</title></rect>"#,
                 color.css(),
                 escaped(&series.name),
-                escaped(&short(value, Some(&series.format)))
+                escaped(&text)
             )
             .ok();
             if series.labelled {
-                let text = short(value, Some(&series.format));
                 let (tx, ty, anchor) = match (chart.sideways, piled) {
                     (true, false) => (x + w + 4., y + h / 2. + 4., "start"),
                     (_, true) => (x + w / 2., y + h / 2. + 4., "middle"),
@@ -755,10 +724,10 @@ fn plot(out: &mut String, chart: &Chart, space: [f32; 4]) {
             Kind::Bar if chart.pile == Pile::No => lane += 1,
             Kind::Line | Kind::Area if !line.is_empty() => {
                 let joined = |points: &[(f32, f32)]| {
-                    points.iter().fold(String::new(), |mut path, (x, y)| {
-                        std::write!(path, "{x:.1} {y:.1} ").ok();
-                        path
-                    })
+                    points
+                        .iter()
+                        .map(|(x, y)| format!("{x:.1} {y:.1} "))
+                        .collect::<String>()
                 };
                 if series.kind == Kind::Area {
                     floor.reverse();

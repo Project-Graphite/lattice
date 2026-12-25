@@ -56,6 +56,8 @@ mod settings;
 #[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
 mod snippets;
+#[cfg_attr(target_os = "linux", path = "linux/socket.rs")]
+mod socket;
 mod status_line;
 mod strata;
 #[cfg_attr(target_os = "linux", path = "linux/system.rs")]
@@ -227,7 +229,8 @@ fn main() {
         return;
     }
     if first == Some(direct::bridge::ARG) {
-        std::process::exit(match direct::bridge::help() {
+        let address = args.get(1).map(|arg| arg.to_string_lossy());
+        std::process::exit(match direct::bridge::help(&address.unwrap_or_default()) {
             Ok(()) => 0,
             Err(problem) => {
                 eprintln!("{problem}");

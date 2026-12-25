@@ -370,19 +370,12 @@ impl Workspace {
         bottom.push(fixed("settings", IconName::Settings, "Settings"));
         let open_panel = self.shown_in(Area::Left, window, cx);
         let notes = self.notes_shown(window, cx);
-        let tools = bottom
-            .iter()
-            .map(|item| item.key.clone())
-            .collect::<Vec<_>>();
-        let button = |item: &Item, cx: &mut Context<Self>| {
+        let button = |item: &Item, tool: bool, cx: &mut Context<Self>| {
             let on = open_panel.as_ref() == Some(&item.key)
                 || active_page.as_ref() == Some(&item.key)
                 || (item.key == "notes" && notes);
             let (key, tip) = (item.key.clone(), item.title.clone());
-            let groups = item.key == "groups";
             let badge = self.badge(&item.key, cx);
-            let movable = !matches!(item.key.as_ref(), "customise" | "settings");
-            let fixed_tool = tools.contains(&item.key);
             let button = div()
                 .id(item.key.clone())
                 .relative()
@@ -402,15 +395,9 @@ impl Workspace {
                 .children(badge.map(|badge| badge.top(px(6.)).right(px(6.))))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)));
-            let button = if movable {
-                self.movable(button, item, Area::Left, fixed_tool, cx)
-            } else {
-                button
-            };
-            if groups {
-                self.groups_button(button, cx)
-            } else {
-                button
+            match item.key.as_ref() {
+                "customise" | "settings" => button,
+                _ => self.movable(button, item, Area::Left, tool, cx),
             }
         };
         let slot = |place: Div| {
@@ -462,10 +449,13 @@ impl Workspace {
         let notes_mark = place(&bottom, Some(&"notes".into()))
             .filter(|_| notes)
             .map(|at| slot(div().bottom(px(RAIL_EDGE + (bottom.len() - 1 - at) as f32 * step))));
-        let top = top.iter().map(|item| button(item, cx)).collect::<Vec<_>>();
+        let top = top
+            .iter()
+            .map(|item| button(item, false, cx))
+            .collect::<Vec<_>>();
         let bottom = bottom
             .iter()
-            .map(|item| button(item, cx))
+            .map(|item| button(item, true, cx))
             .collect::<Vec<_>>();
         v_flex()
             .id("rail")

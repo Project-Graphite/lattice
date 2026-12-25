@@ -1,3 +1,4 @@
+use super::parts::after;
 use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
 use crate::agents::{Agent, launch};
@@ -31,9 +32,8 @@ impl Message {
         Self {
             text,
             pictures,
-            takes_over: false,
-            accepts: None,
             at_ms: now_ms(),
+            ..Self::default()
         }
     }
 
@@ -42,6 +42,7 @@ impl Message {
     }
 }
 
+#[derive(Default)]
 pub struct Queue {
     terminal: Option<WeakEntity<Terminal>>,
     texts: VecDeque<Message>,
@@ -50,15 +51,6 @@ pub struct Queue {
 }
 
 impl Queue {
-    fn new(terminal: Option<WeakEntity<Terminal>>) -> Self {
-        Self {
-            terminal,
-            texts: VecDeque::new(),
-            typed_at: None,
-            waiting: None,
-        }
-    }
-
     fn due(&mut self, state: Option<(Activity, u64)>) -> Option<Message> {
         let (activity, since) = state?;
         let first = self.texts.front()?;
@@ -194,10 +186,7 @@ impl Hub {
             _ => {}
         }
         let terminal = terminal.map(|terminal| terminal.downgrade());
-        let queue = self
-            .held
-            .entry(id.to_owned())
-            .or_insert_with(|| Queue::new(terminal.clone()));
+        let queue = self.held.entry(id.to_owned()).or_default();
         if queue.terminal != terminal {
             queue.terminal = terminal;
             queue.typed_at = None;
@@ -261,15 +250,12 @@ impl Hub {
                     _ => cx.emit(HubEvent::Deliver(id.clone(), message)),
                 }
                 let session = id.clone();
-                queue.waiting = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    this.update(cx, |this, cx| {
-                        if let Some(queue) = this.held.get_mut(&session) {
-                            queue.typed_at = None;
-                        }
-                        this.type_held(cx);
-                    })
-                    .ok();
+                let waited = cx.background_executor().timer(wait);
+                queue.waiting = Some(after(waited, cx, move |this, (), cx| {
+                    if let Some(queue) = this.held.get_mut(&session) {
+                        queue.typed_at = None;
+                    }
+                    this.type_held(cx);
                 }));
             }
         }
@@ -277,10 +263,8 @@ impl Hub {
             .retain(|_, queue| !queue.texts.is_empty() || queue.typed_at.is_some());
         let is_guessed = |id: &String| self.state_of(id).is_none();
         self._looking_again = self.held.keys().any(is_guessed).then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(LOOKS_AGAIN).await;
-                this.update(cx, |this, cx| this.type_held(cx)).ok();
-            })
+            let waited = cx.background_executor().timer(LOOKS_AGAIN);
+            after(waited, cx, |this, (), cx| this.type_held(cx))
         });
     }
 

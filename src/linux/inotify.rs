@@ -1,3 +1,4 @@
+use crate::files;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -7,7 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const EVENTS: u32 = libc::IN_CREATE
+const EVENTS: u32 = libc::IN_ATTRIB
+    | libc::IN_CREATE
     | libc::IN_DELETE
     | libc::IN_MODIFY
     | libc::IN_MOVED_FROM
@@ -72,7 +74,7 @@ impl Tree {
             return;
         }
         self.folders.insert(watched, folder.to_owned());
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        for entry in files::entries(folder) {
             let path = entry.path();
             inside.push((path.clone(), libc::IN_CREATE));
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !(self.skipped)(&path) {

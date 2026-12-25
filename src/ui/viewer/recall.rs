@@ -2,16 +2,19 @@ use super::{Body, FileTab, Shown, text};
 use crate::git;
 use crate::local_history::{self, Why};
 use crate::ui::Open;
+use crate::ui::parts::HubExt;
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use std::io;
 
+fn no_copy(error: io::Error) -> String {
+    format!("No copy was kept in its history: {error}")
+}
+
 impl FileTab {
     pub(super) fn show_history(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        self.hub.update(cx, |hub, cx| {
-            hub.open(Open::History { path, lines: None }, cx);
-        });
+        self.hub.open(Open::History { path, lines: None }, cx);
     }
 
     pub(super) fn show_line_history(&mut self, cx: &mut Context<Self>) {
@@ -62,7 +65,7 @@ impl FileTab {
             None
         };
         if let Some(refused) = refused {
-            self.hub.update(cx, |hub, cx| hub.fail(refused, cx));
+            self.fail(refused, cx);
         } else if self.unsaved {
             let this = cx.entity();
             window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -91,33 +94,27 @@ impl FileTab {
         self.shown = Shown::Source;
         text::replace_text(&editor, text, window, cx);
         self.focus(window, cx);
-        self.hub.update(cx, |hub, cx| {
-            hub.say("Put this version back. Undo returns to what was there", cx);
-        });
+        self.hub
+            .say("Put this version back. Undo returns to what was there", cx);
         cx.notify();
     }
 
     pub(super) fn keep_saved(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let (data, path) = (self.hub.read(cx).paths.data.clone(), self.path.clone());
-        let keeping = cx.background_spawn(async move {
-            local_history::keep_bytes(&data, &path, &bytes, Why::Saved)
+        let path = self.path.clone();
+        self.hub.update(cx, |hub, cx| {
+            let data = hub.paths.data.clone();
+            hub.in_background(
+                move || {
+                    local_history::keep_bytes(&data, &path, &bytes, Why::Saved).map_err(no_copy)
+                },
+                cx,
+            );
         });
-        let hub = self.hub.clone();
-        cx.spawn(async move |_, cx| {
-            if let Err(error) = keeping.await {
-                hub.update(cx, |hub, cx| {
-                    hub.fail(format!("No copy was kept in its history: {error}"), cx);
-                });
-            }
-        })
-        .detach();
     }
 
     pub(super) fn not_copied(&self, kept: io::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = kept {
-            self.hub.update(cx, |hub, cx| {
-                hub.fail(format!("No copy was kept in its history: {error}"), cx);
-            });
+            self.fail(no_copy(error), cx);
         }
     }
 }

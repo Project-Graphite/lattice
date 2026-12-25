@@ -234,13 +234,6 @@ pub fn along(from: At, over: At, to: At, share: f32) -> At {
     )
 }
 
-#[derive(Clone, Copy)]
-struct Body {
-    middle: f32,
-    top: f32,
-    eyes: f32,
-}
-
 pub fn draw(
     window: &mut Window,
     origin: Point<Pixels>,
@@ -430,11 +423,6 @@ fn claude(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, t
             Persona::Haiku => 34.,
             _ => 22.,
         };
-    let body = Body {
-        middle: 50.,
-        top,
-        eyes: top + if persona == Persona::Haiku { 25. } else { 29. },
-    };
     if persona == Persona::Fable {
         pen.shape(
             (10., 100.),
@@ -449,20 +437,15 @@ fn claude(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, t
         spark(pen, (91., top - 17.), 7., 0., tones.body);
     }
     folded(pen, mood, tones.body);
-    let wide = if persona == Persona::Haiku { 36. } else { 33. };
+    let (left, right, sight) = match persona {
+        Persona::Haiku => (14., 86., top + 25.),
+        _ => (17., 83., top + 29.),
+    };
     pen.shape(
-        (body.middle - wide, 101.),
+        (left, 101.),
         &[
-            [
-                (body.middle - wide, 56.),
-                (body.middle - wide + 8., body.top),
-                (body.middle, body.top),
-            ],
-            [
-                (body.middle + wide - 8., body.top),
-                (body.middle + wide, 56.),
-                (body.middle + wide, 101.),
-            ],
+            [(left, 56.), (left + 8., top), (50., top)],
+            [(right - 8., top), (right, 56.), (right, 101.)],
         ],
         tones.body,
     );
@@ -484,8 +467,7 @@ fn claude(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, t
             pen.oval((43.5, top - 12.), (8., 4.2), 0.45, tones.body);
             pen.oval((59., top - 16.), (8.5, 4.4), -0.55, tones.body);
         }
-        Persona::Fable => {}
-        Persona::Stranger => {}
+        Persona::Fable | Persona::Stranger => {}
         _ => spark(
             pen,
             (50., top - 7.),
@@ -494,12 +476,12 @@ fn claude(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, t
             tones.body,
         ),
     }
-    eyes(pen, body.eyes, 11., mood, time, tones.deep);
-    mouth(pen, body.eyes + 12., mood, tones.deep);
+    eyes(pen, sight, 11., mood, time, tones.deep);
+    mouth(pen, sight + 12., mood, tones.deep);
     if persona == Persona::Opus {
         for side in [-1., 1.] {
             pen.arc(
-                (50. + side * 11., body.eyes),
+                (50. + side * 11., sight),
                 (8.6, 8.6),
                 0.,
                 (0., TAU),
@@ -508,13 +490,13 @@ fn claude(pen: &mut Pen, persona: Persona, mood: Mood, time: f32, breath: f32, t
             );
         }
         pen.bend(
-            (47.6, body.eyes - 1.),
-            (50., body.eyes - 4.),
-            (52.4, body.eyes - 1.),
+            (47.6, sight - 1.),
+            (50., sight - 4.),
+            (52.4, sight - 1.),
             2.,
             tones.shade,
         );
-        let tie = body.eyes + 29.;
+        let tie = sight + 29.;
         pen.polygon(&[(50., tie), (39., tie - 6.), (39., tie + 6.)], tones.deep);
         pen.polygon(&[(50., tie), (61., tie - 6.), (61., tie + 6.)], tones.deep);
         pen.dot((50., tie), 3., tones.shade);

@@ -1,15 +1,16 @@
 use crate::files;
 use crate::git;
+use crate::mailbox::locked;
+use crate::office::ending;
 use crate::system::folded;
+use beacon_core::now_ms;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
 
 pub const PER_FILE: usize = 50;
 pub const DAYS: u64 = 30;
@@ -27,6 +28,7 @@ const SECRET_NAMES: [&str; 8] = [
     "credentials",
     "credentials.json",
 ];
+const SECRET_STARTS: [&str; 5] = [".env.", "id_rsa", "id_ed25519", "id_ecdsa", "secrets."];
 const SECRET_ENDS: [&str; 10] = [
     "pem", "key", "pfx", "p12", "ppk", "jks", "keystore", "kdbx", "env", "tfvars",
 ];
@@ -69,36 +71,20 @@ pub struct Version {
     pub file: PathBuf,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 fn store(data: &Path) -> PathBuf {
     data.join("history")
 }
 
 fn folder(data: &Path, path: &Path) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    folded(&path.to_string_lossy()).hash(&mut hasher);
-    store(data).join(format!("{:016x}", hasher.finish()))
+    let name = files::hashed(folded(&path.to_string_lossy()));
+    store(data).join(format!("{name:016x}"))
 }
 
 fn secret_name(path: &Path) -> bool {
     let name = files::name(path).to_lowercase();
-    let end = path
-        .extension()
-        .map(|end| end.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
     SECRET_NAMES.contains(&name.as_str())
-        || SECRET_ENDS.contains(&end.as_str())
-        || name.starts_with(".env.")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || name.starts_with("id_ecdsa")
-        || name.starts_with("secrets.")
+        || SECRET_ENDS.contains(&ending(path).as_str())
+        || SECRET_STARTS.iter().any(|start| name.starts_with(start))
         || path.components().any(|part| {
             matches!(part, Component::Normal(part)
                 if SECRET_FOLDERS.contains(&part.to_string_lossy().to_lowercase().as_str()))
@@ -133,7 +119,7 @@ pub fn keep_bytes(data: &Path, path: &Path, bytes: &[u8], why: Why) -> io::Resul
     if bytes.len() as u64 > LARGEST
         || secret_name(path)
         || holds_a_key(bytes)
-        || path.starts_with(data.join("history"))
+        || path.starts_with(store(data))
         || path.starts_with(data.join("drafts"))
         || ignored(path)
     {
@@ -144,7 +130,7 @@ pub fn keep_bytes(data: &Path, path: &Path, bytes: &[u8], why: Why) -> io::Resul
 
 fn add(data: &Path, path: &Path, bytes: &[u8], why: Why, now: u64) -> io::Result<()> {
     static ADDED: Mutex<Option<u64>> = Mutex::new(None);
-    let mut added = ADDED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut added = locked(&ADDED);
     let folder = folder(data, path);
     let newest = read(&folder).into_iter().next();
     if let Some(newest) = &newest

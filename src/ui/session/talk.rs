@@ -1,12 +1,13 @@
 use super::link::Notice;
 use super::{SessionEvent, SessionTab};
-use crate::agents::Agent;
 use crate::agents::steps::Ending;
+use crate::agents::{Agent, launch};
 use crate::live::Activity;
 use crate::theme::{Ink, MONO_FONT, ink};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Composer, ComposerEvent, Situation};
 use crate::ui::context::{self, Fill};
+use crate::ui::parts::HubExt;
 use crate::ui::saying::{Message, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
@@ -120,14 +121,10 @@ impl SessionTab {
             && self.problem.is_none()
             && self.job(cx).is_none()
             && self.activity(cx).is_none()
-            && self.id.as_ref().is_some_and(|id| {
+            && self.record(cx).is_some_and(|session| {
                 let hub = self.hub.read(cx);
-                hub.session(id).is_some_and(|session| {
-                    crate::agents::launch::can_resume(session)
-                        && hub
-                            .can_be_told(session.agent, session.cwd.as_deref())
-                            .is_ok()
-                })
+                let folder = session.cwd.as_deref();
+                launch::can_resume(session) && hub.can_be_told(session.agent, folder).is_ok()
             })
     }
 
@@ -198,7 +195,7 @@ impl SessionTab {
                     self.awaits = Some(now_ms());
                 }
             }
-            Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+            Err(problem) => self.hub.fail(problem, cx),
         }
         cx.notify();
     }
@@ -237,7 +234,7 @@ impl SessionTab {
         if self.takes_words() {
             match self.answer_in_words(&message, cx) {
                 Ok(()) => self.clear_box(window, cx),
-                Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                Err(problem) => self.hub.fail(problem, cx),
             }
             return;
         }
@@ -563,10 +560,7 @@ impl SessionTab {
             return (None, "Waits for your answer".to_owned());
         }
         if self.is_working {
-            let began = direct.began.or_else(|| {
-                let live = self.hub.read(cx).live_session(self.id.as_ref()?)?;
-                Some(live.since_ms)
-            });
+            let began = direct.began.or_else(|| Some(self.live(cx)?.since_ms));
             let words = if activity == Some(Activity::Stalled) {
                 Activity::Stalled.label()
             } else {
@@ -592,20 +586,15 @@ impl SessionTab {
 
     fn status_line(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let hub = self.hub.read(cx);
         let status = &self.direct.status;
-        let id = self.id.as_ref();
-        let live = id.and_then(|id| hub.live_session(id));
-        let tally = id
-            .and_then(|id| hub.session(id))
-            .map(|record| &record.tally);
+        let tally = self.record(cx).map(|record| &record.tally);
         let window = tally.and_then(|tally| tally.window).or(status.window);
         let fill = match status.used {
             Some(tokens) if tokens > 0 => Some(Fill { tokens, window }),
-            _ => id.and_then(|id| hub.fill(id)),
+            _ => self.id.as_ref().and_then(|id| self.hub.read(cx).fill(id)),
         };
         let cost = tally.and_then(|tally| tally.cost).or(status.cost);
-        let tasks = live.map_or((0, 0), |live| live.tasks);
+        let tasks = self.live(cx).map_or((0, 0), |live| live.tasks);
         let background = status.background.filter(|count| *count > 0);
         let (at_work, words) = self.doing(cx);
         h_flex()
