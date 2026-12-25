@@ -1,0 +1,151 @@
+pub mod antigravity;
+pub mod claude;
+pub mod codex;
+pub mod rpc;
+
+use crate::agents::steps::{Ending, Step};
+use crate::mailbox::Mailbox;
+use beacon_core::PermissionKind;
+use serde_json::{Map, Value};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Ready,
+    Began,
+    Taken(String),
+    Text {
+        at: String,
+        piece: String,
+    },
+    Thought {
+        at: String,
+        piece: String,
+    },
+    Wrote {
+        at: String,
+        text: Option<String>,
+        on_the_way: bool,
+    },
+    Step(Step),
+    Printed {
+        id: String,
+        piece: String,
+    },
+    Asks(Asked),
+    Settled(String),
+    Status(Status),
+    Offers(Offers),
+    Over(Ending),
+    Problem(String),
+    Gone(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub key: String,
+    pub kind: PermissionKind,
+    pub tool: String,
+    pub input: Value,
+    pub why: Option<String>,
+    pub plan: Option<String>,
+    pub lasting: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Allow,
+    Lasting(String),
+    Deny { message: Option<String>, stop: bool },
+    Answers(Map<String, Value>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub used: Option<u64>,
+    pub window: Option<u64>,
+    pub cost: Option<f64>,
+    pub background: Option<usize>,
+}
+
+impl Status {
+    pub fn take(&mut self, new: Self) {
+        self.model = new.model.or(self.model.take());
+        self.effort = new.effort.or(self.effort.take());
+        self.mode = new.mode.or(self.mode.take());
+        self.used = new.used.or(self.used);
+        self.window = new.window.or(self.window);
+        self.cost = new.cost.or(self.cost);
+        self.background = new.background.or(self.background);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Offers {
+    pub models: Option<Vec<Model>>,
+    pub modes: Option<Vec<Offer>>,
+    pub commands: Option<Vec<Offer>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    pub key: String,
+    pub name: String,
+    pub about: String,
+    pub efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Offer {
+    pub key: String,
+    pub name: String,
+    pub about: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Send {
+        id: String,
+        text: String,
+        pictures: Vec<PathBuf>,
+    },
+    Stop,
+    Answer {
+        key: String,
+        answer: Answer,
+    },
+    Model {
+        model: String,
+        effort: Option<String>,
+    },
+    Mode(String),
+    Front(bool),
+    End,
+}
+
+pub struct Connection {
+    pub told: Mailbox<Event>,
+    tell: Box<dyn Fn(Command)>,
+}
+
+impl Connection {
+    pub fn new(told: Mailbox<Event>, tell: impl Fn(Command) + 'static) -> Self {
+        Self {
+            told,
+            tell: Box::new(tell),
+        }
+    }
+
+    pub fn tell(&self, command: Command) {
+        (self.tell)(command);
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.tell(Command::End);
+    }
+}

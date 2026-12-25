@@ -1,0 +1,5 @@
+{
+  "name": "lattice",
+  "version": "1.0.0",
+  "description": "Shows this session in Lattice's own view while it runs in the terminal"
+}

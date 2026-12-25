@@ -6,6 +6,7 @@ mod ask;
 mod assets;
 mod autostart;
 mod away;
+mod base64;
 mod beacon;
 mod browsers;
 mod build_output;
@@ -14,6 +15,7 @@ mod cards;
 mod credentials;
 mod custom;
 mod debug;
+mod direct;
 mod discord;
 mod docks;
 #[cfg_attr(target_os = "linux", path = "linux/engine.rs")]

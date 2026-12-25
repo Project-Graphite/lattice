@@ -1,0 +1,772 @@
+use super::edits::{self, Did, Kind, Line, Part};
+use super::text;
+use crate::base64;
+use crate::log_text::plain;
+use serde_json::Value;
+use similar::TextDiff;
+use std::sync::Arc;
+
+const DETAIL_CHARS: usize = 4_000;
+const OUTPUT_START: usize = 4_000;
+const PRINTED_BYTES: usize = 32_000;
+const OUTPUT_END: usize = 16_000;
+const CHANGED_LINES: usize = 600;
+const LARGEST_PICTURE: usize = 12 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ending {
+    #[default]
+    Done,
+    Failed,
+    Refused,
+    Stopped,
+}
+
+pub type Picture = Arc<Vec<u8>>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Change {
+    pub path: String,
+    pub made: bool,
+    pub parts: Vec<Part>,
+    pub added: usize,
+    pub removed: usize,
+    pub left_out: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    pub ending: Ending,
+    pub code: Option<i64>,
+    pub took_ms: Option<u64>,
+    pub at_ms: Option<u64>,
+    pub summary: Option<String>,
+    pub output: String,
+    pub left_out: usize,
+    pub changes: Vec<Change>,
+    pub pictures: Vec<Picture>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Step {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub at_ms: Option<u64>,
+    pub changes: Vec<Change>,
+    pub printed: String,
+    pub outcome: Option<Outcome>,
+}
+
+impl Step {
+    pub fn new(id: &str, name: &str, input: &Value) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: named(name),
+            detail: detail(input),
+            ..Self::default()
+        }
+    }
+
+    pub fn print(&mut self, piece: &str) {
+        self.printed.push_str(&plain(piece));
+        if self.printed.len() > 2 * PRINTED_BYTES {
+            let cut = self
+                .printed
+                .floor_char_boundary(self.printed.len() - PRINTED_BYTES);
+            self.printed.drain(..cut);
+        }
+    }
+
+    pub fn learn(&mut self, newer: Self) {
+        if !newer.name.is_empty() {
+            self.name = newer.name;
+        }
+        if !newer.detail.is_empty() {
+            self.detail = newer.detail;
+        }
+        if !newer.changes.is_empty() {
+            self.changes = newer.changes;
+        }
+        if !newer.printed.is_empty() {
+            self.printed = newer.printed;
+        }
+        self.at_ms = self.at_ms.or(newer.at_ms);
+        if let Some(outcome) = newer.outcome {
+            self.end(outcome);
+        }
+    }
+
+    pub fn end(&mut self, mut outcome: Outcome) {
+        if outcome.output.is_empty() {
+            (outcome.output, outcome.left_out) = output(&std::mem::take(&mut self.printed));
+        }
+        self.printed.clear();
+        if !outcome.changes.is_empty() {
+            self.changes = std::mem::take(&mut outcome.changes);
+        }
+        if outcome.took_ms.is_none() {
+            outcome.took_ms = outcome
+                .at_ms
+                .zip(self.at_ms)
+                .map(|(ended, started)| ended.saturating_sub(started));
+        }
+        self.outcome = Some(outcome);
+    }
+
+    pub fn failed(&self) -> bool {
+        self.outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.ending != Ending::Done)
+    }
+
+    pub fn lines(&self) -> (usize, usize) {
+        self.changes.iter().fold((0, 0), |(added, removed), one| {
+            (added + one.added, removed + one.removed)
+        })
+    }
+}
+
+impl Change {
+    pub fn new(path: &str, did: Did) -> Self {
+        let (made, parts) = match did {
+            Did::Changed(parts) => (false, parts),
+            Did::Made | Did::Wrote => (true, Vec::new()),
+            Did::Deleted(text) => (false, whole(&text, Kind::Removed)),
+        };
+        Self {
+            path: path.to_owned(),
+            made,
+            parts,
+            ..Self::default()
+        }
+        .counted()
+    }
+
+    pub fn made(path: &str, text: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            made: true,
+            parts: whole(text, Kind::Added),
+            ..Self::default()
+        }
+        .counted()
+    }
+
+    fn replaced(path: &str, old: &str, new: &str) -> Self {
+        let ended = |text: &str| format!("{}\n", text.trim_end_matches('\n'));
+        let diff = TextDiff::from_lines(&ended(old), &ended(new))
+            .unified_diff()
+            .to_string();
+        Self::new(path, Did::Changed(edits::parts(&diff)))
+    }
+
+    fn counted(mut self) -> Self {
+        let of = |kind| {
+            let lines = self.parts.iter().flat_map(|part| &part.lines);
+            lines.filter(|line| line.kind == kind).count()
+        };
+        (self.added, self.removed) = (of(Kind::Added), of(Kind::Removed));
+        let mut room = CHANGED_LINES;
+        for part in &mut self.parts {
+            let kept = part.lines.len().min(room);
+            self.left_out += part.lines.len() - kept;
+            part.lines.truncate(kept);
+            room -= kept;
+        }
+        self.parts.retain(|part| !part.lines.is_empty());
+        self
+    }
+}
+
+fn whole(text: &str, kind: Kind) -> Vec<Part> {
+    vec![Part {
+        at: 0,
+        lines: text
+            .lines()
+            .map(|line| Line {
+                kind,
+                text: line.to_owned(),
+                unended: false,
+            })
+            .collect(),
+    }]
+}
+
+pub fn named(name: &str) -> String {
+    match name
+        .strip_prefix("mcp__")
+        .and_then(|name| name.split_once("__"))
+    {
+        Some((server, tool)) => format!("{server}: {tool}"),
+        None => name.to_owned(),
+    }
+}
+
+pub fn detail(input: &Value) -> String {
+    let parsed = input
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let input = parsed.as_ref().unwrap_or(input);
+    let detail = [
+        "command",
+        "cmd",
+        "file_path",
+        "Path",
+        "CommandLine",
+        "pattern",
+        "query",
+        "url",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|key| input[key].as_str())
+    .or(input.as_str())
+    .map_or_else(
+        || match input {
+            Value::Object(fields) if fields.is_empty() => String::new(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        },
+        str::to_owned,
+    );
+    detail
+        .trim_matches('"')
+        .chars()
+        .take(DETAIL_CHARS)
+        .collect()
+}
+
+pub fn output(text: &str) -> (String, usize) {
+    let text = plain(text);
+    let text = text.trim_end().trim_start_matches(['\r', '\n']);
+    let letters = text.chars().count();
+    if letters <= OUTPUT_START + OUTPUT_END {
+        return (text.to_owned(), 0);
+    }
+    let at = |letter: usize| {
+        text.char_indices()
+            .nth(letter)
+            .map_or(text.len(), |(at, _)| at)
+    };
+    let start = &text[..at(OUTPUT_START)];
+    let start = &start[..start.rfind('\n').unwrap_or(start.len())];
+    let end = &text[at(letters - OUTPUT_END)..];
+    let end = &end[end.find('\n').map_or(0, |line| line + 1)..];
+    let left_out = text.lines().count() - start.lines().count() - end.lines().count();
+    (
+        format!("{start}\n… {left_out} lines left out …\n{end}"),
+        left_out,
+    )
+}
+
+fn texts(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+pub fn picture(block: &Value) -> Option<Picture> {
+    let data = match block["type"].as_str()? {
+        "image" => block["source"]["data"].as_str().or(block["data"].as_str()),
+        "input_image" => {
+            let (_, data) = block["image_url"].as_str()?.split_once(";base64,")?;
+            Some(data)
+        }
+        _ => None,
+    };
+    base64::decode(data.filter(|data| data.len() < LARGEST_PICTURE)?).map(Arc::new)
+}
+
+fn pictures(content: &Value) -> Vec<Picture> {
+    let blocks = content.as_array().into_iter().flatten();
+    blocks.filter_map(picture).collect()
+}
+
+fn count(number: u64, one: &str) -> String {
+    if number == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{number} {one}s")
+    }
+}
+
+pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
+    let nothing = Value::Null;
+    let result = if alone {
+        &line["toolUseResult"]
+    } else {
+        &nothing
+    };
+    let said = texts(&block["content"]);
+    let failed = block["is_error"] == true;
+    let refused = failed
+        && (result.as_str() == Some("User rejected tool use")
+            || said.starts_with("The user doesn't want to proceed")
+            || said.starts_with("Permission to use"));
+    let code = failed.then(|| {
+        let after = said.split_once("Exit code ")?.1;
+        after.split_whitespace().next()?.parse().ok()
+    });
+    let mut changes = result["bashEditDiff"]["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            Some(Change::new(
+                file["filePath"].as_str()?,
+                hunks(&file["hunks"]),
+            ))
+        })
+        .collect::<Vec<_>>();
+    if let Some(path) = result["filePath"].as_str()
+        && result["structuredPatch"].is_array()
+    {
+        changes.push(match result["content"].as_str() {
+            Some(text) if result["type"] == "create" => Change::made(path, text),
+            _ => Change::new(path, hunks(&result["structuredPatch"])),
+        });
+    }
+    let printed = [&result["stdout"], &result["stderr"]]
+        .into_iter()
+        .filter_map(|part| Some(part.as_str()?.trim_end()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    let edited = changes.iter().any(|change| !change.parts.is_empty()) && printed.is_empty();
+    let shown = match (failed || printed.is_empty(), edited) {
+        (_, true) => String::new(),
+        (true, false) => said,
+        (false, false) => printed.join("\n"),
+    };
+    let (output, left_out) = output(&shown);
+    let summary = if result["backgroundTaskId"].is_string() {
+        Some("runs in the background".to_owned())
+    } else if result["isAsync"] == true {
+        Some("works in the background".to_owned())
+    } else if let Some(lines) = result["file"]["numLines"].as_u64() {
+        Some(count(lines, "line"))
+    } else if let Some(files) = result["numFiles"].as_u64().filter(|files| *files > 0) {
+        Some(count(files, "file"))
+    } else if let Some(lines) = result["numLines"].as_u64() {
+        Some(count(lines, "line"))
+    } else {
+        result["totalToolUseCount"]
+            .as_u64()
+            .map(|steps| count(steps, "step"))
+    };
+    Outcome {
+        ending: if refused {
+            Ending::Refused
+        } else if result["interrupted"] == true {
+            Ending::Stopped
+        } else if failed {
+            Ending::Failed
+        } else {
+            Ending::Done
+        },
+        code: code.flatten(),
+        took_ms: result["totalDurationMs"].as_u64(),
+        at_ms: line["timestamp"].as_str().and_then(text::iso_ms),
+        summary,
+        output,
+        left_out,
+        changes,
+        pictures: pictures(&block["content"]),
+    }
+}
+
+fn hunks(patch: &Value) -> Did {
+    let parts = patch.as_array().into_iter().flatten();
+    Did::Changed(parts.map(edits::part).collect())
+}
+
+pub fn codex_output(line: &Value) -> Outcome {
+    let output = &line["payload"]["output"];
+    let parsed = output
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let code = parsed
+        .as_ref()
+        .and_then(|parsed| parsed["metadata"]["exit_code"].as_i64());
+    let said = parsed
+        .as_ref()
+        .and_then(|parsed| parsed["output"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| texts(output));
+    let (output, left_out) = self::output(&said);
+    Outcome {
+        ending: if code.is_some_and(|code| code != 0) {
+            Ending::Failed
+        } else {
+            Ending::Done
+        },
+        code: code.filter(|code| *code != 0),
+        at_ms: line["timestamp"].as_str().and_then(text::iso_ms),
+        output,
+        left_out,
+        ..Outcome::default()
+    }
+}
+
+fn first<'a>(item: &'a Value, names: [&str; 2]) -> &'a Value {
+    names
+        .into_iter()
+        .map(|name| &item[name])
+        .find(|value| !value.is_null())
+        .unwrap_or(&Value::Null)
+}
+
+fn asked(item: &Value) -> (String, String) {
+    let actions = first(item, ["parsed_cmd", "commandActions"]);
+    let actions = actions.as_array().map(Vec::as_slice).unwrap_or_default();
+    let commands = actions
+        .iter()
+        .filter_map(|action| first(action, ["cmd", "command"]).as_str())
+        .collect::<Vec<_>>();
+    let whole = match &item["command"] {
+        Value::Array(parts) => parts.last().and_then(Value::as_str),
+        command => command.as_str(),
+    };
+    let only = |kinds: &[&str]| {
+        !actions.is_empty()
+            && actions.iter().all(|action| {
+                let kind = action["type"].as_str().unwrap_or_default();
+                kinds.contains(&kind)
+            })
+    };
+    let name = if only(&["read"]) {
+        "Read"
+    } else if only(&["read", "search", "list_files", "listFiles"]) {
+        "Search"
+    } else {
+        "Shell"
+    };
+    let detail = if commands.is_empty() {
+        whole.unwrap_or_default().to_owned()
+    } else {
+        commands.join("; ")
+    };
+    (name.to_owned(), detail)
+}
+
+fn codex_change(path: &str, change: &Value) -> Option<Change> {
+    let kind = match &change["kind"] {
+        Value::Null => change,
+        kind => kind,
+    };
+    let text = |name| change[name].as_str().or(change["diff"].as_str());
+    let path = kind["move_path"].as_str().unwrap_or(path);
+    Some(match kind["type"].as_str()? {
+        "add" => Change::made(path, text("content")?),
+        "delete" => Change::new(path, Did::Deleted(text("content")?.to_owned())),
+        _ => Change::new(path, Did::Changed(edits::parts(text("unified_diff")?))),
+    })
+}
+
+pub fn codex_item(item: &Value) -> Option<Step> {
+    let kind = item["type"].as_str()?;
+    let kind = kind[..1].to_uppercase() + &kind[1..];
+    let ending = match item["status"].as_str() {
+        Some("failed") => Ending::Failed,
+        Some("declined") => Ending::Refused,
+        Some("interrupted") => Ending::Stopped,
+        _ => Ending::Done,
+    };
+    let is_running = matches!(item["status"].as_str(), Some("inProgress" | "in_progress"));
+    let took_ms = first(item, ["durationMs", "duration_ms"])
+        .as_u64()
+        .or_else(|| {
+            let took = &item["duration"];
+            Some(took["secs"].as_u64()? * 1000 + took["nanos"].as_u64()? / 1_000_000)
+        });
+    let said = |text: &str| {
+        let (output, left_out) = output(text);
+        Outcome {
+            ending,
+            took_ms,
+            output,
+            left_out,
+            ..Outcome::default()
+        }
+    };
+    let (name, detail, outcome) = match kind.as_str() {
+        "CommandExecution" => {
+            let (name, detail) = asked(item);
+            let printed = first(item, ["aggregated_output", "aggregatedOutput"]);
+            let code = first(item, ["exit_code", "exitCode"]).as_i64();
+            let outcome = Outcome {
+                code: code.filter(|code| *code != 0),
+                ..said(printed.as_str().unwrap_or_default())
+            };
+            (name, detail, outcome)
+        }
+        "FileChange" => {
+            let changes = match &item["changes"] {
+                Value::Object(changes) => changes
+                    .iter()
+                    .filter_map(|(path, change)| codex_change(path, change))
+                    .collect::<Vec<_>>(),
+                changes => changes
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|change| codex_change(change["path"].as_str()?, change))
+                    .collect(),
+            };
+            let paths = changes.iter().map(|change| change.path.clone());
+            let detail = paths.collect::<Vec<_>>().join(", ");
+            let outcome = Outcome {
+                changes,
+                ..said(item["stderr"].as_str().unwrap_or_default())
+            };
+            ("Edit".to_owned(), detail, outcome)
+        }
+        "McpToolCall" => {
+            let result = &item["result"]["content"];
+            let problem = item["error"]["message"].as_str();
+            let outcome = Outcome {
+                pictures: pictures(result),
+                ..said(problem.unwrap_or(&texts(result)))
+            };
+            let name = format!(
+                "{}: {}",
+                item["server"].as_str().unwrap_or_default(),
+                item["tool"].as_str().unwrap_or_default()
+            );
+            (name, self::detail(&item["arguments"]), outcome)
+        }
+        "WebSearch" => ("Web search".to_owned(), self::detail(item), said("")),
+        "ImageView" => ("Look at an image".to_owned(), path_of(item), said("")),
+        "ImageGeneration" => ("Make an image".to_owned(), path_of(item), said("")),
+        "Extension" => match item["kind"].as_str()? {
+            "web.search" => ("Web search".to_owned(), self::detail(item), said("")),
+            "clock.sleep" => return None,
+            other => (other.to_owned(), self::detail(item), said("")),
+        },
+        "CollabAgentToolCall" | "SubAgentActivity" => (
+            "Subagent".to_owned(),
+            item["prompt"].as_str().unwrap_or_default().to_owned(),
+            said(""),
+        ),
+        "DynamicToolCall" => (
+            named(item["tool"].as_str()?),
+            self::detail(&item["arguments"]),
+            said(""),
+        ),
+        _ => return None,
+    };
+    let mut step = Step {
+        id: item["id"].as_str().unwrap_or_default().to_owned(),
+        name,
+        detail: detail.chars().take(DETAIL_CHARS).collect(),
+        ..Step::default()
+    };
+    if is_running {
+        step.changes = outcome.changes;
+    } else {
+        step.end(outcome);
+    }
+    Some(step)
+}
+
+fn path_of(item: &Value) -> String {
+    ["path", "savedPath", "saved_path"]
+        .iter()
+        .find_map(|key| item[key].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn argument(call: &Value, name: &str) -> Option<String> {
+    let written = call["args"][name].as_str()?;
+    Some(serde_json::from_str(written).unwrap_or_else(|_| written.to_owned()))
+}
+
+pub fn antigravity(call: &Value, id: u64) -> Step {
+    let changes = argument(call, "Path").and_then(|path| match call["name"].as_str()? {
+        "write_file" => Some(Change::made(&path, &argument(call, "Content")?)),
+        "edit_file" => Some(Change::replaced(
+            &path,
+            &argument(call, "Target")?,
+            &argument(call, "Replacement")?,
+        )),
+        _ => None,
+    });
+    let args = call["args"].as_object().into_iter().flatten();
+    let args = args
+        .map(|(name, _)| {
+            let value = argument(call, name).map_or(Value::Null, Value::String);
+            (name.clone(), value)
+        })
+        .collect();
+    Step {
+        changes: changes.into_iter().collect(),
+        ..Step::new(
+            &id.to_string(),
+            call["name"].as_str().unwrap_or("Tool"),
+            &Value::Object(args),
+        )
+    }
+}
+
+pub fn antigravity_output(line: &Value) -> Outcome {
+    let mut said = line["content"].as_str().unwrap_or_default();
+    let mut at = |name: &str| {
+        let (first, rest) = said.split_once('\n').unwrap_or((said, ""));
+        let when = first.strip_prefix(name)?;
+        said = rest;
+        text::iso_ms(when.trim())
+    };
+    let (started, ended) = (at("Created At:"), at("Completed At:"));
+    let (output, left_out) = output(said);
+    Outcome {
+        ending: match line["status"].as_str() {
+            Some("ERROR") => Ending::Failed,
+            Some("CANCELED") => Ending::Stopped,
+            _ => Ending::Done,
+        },
+        took_ms: ended
+            .zip(started)
+            .map(|(ended, started)| ended.saturating_sub(started)),
+        at_ms: ended,
+        output,
+        left_out,
+        ..Outcome::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn result(content: Value, more: Value) -> Outcome {
+        let block = json!({"type":"tool_result","content":content,"is_error":more["error"]});
+        claude(
+            &json!({"timestamp":"1970-01-01T00:00:03Z","toolUseResult":more["result"]}),
+            &block,
+            true,
+        )
+    }
+
+    #[test]
+    fn a_command_keeps_what_it_printed_and_how_it_ended() {
+        let passed = result(
+            json!("one"),
+            json!({"result":{"stdout":"\u{1b}[32mone\u{1b}[0m\n","stderr":"two","interrupted":false}}),
+        );
+        assert_eq!(
+            (passed.ending, passed.output.as_str()),
+            (Ending::Done, "one\ntwo")
+        );
+        let failed = result(
+            json!("Error: Exit code 2\nls: no such file"),
+            json!({"error":true,"result":"Error: Exit code 2\nls: no such file"}),
+        );
+        assert_eq!((failed.ending, failed.code), (Ending::Failed, Some(2)));
+        assert!(failed.output.contains("no such file"));
+        let refused = result(
+            json!("The user doesn't want to proceed with this tool use."),
+            json!({"error":true,"result":"User rejected tool use"}),
+        );
+        assert_eq!(refused.ending, Ending::Refused);
+        let mut step = Step {
+            at_ms: Some(1000),
+            ..Step::new("a", "mcp__files__read", &json!({"path":"a"}))
+        };
+        step.end(passed);
+        assert_eq!(step.name, "files: read");
+        assert_eq!(step.outcome.unwrap().took_ms, Some(2000));
+    }
+
+    #[test]
+    fn an_edit_shows_its_lines_instead_of_the_tools_words() {
+        let changed = result(
+            json!("The file a.rs has been updated."),
+            json!({"result":{"filePath":"a.rs","structuredPatch":[{"oldStart":4,"newStart":4,
+                "lines":[" same","-old","+new","+more"]}]}}),
+        );
+        assert_eq!(changed.output, "");
+        let change = &changed.changes[0];
+        assert_eq!((change.added, change.removed, change.made), (2, 1, false));
+        assert_eq!(change.parts[0].at, 3);
+        let made = result(
+            json!("File created"),
+            json!({"result":{"type":"create","filePath":"b.rs","content":"one\ntwo\n","structuredPatch":[]}}),
+        );
+        assert_eq!((made.changes[0].added, made.changes[0].made), (2, true));
+        let long = Change::made("c.rs", &"line\n".repeat(CHANGED_LINES + 5));
+        assert_eq!((long.added, long.left_out), (CHANGED_LINES + 5, 5));
+    }
+
+    #[test]
+    fn a_long_output_keeps_its_start_and_its_end() {
+        let text = (0..9000)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        let (kept, left_out) = output(&text);
+        assert!(kept.starts_with("line 0\n") && kept.ends_with("line 8999"));
+        assert!(kept.contains(&format!("… {left_out} lines left out …")));
+        assert_eq!(kept.lines().count() - 1 + left_out, 9000);
+        assert_eq!(output("short\n"), ("short".to_owned(), 0));
+    }
+
+    #[test]
+    fn codex_steps_read_the_same_from_its_file_and_its_connection() {
+        let saved = codex_item(
+            &json!({"type":"CommandExecution","id":"exec-1","command":["pwsh","-Command","dir"],
+            "parsed_cmd":[{"type":"unknown","cmd":"dir"}],"status":"failed","aggregated_output":"no\r\n",
+            "exit_code":1,"duration":{"secs":1,"nanos":500_000_000}}),
+        );
+        let told = codex_item(
+            &json!({"type":"commandExecution","id":"exec-1","command":"\"pwsh\" -Command dir",
+            "commandActions":[{"type":"unknown","command":"dir"}],"status":"failed","aggregatedOutput":"no\r\n",
+            "exitCode":1,"durationMs":1500}),
+        );
+        assert_eq!(saved, told);
+        let step = saved.unwrap();
+        assert_eq!((step.name.as_str(), step.detail.as_str()), ("Shell", "dir"));
+        assert_eq!(step.outcome.as_ref().unwrap().code, Some(1));
+        let running = codex_item(&json!({"type":"fileChange","id":"exec-2","status":"inProgress",
+            "changes":[{"path":"a.txt","kind":{"type":"update"},"diff":"@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n"}]}))
+        .unwrap();
+        assert_eq!((running.lines(), running.outcome), ((1, 1), None));
+        let saved = codex_item(
+            &json!({"type":"FileChange","id":"exec-2","status":"completed",
+            "changes":{"a.txt":{"type":"add","content":"one\ntwo\n"}}}),
+        )
+        .unwrap();
+        assert_eq!((saved.lines(), saved.changes[0].made), ((2, 0), true));
+    }
+
+    #[test]
+    fn antigravity_steps_show_the_text_they_replaced() {
+        let step = antigravity(
+            &json!({"name":"edit_file","args":{"Path":"\"C:\\\\a.txt\"","Target":"\"one\\ntwo\"","Replacement":"\"one\\nTWO\""}}),
+            7,
+        );
+        assert_eq!((step.id.as_str(), step.detail.as_str()), ("7", r"C:\a.txt"));
+        assert_eq!(step.lines(), (1, 1));
+        let told = antigravity_output(&json!({"status":"CANCELED",
+            "content":"Created At: 1970-01-01T00:00:01Z\nCompleted At: 1970-01-01T00:00:03Z\nStep was canceled"}));
+        assert_eq!(
+            (told.ending, told.took_ms, told.output.as_str()),
+            (Ending::Stopped, Some(2000), "Step was canceled")
+        );
+    }
+
+    #[test]
+    fn a_picture_is_kept_with_its_step() {
+        let seen = result(
+            json!([{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]),
+            json!({"result":{"type":"image"}}),
+        );
+        assert_eq!(*seen.pictures[0], b"hi");
+    }
+}

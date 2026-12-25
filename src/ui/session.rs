@@ -57,7 +57,7 @@ fn rows(entries: &[Entry], opened: &HashSet<usize>) -> Vec<Row> {
     while from < entries.len() {
         let steps = entries[from..]
             .iter()
-            .take_while(|entry| matches!(entry, Entry::Note(_) | Entry::Tool { .. }))
+            .take_while(|entry| entry.is_work())
             .count();
         let to = from + steps.max(1);
         if steps < 2 {
@@ -86,10 +86,10 @@ fn look(settings: &Settings) -> (f32, f32) {
 fn used(steps: &[Entry]) -> String {
     let mut tools = Vec::<(&str, usize)>::new();
     for step in steps {
-        if let Entry::Tool { name, .. } = step {
-            match tools.iter_mut().find(|(known, _)| known == name) {
+        if let Entry::Step(step) = step {
+            match tools.iter_mut().find(|(known, _)| *known == step.name) {
                 Some((_, times)) => *times += 1,
-                None => tools.push((name, 1)),
+                None => tools.push((&step.name, 1)),
             }
         }
     }
@@ -1046,7 +1046,7 @@ impl SessionTab {
     }
 
     fn is_at(&self, index: usize, place: u64) -> bool {
-        self.places.get(index) == Some(&place) && !matches!(self.entries[index], Entry::Tool { .. })
+        self.places.get(index) == Some(&place) && !matches!(self.entries[index], Entry::Step(_))
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -1236,7 +1236,8 @@ impl SessionTab {
                         .child(markdown(text.clone()).text_color(ink.muted)),
                 )
                 .into_any_element(),
-            Some(Entry::Tool { name, detail }) => {
+            Some(Entry::Step(step)) => {
+                let (name, detail) = (&step.name, &step.detail);
                 let open = self.expanded.contains(&index);
                 wide()
                     .child(
@@ -1285,7 +1286,7 @@ impl SessionTab {
                     )
                     .into_any_element()
             }
-            None => div().into_any_element(),
+            _ => div().into_any_element(),
         }
     }
 
@@ -1932,6 +1933,7 @@ impl Render for SessionTab {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::agents::steps::Step;
     use crate::settings::State;
     use crate::theme;
     use crate::ui::saying::tests::{echoing, live};
@@ -2078,10 +2080,7 @@ pub(super) mod tests {
     #[test]
     fn steps_fold_into_one_line_and_the_answer_stays() {
         let note = |text: &str| Entry::Note(text.to_owned());
-        let tool = |name: &str| Entry::Tool {
-            name: name.to_owned(),
-            detail: String::new(),
-        };
+        let tool = |name: &str| Entry::Step(Box::new(Step::new("", name, &json!({}))));
         let mut said = vec![
             Entry::User("Fix the gate".to_owned()),
             note("Looking"),
