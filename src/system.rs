@@ -217,7 +217,7 @@ fn created(pid: u32) -> Option<u64> {
     }
 }
 
-pub fn lineage(pid: u32) -> Vec<(u32, String)> {
+fn processes() -> Vec<PROCESSENTRY32W> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Vec::new();
@@ -226,24 +226,27 @@ pub fn lineage(pid: u32) -> Vec<(u32, String)> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut processes = HashMap::new();
+    let mut processes = Vec::new();
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
     while more != 0 {
-        let name = entry.szExeFile.split(|&unit| unit == 0).next();
-        processes.insert(
-            entry.th32ProcessID,
-            (
-                entry.th32ParentProcessID,
-                String::from_utf16_lossy(name.unwrap_or_default()),
-            ),
-        );
+        processes.push(entry);
         more = unsafe { Process32NextW(snapshot, &mut entry) };
     }
     unsafe { CloseHandle(snapshot) };
+    processes
+}
+
+pub fn lineage(pid: u32) -> Vec<(u32, String)> {
+    let mut processes = processes()
+        .into_iter()
+        .map(|entry| (entry.th32ProcessID, entry))
+        .collect::<HashMap<_, _>>();
     let mut lineage = Vec::new();
     let mut child = pid;
-    while let Some((parent, name)) = processes.remove(&child) {
-        lineage.push((child, name));
+    while let Some(entry) = processes.remove(&child) {
+        let name = entry.szExeFile.split(|&unit| unit == 0).next();
+        lineage.push((child, String::from_utf16_lossy(name.unwrap_or_default())));
+        let parent = entry.th32ParentProcessID;
         if !matches!((created(parent), created(child)), (Some(first), Some(then)) if first <= then)
         {
             break;
@@ -254,22 +257,18 @@ pub fn lineage(pid: u32) -> Vec<(u32, String)> {
 }
 
 pub fn has_children(pid: u32) -> bool {
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return false;
-    }
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
-    let mut found = false;
-    while more != 0 && !found {
-        found = entry.th32ParentProcessID == pid;
-        more = unsafe { Process32NextW(snapshot, &mut entry) };
-    }
-    unsafe { CloseHandle(snapshot) };
-    found
+    processes()
+        .iter()
+        .any(|entry| entry.th32ParentProcessID == pid)
+}
+
+pub fn named(start: &str) -> Vec<u32> {
+    let start = start.encode_utf16().collect::<Vec<_>>();
+    processes()
+        .iter()
+        .filter(|entry| entry.szExeFile.starts_with(&start))
+        .map(|entry| entry.th32ProcessID)
+        .collect()
 }
 
 pub fn random(bytes: &mut [u8]) -> io::Result<()> {

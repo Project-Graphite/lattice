@@ -3,7 +3,7 @@ pub mod drive;
 use crate::agents::background::{self, Job};
 use crate::live::{self, Activity, LiveSession};
 use crate::mailbox::Mailbox;
-use crate::system::Quietly;
+use crate::system::{self, Quietly};
 use drive::Drive;
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,7 +17,6 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOOK: Duration = Duration::from_secs(15);
-const LOOK_FOR_A_FIRST: Duration = Duration::from_secs(60);
 const LOOK_WHILE_AWAY: Duration = Duration::from_secs(120);
 const FOLLOW: Duration = Duration::from_secs(2);
 const START: Duration = Duration::from_secs(20);
@@ -26,6 +25,7 @@ const READ_AT_WORK: Duration = Duration::from_secs(5);
 const READ_ON_FOCUS: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(10);
 const STARTED: usize = 19;
+const PROGRAMS: &str = "wsl";
 const SHARES: [&str; 2] = ["wsl.localhost", "wsl$"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -377,13 +377,24 @@ fn home(distro: &str) -> Option<String> {
     home.starts_with('/').then_some(home)
 }
 
-fn look(read: &mut Vec<(String, Instant)>, wait: Duration) -> std::io::Result<Vec<Distro>> {
-    let all = list(&[])?;
+fn look(
+    read: &mut Vec<(String, Instant)>,
+    wait: Duration,
+    lists: bool,
+) -> std::io::Result<Vec<Distro>> {
+    let known = distros().into_iter().map(|distro| distro.name);
+    let mut all = known.filter(|_| !lists).collect::<Vec<_>>();
+    if all.is_empty() {
+        all = list(&[])?;
+    }
     let running = if all.is_empty() {
         Vec::new()
     } else {
         list(&["--running"])?
     };
+    if running.iter().any(|name| !all.contains(name)) {
+        all = list(&[])?;
+    }
     Ok(all
         .into_iter()
         .map(|name| {
@@ -482,12 +493,12 @@ pub fn watch(copies: PathBuf) -> Watched {
             let mut followed = BTreeMap::<String, Followed>::new();
             let mut told = None;
             let mut looked_at = None::<Instant>;
+            let mut listed_at = None::<Instant>;
+            let mut programs = Vec::new();
             loop {
                 let nudged = NUDGED.swap(false, Ordering::Relaxed);
                 let every = if AWAY.load(Ordering::Relaxed) {
                     LOOK_WHILE_AWAY
-                } else if distros().is_empty() {
-                    LOOK_FOR_A_FIRST
                 } else {
                     LOOK
                 };
@@ -495,16 +506,26 @@ pub fn watch(copies: PathBuf) -> Watched {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .is_some_and(|since| since.elapsed() < START);
-                let looks = nudged
+                let is_due = nudged
                     || expecting
                     || looked_at.is_none_or(|at| at.elapsed() >= every)
                     || followed.values_mut().any(Followed::was_left_alone);
-                if looks {
+                let mut lists = nudged || expecting;
+                if is_due {
+                    looked_at = Some(Instant::now());
+                    let running = system::named(PROGRAMS);
+                    lists |= running != programs
+                        || listed_at.is_none_or(|at| at.elapsed() >= LOOK_WHILE_AWAY);
+                    programs = running;
+                }
+                if is_due && (lists || distros().iter().any(|distro| distro.running)) {
                     let wait = if nudged { READ_ON_FOCUS } else { READ };
-                    let Ok(found) = look(&mut read, wait) else {
+                    let Ok(found) = look(&mut read, wait, lists) else {
                         return outbox.replace(Agents::default());
                     };
-                    looked_at = Some(Instant::now());
+                    if lists {
+                        listed_at = Some(Instant::now());
+                    }
                     if found != distros() {
                         if let Ok(mut known) = DISTROS.write() {
                             *known = found;
@@ -512,7 +533,7 @@ pub fn watch(copies: PathBuf) -> Watched {
                         changes.replace(());
                     }
                 }
-                let (agents, turned) = follow(&mut followed, looks);
+                let (agents, turned) = follow(&mut followed, is_due);
                 if turned {
                     changes.replace(());
                 }

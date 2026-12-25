@@ -11,6 +11,7 @@ use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;
 use crate::theme::{MONO_FONT, ink};
+use crate::watch::{self, Watch};
 use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -29,6 +30,7 @@ use writing::Writer;
 
 const ROW: Pixels = px(26.);
 const EVERY: Duration = Duration::from_secs(5);
+const AT_LATEST: Duration = Duration::from_secs(60);
 const DETACHED: &str = "(detached)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -221,16 +223,22 @@ impl SourcePanel {
         }
         self._watching = watching.then(|| {
             cx.spawn(async move |this, cx| {
-                let mut seen = None;
+                let mut watches = Vec::new();
+                let mut moved = None::<Instant>;
+                let (mut is_unread, mut is_unseen) = (true, true);
                 while this
                     .update(cx, |this, cx| {
-                        let share = this.root.as_deref().and_then(wsl::generation);
-                        let now = share.map(|share| (this.root.clone(), share));
-                        if this._reading.is_none() && (now.is_none() || now != seen) {
-                            seen = now;
+                        if this.has_moved(&mut watches, cx)
+                            || moved.is_none_or(|at| at.elapsed() >= AT_LATEST)
+                        {
+                            moved = Some(Instant::now());
+                            (is_unread, is_unseen) = (true, true);
+                        }
+                        if is_unread && this._reading.is_none() {
+                            is_unread = false;
                             this.refresh(cx);
                         }
-                        this.look_around(cx);
+                        is_unseen = is_unseen && !this.look_around(cx);
                         this.fetch_by_itself(cx);
                     })
                     .is_ok()
@@ -239,6 +247,34 @@ impl SourcePanel {
                 }
             })
         });
+    }
+
+    fn has_moved(&self, watches: &mut Vec<(PathBuf, Watch)>, cx: &App) -> bool {
+        let mut folders = self.desk.read(cx).here();
+        folders.extend(self.folder.iter().chain(&self.root).cloned());
+        let mut outer = Vec::<PathBuf>::new();
+        for folder in &folders {
+            let is_inside = |other: &PathBuf| folder != other && folder.starts_with(other);
+            if !folders.iter().any(is_inside) && !outer.contains(folder) {
+                outer.push(folder.clone());
+            }
+        }
+        watches.retain(|(folder, _)| outer.contains(folder));
+        let mut moved = self.root.as_deref().is_some_and(|root| {
+            wsl::split(root).is_none()
+                && git::combine::folder(root)
+                    .is_none_or(|git| !outer.iter().any(|folder| git.starts_with(folder)))
+        });
+        for (_, watch) in &*watches {
+            moved |= watch.has_changed();
+        }
+        for folder in outer {
+            if watches.iter().all(|(known, _)| *known != folder) {
+                moved = true;
+                watches.push((folder.clone(), watch::folder(&folder)));
+            }
+        }
+        moved
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

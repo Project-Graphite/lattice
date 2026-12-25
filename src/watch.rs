@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -22,6 +23,13 @@ const SHARE_LOOK: u32 = 2_000;
 pub struct Watch {
     pub changes: Mailbox<()>,
     stop: Arc<OwnedHandle>,
+    is_blind: Arc<AtomicBool>,
+}
+
+impl Watch {
+    pub fn has_changed(&self) -> bool {
+        !self.changes.empty().is_empty() || self.is_blind.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Watch {
@@ -43,6 +51,8 @@ pub fn folder(folder: &Path) -> Watch {
     });
     let stopped = stop.clone();
     let folder = folder.to_owned();
+    let is_blind = Arc::<AtomicBool>::default();
+    let blinded = is_blind.clone();
     let watching = thread::Builder::new()
         .name("watch".to_owned())
         .spawn(move || unsafe {
@@ -66,6 +76,7 @@ pub fn folder(folder: &Path) -> Watch {
                     | FILE_NOTIFY_CHANGE_SIZE,
             );
             if handle == INVALID_HANDLE_VALUE {
+                blinded.store(true, Ordering::Relaxed);
                 return;
             }
             let waits = [handle, stopped.as_raw_handle()];
@@ -81,5 +92,9 @@ pub fn folder(folder: &Path) -> Watch {
     if let Err(error) = watching {
         eprintln!("A folder is not watched: {error}");
     }
-    Watch { changes, stop }
+    Watch {
+        changes,
+        stop,
+        is_blind,
+    }
 }

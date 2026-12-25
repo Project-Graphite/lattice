@@ -13,11 +13,6 @@ pub fn name(data: &Path, _: &str) -> String {
     data.join("lattice.socket").display().to_string()
 }
 
-pub fn of_session(data: &Path, random: &str) -> String {
-    let name = format!("{random}.socket");
-    data.join(name).display().to_string()
-}
-
 impl Listener {
     pub fn new(name: &str) -> io::Result<Self> {
         let _ = std::fs::remove_file(name);

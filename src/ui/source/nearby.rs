@@ -69,13 +69,13 @@ impl SourcePanel {
         self.look_around(cx);
     }
 
-    pub(super) fn look_around(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_around(&mut self, cx: &mut Context<Self>) -> bool {
         let waits = self.nearby.due.is_some_and(|due| Instant::now() < due);
         let Some(folder) = self.folder.clone() else {
-            return;
+            return false;
         };
         if waits || self.nearby.reading.is_some() {
-            return;
+            return false;
         }
         let mut folders = self.desk.read(cx).here();
         if !folders.contains(&folder) {
@@ -126,6 +126,7 @@ impl SourcePanel {
                 })
                 .ok();
         }));
+        true
     }
 
     fn pick_repository(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
