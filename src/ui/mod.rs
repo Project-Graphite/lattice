@@ -31,6 +31,7 @@ mod motion;
 mod notes;
 mod notifier;
 mod palette;
+mod picker;
 mod pill;
 mod preferences;
 mod request_body;
