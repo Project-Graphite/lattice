@@ -1,14 +1,107 @@
-use super::Hub;
 use super::desk::{Desk, DeskEvent};
+use super::{Hub, Open, dialogs, icon};
 use crate::agents::SessionRecord;
 use crate::agents::background::{self, Job, Removal, Start};
+use crate::custom::Custom;
 use crate::live::Activity;
-use crate::theme::ink;
+use crate::settings::Settings;
+use crate::theme::{DISPLAY_FONT, ink};
 use crate::wsl;
-use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariant};
 use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable, StyledExt, WindowExt, h_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::path::PathBuf;
+
+pub fn spawn_then<T: 'static, R: Send + 'static>(
+    cx: &Context<T>,
+    work: impl Future<Output = R> + Send + 'static,
+    then: impl FnOnce(&mut T, R, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let working = cx.background_spawn(work);
+    cx.spawn(async move |this, cx| {
+        let done = working.await;
+        this.update(cx, |this, cx| then(this, done, cx)).ok();
+    })
+}
+
+pub fn spawn_then_in<T: 'static, R: Send + 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    work: impl Future<Output = R> + Send + 'static,
+    then: impl FnOnce(&mut T, R, &mut Window, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let working = cx.background_spawn(work);
+    cx.spawn_in(window, async move |this, cx| {
+        let done = working.await;
+        this.update_in(cx, |this, window, cx| then(this, done, window, cx))
+            .ok();
+    })
+}
+
+pub fn ask_for_folders<T: 'static>(
+    cx: &mut Context<T>,
+    prompt: &'static str,
+    multiple: bool,
+    then: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
+) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple,
+        prompt: Some(prompt.into()),
+    });
+    cx.spawn(async move |this, cx| {
+        if let Ok(Ok(Some(folders))) = chosen.await {
+            this.update(cx, |this, cx| then(this, folders, cx)).ok();
+        }
+    })
+    .detach();
+}
+
+pub fn picks<T: 'static, V, F: Fn(&mut T, V, &mut Context<T>) + Clone + 'static>(
+    cx: &Context<T>,
+    pick: F,
+) -> impl Fn(V, &mut App) + Clone + use<T, V, F> {
+    let this = cx.weak_entity();
+    move |picked, cx| {
+        this.update(cx, |this, cx| pick(this, picked, cx)).ok();
+    }
+}
+
+pub trait HubExt {
+    fn open(&self, open: Open, cx: &mut App);
+    fn say(&self, text: impl Into<SharedString>, cx: &mut App);
+    fn fail(&self, text: impl Into<SharedString>, cx: &mut App);
+    fn change_settings(&self, change: impl FnOnce(&mut Settings), cx: &mut App);
+    fn change_custom(&self, change: impl FnOnce(&mut Custom), cx: &mut App);
+}
+
+impl HubExt for Entity<Hub> {
+    fn open(&self, open: Open, cx: &mut App) {
+        self.update(cx, |hub, cx| hub.open(open, cx));
+    }
+
+    fn say(&self, text: impl Into<SharedString>, cx: &mut App) {
+        self.update(cx, |hub, cx| hub.say(text, cx));
+    }
+
+    fn fail(&self, text: impl Into<SharedString>, cx: &mut App) {
+        self.update(cx, |hub, cx| hub.fail(text, cx));
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings), cx: &mut App) {
+        self.update(cx, |hub, cx| hub.change_settings(change, cx));
+    }
+
+    fn change_custom(&self, change: impl FnOnce(&mut Custom), cx: &mut App) {
+        self.update(cx, |hub, cx| hub.change_custom(change, cx));
+    }
+}
 
 impl Hub {
     pub fn job(&self, session: &str) -> Option<&Job> {
@@ -70,26 +163,21 @@ impl Hub {
     ) {
         let space = desk.read(cx).space;
         let (home, settings) = (self.paths.home.clone(), self.settings.clone());
-        let starting =
-            cx.background_spawn(async move { background::start(&home, &start, &settings) });
         self.say("Starting it in the background", cx);
-        cx.spawn(async move |this, cx| {
-            let started = starting.await;
-            this.update(cx, |this, cx| match started {
-                Ok(job) => {
-                    this.indexer.refresh();
-                    wsl::nudge();
-                    if let Some(job) = job {
-                        let session = job.session_id.clone();
-                        if this.job(&session).is_none() {
-                            this.jobs.insert(0, job);
-                        }
-                        desk.update(cx, |_, cx| cx.emit(DeskEvent::Started(space, session)));
+        let starting = async move { background::start(&home, &start, &settings) };
+        spawn_then(cx, starting, move |this, started, cx| match started {
+            Ok(job) => {
+                this.indexer.refresh();
+                wsl::nudge();
+                if let Some(job) = job {
+                    let session = job.session_id.clone();
+                    if this.job(&session).is_none() {
+                        this.jobs.insert(0, job);
                     }
+                    desk.update(cx, |_, cx| cx.emit(DeskEvent::Started(space, session)));
                 }
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
+            }
+            Err(problem) => this.fail(problem, cx),
         })
         .detach();
     }
@@ -125,13 +213,13 @@ impl Hub {
         cx: &mut Context<Self>,
     ) {
         let home = self.paths.home.clone();
-        let removing = cx.background_spawn({
-            let job = job.clone();
-            async move { background::remove(&home, &job, discard.as_ref()) }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let removal = removing.await;
-            this.update_in(cx, |this, window, cx| match removal {
+        let removed = job.clone();
+        let removing = async move { background::remove(&home, &removed, discard.as_ref()) };
+        spawn_then_in(
+            window,
+            cx,
+            removing,
+            move |this, removal, window, cx| match removal {
                 Removal::Removed => match then_delete {
                     Some(session) => this.delete_session(session, cx),
                     None => this.say("Removed. The conversation is kept", cx),
@@ -160,9 +248,8 @@ impl Hub {
                     window,
                     cx,
                 ),
-            })
-            .ok();
-        })
+            },
+        )
         .detach();
     }
 }
@@ -194,16 +281,97 @@ pub(super) fn ask(
     });
 }
 
-pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn confirm<T: 'static>(
+    this: &Entity<T>,
+    title: &'static str,
+    told: String,
+    ok: &'static str,
+    then: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let this = this.clone();
+    dialogs::confirm(
+        title,
+        told,
+        ok,
+        move |window, cx| this.update(cx, |this, cx| then(this, window, cx)),
+        window,
+        cx,
+    );
+}
+
+pub fn entry<T: 'static>(
+    this: &Entity<T>,
+    label: impl Into<SharedString>,
+    glyph: IconName,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> PopupMenuItem {
+    let this = this.clone();
+    PopupMenuItem::new(label)
+        .icon(icon(glyph, 14.))
+        .on_click(move |_, window, cx| this.update(cx, |this, cx| run(this, window, cx)))
+}
+
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).small().label(label)
+}
+
+pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).xsmall().label(label)
+}
+
+pub fn choice_button(id: &'static str, on: bool, cx: &App) -> Stateful<Div> {
     let ink = ink(cx);
+    h_flex()
+        .id(id)
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(if on { ink.text } else { ink.muted })
+        .when(on, |this| this.bg(ink.overlay))
+        .hover(|style| style.text_color(ink.text))
+}
+
+pub fn one_line(child: impl IntoElement) -> Div {
+    div().flex_1().min_w_0().truncate().child(child)
+}
+
+pub fn tinted(size: f32, color: Hsla, child: impl IntoElement) -> Div {
+    div().text_size(px(size)).text_color(color).child(child)
+}
+
+pub fn headline(size: f32, text: impl Into<SharedString>) -> Div {
     div()
+        .font_family(DISPLAY_FONT)
+        .font_semibold()
+        .text_size(px(size))
+        .child(text.into())
+}
+
+pub fn quiet(size: f32, child: impl IntoElement, cx: &App) -> Div {
+    tinted(size, ink(cx).muted, child)
+}
+
+pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
+    quiet(11., text.into(), cx)
         .flex_shrink_0()
         .px_1p5()
         .rounded(px(4.))
-        .bg(ink.overlay)
-        .text_size(px(11.))
-        .text_color(ink.muted)
-        .child(text.into())
+        .bg(ink(cx).overlay)
+}
+
+pub fn chevron(open: bool, size: f32) -> Icon {
+    let glyph = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    icon(glyph, size)
+}
+
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
 pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mut App) {

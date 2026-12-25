@@ -1,3 +1,4 @@
+use super::background::{HubExt, quiet, spawn_then, tip};
 use super::desk::{Desk, DeskEvent};
 use super::session::SessionTab;
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
@@ -135,7 +136,7 @@ impl ScriptsPanel {
         } else {
             Vec::new()
         };
-        let reading = cx.background_spawn(async move {
+        let reading = async move {
             let several = roots.len() > 1;
             roots
                 .iter()
@@ -149,15 +150,11 @@ impl ScriptsPanel {
                     sources
                 })
                 .collect::<Vec<_>>()
-        });
-        self._reading = Some(cx.spawn(async move |this, cx| {
-            let sources = reading.await;
-            this.update(cx, |this, cx| {
-                this.read = true;
-                this.sources = sources;
-                this.arrange(cx);
-            })
-            .ok();
+        };
+        self._reading = Some(spawn_then(cx, reading, |this, sources, cx| {
+            this.read = true;
+            this.sources = sources;
+            this.arrange(cx);
         }));
     }
 
@@ -193,8 +190,7 @@ impl ScriptsPanel {
     }
 
     fn start(&self, script: Script, cx: &mut Context<Self>) {
-        self.hub
-            .update(cx, |hub, cx| hub.open(Open::Script(Box::new(script)), cx));
+        self.hub.open(Open::Script(Box::new(script)), cx);
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -248,23 +244,14 @@ impl ScriptsPanel {
                     .child(script.name.clone()),
             )
             .child(
-                div()
+                quiet(11., script.does.clone(), cx)
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(MONO_FONT)
-                    .text_size(px(11.))
-                    .text_color(ink.muted)
-                    .child(script.does.clone()),
+                    .font_family(MONO_FONT),
             )
             .when_some(time, |this, time| {
-                this.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(ink.muted)
-                        .child(time),
-                )
+                this.child(quiet(11., time, cx).flex_shrink_0())
             })
             .when_some(tab.clone().filter(|_| going), |this, tab| {
                 this.child(tool(("stop", index), IconName::Square, "Stop it").on_click(
@@ -287,13 +274,11 @@ impl ScriptsPanel {
                     }),
                 )
             })
-            .tooltip({
-                let line =
-                    SharedString::from(format!("{} in {}", script.line, hub.short(&script.folder)));
-                move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(line.clone()).build(window, cx)
-                }
-            })
+            .tooltip(tip(format!(
+                "{} in {}",
+                script.line,
+                hub.short(&script.folder)
+            )))
             .on_click(cx.listener(move |this, _, _, cx| this.start(chosen.clone(), cx)))
             .into_any_element()
     }

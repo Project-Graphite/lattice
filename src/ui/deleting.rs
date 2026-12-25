@@ -1,3 +1,4 @@
+use super::background::{HubExt, spawn_then};
 use super::{Hub, HubEvent, background, dialogs};
 use crate::agents::deleting::{self, Fate, fate};
 use crate::agents::{Agent, SessionRecord};
@@ -32,17 +33,13 @@ impl Hub {
         }
         self.say(format!("Deleting {}", session.title), cx);
         let (home, deleted) = (self.paths.home.clone(), session.clone());
-        let deleting = cx.background_spawn(async move { deleting::delete(&deleted, &home) });
-        cx.spawn(async move |this, cx| {
-            let deleted = deleting.await;
-            this.update(cx, |this, cx| match deleted {
-                Ok(()) => {
-                    this.forget_session(&session, cx);
-                    this.say(format!("Deleted {}", session.title), cx);
-                }
-                Err(problem) => this.fail(problem, cx),
-            })
-            .ok();
+        let deleting = async move { deleting::delete(&deleted, &home) };
+        spawn_then(cx, deleting, move |this, deleted, cx| match deleted {
+            Ok(()) => {
+                this.forget_session(&session, cx);
+                this.say(format!("Deleted {}", session.title), cx);
+            }
+            Err(problem) => this.fail(problem, cx),
         })
         .detach();
     }
@@ -119,7 +116,7 @@ fn told(session: &SessionRecord, in_background: bool) -> String {
 
 pub fn confirm(hub: &Entity<Hub>, session: SessionRecord, window: &mut Window, cx: &mut App) {
     if let Some(problem) = hub.read(cx).held_open(&session, cx) {
-        return hub.update(cx, |hub, cx| hub.fail(problem, cx));
+        return hub.fail(problem, cx);
     }
     let job = hub.read(cx).job(&session.id).cloned();
     let text = told(&session, job.is_some());

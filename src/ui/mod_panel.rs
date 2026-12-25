@@ -1,11 +1,11 @@
+use super::background::{quiet, small_button, tinted};
 use super::customised::{ModPart, mod_icon};
 use super::desk::{Desk, DeskEvent};
 use super::{Hub, HubEvent, Open, empty, icon, panel_header, tool};
 use crate::mods::{self, Panel, Row, RowAct, RowState};
 use crate::theme::ink;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -200,24 +200,17 @@ impl ModPanel {
                     ),
             )
             .when(!row.detail.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(ink.muted)
-                        .line_clamp(2)
-                        .child(row.detail.clone()),
-                )
+                this.child(quiet(12., row.detail.clone(), cx).line_clamp(2))
             })
             .when(!row.actions.is_empty(), |this| {
                 this.child(h_flex().flex_wrap().gap_1().pt_0p5().children(
                     row.actions.iter().enumerate().map(|(n, (label, act))| {
                         let (label, act) = (label.clone(), act.clone());
-                        Button::new(("row-action", at * 100 + n))
-                            .xsmall()
-                            .label(label.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        small_button(("row-action", at * 100 + n), label.clone()).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 this.act(&label, act.clone(), cx);
-                            }))
+                            }),
+                        )
                     }),
                 ))
             })
@@ -231,8 +224,8 @@ impl Render for ModPanel {
             .shown
             .as_ref()
             .map_or_else(|| "Panel".to_owned(), |(_, panel)| panel.title.clone());
-        let rows = self.rows.clone();
-        let rows = rows
+        let rows = self
+            .rows
             .iter()
             .enumerate()
             .map(|(at, row)| self.row(at, row, cx))
@@ -252,14 +245,11 @@ impl Render for ModPanel {
                     ),
                 cx,
             ))
-            .children(self.problem.clone().map(|problem| {
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .text_color(ink.danger)
-                    .child(problem)
-            }))
+            .children(
+                self.problem
+                    .clone()
+                    .map(|problem| tinted(12., ink.danger, problem).px_3().py_2()),
+            )
             .child(
                 v_flex()
                     .id("mod-rows")
