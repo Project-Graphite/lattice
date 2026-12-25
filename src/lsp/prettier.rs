@@ -62,12 +62,5 @@ pub fn project(file: &Path, folder: &Path, end: &str) -> Option<PathBuf> {
 }
 
 pub fn command(node: PathBuf, root: &Path) -> Command {
-    Command {
-        program: node,
-        args: vec![
-            "-e".to_owned(),
-            SCRIPT.to_owned(),
-            package(root, ID).to_string_lossy().into_owned(),
-        ],
-    }
+    Command::new(node, &["-e", SCRIPT, &package(root, ID).to_string_lossy()])
 }

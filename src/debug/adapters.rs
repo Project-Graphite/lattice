@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::env::consts::EXE_SUFFIX;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 
 const PORT: &str = "{port}";
@@ -160,18 +160,17 @@ fn debugpy(near: &Path, folder: &Path, places: &Places) -> Option<Command> {
         "bundled/libs/debugpy/adapter",
         &places.home,
     );
-    let args = match bundled {
-        Some(adapter) => vec![adapter.to_string_lossy().into_owned()],
+    match bundled {
+        Some(adapter) => Some(Command::new(program, &[&adapter.to_string_lossy()])),
         None => {
             let has_it = std::process::Command::new(&program)
                 .args(["-c", "import debugpy"])
                 .quietly()
                 .output()
                 .is_ok_and(|ran| ran.status.success());
-            has_it.then(|| ["-m", "debugpy.adapter"].map(str::to_owned).to_vec())?
+            has_it.then(|| Command::new(program, &["-m", "debugpy.adapter"]))
         }
-    };
-    Some(Command { program, args })
+    }
 }
 
 pub fn command(
@@ -186,29 +185,19 @@ pub fn command(
         .and_then(|program| Path::new(program).parent())
         .filter(|near| near.starts_with(folder))
         .unwrap_or(folder);
-    if let Some((name, args)) = config.adapters.get(kind).and_then(|own| own.split_first()) {
-        let given = Path::new(name);
-        let program = if given.is_absolute() {
-            given.to_owned()
-        } else {
-            local(name, near, folder, places)?
-        };
-        return Some(Command {
-            program,
-            args: args.to_vec(),
-        });
+    if let Some(own) = config.adapters.get(kind)
+        && !own.is_empty()
+    {
+        return Command::own(own, near, folder, places);
     }
-    let made = |program: PathBuf, args: &[&str]| Command {
-        program,
-        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-    };
     known(kind)?.ways.iter().find_map(|way| match way {
-        Way::Program(name, args) => {
-            local(name, near, folder, places).map(|program| made(program, args))
-        }
+        Way::Program(name, args) => Some(Command::new(local(name, near, folder, places)?, args)),
         Way::Bundled(prefix, inside, args) => {
-            extensions(prefix, &format!("{inside}{EXE_SUFFIX}"), &places.home)
-                .map(|program| made(program, args))
+            let inside = format!("{inside}{EXE_SUFFIX}");
+            Some(Command::new(
+                extensions(prefix, &inside, &places.home)?,
+                args,
+            ))
         }
         Way::Debugpy => debugpy(near, folder, places),
     })

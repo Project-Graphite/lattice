@@ -1,5 +1,6 @@
 use super::format::{Encoding, Shape};
 use crate::files;
+use crate::lsp::client::lock;
 use crate::system::folded;
 use gpui_kit::{App, AppContext as _};
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -99,24 +100,20 @@ impl Drafts {
         }
     }
 
-    fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub fn read(&self) -> Option<Draft> {
         let draft = serde_json::from_slice(&fs::read(&self.file).ok()?).ok()?;
-        self.kept().own = true;
+        lock(&self.kept).own = true;
         Some(draft)
     }
 
     fn next(&self) -> u64 {
-        let mut kept = self.kept();
+        let mut kept = lock(&self.kept);
         kept.turn += 1;
         kept.turn
     }
 
     fn store(&self, turn: u64, draft: Option<&Draft>) -> io::Result<()> {
-        let mut kept = self.kept();
+        let mut kept = lock(&self.kept);
         if kept.turn != turn || (draft.is_none() && !kept.own) {
             return Ok(());
         }
@@ -155,7 +152,7 @@ pub fn save(
     known: Stamp,
     after_own: bool,
 ) -> io::Result<Option<Stamp>> {
-    let mut last = disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = lock(disk);
     let changed = fs::metadata(path).is_ok_and(|metadata| {
         let found = Stamp::of(&metadata);
         found != known && !(after_own && *last == Some(found))

@@ -1,3 +1,4 @@
+use crate::lsp::client::lock;
 use crate::{files, git};
 use regex::{Regex, RegexBuilder};
 use std::fs;
@@ -6,7 +7,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::SystemTime;
 
@@ -65,10 +66,6 @@ struct Running {
 pub struct Stop(Arc<Mutex<Running>>);
 
 impl Stop {
-    fn running(&self) -> MutexGuard<'_, Running> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn kill(running: &mut Running) {
         if let Some(mut child) = running.child.take() {
             let _ = child.kill();
@@ -77,7 +74,7 @@ impl Stop {
     }
 
     pub fn stop(&self) {
-        let mut running = self.running();
+        let mut running = lock(&self.0);
         running.stopped = true;
         Self::kill(&mut running);
     }
@@ -276,7 +273,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
             continue;
         };
         {
-            let mut running = stop.running();
+            let mut running = lock(&stop.0);
             running.child = Some(child);
             if running.stopped {
                 Stop::kill(&mut running);
@@ -311,7 +308,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
             }
             record.clear();
         }
-        let mut running = stop.running();
+        let mut running = lock(&stop.0);
         if found.more || running.stopped {
             Stop::kill(&mut running);
             return Ok(found);

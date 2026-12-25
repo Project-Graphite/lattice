@@ -1,5 +1,7 @@
 use crate::files;
 use crate::git;
+use crate::lsp::client::lock;
+use crate::office::ending;
 use crate::system::folded;
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -8,7 +10,7 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const PER_FILE: usize = 50;
@@ -27,6 +29,7 @@ const SECRET_NAMES: [&str; 8] = [
     "credentials",
     "credentials.json",
 ];
+const SECRET_STARTS: [&str; 5] = [".env.", "id_rsa", "id_ed25519", "id_ecdsa", "secrets."];
 const SECRET_ENDS: [&str; 10] = [
     "pem", "key", "pfx", "p12", "ppk", "jks", "keystore", "kdbx", "env", "tfvars",
 ];
@@ -88,17 +91,9 @@ fn folder(data: &Path, path: &Path) -> PathBuf {
 
 fn secret_name(path: &Path) -> bool {
     let name = files::name(path).to_lowercase();
-    let end = path
-        .extension()
-        .map(|end| end.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
     SECRET_NAMES.contains(&name.as_str())
-        || SECRET_ENDS.contains(&end.as_str())
-        || name.starts_with(".env.")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || name.starts_with("id_ecdsa")
-        || name.starts_with("secrets.")
+        || SECRET_ENDS.contains(&ending(path).as_str())
+        || SECRET_STARTS.iter().any(|start| name.starts_with(start))
         || path.components().any(|part| {
             matches!(part, Component::Normal(part)
                 if SECRET_FOLDERS.contains(&part.to_string_lossy().to_lowercase().as_str()))
@@ -144,7 +139,7 @@ pub fn keep_bytes(data: &Path, path: &Path, bytes: &[u8], why: Why) -> io::Resul
 
 fn add(data: &Path, path: &Path, bytes: &[u8], why: Why, now: u64) -> io::Result<()> {
     static ADDED: Mutex<Option<u64>> = Mutex::new(None);
-    let mut added = ADDED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut added = lock(&ADDED);
     let folder = folder(data, path);
     let newest = read(&folder).into_iter().next();
     if let Some(newest) = &newest

@@ -36,6 +36,16 @@ struct Known {
     install: &'static str,
 }
 
+const PLAIN: Known = Known {
+    id: "",
+    extra: false,
+    files: &[],
+    roots: &[],
+    needs: &[],
+    ways: &[],
+    install: "",
+};
+
 const SCRIPTED: &[(&str, &str)] = &[
     ("ts", "typescript"),
     ("tsx", "typescriptreact"),
@@ -53,63 +63,58 @@ const PYTHON_ROOTS: &[&str] = &["pyproject.toml", "setup.py", "requirements.txt"
 const KNOWN: &[Known] = &[
     Known {
         id: "rust-analyzer",
-        extra: false,
         files: &[("rs", "rust")],
         roots: &["Cargo.toml"],
-        needs: &[],
         ways: &[
             Way::Program("rust-analyzer", &[]),
             Way::Bundled("rust-lang.rust-analyzer-", "server/rust-analyzer"),
         ],
         install: "rustup component add rust-analyzer",
+        ..PLAIN
     },
     Known {
         id: "typescript",
-        extra: false,
         files: SCRIPTED,
         roots: NODE_ROOTS,
-        needs: &[],
         ways: &[
             Way::NativeTypeScript,
             Way::Program("vtsls", &["--stdio"]),
             Way::Program("typescript-language-server", &["--stdio"]),
         ],
         install: "npm install -g typescript-language-server typescript",
+        ..PLAIN
     },
     Known {
         id: "python",
-        extra: false,
         files: PYTHON,
         roots: PYTHON_ROOTS,
-        needs: &[],
         ways: &[
             Way::Program("basedpyright-langserver", &["--stdio"]),
             Way::Program("pyright-langserver", &["--stdio"]),
             Way::Program("pylsp", &[]),
         ],
         install: "npm install -g pyright",
+        ..PLAIN
     },
     Known {
         id: "ruff",
         extra: true,
         files: PYTHON,
         roots: PYTHON_ROOTS,
-        needs: &[],
         ways: &[Way::Program("ruff", &["server"])],
         install: "pip install ruff",
+        ..PLAIN
     },
     Known {
         id: "gopls",
-        extra: false,
         files: &[("go", "go")],
         roots: &["go.work", "go.mod"],
-        needs: &[],
         ways: &[Way::Program("gopls", &[])],
         install: "go install golang.org/x/tools/gopls@latest",
+        ..PLAIN
     },
     Known {
         id: "clangd",
-        extra: false,
         files: &[
             ("c", "c"),
             ("h", "cpp"),
@@ -119,48 +124,44 @@ const KNOWN: &[Known] = &[
             ("hpp", "cpp"),
         ],
         roots: &["compile_commands.json", "CMakeLists.txt", ".clangd"],
-        needs: &[],
         ways: &[Way::Program("clangd", &[])],
         install: "winget install LLVM.LLVM",
+        ..PLAIN
     },
     Known {
         id: "csharp",
-        extra: false,
         files: &[("cs", "csharp")],
         roots: &["global.json", "Directory.Build.props"],
-        needs: &[],
         ways: &[
             Way::Program("csharp-ls", &[]),
             Way::Program("OmniSharp", &["-lsp"]),
         ],
         install: "dotnet tool install --global csharp-ls",
+        ..PLAIN
     },
     Known {
         id: "json",
-        extra: false,
         files: &[("json", "json"), ("jsonc", "jsonc")],
         roots: &["package.json"],
-        needs: &[],
         ways: &[Way::Program("vscode-json-language-server", &["--stdio"])],
         install: "npm install -g vscode-langservers-extracted",
+        ..PLAIN
     },
     Known {
         id: "html",
-        extra: false,
         files: &[("html", "html"), ("htm", "html")],
         roots: &["package.json"],
-        needs: &[],
         ways: &[Way::Program("vscode-html-language-server", &["--stdio"])],
         install: "npm install -g vscode-langservers-extracted",
+        ..PLAIN
     },
     Known {
         id: "css",
-        extra: false,
         files: &[("css", "css"), ("scss", "scss"), ("less", "less")],
         roots: &["package.json"],
-        needs: &[],
         ways: &[Way::Program("vscode-css-language-server", &["--stdio"])],
         install: "npm install -g vscode-langservers-extracted",
+        ..PLAIN
     },
     Known {
         id: "eslint",
@@ -209,53 +210,46 @@ const KNOWN: &[Known] = &[
     },
     Known {
         id: "yaml",
-        extra: false,
         files: &[("yaml", "yaml"), ("yml", "yaml")],
-        roots: &[],
-        needs: &[],
         ways: &[
             Way::Program("yaml-language-server", &["--stdio"]),
             Way::Script("redhat.vscode-yaml-", "dist/languageserver.js"),
         ],
         install: "npm install -g yaml-language-server",
+        ..PLAIN
     },
     Known {
         id: "bash",
-        extra: false,
         files: &[("sh", "shellscript"), ("bash", "shellscript")],
-        roots: &[],
-        needs: &[],
         ways: &[Way::Program("bash-language-server", &["start"])],
         install: "npm install -g bash-language-server",
+        ..PLAIN
     },
     Known {
         id: "powershell",
-        extra: false,
         files: &[
             ("ps1", "powershell"),
             ("psm1", "powershell"),
             ("psd1", "powershell"),
         ],
-        roots: &[],
-        needs: &[],
         ways: &[Way::PowerShell],
         install: "code --install-extension ms-vscode.powershell",
+        ..PLAIN
     },
     Known {
         id: "lua",
-        extra: false,
         files: &[("lua", "lua")],
         roots: &[".luarc.json"],
-        needs: &[],
         ways: &[
             Way::Program("lua-language-server", &[]),
             Way::Bundled("sumneko.lua-", "server/bin/lua-language-server"),
         ],
         install: "winget install LuaLS.lua-language-server",
+        ..PLAIN
     },
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wanted {
     pub id: String,
     pub language: String,
@@ -267,6 +261,29 @@ pub struct Wanted {
 pub struct Command {
     pub program: PathBuf,
     pub args: Vec<String>,
+}
+
+impl Command {
+    pub fn new(program: PathBuf, args: &[&str]) -> Self {
+        Self {
+            program,
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    pub fn own(command: &[String], near: &Path, folder: &Path, places: &Places) -> Option<Self> {
+        let (name, args) = command.split_first()?;
+        let given = Path::new(name);
+        let program = if given.is_absolute() {
+            given.to_owned()
+        } else {
+            local(name, near, folder, places)?
+        };
+        Some(Self {
+            program,
+            args: args.to_vec(),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -434,10 +451,7 @@ fn native_typescript(root: &Path, folder: &Path) -> Option<Command> {
                 .parse::<u32>()
                 .ok()?;
             let program = program("tsc", [at.join("node_modules").join(".bin")])?;
-            (version >= 7).then(|| Command {
-                program,
-                args: vec!["--lsp".to_owned(), "--stdio".to_owned()],
-            })
+            (version >= 7).then(|| Command::new(program, &["--lsp", "--stdio"]))
         })
 }
 
@@ -458,21 +472,18 @@ fn powershell(places: &Places) -> Option<Command> {
         quoted(&places.data.join("powershell-services")),
         quoted(&places.data.join("powershell-services.json")),
     );
-    Some(Command {
-        program: shell,
-        args: [
+    Some(Command::new(
+        shell,
+        &[
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-        ]
-        .map(str::to_owned)
-        .into_iter()
-        .chain([script])
-        .collect(),
-    })
+            &script,
+        ],
+    ))
 }
 
 pub fn command(
@@ -481,47 +492,34 @@ pub fn command(
     places: &Places,
     config: &Config,
 ) -> Option<Command> {
-    if let Some((name, args)) = config
-        .servers
-        .get(&wanted.id)
-        .and_then(|own| own.command.split_first())
+    if let Some(own) = config.servers.get(&wanted.id)
+        && !own.command.is_empty()
     {
-        let given = Path::new(name);
-        let found = if given.is_absolute() {
-            Some(given.to_owned())
-        } else {
-            local(name, &wanted.root, folder, places)
-        };
-        return found.map(|program| Command {
-            program,
-            args: args.to_vec(),
-        });
+        return Command::own(&own.command, &wanted.root, folder, places);
     }
+    let node = || program("node", places.path.iter().cloned());
     if wanted.id == prettier::ID {
-        let node = program("node", places.path.iter().cloned())?;
-        return Some(prettier::command(node, &wanted.root));
+        return Some(prettier::command(node()?, &wanted.root));
     }
     let known = KNOWN.iter().find(|known| known.id == wanted.id)?;
     known.ways.iter().find_map(|way| match *way {
-        Way::Program(name, args) => {
-            local(name, &wanted.root, folder, places).map(|program| Command {
-                program,
-                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            })
-        }
+        Way::Program(name, args) => Some(Command::new(
+            local(name, &wanted.root, folder, places)?,
+            args,
+        )),
         Way::Script(prefix, inside) => {
             let script = extensions(prefix, inside, &places.home)?;
-            Some(Command {
-                program: program("node", places.path.iter().cloned())?,
-                args: vec![script.to_string_lossy().into_owned(), "--stdio".to_owned()],
-            })
+            Some(Command::new(
+                node()?,
+                &[&script.to_string_lossy(), "--stdio"],
+            ))
         }
         Way::Bundled(prefix, inside) => {
             let inside = format!("{inside}{EXE_SUFFIX}");
-            extensions(prefix, &inside, &places.home).map(|program| Command {
-                program,
-                args: Vec::new(),
-            })
+            Some(Command::new(
+                extensions(prefix, &inside, &places.home)?,
+                &[],
+            ))
         }
         Way::PowerShell => powershell(places),
         Way::NativeTypeScript => native_typescript(&wanted.root, folder),
