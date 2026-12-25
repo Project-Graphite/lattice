@@ -288,11 +288,7 @@ impl SessionTab {
             return;
         };
         if agent == Agent::Codex {
-            let session = self
-                .id
-                .as_ref()
-                .and_then(|id| self.hub.read(cx).session(id));
-            let set_ms = session.and_then(|session| session.tally.set_ms);
+            let set_ms = self.record(cx).and_then(|session| session.tally.set_ms);
             if self.direct.changed_in_terminal(set_ms) {
                 cx.notify();
             }
@@ -641,11 +637,8 @@ impl SessionTab {
     }
 
     pub(super) fn be_in_front(&mut self, cx: &App) {
-        let by_beacon = self
-            .id
-            .as_ref()
-            .and_then(|id| self.hub.read(cx).live_session(id))
-            .is_some_and(|session| session.beacon.is_some());
+        let live = self.live(cx);
+        let by_beacon = live.is_some_and(|session| session.beacon.is_some());
         let is_in_front = self.reading && self.shown && !by_beacon;
         let link = self.direct.link.as_mut();
         if let Some(link) = link
@@ -864,7 +857,7 @@ impl SessionTab {
                 Ok(()) => self.show_said(&message.text),
                 Err(problem) => {
                     self.take_back(message, window, cx);
-                    self.hub.update(cx, |hub, cx| hub.fail(problem, cx));
+                    self.fail(problem, cx);
                 }
             }
         } else if self.is_clear(true, cx) || self.direct.notice == message.accepts {
@@ -888,15 +881,13 @@ impl SessionTab {
     }
 
     fn serve(&self, cx: &App) -> Result<(Launch, Status), String> {
-        let hub = self.hub.read(cx);
-        let session = self.id.as_ref().and_then(|id| hub.session(id));
-        let session = session.ok_or("Lattice has not read this session's history yet")?;
+        let session = self
+            .record(cx)
+            .ok_or("Lattice has not read this session's history yet")?;
         let known = self.known(cx);
         let is_unchecked = known.mode.as_deref() == Some("skip");
-        Ok((
-            launch::serve(session, is_unchecked, &hub.paths.home)?,
-            known,
-        ))
+        let home = &self.hub.read(cx).paths.home;
+        Ok((launch::serve(session, is_unchecked, home)?, known))
     }
 
     fn join(
@@ -1118,10 +1109,7 @@ impl SessionTab {
     }
 
     pub(super) fn known(&self, cx: &App) -> Status {
-        let hub = self.hub.read(cx);
-        let id = self.id.as_ref();
-        let live = id.and_then(|id| hub.live_session(id));
-        let record = id.and_then(|id| hub.session(id));
+        let (live, record) = (self.live(cx), self.record(cx));
         let now = self.direct.now();
         let mut picked = self.direct.picked.iter();
         let has_new_model = picked.any(|(_, picked)| picked.model.is_some());
@@ -1142,10 +1130,9 @@ impl SessionTab {
 
     pub(super) fn mode(&self, cx: &App) -> Option<String> {
         let known = self.direct.now().mode;
-        known.or_else(|| self.usual_mode(cx)).or_else(|| {
-            let record = self.hub.read(cx).session(self.id.as_ref()?)?;
-            record.tally.mode.clone()
-        })
+        known
+            .or_else(|| self.usual_mode(cx))
+            .or_else(|| self.record(cx)?.tally.mode.clone())
     }
 
     pub(super) fn next_mode(&mut self, cx: &mut Context<Self>) {
@@ -1185,12 +1172,10 @@ impl SessionTab {
             return terminal.read(cx).write(NEXT_MODE);
         }
         self.direct.wants_mode = None;
-        self.hub.update(cx, |hub, cx| {
-            hub.fail(
-                "Claude Code shows something else in its terminal. Finish that first",
-                cx,
-            );
-        });
+        self.fail(
+            "Claude Code shows something else in its terminal. Finish that first",
+            cx,
+        );
     }
 
     fn follow_mode(&mut self, cx: &mut Context<Self>) {
@@ -1202,9 +1187,7 @@ impl SessionTab {
             return;
         }
         if tried == MODES_TRIED {
-            return self.hub.update(cx, |hub, cx| {
-                hub.fail("Claude Code does not offer that in this session", cx);
-            });
+            return self.fail("Claude Code does not offer that in this session", cx);
         }
         self.direct.wants_mode = Some((wanted, tried + 1, Instant::now()));
         self.step_mode(cx);
@@ -1239,7 +1222,7 @@ impl SessionTab {
                 match told {
                     Ok(()) if command == "effort" => self.direct.status.effort = Some(value),
                     Ok(()) => {}
-                    Err(problem) => self.hub.update(cx, |hub, cx| hub.fail(problem, cx)),
+                    Err(problem) => self.fail(problem, cx),
                 }
             }
         } else {
@@ -1274,9 +1257,7 @@ impl SessionTab {
             .and_then(|terminal| terminal.update(cx, |terminal, cx| terminal.take_unsent(cx)));
         if let Some(left) = left {
             cx.defer_in(window, move |this, window, cx| {
-                this.composer.update(cx, |composer, cx| {
-                    composer.give_back(vec![left], Vec::new(), window, cx);
-                });
+                this.put_in_box(vec![Message::new(left, Vec::new())], window, cx);
             });
         }
     }

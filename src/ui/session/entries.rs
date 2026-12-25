@@ -9,13 +9,15 @@ use crate::theme::{Ink, MONO_FONT, ink};
 use crate::ui::links::open_link;
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
-use crate::ui::{Open, icon, motion, tool};
+use crate::ui::source::manage::plural;
+use crate::ui::{Open, chevron, icon, motion, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,15 +77,19 @@ fn called(step: &Step) -> String {
     words.replace('_', " ")
 }
 
-pub fn used(steps: &[Entry]) -> String {
+fn steps_of(entries: &[Entry]) -> impl Iterator<Item = &Step> {
+    entries.iter().filter_map(|entry| match entry {
+        Entry::Step(step) => Some(&**step),
+        _ => None,
+    })
+}
+
+pub fn used(entries: &[Entry]) -> String {
     let mut tools = Vec::<(String, usize)>::new();
-    for step in steps {
-        if let Entry::Step(step) = step {
-            let name = called(step);
-            match tools.iter_mut().find(|(known, _)| *known == name) {
-                Some((_, times)) => *times += 1,
-                None => tools.push((name, 1)),
-            }
+    for name in steps_of(entries).map(called) {
+        match tools.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, times)) => *times += 1,
+            None => tools.push((name, 1)),
         }
     }
     tools
@@ -96,23 +102,9 @@ pub fn used(steps: &[Entry]) -> String {
         .join(", ")
 }
 
-fn counted(steps: usize) -> String {
-    match steps {
-        0 => "Thinking".to_owned(),
-        1 => "1 step".to_owned(),
-        _ => format!("{steps} steps"),
-    }
-}
-
-fn took(steps: &[Entry]) -> Option<u64> {
-    let known = || {
-        steps.iter().filter_map(|entry| match entry {
-            Entry::Step(step) => Some(step),
-            _ => None,
-        })
-    };
-    let started = known().find_map(|step| step.at_ms)?;
-    let ended = known()
+fn took(entries: &[Entry]) -> Option<u64> {
+    let started = steps_of(entries).find_map(|step| step.at_ms)?;
+    let ended = steps_of(entries)
         .filter_map(|step| step.outcome.as_ref()?.at_ms)
         .max()?;
     Some(ended.saturating_sub(started))
@@ -125,28 +117,33 @@ fn worth_telling(took: Option<u64>) -> Option<String> {
 
 fn glyph(step: &Step) -> IconName {
     let name = step.name.to_lowercase();
-    let is = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
-    if !step.changes.is_empty() || is(&["edit", "write_file"]) || name == "write" {
-        IconName::FilePen
-    } else if name.contains(": ") {
-        IconName::Plug
-    } else if is(&["web", "url", "browser"]) {
-        IconName::Globe
-    } else if is(&["todo", "taskcreate", "taskupdate", "tasklist", "plan"]) {
-        IconName::ListTodo
-    } else if is(&["image", "picture"]) {
-        IconName::Image
-    } else if is(&["agent"]) || name == "task" {
-        IconName::Bot
-    } else if is(&["bash", "shell", "command"]) {
-        IconName::SquareTerminal
-    } else if is(&["grep", "glob", "search", "find", "list"]) {
-        IconName::Search
-    } else if is(&["read", "view"]) {
-        IconName::FileText
-    } else {
-        IconName::Wrench
+    if !step.changes.is_empty() || name == "write" {
+        return IconName::FilePen;
     }
+    if name == "task" {
+        return IconName::Bot;
+    }
+    let glyphs: [(&[&str], _); 9] = [
+        (&["edit", "write_file"], IconName::FilePen),
+        (&[": "], IconName::Plug),
+        (&["web", "url", "browser"], IconName::Globe),
+        (
+            &["todo", "taskcreate", "taskupdate", "tasklist", "plan"],
+            IconName::ListTodo,
+        ),
+        (&["image", "picture"], IconName::Image),
+        (&["agent"], IconName::Bot),
+        (&["bash", "shell", "command"], IconName::SquareTerminal),
+        (
+            &["grep", "glob", "search", "find", "list"],
+            IconName::Search,
+        ),
+        (&["read", "view"], IconName::FileText),
+    ];
+    let known = glyphs
+        .into_iter()
+        .find(|(parts, _)| parts.iter().any(|part| name.contains(part)));
+    known.map_or(IconName::Wrench, |(_, glyph)| glyph)
 }
 
 fn patch(change: &Change) -> (String, usize) {
@@ -182,13 +179,6 @@ fn last_lines(text: &str, most: usize) -> String {
     lines[lines.len().saturating_sub(most)..].join("\n")
 }
 
-fn counted_lines(lines: usize) -> String {
-    match lines {
-        1 => "1 line".to_owned(),
-        _ => format!("{lines} lines"),
-    }
-}
-
 fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
     h_flex()
         .gap_1()
@@ -200,12 +190,14 @@ fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
         })
 }
 
+type Shown = Vec<(Entity<DiffState>, usize)>;
+
 #[derive(Default)]
 pub struct Unfolded {
     turned: HashMap<String, bool>,
     whole: HashSet<String>,
-    diffs: HashMap<String, Vec<(Entity<DiffState>, usize)>>,
-    pictures: HashMap<usize, (Picture, Arc<Image>)>,
+    diffs: RefCell<HashMap<String, Shown>>,
+    pictures: RefCell<HashMap<usize, (Picture, Arc<Image>)>>,
 }
 
 impl Unfolded {
@@ -213,8 +205,9 @@ impl Unfolded {
         *self = Self::default();
     }
 
-    fn picture(&mut self, picture: &Picture) -> Arc<Image> {
+    fn picture(&self, picture: &Picture) -> Arc<Image> {
         self.pictures
+            .borrow_mut()
             .entry(Arc::as_ptr(picture) as usize)
             .or_insert_with(|| {
                 let format = match picture.as_slice() {
@@ -339,7 +332,7 @@ impl SessionTab {
             && !matches!(self.said().entries[index], Entry::Step(_))
     }
 
-    pub(super) fn row(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn row(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = match self.rows.get(at) {
             Some(&Row::Entry(index)) => self.entry(index, at, cx),
             Some(&Row::Steps(from, to)) => self.steps(from, to, cx),
@@ -370,12 +363,8 @@ impl SessionTab {
         let ink = ink(cx);
         let open = self.opened.contains(&from);
         let entries = &self.said().entries[from..to];
-        let steps = entries.iter().filter_map(|entry| match entry {
-            Entry::Step(step) => Some(step),
-            _ => None,
-        });
         let (mut count, mut failed, mut refused, mut added, mut removed) = (0, 0, 0, 0, 0);
-        for step in steps {
+        for step in steps_of(entries) {
             let (more, less) = step.lines();
             count += 1;
             failed += usize::from(step.ending() == Some(Ending::Failed));
@@ -398,15 +387,11 @@ impl SessionTab {
                     .text_size(self.small())
                     .text_color(ink.muted)
                     .hover(|style| style.text_color(ink.text).bg(ink.raised))
-                    .child(icon(
-                        if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        14.,
-                    ))
-                    .child(div().flex_shrink_0().child(counted(count)))
+                    .child(chevron(open, 14.))
+                    .child(div().flex_shrink_0().child(match count {
+                        0 => "Thinking".to_owned(),
+                        _ => plural(count, "step"),
+                    }))
                     .child(div().flex_1().min_w_0().truncate().child(used(entries)))
                     .children(
                         [(failed, "failed"), (refused, "not allowed")]
@@ -438,7 +423,7 @@ impl SessionTab {
             .into_any_element()
     }
 
-    fn entry(&mut self, index: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn entry(&self, index: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let ink = ink(cx);
         let sought = self
             .search
@@ -449,10 +434,10 @@ impl SessionTab {
         let wide = self.wide().when(sought, |this| {
             this.rounded(px(8.)).bg(ink.selection.opacity(0.6))
         });
-        let markdown = |text: String| {
+        let markdown = |text: &String| {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
             let code = StyleRefinement::default().text_size(self.small());
-            TextView::markdown(("entry", index), text)
+            TextView::markdown(("entry", index), text.clone())
                 .style(TextViewStyle::default().code_block(code))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
@@ -461,7 +446,8 @@ impl SessionTab {
                     hub.update(cx, |hub, cx| hub.open(open, cx));
                 })
         };
-        let copy = |text: String| {
+        let copy = |text: &String| {
+            let text = text.clone();
             div()
                 .absolute()
                 .top_1()
@@ -476,7 +462,7 @@ impl SessionTab {
                     ),
                 )
         };
-        match self.said().entries.get(index).cloned() {
+        match self.said().entries.get(index) {
             Some(Entry::User(text)) => {
                 let is_sending = state == Some(State::Sending);
                 wide.pt_6()
@@ -491,7 +477,7 @@ impl SessionTab {
                             .bg(ink.yours)
                             .when(is_sending, |this| this.opacity(0.7))
                             .child(
-                                markdown(text.clone())
+                                markdown(text)
                                     .stream_fade(false)
                                     .text_color(ink.yours_text)
                                     .style(TextViewStyle::default().inline_code(HighlightStyle {
@@ -519,7 +505,7 @@ impl SessionTab {
                     div()
                         .group("said")
                         .relative()
-                        .child(markdown(text.clone()).text_color(ink.text))
+                        .child(markdown(text).text_color(ink.text))
                         .when(state != Some(State::Open), |this| this.child(copy(text))),
                 )
                 .into_any_element(),
@@ -541,15 +527,15 @@ impl SessionTab {
                         .text_size(self.small())
                         .text_color(ink.muted)
                         .child(div().flex_1().h(px(1.)).bg(ink.outline))
-                        .child(text)
+                        .child(text.clone())
                         .child(div().flex_1().h(px(1.)).bg(ink.outline)),
                 )
                 .into_any_element(),
-            Some(Entry::Picture(picture)) => {
-                let picture = self.unfolded.picture(&picture);
-                wide.py_1().child(shown(picture)).into_any_element()
-            }
-            Some(Entry::Step(step)) => self.step_row(wide, index, at, &step, cx),
+            Some(Entry::Picture(picture)) => wide
+                .py_1()
+                .child(shown(self.unfolded.picture(picture)))
+                .into_any_element(),
+            Some(Entry::Step(step)) => self.step_row(wide, index, at, step, cx),
             None => div().into_any_element(),
         }
     }
@@ -559,12 +545,11 @@ impl SessionTab {
         wide: Div,
         index: usize,
         at: usize,
-        text: String,
+        text: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = ink(cx);
-        let key = self.key(index);
-        let is_open = self.unfolded.turned.get(&key) == Some(&true);
+        let is_open = self.unfolded.turned.get(&self.key(index)) == Some(&true);
         let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
         let first = text.lines().find(|line| !line.trim().is_empty());
         let first = first.unwrap_or_default().trim_matches('*').to_owned();
@@ -591,12 +576,9 @@ impl SessionTab {
                         .truncate()
                         .when(!is_open, |this| this.child(first)),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.unfolded.turned.insert(key.clone(), !is_open);
-                    this.list.pause_following_tail();
-                    this.list.remeasure_items(at..at + 1);
-                    cx.notify();
-                })),
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.turn_step(index, at, !is_open, cx)),
+                ),
         )
         .when(is_open, |this| {
             this.child(
@@ -608,7 +590,7 @@ impl SessionTab {
                     .border_color(ink.outline_strong)
                     .text_size(self.small())
                     .child(
-                        TextView::markdown(("thinking", index), text)
+                        TextView::markdown(("thinking", index), text.to_owned())
                             .selectable(true)
                             .text_color(ink.muted),
                     ),
@@ -635,14 +617,14 @@ impl SessionTab {
             (Ending::Done, _) if added + removed > 0 => this.child(plus_minus(added, removed, ink)),
             (Ending::Done, _) => this.children(outcome.summary.clone().or_else(|| {
                 let lines = outcome.output.lines().count() + outcome.left_out;
-                (lines > 0).then(|| counted_lines(lines))
+                (lines > 0).then(|| plural(lines, "line"))
             })),
         })
         .children(worth_telling(outcome.took_ms))
     }
 
     fn step_row(
-        &mut self,
+        &self,
         wide: Div,
         index: usize,
         at: usize,
@@ -695,14 +677,7 @@ impl SessionTab {
                         .child(detail),
                 )
                 .child(result)
-                .child(icon(
-                    if is_open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    },
-                    13.,
-                ))
+                .child(chevron(is_open, 13.))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.turn_step(index, at, !is_open, cx)),
                 ),
@@ -726,8 +701,9 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn diffs(&mut self, key: &str, step: &Step, cx: &mut App) -> Vec<(Entity<DiffState>, usize)> {
-        if let Some(known) = self.unfolded.diffs.get(key) {
+    fn diffs(&self, key: &str, step: &Step, cx: &mut App) -> Shown {
+        let mut diffs = self.unfolded.diffs.borrow_mut();
+        if let Some(known) = diffs.get(key) {
             return known.clone();
         }
         let shown = step
@@ -740,12 +716,12 @@ impl SessionTab {
             })
             .collect::<Vec<_>>();
         if step.outcome.is_some() {
-            self.unfolded.diffs.insert(key.to_owned(), shown.clone());
+            diffs.insert(key.to_owned(), shown.clone());
         }
         shown
     }
 
-    fn body(&mut self, index: usize, at: usize, step: &Step, cx: &mut Context<Self>) -> Div {
+    fn body(&self, index: usize, at: usize, step: &Step, cx: &mut Context<Self>) -> Div {
         let (ink, small) = (ink(cx), self.small());
         let key = self.key(index);
         let diffs = self.diffs(&key, step, cx);
@@ -800,8 +776,7 @@ impl SessionTab {
                                     .hover(|style| style.text_color(ink.text).underline())
                                     .child(self.beside(&change.path))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let open = Open::File(path.clone());
-                                        this.hub.update(cx, |hub, cx| hub.open(open, cx));
+                                        this.open(Open::File(path.clone()), cx);
                                     })),
                             )
                             .when(lines > 0, |this| {
@@ -823,7 +798,7 @@ impl SessionTab {
                                     div()
                                         .text_size(small)
                                         .text_color(ink.muted)
-                                        .child(format!("{} more", counted_lines(change.left_out))),
+                                        .child(format!("{} more", plural(change.left_out, "line"))),
                                 )
                             })
                     }),
@@ -838,7 +813,7 @@ impl SessionTab {
                             .text_color(ink.muted)
                             .cursor_pointer()
                             .hover(|style| style.text_color(ink.text).underline())
-                            .child(format!("Show the {} above", counted_lines(hidden)))
+                            .child(format!("Show the {} above", plural(hidden, "line")))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.unfolded.whole.insert(key.clone());
                                 this.list.pause_following_tail();
@@ -850,16 +825,19 @@ impl SessionTab {
                 .child(written(("printed", index), &printed, small))
             })
             .when(
-                left_out == 0 && lines == 0 && !is_long && step.outcome.is_some(),
+                left_out == 0
+                    && lines == 0
+                    && !is_long
+                    && step.outcome.is_some()
+                    && step.changes.is_empty()
+                    && pictures.is_empty(),
                 |this| {
-                    this.when(step.changes.is_empty() && pictures.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_size(small)
-                                .text_color(ink.muted)
-                                .child("It printed nothing"),
-                        )
-                    })
+                    this.child(
+                        div()
+                            .text_size(small)
+                            .text_color(ink.muted)
+                            .child("It printed nothing"),
+                    )
                 },
             )
             .children(pictures.into_iter().map(shown))
