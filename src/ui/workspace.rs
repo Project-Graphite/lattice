@@ -1086,6 +1086,7 @@ impl Workspace {
                     });
                 }
                 HubEvent::Staged
+                | HubEvent::PagesKept
                 | HubEvent::Typed(..)
                 | HubEvent::Deliver(..)
                 | HubEvent::Interrupt(_) => {}
@@ -2535,6 +2536,7 @@ impl Workspace {
         let alone = alone.filter(|view| view.read(cx).is_busy(cx)).count();
         let mut risks = self.risks(cx);
         risks.busy += alone;
+        risks.twice = self.open_twice(true, cx);
         for other in others {
             if let Some(other) = other.workspace.upgrade() {
                 risks = risks.and(other.update(cx, |other, cx| other.risks(cx)));

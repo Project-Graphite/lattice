@@ -247,6 +247,7 @@ pub enum HubEvent {
     SessionDeleted(String),
     Customised,
     Staged,
+    PagesKept,
     Restart,
 }
 
