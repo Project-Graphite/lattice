@@ -17,7 +17,7 @@ use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
 use crate::ui::viewer::media::linked;
-use crate::ui::{drag, icon, motion, near_limit, now_ms, state_mark, tool};
+use crate::ui::{Open, drag, icon, motion, near_limit, now_ms, state_mark, tool};
 use crate::worktime::dollars;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
@@ -130,7 +130,7 @@ impl SessionTab {
             .update(cx, |composer, cx| composer.know(offers, cx));
     }
 
-    fn keep_draft(&self, cx: &mut Context<Self>) {
+    pub(super) fn keep_draft(&self, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             let draft = self.composer.read(cx).draft(cx);
             self.hub.update(cx, |hub, cx| hub.keep_draft(id, draft, cx));
@@ -412,7 +412,8 @@ impl SessionTab {
     }
 
     pub fn can_add(&self, cx: &App) -> bool {
-        self.agent.is_some()
+        !self.sending
+            && self.agent.is_some()
             && if self.reading {
                 self.situation(cx).is_some()
             } else {
@@ -427,9 +428,12 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.reading {
+            let is_remark = matches!(adding, Adding::Remark(_));
             self.composer.update(cx, |composer, cx| {
                 composer.add(adding, window, cx);
-                composer.focus(window, cx);
+                if !is_remark {
+                    composer.focus(window, cx);
+                }
             });
             return Ok(());
         }
@@ -450,6 +454,7 @@ impl SessionTab {
                 place(self.agent, &path, lines)
             }
             Adding::Piece(piece) => piece.text,
+            Adding::Remark(remark) => remark.read(cx).told(self.cwd.as_deref()) + "\n\n",
             Adding::Quote(words) => quoted(&words),
             Adding::Words(words) => words + " ",
         };
@@ -528,7 +533,16 @@ impl SessionTab {
             .child(div().id(id).flex_1().min_w_0().child(text))
     }
 
+    pub(super) fn read_plan(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let plan = self.direct.paper.as_ref()?.downgrade();
+        let read = Button::new("read-plan").label("Read the plan");
+        Some(read.on_click(cx.listener(move |this, _, _, cx| {
+            this.hub.open(Open::Plan(plan.clone()), cx);
+        })))
+    }
+
     pub(super) fn question_in_terminal(&self, cx: &mut Context<Self>) -> Div {
+        let read = self.read_plan(cx);
         let ink = ink(cx);
         let agent = self.agent.map_or("The agent", Agent::name);
         let question = self.direct.question.as_ref();
@@ -598,6 +612,7 @@ impl SessionTab {
                                     .image_source(|link| linked(link, None)),
                             )
                     }))
+                    .children(read.map(|read| h_flex().child(read)))
                     .children(question.filter(|_| shown.is_none()).map(|question| {
                         div()
                             .id("question")
@@ -1026,6 +1041,21 @@ mod tests {
     use std::prelude::v1::test;
 
     #[gpui_kit::test]
+    fn nothing_joins_a_message_that_is_on_its_way(cx: &mut TestAppContext) {
+        let mut told = Told::new("on-its-way", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        for is_sending in [false, true] {
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.sending = is_sending;
+                assert_eq!(tab.can_add(cx), !is_sending);
+            });
+        }
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
     fn a_message_whose_turn_failed_can_be_changed_or_sent_again(cx: &mut TestAppContext) {
         let mut told = Told::new("again", cx);
         let wire = Wire::new(&mut told, None);
@@ -1119,6 +1149,7 @@ mod tests {
         let paste = Piece {
             label: "Pasted text, 2 lines".to_owned(),
             text: "bent\nrusty".to_owned(),
+            is_own: false,
         };
         wire.tab.update(told.cx, |tab, cx| {
             tab.composer.update(cx, |composer, cx| {

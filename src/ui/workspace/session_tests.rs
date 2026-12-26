@@ -10,7 +10,9 @@ use crate::groups::Member;
 use crate::live::LiveSession;
 use crate::settings::State;
 use crate::ui::asker::About;
+use crate::ui::composer::Adding;
 use crate::ui::parts::entry;
+use crate::ui::remarks::{At, Remark};
 use crate::ui::session::tests::rests_with;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
@@ -587,6 +589,60 @@ fn an_agent_at_work_goes_on_without_its_tab_and_comes_back(cx: &mut TestAppConte
         this.drop_tab(this.active().unwrap(), window, cx);
     });
     drop((agent, workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn notes_at_a_message_box_are_not_lost_without_a_word(cx: &mut TestAppContext) {
+    let rig = Rig::new("notes-at-the-box", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, _| {
+        hub.index.sessions = vec![record("one")];
+    });
+    let noted = |id: Option<&str>, window: &mut VisualTestContext| {
+        let tab = workspace.update_in(window, |this, window, cx| {
+            this.open(Open::Session("one".to_owned()), window, cx);
+            let tab = this.active().unwrap();
+            let Some(View::Session(view)) = this.view(tab) else {
+                panic!("a session opens in its tab");
+            };
+            view.update(cx, |view, cx| {
+                view.id = id.map(str::to_owned);
+                let remark = cx.new(|_| Remark::new(At::Plan, "hinge"));
+                view.add(Adding::Remark(remark), window, cx).unwrap();
+            });
+            tab
+        });
+        window.run_until_parked();
+        workspace.update_in(window, |this, window, cx| {
+            let risks = (this.at_risk(tab, cx).is_some(), this.risks(cx).reason());
+            this.close(tab, window, cx);
+            risks
+        })
+    };
+    assert_eq!(noted(Some("one"), &mut window), (false, None));
+    workspace.read_with(&window, |this, cx| {
+        assert!(this.tabs.is_empty());
+        let told = this.message.as_ref().map(|(told, _)| told.as_ref());
+        let kept = "Your notes are kept in the message box of this session";
+        assert_eq!(told, Some(kept));
+        assert!(this.hub.read(cx).state.drafts["one"].contains("> hinge"));
+    });
+    let lost = "Notes in a message box are not sent, and they are lost.";
+    assert_eq!(noted(None, &mut window), (true, Some(lost.to_owned())));
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(window.has_active_dialog(cx) && this.tabs.len() == 1);
+        window.close_dialog(cx);
+        this.drop_tab(this.active().unwrap(), window, cx);
+    });
+    drop(hub);
+    drop(workspace);
     shut(&mut window);
     rig.remove();
 }

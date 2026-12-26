@@ -1,6 +1,7 @@
+use super::remarks::Draw;
 use super::{ChangesTab, What};
 use crate::agents::edits::Record;
-use crate::agents::review::{self, Reviewed, Step, Undone};
+use crate::agents::review::{self, Kept, Reviewed, Step, Undone};
 use crate::git::part::Place;
 use crate::mailbox::locked;
 use crate::theme::ink;
@@ -13,7 +14,9 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,13 +26,34 @@ pub(super) enum Which {
     Change(usize, usize),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Showing {
+    #[default]
+    Whole,
+    Since(u64),
+    Answer(u64),
+}
+
+impl Showing {
+    fn span(self, steps: &[Step]) -> Range<u64> {
+        match self {
+            Self::Whole => 0..u64::MAX,
+            Self::Since(at_ms) => at_ms..u64::MAX,
+            Self::Answer(at_ms) => steps
+                .iter()
+                .find(|step| step.at_ms == at_ms)
+                .map_or(0..0, Step::span),
+        }
+    }
+}
+
 type Chosen = (Arc<Vec<Reviewed>>, Vec<(usize, Option<usize>)>);
 
 #[derive(Default)]
 pub(super) struct Session {
     title: String,
     record: Arc<Mutex<Record>>,
-    since: u64,
+    showing: Showing,
     steps: Vec<Step>,
     files: Arc<Vec<Reviewed>>,
     lost: usize,
@@ -52,7 +76,7 @@ impl Session {
             files
         } else {
             format!(
-                "{files} · {} no longer in the files, not shown",
+                "{files} · {} can't be found for certain, not shown",
                 plural(self.lost, "edit")
             )
         }
@@ -70,41 +94,44 @@ impl Session {
 
 impl ChangesTab {
     pub(super) fn look_at_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let record = self.hub.update(cx, |hub, _| {
+            hub.reviews.insert(id.to_owned(), this);
+            hub.record_of(id)
+        });
         let hub = self.hub.read(cx);
-        let Some(record) = hub.session(id) else {
+        let Some(known) = hub.session(id) else {
             self.problem = Some("Lattice can't find this session any more".to_owned());
             return;
         };
-        let (agent, transcript, title) = (
-            record.agent,
-            record.transcript.clone(),
-            record.title.clone(),
-        );
-        let kept = hub.state.kept.get(id).cloned().unwrap_or_default();
+        let (agent, transcript, title) =
+            (known.agent, known.transcript.clone(), known.title.clone());
         let earlier = hub.copied_from(id);
         let session = self.session.get_or_insert_default();
         session.title = title;
-        let (record, since, root) = (session.record.clone(), session.since, self.root.clone());
+        session.record = record.clone();
+        let (showing, root) = (session.showing, self.root.clone());
+        let kept = match showing {
+            Showing::Answer(_) => Kept::default(),
+            _ => hub.state.kept.get(id).cloned().unwrap_or_default(),
+        };
         let reading = async move {
             let mut record = locked(&record);
             record
-                .read_on(agent, &transcript)
-                .and_then(|()| {
-                    let mut earlier = earlier.iter();
-                    earlier.try_for_each(|(from, until_ms)| {
-                        record.read_helpers(agent, from, *until_ms)
-                    })
-                })
+                .read_all(agent, &transcript, &earlier)
                 .map_err(|error| format!("{}: {error}", transcript.display()))?;
-            let review = review::look(&record, since, &kept, &root);
+            let steps = review::steps(&record);
+            let review = review::look(agent, &record, &showing.span(&steps), &kept, &root);
             let patch = review.files.iter().map(Reviewed::patch).collect::<String>();
             let files = DiffFile::parse(&patch).map_err(|error| error.to_string())?;
             let nothing = if record.edits.is_empty() {
                 "It has not edited a file yet. Files changed by a command it ran are not recorded"
+            } else if matches!(showing, Showing::Answer(_)) {
+                "What this answer changed is undone or can't be found for certain"
             } else {
-                "Every change is kept, undone or no longer in the files"
+                "Every change is kept, undone or can't be found for certain"
             };
-            Ok::<_, String>((review, review::steps(&record), patch, files, nothing))
+            Ok::<_, String>((review, steps, patch, files, nothing))
         };
         self._reading = Some(spawn_then(cx, reading, |this, read, cx| {
             match (read, &mut this.session) {
@@ -143,7 +170,6 @@ impl ChangesTab {
                 cx,
             );
         });
-        self.refresh(cx);
     }
 
     fn undo(&mut self, which: Which, cx: &mut Context<Self>) {
@@ -155,17 +181,14 @@ impl ChangesTab {
     fn undo_chosen(&mut self, (files, chosen): Chosen, cx: &mut Context<Self>) {
         let data = self.hub.read(cx).paths.data.clone();
         let undoing = async move {
-            chosen
-                .into_iter()
-                .map(|(file, change)| files[file].undo(change, &data))
-                .partition::<Vec<_>, _>(Result::is_ok)
+            let chosen = chosen.into_iter();
+            review::all_done(chosen.map(|(file, change)| files[file].undo(change, &data)))
         };
-        spawn_then(cx, undoing, |this, (done, failed), cx| {
+        spawn_then(cx, undoing, |this, (done, problem), cx| {
             if let Some(session) = this.session.as_mut().filter(|_| !done.is_empty()) {
-                let done = done.into_iter().flatten().collect();
                 session.undone.push(done);
             }
-            this.changed_files(failed.into_iter().find_map(Result::err), cx);
+            this.changed_files(problem, cx);
         })
         .detach();
     }
@@ -179,16 +202,7 @@ impl ChangesTab {
             return;
         };
         let data = self.hub.read(cx).paths.data.clone();
-        let putting = async move {
-            let mut problem = None;
-            let left = undone.into_iter().filter(|undone| {
-                let failed = undone.put_back(&data).err();
-                let is_left = failed.is_some();
-                problem = problem.take().or(failed);
-                is_left
-            });
-            (left.collect::<Vec<_>>(), problem)
-        };
+        let putting = async move { review::put_back(undone, &data) };
         spawn_then(cx, putting, |this, (left, problem), cx| {
             if let Some(session) = this.session.as_mut().filter(|_| !left.is_empty()) {
                 session.undone.insert(0, left);
@@ -199,26 +213,33 @@ impl ChangesTab {
     }
 
     fn changed_files(&mut self, problem: Option<String>, cx: &mut Context<Self>) {
-        if let Some(problem) = problem {
-            self.hub.fail(problem, cx);
+        if let What::Session(id) = &self.what {
+            self.hub
+                .update(cx, |hub, cx| hub.changed_files_of(id, problem, cx));
         }
-        self.refresh(cx);
     }
 
     fn undo_after_asking(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else {
             return;
         };
-        let told = match which {
-            Which::File(file) => session.files[file].name.clone(),
-            _ => plural(session.files.len(), "file"),
+        let (told, files) = match which {
+            Which::File(at) => (session.files[at].name.clone(), &session.files[at..=at]),
+            _ => (plural(session.files.len(), "file"), &session.files[..]),
+        };
+        let mixed = files.iter().filter(|file| !file.can_undo);
+        let mixed = mixed.map(|file| &*file.name).collect::<Vec<_>>().join(", ");
+        let own = if mixed.is_empty() {
+            "Your own edits stay".to_owned()
+        } else {
+            format!("What may hold other edits too stays as it is: {mixed}")
         };
         let chosen = session.chosen(which);
         let this = cx.entity().downgrade();
         dialogs::confirm(
             "Undo these changes?",
             format!(
-                "{told} goes back to how it was before this session changed it. Your own edits stay, and you can put the changes back from this tab."
+                "This takes back what was changed in {told}. {own}. You can put the changes back from this tab."
             ),
             "Undo",
             move |_, cx| {
@@ -230,27 +251,42 @@ impl ChangesTab {
         );
     }
 
-    fn since(&mut self, since: u64, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.session {
-            session.since = since;
-            self.refresh(cx);
-        }
+    fn turn_to(&mut self, showing: Showing, cx: &mut Context<Self>) {
+        self.session.get_or_insert_default().showing = showing;
+        self.refresh(cx);
+    }
+
+    pub fn review(&mut self, answer: Option<u64>, cx: &mut Context<Self>) {
+        let showing = self.session.get_or_insert_default().showing;
+        self.turn_to(
+            match (answer, showing) {
+                (Some(at_ms), _) => Showing::Answer(at_ms),
+                (None, Showing::Answer(_)) => Showing::Whole,
+                _ => showing,
+            },
+            cx,
+        );
     }
 
     pub(super) fn session_tools(&self, cx: &mut Context<Self>) -> Option<Div> {
         let session = self.session.as_ref()?;
         let ink = ink(cx);
         let nothing = session.files.is_empty();
-        let chosen = session
-            .steps
-            .iter()
-            .find(|step| step.at_ms == session.since)
-            .map_or_else(|| "Whole session".to_owned(), |step| step.title.clone());
-        let (steps, since, this) = (
+        let (steps, showing, this) = (
             session.steps.clone(),
-            session.since,
+            session.showing,
             cx.entity().downgrade(),
         );
+        let titled = |sought: u64| {
+            let step = steps.iter().find(|step| step.at_ms == sought);
+            step.map(|step| step.title.clone()).unwrap_or_default()
+        };
+        let chosen = match showing {
+            Showing::Whole => "Whole session".to_owned(),
+            Showing::Since(at_ms) => titled(at_ms),
+            Showing::Answer(at_ms) => format!("Only \"{}\"", titled(at_ms)),
+        };
+        let only = matches!(showing, Showing::Answer(_)).then(|| (showing, chosen.clone()));
         Some(
             h_flex()
                 .gap_2()
@@ -265,11 +301,13 @@ impl ChangesTab {
                         .outline()
                         .max_w(px(220.))
                         .dropdown_caret(true)
-                        .tooltip("Show what changed since one of your messages")
+                        .tooltip("Choose which changes are shown")
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            let whole = (0, "Whole session".to_owned());
+                            let whole = (Showing::Whole, "Whole session".to_owned());
                             let menu = menu.max_w(px(420.)).max_h(px(420.)).scrollable(true);
-                            std::iter::once(whole)
+                            only.clone()
+                                .into_iter()
+                                .chain([whole])
                                 .chain(steps.iter().rev().map(|step| {
                                     let files = plural(step.files, "file");
                                     let told = format!(
@@ -277,17 +315,19 @@ impl ChangesTab {
                                         step.title,
                                         ago(step.at_ms)
                                     );
-                                    (step.at_ms, told)
+                                    (Showing::Since(step.at_ms), told)
                                 }))
-                                .fold(menu, |menu, (at_ms, told)| {
+                                .fold(menu, |menu, (offered, told)| {
                                     let this = this.clone();
                                     menu.item(
-                                        PopupMenuItem::new(told).checked(at_ms == since).on_click(
-                                            move |_, _, cx| {
-                                                this.update(cx, |this, cx| this.since(at_ms, cx))
-                                                    .ok();
-                                            },
-                                        ),
+                                        PopupMenuItem::new(told)
+                                            .checked(offered == showing)
+                                            .on_click(move |_, _, cx| {
+                                                this.update(cx, |this, cx| {
+                                                    this.turn_to(offered, cx);
+                                                })
+                                                .ok();
+                                            }),
                                     )
                                 })
                         }),
@@ -305,7 +345,7 @@ impl ChangesTab {
                         }),
                     ))
                 })
-                .when(!nothing && since == 0, |this| {
+                .when(!nothing && showing == Showing::Whole, |this| {
                     this.child(
                         small_button("keep-all", "Keep all")
                             .outline()
@@ -319,10 +359,16 @@ impl ChangesTab {
         let Some(session) = &self.session else {
             return diff;
         };
+        diff.render_header_suffix(session.file(self.hub.clone(), cx))
+    }
+
+    pub(super) fn session_notes(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Vec<DiffAnnotation>, Draw)> {
+        let session = self.session.as_ref()?;
         let (places, notes) = session.notes();
-        diff.annotations(notes)
-            .render_annotation(session.note(places, cx))
-            .render_header_suffix(session.file(self.hub.clone(), cx))
+        Some((notes, session.note(places, cx)))
     }
 }
 
@@ -347,28 +393,25 @@ impl Session {
             .unzip()
     }
 
-    fn note(
-        &self,
-        places: HashMap<ElementId, Which>,
-        cx: &mut Context<ChangesTab>,
-    ) -> impl Fn(&DiffAnnotation, &mut Window, &mut App) -> Div + use<> {
-        let can_keep = self.since == 0;
+    fn note(&self, places: HashMap<ElementId, Which>, cx: &mut Context<ChangesTab>) -> Draw {
+        let (files, can_keep) = (self.files.clone(), self.showing == Showing::Whole);
         let this = cx.entity().downgrade();
-        move |note, _, _| {
+        Rc::new(move |note, _, _| {
             let Some(&which) = places.get(note.id()) else {
-                return div();
+                return div().into_any_element();
             };
+            let can_undo = matches!(which, Which::Change(file, _) if files[file].can_undo);
             let (undo, keep) = (this.clone(), this.clone());
             h_flex()
                 .my(px(-8.))
                 .gap_1()
-                .child(
-                    small_button("undo-change", "Undo")
-                        .outline()
-                        .on_click(move |_, _, cx| {
+                .when(can_undo, |this| {
+                    this.child(small_button("undo-change", "Undo").outline().on_click(
+                        move |_, _, cx| {
                             undo.update(cx, |this, cx| this.undo(which, cx)).ok();
-                        }),
-                )
+                        },
+                    ))
+                })
                 .when(can_keep, |this| {
                     this.child(small_button("keep-change", "Keep").outline().on_click(
                         move |_, _, cx| {
@@ -376,7 +419,13 @@ impl Session {
                         },
                     ))
                 })
-        }
+                .into_any_element()
+        })
+    }
+
+    pub fn path_of(&self, name: &str) -> Option<PathBuf> {
+        let file = self.files.iter().find(|file| file.name == name)?;
+        Some(file.path.clone())
     }
 
     fn file(
@@ -384,13 +433,13 @@ impl Session {
         hub: Entity<Hub>,
         cx: &mut Context<ChangesTab>,
     ) -> impl Fn(&DiffFile, &mut Window, &mut App) -> Div + use<> {
-        let (files, can_keep) = (self.files.clone(), self.since == 0);
+        let (files, can_keep) = (self.files.clone(), self.showing == Showing::Whole);
         let this = cx.entity().downgrade();
         move |shown, _, _| {
             let Some(at) = files.iter().position(|file| file.name == **shown.path()) else {
                 return div();
             };
-            let path = files[at].path.clone();
+            let (path, can_undo) = (files[at].path.clone(), files[at].can_undo);
             let (hub, undo, keep) = (hub.clone(), this.clone(), this.clone());
             h_flex()
                 .gap_1()
@@ -401,19 +450,21 @@ impl Session {
                         },
                     ))
                 })
-                .child(
-                    tool(
-                        "undo-file",
-                        IconName::Undo2,
-                        "Undo every change in this file",
+                .when(can_undo, |this| {
+                    this.child(
+                        tool(
+                            "undo-file",
+                            IconName::Undo2,
+                            "Undo every change in this file",
+                        )
+                        .on_click(move |_, window, cx| {
+                            undo.update(cx, |this, cx| {
+                                this.undo_after_asking(Which::File(at), window, cx);
+                            })
+                            .ok();
+                        }),
                     )
-                    .on_click(move |_, window, cx| {
-                        undo.update(cx, |this, cx| {
-                            this.undo_after_asking(Which::File(at), window, cx);
-                        })
-                        .ok();
-                    }),
-                )
+                })
                 .when(can_keep, |this| {
                     this.child(
                         tool(
@@ -431,11 +482,12 @@ impl Session {
     }
 }
 
-pub fn review(hub: &Hub, id: &str) -> Open {
+pub fn review(hub: &Hub, id: &str, answer: Option<u64>) -> Open {
     let folder = hub.cwd_of(id).unwrap_or(&hub.paths.home);
     Open::Review {
         root: crate::git::place(folder).unwrap_or_else(|| folder.to_owned()),
         id: id.to_owned(),
+        answer,
     }
 }
 
@@ -460,6 +512,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             cx.run_until_parked();
         }
+    }
+
+    #[test]
+    fn an_edit_without_a_certain_place_is_not_called_gone() {
+        let session = Session {
+            lost: 1,
+            ..Session::default()
+        };
+        assert_eq!(
+            session.detail(),
+            "0 files · 1 edit can't be found for certain, not shown"
+        );
     }
 
     #[gpui_kit::test]
@@ -541,6 +605,10 @@ mod tests {
         tab.update(cx, |tab, cx| tab.undo(Which::Change(0, 0), cx));
         until(cx, |cx| files(cx) == 0);
         assert_eq!(text(), "top\nold\nmine\n");
+        tab.read_with(cx, |tab, _| {
+            let nothing = "Every change is kept, undone or can't be found for certain";
+            assert_eq!(tab.problem.as_deref(), Some(nothing));
+        });
         tab.update(cx, |tab, cx| tab.put_back(cx));
         until(cx, |cx| files(cx) == 1);
         assert_eq!(text(), "top\nnew\nmine\n");

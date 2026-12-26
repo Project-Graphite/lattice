@@ -1,4 +1,5 @@
 use super::{Answer, Asked, Event, Offer, Offers, Status, Surrounding, codex, list, offer, text};
+use crate::agents::proposal;
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
 use crate::ui::now_ms;
@@ -67,7 +68,7 @@ pub const SAY_ONE_LINE: [&str; 10] = [
     "output-style",
     "rename",
 ];
-const REFUSED: &str = "The user refused this in Lattice";
+pub const REFUSED: &str = "The user refused this in Lattice";
 
 pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> {
     let is_inside = launch.program == "wsl.exe";
@@ -322,18 +323,23 @@ pub fn asked(said: &Value) -> Asked {
         };
     }
     let tool = said["tool"].as_str().unwrap_or_default();
-    let kind = if tool == "AskUserQuestion" {
-        PermissionKind::Question
-    } else {
-        PermissionKind::Tool
+    let kind = match tool {
+        "AskUserQuestion" => PermissionKind::Question,
+        "ExitPlanMode" => PermissionKind::Plan,
+        _ => PermissionKind::Tool,
     };
     Asked {
+        changes: proposal::claude(tool, &said["input"]),
         why: said["why"]
             .as_str()
             .filter(|_| kind == PermissionKind::Tool)
             .map(str::to_owned),
+        plan: said["input"]["plan"]
+            .as_str()
+            .filter(|_| kind == PermissionKind::Plan)
+            .map(str::to_owned),
         lasting: match tool {
-            "AskUserQuestion" => Vec::new(),
+            "AskUserQuestion" | "ExitPlanMode" => Vec::new(),
             "Edit" | "Write" | "NotebookEdit" => lasting(ACCEPT_EDITS, "Accept all edits"),
             tool if tool.starts_with("mcp__") => lasting("tool", "Always allow this tool"),
             _ => lasting("same", "Always allow exactly this"),
@@ -356,6 +362,7 @@ pub fn surrounding(said: &Value) -> Surrounding {
 pub fn reply(answer: Answer) -> Value {
     match answer {
         Answer::Allow => json!({"decision": "allow"}),
+        Answer::Changed(input) => json!({"decision": "allow", "input": input}),
         Answer::Lasting(lasting) if lasting == ACCEPT_EDITS => {
             let mode = json!({"type": "setMode", "mode": lasting, "destination": "session"});
             reply(Answer::Rules(vec![mode]))
@@ -382,7 +389,7 @@ pub fn fill(form: &Value, answer: Answer) -> Value {
         }
         Answer::Allow | Answer::Lasting(_) | Answer::Rules(_) => accepted(json!({})),
         Answer::Deny { stop: true, .. } => json!({"action": "cancel"}),
-        Answer::Deny { .. } => json!({"action": "decline"}),
+        Answer::Deny { .. } | Answer::Changed(_) => json!({"action": "decline"}),
     }
 }
 
@@ -594,9 +601,22 @@ mod tests {
         assert_eq!(offered("Bash").as_deref(), Some("same"));
         assert_eq!(offered("mcp__files__read").as_deref(), Some("tool"));
         assert_eq!(offered("AskUserQuestion"), None);
+        assert_eq!(offered("ExitPlanMode"), None);
         assert_eq!(
             reply(Answer::Lasting("same".to_owned())),
             json!({"decision": "allow", "lasting": "same"})
+        );
+    }
+
+    #[test]
+    fn a_plan_comes_with_its_text_and_a_changed_edit_makes_no_rule() {
+        let asks = |tool: &str| asked(&json!({"tool": tool, "input": {"plan": "# Gate"}})).plan;
+        assert_eq!(asks("ExitPlanMode").as_deref(), Some("# Gate"));
+        assert_eq!(asks("mcp__shed__plan"), None);
+        let oil = json!({"old_string": "rust", "new_string": "oil"});
+        assert_eq!(
+            reply(Answer::Changed(oil.clone())),
+            json!({"decision": "allow", "input": oil})
         );
     }
 

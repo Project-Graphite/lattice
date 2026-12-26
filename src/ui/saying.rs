@@ -26,10 +26,14 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub struct Piece {
     pub label: String,
     pub text: String,
+    pub is_own: bool,
 }
 
 impl Piece {
     fn wrapped(&self) -> String {
+        if self.is_own {
+            return self.text.clone();
+        }
         let from = self.label.replace(['"', '<', '>'], "'");
         format!(
             "<pasted_content from=\"{from}\">\n{}\n</pasted_content>",
@@ -771,6 +775,7 @@ pub(super) mod tests {
         message.pieces.push(Piece {
             label: "Pasted <text>".to_owned(),
             text: "The hinge is bent".to_owned(),
+            is_own: false,
         });
         let saved = text::spoken(&message.whole()).unwrap();
         assert_eq!(saved, "The hinge is bent\n\nMend the gate");
@@ -790,6 +795,7 @@ pub(super) mod tests {
             pieces: vec![Piece {
                 label: "Pasted".to_owned(),
                 text: pasted.to_owned(),
+                is_own: false,
             }],
             ..Message::new(text.to_owned(), vec![PathBuf::from(file)])
         };

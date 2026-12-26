@@ -4,6 +4,7 @@ use super::{
     refused, text, unnamed,
 };
 use crate::agents::edits::Kind;
+use crate::agents::proposal;
 use crate::agents::steps::{self, Ending, Step};
 use crate::agents::{Agent, options, prompts, work};
 use crate::risk;
@@ -1224,6 +1225,10 @@ impl Codex {
             .iter()
             .any(|(key, ..)| ["always", "host"].contains(&key.as_str()));
         out.tell(Event::Asks(Asked {
+            changes: match method {
+                "item/fileChange/requestApproval" => proposal::codex(self.changes(params)),
+                _ => Vec::new(),
+            },
             why,
             kept: is_kept.then_some(match method {
                 "mcpServer/elicitation/request" => {
@@ -1240,9 +1245,13 @@ impl Codex {
         self.open.insert(id.to_string(), (id.clone(), reply));
     }
 
+    fn changes(&self, params: &Value) -> &Value {
+        let known = self.files.get(&text(&params["itemId"]));
+        known.unwrap_or(&Value::Null)
+    }
+
     fn edit(&self, params: &Value) -> Request {
-        let nothing = Value::Null;
-        let changes = self.files.get(&text(&params["itemId"])).unwrap_or(&nothing);
+        let changes = self.changes(params);
         let is_several = list(changes).count() > 1;
         let short = |path: &Value| {
             let path = text(path);

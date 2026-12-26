@@ -31,7 +31,7 @@ impl Terminal {
 
     pub(super) fn keep(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let agent = self.held.as_ref().map(|held| held.agent);
-        let question = agent.and_then(|agent| self.question(agent));
+        let question = agent.and_then(|agent| self.question(agent, false));
         let is_asked = self.exit_code.is_none() && question.is_some();
         let Some(held) = self.held.as_mut().filter(|_| !is_asked) else {
             return false;

@@ -26,6 +26,7 @@ mod tabs;
 mod trail;
 
 use super::parts::{HubExt, Pressed};
+use super::plan::PlanTab;
 use crate::wsl;
 use beside::{
     MoveTabInto, MoveTabOut, MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything,
@@ -513,7 +514,9 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
                 message: message.clone(),
             },
         ),
-        Open::Review { root, id } => diff(root, What::Session(id.clone())),
+        Open::Review { root, id, .. } => diff(root, What::Session(id.clone())),
+        Open::Plan(plan) => (Subject::Plan(plan.clone()), Sort::Diff),
+        Open::Proposal { root, proposal } => diff(root, What::Proposal(proposal.clone())),
         Open::History { path, lines } => (Subject::History(path.clone(), *lines), Sort::Diff),
         Open::Restore { .. }
         | Open::Kept(_)
@@ -529,6 +532,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         | Open::Handed(_)
         | Open::HandOver(_)
         | Open::AddToMessage(_)
+        | Open::Remark { .. }
         | Open::About(_) => {
             unreachable!()
         }
@@ -590,6 +594,7 @@ enum View {
     Strata(Entity<WebTab>),
     Changes(Entity<ChangesTab>),
     History(Entity<HistoryTab>),
+    Plan(Entity<PlanTab>),
     Usage(Entity<UsageTab>),
     Table(Entity<TableTab>),
     Preferences(Entity<Preferences>),
@@ -604,6 +609,7 @@ impl View {
             Self::Web(view) | Self::Strata(view) => view.clone().into_any_element(),
             Self::Changes(view) => view.clone().into_any_element(),
             Self::History(view) => view.clone().into_any_element(),
+            Self::Plan(view) => view.clone().into_any_element(),
             Self::Usage(view) => view.clone().into_any_element(),
             Self::Table(view) => view.clone().into_any_element(),
             Self::Preferences(view) => view.clone().into_any_element(),
@@ -622,6 +628,7 @@ impl View {
             Self::Strata(_) => IconName::Layers,
             Self::Changes(_) => IconName::GitCommitHorizontal,
             Self::History(_) => IconName::RotateCcwClock,
+            Self::Plan(_) => IconName::ListTodo,
             Self::Usage(_) => IconName::ChartColumn,
             Self::Table(_) => IconName::Users,
             Self::Preferences(_) => IconName::Settings,
@@ -659,6 +666,7 @@ impl View {
             Self::Web(view) | Self::Strata(view) => each(view, id, cx),
             Self::Changes(view) => each(view, id, cx),
             Self::History(view) => each(view, id, cx),
+            Self::Plan(view) => each(view, id, cx),
             Self::Usage(view) => each(view, id, cx),
             Self::Table(view) => each(view, id, cx),
             Self::Preferences(view) => each(view, id, cx),
@@ -741,6 +749,7 @@ impl View {
             Self::Strata(_) => "Strata".to_owned(),
             Self::Changes(view) => view.read(cx).title(),
             Self::History(view) => view.read(cx).title(),
+            Self::Plan(view) => view.read(cx).title.clone(),
             Self::Usage(_) => "Usage".to_owned(),
             Self::Table(_) => "Round table".to_owned(),
             Self::Preferences(_) => "Settings".to_owned(),
@@ -775,6 +784,7 @@ impl View {
             Self::Table(_) => Some(SavedTab::Table),
             Self::Preferences(_) => Some(SavedTab::Settings),
             Self::Customise(_) => Some(SavedTab::Customise),
+            Self::Plan(_) => None,
             Self::History(view) => {
                 let view = view.read(cx);
                 Some(SavedTab::History {
@@ -791,7 +801,10 @@ impl View {
                         subject,
                     }),
                     What::Compare { left, right } => Some(SavedTab::Compare { left, right }),
-                    What::File { .. } | What::Stash { .. } | What::Session(_) => None,
+                    What::File { .. }
+                    | What::Stash { .. }
+                    | What::Session(_)
+                    | What::Proposal(_) => None,
                 }
             }
         }
@@ -815,7 +828,7 @@ impl View {
                 let shown = shown && window.is_visible();
                 view.update(cx, |view, cx| view.show(shown, cx));
             }
-            Self::Usage(_) | Self::Preferences(_) => {}
+            Self::Plan(_) | Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
 
@@ -847,6 +860,7 @@ impl View {
                 let view = view.read(cx);
                 Subject::History(view.path.clone(), view.lines)
             }
+            Self::Plan(view) => Subject::Plan(view.read(cx).plan.clone()),
             Self::Usage(_) => Subject::Usage,
             Self::Table(_) => Subject::Table,
             Self::Preferences(_) => Subject::Settings,
@@ -867,7 +881,7 @@ impl View {
             Self::File(_) => Sort::File,
             Self::Web(_) => Sort::Web,
             Self::Strata(_) => Sort::Strata,
-            Self::Changes(_) | Self::History(_) => Sort::Diff,
+            Self::Changes(_) | Self::History(_) | Self::Plan(_) => Sort::Diff,
             Self::Usage(_) => Sort::Usage,
             Self::Table(_) => Sort::Table,
             Self::Preferences(_) | Self::Customise(_) => Sort::Settings,
@@ -1090,6 +1104,7 @@ impl Workspace {
                     });
                 }
                 HubEvent::Staged
+                | HubEvent::Reviewed(_)
                 | HubEvent::PagesKept
                 | HubEvent::Save(..)
                 | HubEvent::Typed(..)
@@ -1315,7 +1330,9 @@ impl Workspace {
             tab.preview = packed.preview.contains(&at);
             tab.pinned = packed.pinned.contains(&at);
             if packed.active == at + 1 {
-                self.pane_mut(pane).active = Some(id);
+                let pane = self.pane_mut(pane);
+                pane.active = Some(id);
+                pane.used.push(Some(id));
             }
         }
     }
@@ -1369,6 +1386,14 @@ impl Workspace {
                 self.web_view(url, true, false, window, cx)
             }
             Open::Usage => (View::Usage(cx.new(|cx| UsageTab::new(hub, cx))), None),
+            Open::Plan(plan) => {
+                let view = cx.new(|cx| PlanTab::new(hub, plan, cx));
+                let judged = cx.subscribe_in(&view, window, |this, view, _, window, cx| {
+                    let is_it = |shown: &View| matches!(shown, View::Plan(known) if known == view);
+                    this.drop_view(is_it, window, cx);
+                });
+                (View::Plan(view), Some(judged))
+            }
             Open::Table => {
                 let view = cx.new(|cx| TableTab::new(desk, window, cx));
                 (View::Table(view), None)
@@ -1405,7 +1430,12 @@ impl Workspace {
             open => match subject_of(&open).0 {
                 Subject::Diff(root, what) => {
                     let view = cx.new(|cx| ChangesTab::new(hub, root, what, cx));
-                    (View::Changes(view), None)
+                    let answered = cx.subscribe_in(&view, window, |this, view, _, window, cx| {
+                        let is_it =
+                            |shown: &View| matches!(shown, View::Changes(known) if known == view);
+                        this.drop_view(is_it, window, cx);
+                    });
+                    (View::Changes(view), Some(answered))
                 }
                 _ => unreachable!(),
             },
@@ -1659,6 +1689,10 @@ impl Workspace {
                 self.add_files(paths, window, cx);
                 None
             }
+            Open::Remark { remark, session } => {
+                self.add_remark(remark, session.as_deref(), window, cx);
+                None
+            }
             Open::HandOver(id) => {
                 self.hand_over(&id, window, cx);
                 None
@@ -1788,6 +1822,9 @@ impl Workspace {
             (View::Strata(view), Open::StrataPage(page)) if known && page != "/" => {
                 let url = self.strata_url(&page, cx);
                 view.update(cx, |view, cx| view.go(url, window, cx));
+            }
+            (View::Changes(view), Open::Review { answer, .. }) => {
+                view.update(cx, |view, cx| view.review(answer, cx));
             }
             (View::Changes(view), _) if known => view.update(cx, |view, cx| view.refresh(cx)),
             (View::History(view), _) if known => {
@@ -2240,7 +2277,10 @@ impl Workspace {
     fn at_risk(&self, id: u64, cx: &App) -> Option<String> {
         match &self.entry(id).view {
             View::Session(view) => {
-                let stops = view.read(cx).closing_stops(cx)?;
+                let Some(stops) = view.read(cx).closing_stops(cx) else {
+                    let lost = "Your notes in its message box are not sent. Closing loses them.";
+                    return view.read(cx).loses_notes(cx).then(|| lost.to_owned());
+                };
                 let later = match view.read(cx).agent {
                     Some(_) => ", and you can continue the session later",
                     None => "",
@@ -2357,6 +2397,18 @@ impl Workspace {
         };
         dialogs::confirm(title, reason, does, then, window, cx);
         cx.notify();
+    }
+
+    fn drop_view(
+        &mut self,
+        is_it: impl Fn(&View) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.tabs_where(|tab| is_it(&tab.view)).next();
+        if let Some(id) = id {
+            self.drop_tab(id, window, cx);
+        }
     }
 
     fn drop_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -3069,7 +3121,7 @@ impl Workspace {
             Choice::action(
                 IconName::GitCompare,
                 "Review what this session changed".to_owned(),
-                Act::Open(review(hub, id)),
+                Act::Open(review(hub, id, None)),
             )
         });
         tabs.chain(spaces)

@@ -95,7 +95,7 @@ impl Hub {
             let id = copy::made(begun?).await?;
             this.update(cx, |this, cx| {
                 this.claimed.insert(id.clone());
-                this.state.copies.insert(id.clone(), copied);
+                this.know_copy(id.clone(), copied);
                 this.save_state(cx);
                 if is_inside_wsl {
                     wsl::expect_a_session();
@@ -152,6 +152,12 @@ impl Hub {
         pictures
             .filter_map(|picture| keep(&folder, &image_of(picture)).ok())
             .collect()
+    }
+
+    pub(super) fn know_copy(&mut self, id: String, copied: Copied) {
+        let kept = self.state.kept.get(&copied.from).cloned();
+        self.state.kept.extend(kept.map(|kept| (id.clone(), kept)));
+        self.state.copies.insert(id, copied);
     }
 
     pub(super) fn know_copies(&mut self) {

@@ -36,6 +36,10 @@ impl Entry {
     pub fn is_hidden(&self) -> bool {
         matches!(self, Self::Thought(_) | Self::Step(_))
     }
+
+    pub fn begins_an_answer(&self) -> bool {
+        matches!(self, Self::User(_) | Self::Picture(_) | Self::Heard { .. })
+    }
 }
 
 #[derive(Default)]

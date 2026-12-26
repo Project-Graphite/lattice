@@ -51,6 +51,7 @@ impl Nearby {
         Some(Piece {
             label: format!("Terminal: {}", self.title),
             text: terminal.upgrade()?.read(cx).so_far(),
+            is_own: false,
         })
     }
 }

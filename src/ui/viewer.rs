@@ -7,13 +7,15 @@ mod format;
 mod grow;
 mod history;
 pub mod language;
-mod lines;
+pub mod lines;
 pub mod media;
 mod minimap;
 mod office;
 mod paged;
 mod preview;
 mod recall;
+mod remarks;
+mod review;
 pub mod safety;
 pub mod sample;
 mod status;
@@ -23,6 +25,7 @@ use super::asker::About;
 use super::composer::{Adding, Beside};
 use super::desk::Desk;
 use super::parts::{HubExt, after, after_in};
+use super::remarks::Remarks;
 use super::saying::Piece;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::direct::Until;
@@ -57,6 +60,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use text::Code;
+pub use text::centre_cursor;
 
 const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
 const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
@@ -75,6 +79,7 @@ enum By {
     Hand,
     Pause,
     Leaving,
+    Decision,
 }
 
 struct Outgoing {
@@ -133,7 +138,9 @@ pub struct FileTab {
     _working: Option<Task<()>>,
     _formatting: Option<Task<()>>,
     _watching: Option<Task<()>>,
-    _subscriptions: [Subscription; 5],
+    remarks: Remarks,
+    pointed: Option<usize>,
+    _subscriptions: [Subscription; 6],
 }
 
 pub enum FileEvent {
@@ -211,8 +218,10 @@ impl FileTab {
                 HubEvent::Save(path, until) if this.path.starts_with(path) => {
                     this.save_before(until, cx);
                 }
+                HubEvent::Reviewed(_) => this.look_for_changes(cx),
                 _ => {}
             }),
+            cx.observe(&hub, |this, _, cx| this.notice_sessions(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.watch(window, cx);
@@ -259,6 +268,8 @@ impl FileTab {
             _working: None,
             _formatting: None,
             _watching: None,
+            remarks: Remarks::default(),
+            pointed: None,
             _subscriptions: subscriptions,
         };
         this.load(drafted, window, cx);
@@ -381,6 +392,7 @@ impl FileTab {
             Some(text) if self.unsaved || lines.is_none() => Adding::Piece(Piece {
                 label: About::file(&path, lines).label,
                 text,
+                is_own: false,
             }),
             Some(_) => Adding::Place(path, lines),
             None => Adding::Place(path, None),
@@ -545,6 +557,7 @@ impl FileTab {
             if shown {
                 self.watch(window, cx);
                 self.load_history(cx);
+                self.look_for_changes(cx);
             } else {
                 self._watching = None;
                 self.leave(cx);
@@ -641,7 +654,8 @@ impl FileTab {
     }
 
     fn compared(&self, old: &str, new: &str, cx: &mut Context<Self>) -> Entity<DiffState> {
-        let patch = lines::patch(&files::name(&self.path), old, new);
+        let name = files::name(&self.path);
+        let patch = lines::patch(&name, &name, old, new);
         let files = DiffFile::parse(&patch).unwrap_or_default();
         cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split))
     }
@@ -736,6 +750,7 @@ impl FileTab {
         self.settle(cx);
         self.find_again(cx);
         self.mark_changes(cx);
+        self.follow_changes(cx);
         self.update_preview(cx);
         self.colour_brackets(cx);
         self.draw_minimap(cx);
@@ -897,6 +912,12 @@ impl FileTab {
     }
 
     fn write(&mut self, by: By, cx: &mut Context<Self>) {
+        if let Some(code) = self.code_mut().filter(|code| code.writing) {
+            if by == By::Hand || by == By::Decision && code.save_again.is_none() {
+                code.save_again = Some(by);
+            }
+            return;
+        }
         let wanted = if self.gone {
             by == By::Hand
         } else {
@@ -908,10 +929,6 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
-        if code.writing {
-            code.save_again |= by == By::Hand;
-            return;
-        }
         let Outgoing {
             before,
             tidied,
@@ -948,7 +965,7 @@ impl FileTab {
             code.writing = false;
             code.cannot_save = written.is_err();
             code.holds.clear();
-            let again = std::mem::take(&mut code.save_again);
+            let again = code.save_again.take();
             match written {
                 Ok(Some(stamp)) => {
                     code.stamp = stamp;
@@ -968,16 +985,17 @@ impl FileTab {
                         }
                         hub.reread_settings(cx);
                     });
+                    this.tell_of_changes(cx);
                     cx.emit(FileEvent::Changed);
                 }
-                Ok(None) if by == By::Hand && !again => {
+                Ok(None) if by == By::Hand && again != Some(By::Hand) => {
                     this.fail(format!("Not saved: something else changed {name}"), cx);
                 }
                 Ok(None) => {}
                 Err(error) => this.fail(format!("Not saved: {error}"), cx),
             }
-            if again {
-                this.write(By::Hand, cx);
+            if let Some(by) = again {
+                this.write(by, cx);
             }
             cx.notify();
         }));
@@ -1231,17 +1249,19 @@ impl Code {
     fn outgoing(&self, by: By, cx: &App) -> Result<Outgoing, String> {
         let editor = self.editor.read(cx);
         let before = editor.value();
-        let tidied = if by == By::Pause {
-            let row = |(range, _): (std::ops::Range<usize>, bool)| {
-                editor.text().offset_to_position(range.end).line as usize
-            };
-            let being_typed = editor.selections().into_iter().map(row).collect::<Vec<_>>();
-            self.rules.tidy_around(&before, &being_typed)
-        } else {
-            self.rules.tidy(&before)
+        let tidied = match by {
+            By::Pause => {
+                let row = |(range, _): (std::ops::Range<usize>, bool)| {
+                    editor.text().offset_to_position(range.end).line as usize
+                };
+                let being_typed = editor.selections().into_iter().map(row).collect::<Vec<_>>();
+                self.rules.tidy_around(&before, &being_typed)
+            }
+            By::Decision => before.to_string(),
+            By::Hand | By::Leaving => self.rules.tidy(&before),
         };
         let mut shape = self.shape;
-        if !self.chosen {
+        if !self.chosen && by != By::Decision {
             shape.encoding = self.rules.encoding.unwrap_or(shape.encoding);
             shape.windows_lines = self.rules.windows_lines.unwrap_or(shape.windows_lines);
         }
@@ -1308,6 +1328,8 @@ impl Render for FileTab {
                     cx.notify();
                 }
             }))
+            .capture_action(cx.listener(Self::take_back_decision))
+            .capture_action(cx.listener(Self::decide_again))
             .map(|this| self.bind_commands(this, cx))
             .child(header)
             .children(bar)

@@ -20,6 +20,7 @@ use crate::ui::HubEvent;
 use crate::ui::composer::ULTRACODE;
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
+use crate::ui::plan::Plan;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
 use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
 use crate::wsl;
@@ -94,6 +95,7 @@ pub struct Direct {
     pub sandbox: Option<Sandbox>,
     pub asks_in_terminal: bool,
     pub plan: Option<String>,
+    pub paper: Option<Entity<Plan>>,
     pub question: Option<Question>,
     chose: Option<(usize, String)>,
     seems: Option<Activity>,
@@ -270,8 +272,11 @@ impl SessionTab {
     }
 
     pub(super) fn asks_in_terminal(&self, cx: &App) -> bool {
-        self.reading
-            && self.terminal.is_some()
+        self.reading && self.waits_in_terminal(cx)
+    }
+
+    fn waits_in_terminal(&self, cx: &App) -> bool {
+        self.terminal.is_some()
             && self.is_running(cx)
             && self.cards.is_empty()
             && self.asks_here().is_empty()
@@ -293,9 +298,11 @@ impl SessionTab {
 
     fn read_question(&mut self, cx: &mut Context<Self>) {
         let terminal = self.terminal.as_ref().zip(self.agent);
-        let terminal = terminal.filter(|_| self.asks_in_terminal(cx));
+        let is_plan_known = self.direct.plan.is_some();
+        let is_read = self.reading || is_plan_known;
+        let terminal = terminal.filter(|_| is_read && self.waits_in_terminal(cx));
         let question = terminal
-            .and_then(|(terminal, agent)| terminal.read(cx).question(agent))
+            .and_then(|(terminal, agent)| terminal.read(cx).question(agent, is_plan_known))
             .filter(|question| !risky_script(&question.text));
         let is_the_same = |text: &str| {
             let question = question.as_ref();
@@ -309,6 +316,53 @@ impl SessionTab {
         if self.direct.question != question {
             self.direct.question = question;
             cx.notify();
+        }
+        self.follow_plan(cx);
+    }
+
+    fn plan_asked(&self) -> Option<&Asked> {
+        let link = self.direct.link.as_ref()?;
+        link.asks
+            .iter()
+            .find(|asked| self.is_approved_in_terminal(asked))
+    }
+
+    fn is_approved_in_terminal(&self, asked: &Asked) -> bool {
+        asked.kind == PermissionKind::Plan && self.agent == Some(Agent::Claude)
+    }
+
+    fn follow_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.direct.plan.clone() else {
+            self.direct.paper = None;
+            return;
+        };
+        let choices = self.direct.question.iter();
+        let choices = choices.flat_map(|question| question.choices.iter().enumerate());
+        let approvals = choices
+            .filter(|(_, choice)| choice.words.starts_with("Yes"))
+            .map(|(at, choice)| (at, choice.words.clone()))
+            .collect();
+        let takes_notes = self.plan_asked().is_some();
+        let paper = self.direct.paper.take();
+        let paper = paper.filter(|paper| paper.read(cx).text == text);
+        let paper = paper.unwrap_or_else(|| {
+            let (folder, tab) = (self.cwd.clone(), cx.weak_entity());
+            cx.new(|_| Plan::in_terminal(text, folder, tab))
+        });
+        paper.update(cx, |paper, cx| paper.offer(approvals, takes_notes, cx));
+        self.direct.paper = Some(paper);
+    }
+
+    pub fn keep_planning(&mut self, notes: String, cx: &mut Context<Self>) {
+        let key = self.plan_asked().map(|asked| asked.key.clone());
+        if let (Some(key), Some(link)) = (key, &mut self.direct.link) {
+            link.asks.retain(|asked| asked.key != key);
+            let answer = Answer::Deny {
+                message: Some(notes),
+                stop: false,
+            };
+            link.connection.tell(Command::Answer { key, answer });
+            self.follow_plan(cx);
         }
     }
 
@@ -339,7 +393,7 @@ impl SessionTab {
         cx.notify();
     }
 
-    pub(super) fn choose_in_terminal(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub fn choose_in_terminal(&mut self, at: usize, cx: &mut Context<Self>) {
         let asked = self.direct.question.clone();
         self.read_question(cx);
         if let Some(terminal) = &self.terminal
@@ -756,6 +810,7 @@ impl SessionTab {
         }
         self.tell_hub(cx);
         self.show_asks(window, cx);
+        self.read_question(cx);
         if self.part.is_none() {
             self.arrange();
             self.measure_from(turn);
@@ -847,6 +902,9 @@ impl SessionTab {
             self.direct.failed = None;
             self.start_over(cx);
         }
+        if !self.composer.read(cx).is_empty(cx) {
+            self.keep_draft(cx);
+        }
         self.offer(cx);
         cx.emit(SessionEvent::Changed);
     }
@@ -936,8 +994,10 @@ impl SessionTab {
     pub(super) fn be_in_front(&mut self, cx: &App) {
         let live = self.live(cx);
         let by_beacon = live.is_some_and(|session| session.beacon.is_some());
-        let is_shown = self.reading && self.shown;
-        let (is_in_front, takes_forms) = (is_shown && !by_beacon, is_shown && by_beacon);
+        let mut cards = self.asks_here().iter();
+        let is_looked_at = self.shown || cards.any(|(_, card)| card.read(cx).has_open_proposal(cx));
+        let is_in_front = self.reading && is_looked_at && !by_beacon;
+        let takes_forms = self.reading && self.shown && by_beacon;
         let is_unsaved = self.hub.read(cx).has_unsaved_files();
         let link = self.direct.link.as_mut();
         if let Some(link) = link.filter(|link| link.is_ready && !link.has_taken_over) {
@@ -983,9 +1043,14 @@ impl SessionTab {
             }
             only => shown.filter(|_| only.is_some()),
         };
-        let new = new.into_iter().map(|asked| {
-            let key = asked.key.clone();
-            (key, self.card(asked, false, window, cx))
+        let new = new
+            .into_iter()
+            .filter(|asked| !self.is_approved_in_terminal(asked));
+        let new = new.map(|asked| {
+            let card = self.card(asked.clone(), false, window, cx);
+            cx.observe(&card, |this, _, cx| this.be_in_front(cx))
+                .detach();
+            (asked.key, card)
         });
         let new = new.collect::<Vec<_>>();
         if let Some(link) = &mut self.direct.link {
@@ -1011,7 +1076,7 @@ impl SessionTab {
         });
         let agent = self.agent.unwrap_or(Agent::Claude);
         let session = self.id.clone().unwrap_or_default();
-        let cwd = self.cwd.as_deref().map(wsl::shown);
+        let cwd = self.cwd.clone();
         let hub = self.hub.clone();
         cx.new(|cx| {
             let card = RequestCard::here(hub, asked, (agent, session, cwd), answer, window, cx);
@@ -1073,6 +1138,7 @@ impl SessionTab {
             self.direct.left = self.direct.left.filter(|_| self.is_asleep(cx));
             self.direct.told = None;
             self.direct.asks_in_terminal = false;
+            self.direct.plan = None;
             if let Some(id) = self.id.clone() {
                 self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
             }
@@ -1713,7 +1779,10 @@ pub(super) mod tests {
     use crate::mailbox::{Mailbox, locked};
     use crate::ui::HubEvent;
     use crate::ui::asker::About;
+    use crate::ui::changes::{ChangesTab, What};
     use crate::ui::composer::{Adding, Beside};
+    use crate::ui::remarks::{At, Remark};
+    use crate::ui::requests::tests::proposal_on;
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::READ_OUT_FOR;
     use crate::ui::session::entries::Row;
@@ -2078,6 +2147,7 @@ pub(super) mod tests {
             kind: PermissionKind::Question,
             tool: "AskUserQuestion".to_owned(),
             input: json!({"questions": [{"question": "Which paint?", "options": options}]}),
+            changes: Vec::new(),
             why: None,
             plan: None,
             lasting: Vec::new(),
@@ -2309,6 +2379,7 @@ pub(super) mod tests {
             kind: PermissionKind::Tool,
             tool: "Bash".to_owned(),
             input: json!({"command": "cargo test"}),
+            changes: Vec::new(),
             why: None,
             plan: None,
             lasting: Vec::new(),
@@ -2942,6 +3013,165 @@ pub(super) mod tests {
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_plan_in_the_terminal_is_read_in_a_tab_and_judged_there(cx: &mut TestAppContext) {
+        let mut told = Told::new("plan-asked", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            let mut launch = echoing();
+            let script = launch.args.last_mut().unwrap();
+            *script = if cfg!(windows) {
+                format!(
+                    "'Ready?'; '> 1. Yes, go'; '  2. Yes, ask me'; '  3. No, change it'; {script}"
+                )
+            } else {
+                format!(
+                    "printf 'Ready?\\n> 1. Yes, go\\n  2. Yes, ask me\\n  3. No, change it\\n'; {script}"
+                )
+            };
+            Terminal::open(launch, &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.live.sessions = vec![live("gate", Activity::Working, 1)];
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wait_for(&mut told, &terminal, "3. No");
+        let asked = Asked {
+            kind: PermissionKind::Plan,
+            tool: "ExitPlanMode".to_owned(),
+            ..asks_to_run("7")
+        };
+        wire.say(
+            &mut told,
+            [
+                Event::Session("gate".to_owned()),
+                Event::Ready,
+                Event::Began,
+                Event::Plan("# Paint the gate".to_owned()),
+                Event::AsksInTerminal(true),
+                Event::Asks(asked),
+            ],
+        );
+        let look = |told: &mut Told| {
+            wire.tab.update(told.cx, |tab, cx| tab.look_at_terminal(cx));
+        };
+        look(&mut told);
+        wire.tab.update(told.cx, |tab, cx| {
+            assert!(tab.asks_here().is_empty() && tab.asks_in_terminal(cx));
+            tab.reading = false;
+            tab.look_at_terminal(cx);
+            let paper = tab.direct.paper.as_ref().unwrap().read(cx);
+            assert_eq!(paper.title(), "Plan: Paint the gate");
+            assert_eq!(paper.offered(), (vec![0, 1], true));
+            tab.keep_planning("Use red".to_owned(), cx);
+            let paper = tab.direct.paper.as_ref().unwrap().read(cx);
+            assert_eq!(paper.offered(), (vec![0, 1], false));
+        });
+        let answer = Answer::Deny {
+            message: Some("Use red".to_owned()),
+            stop: false,
+        };
+        let key = "7".to_owned();
+        assert_eq!(
+            locked(&wire.commands).last(),
+            Some(&Command::Answer { key, answer })
+        );
+        wire.say(&mut told, [Event::AsksInTerminal(false)]);
+        wire.tab
+            .read_with(told.cx, |tab, _| assert!(tab.direct.paper.is_none()));
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_proposed_edit_waits_here_while_its_tab_is_open(cx: &mut TestAppContext) {
+        let mut told = Told::new("looked-at", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let input = json!({"file_path": "gate.txt", "content": "red"});
+        let asked = claude::asked(&json!({"tool": "Write", "input": input}));
+        wire.say(
+            &mut told,
+            [
+                Event::Session("gate".to_owned()),
+                Event::Ready,
+                Event::Began,
+                Event::Asks(asked),
+            ],
+        );
+        let hub = told.hub.clone();
+        let proposal = wire.tab.read_with(told.cx, |tab, cx| {
+            proposal_on(&tab.asks_here()[0].1, cx).unwrap()
+        });
+        let what = What::Proposal(proposal.downgrade());
+        let looked = told
+            .cx
+            .update(|_, cx| cx.new(|cx| ChangesTab::new(hub, PathBuf::new(), what, cx)));
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.show(false, window, cx));
+        });
+        told.cx.run_until_parked();
+        let last = || locked(&wire.commands).last().cloned();
+        assert_eq!(last(), Some(Command::Front(true)));
+        drop(looked);
+        told.cx.update(|_, _| {});
+        told.cx.run_until_parked();
+        assert_eq!(last(), Some(Command::Front(false)));
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal, proposal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn notes_on_lines_go_with_the_next_message(cx: &mut TestAppContext) {
+        let mut told = Told::new("noted", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let note = |told: &mut Told, line: usize, words: &str| {
+            let at = At::Lines {
+                path: PathBuf::from("gate.rs"),
+                lines: (line, line),
+                of: None,
+            };
+            told.cx.update(|window, cx| {
+                let remark = cx.new(|_| Remark::new(at, "hinge\n"));
+                remark.update(cx, |remark, _| remark.words = words.to_owned());
+                wire.tab.update(cx, |tab, cx| {
+                    tab.reading = true;
+                    tab.add(Adding::Remark(remark.clone()), window, cx).unwrap();
+                });
+                remark
+            })
+        };
+        let oil = note(&mut told, 4, "Oil it");
+        let paint = note(&mut told, 9, "Paint it");
+        oil.update(told.cx, |remark, cx| {
+            remark.words = "Oil it well".to_owned();
+            cx.notify();
+        });
+        paint.update(told.cx, Remark::drop_it);
+        told.cx.run_until_parked();
+        wire.say(&mut told, [Event::Session("plum".to_owned())]);
+        told.hub.read_with(told.cx, |hub, _| {
+            assert!(hub.state.drafts["plum"].contains("Oil it well"));
+        });
+        wire.send(&mut told, "Then close the gate");
+        assert_eq!(
+            wire.sent(),
+            ["On gate.rs:4:\n> hinge\n\nOil it well\n\nThen close the gate"]
+        );
+        let is_empty = wire
+            .tab
+            .read_with(told.cx, |tab, cx| tab.message(cx).is_empty());
+        assert!(is_empty);
+        drop((wire, oil, paint));
         told.end();
     }
 

@@ -39,6 +39,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod answers;
 mod around;
 mod aside;
 mod back;
@@ -60,6 +61,7 @@ pub use entries::{forget_printed, image_of};
 pub use glance::{standing, with_own};
 pub use link::Notice;
 
+use answers::Answers;
 use aside::Aside;
 use back::Back;
 use entries::{Row, Unfolded};
@@ -133,6 +135,7 @@ pub struct SessionTab {
     look: (f32, f32),
     opened: HashSet<usize>,
     unfolded: Unfolded,
+    answers: Answers,
     seen: Option<usize>,
     arrived: Arrivals,
     unfolding: Arrivals,
@@ -238,6 +241,7 @@ impl SessionTab {
             look,
             opened: HashSet::new(),
             unfolded: Unfolded::default(),
+            answers: Answers::default(),
             seen: None,
             arrived: Arrivals::default(),
             unfolding: Arrivals::default(),
@@ -320,6 +324,7 @@ impl SessionTab {
             }
             HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_turn(window, cx),
             HubEvent::Named(id, name) if self.id.as_ref() == Some(id) => self.take_name(name),
+            HubEvent::Reviewed(id) if self.id.as_ref() == Some(id) => self.recount(cx),
             HubEvent::Wake(id) if self.id.as_ref() == Some(id) => self.wake(cx),
             _ => {}
         }
@@ -599,7 +604,14 @@ impl SessionTab {
         self.hub.read(cx).live_session(self.id.as_ref()?)
     }
 
+    pub fn loses_notes(&self, cx: &App) -> bool {
+        self.id.is_none() && self.composer.read(cx).has_notes()
+    }
+
     pub fn stays(&self, cx: &App) -> Option<String> {
+        if self.composer.read(cx).has_notes() {
+            return Some("Your notes are kept in the message box of this session".to_owned());
+        }
         let job = self
             .job(cx)
             .filter(|job| job.running && self.is_running(cx))?;
@@ -641,6 +653,7 @@ impl SessionTab {
             return;
         }
         self.rang = false;
+        self.answers.is_stale = true;
         if !self.is_open_here() && self.problem.is_none() && !self.reading {
             self.launch(window, cx);
         }
@@ -974,6 +987,7 @@ impl SessionTab {
             self.show_keys(cx);
             if self.is_watched() {
                 self.read(cx);
+                self.count_answers(cx);
             }
             self.keep_up(cx);
             self.tick(cx);
@@ -1101,6 +1115,7 @@ impl SessionTab {
                 self.read_again(cx);
             }
         }
+        self.count_answers(cx);
         self.keep_up(cx);
         self.tell_hub(cx);
     }
@@ -1125,6 +1140,7 @@ impl SessionTab {
         self.rested = None;
         self.read_ms = None;
         self.read_to = None;
+        self.answers = Answers::default();
         self._reading = None;
         self.show_anew();
     }
@@ -1214,7 +1230,10 @@ impl SessionTab {
                 if std::mem::take(&mut this.direct.is_stale) {
                     this.read_again(cx);
                 }
-                if !same {
+                if same {
+                    this.count_answers(cx);
+                } else {
+                    this.recount(cx);
                     cx.notify();
                 }
             })
@@ -1430,6 +1449,11 @@ impl SessionTab {
             }))
             .children(goes_along)
             .children(fill.map(|fill| context::mark(fill, "context", cx)))
+            .children(
+                self.read_plan(cx)
+                    .filter(|_| !self.reading)
+                    .map(|read| read.xsmall().label("Read the plan")),
+            )
             .when(self.turns(cx), |this| {
                 this.child(
                     tool(
@@ -1452,7 +1476,7 @@ impl SessionTab {
                 tool("review", IconName::GitCompare, "Review what it changed").on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.hub
-                            .update(cx, |hub, cx| hub.open(review(hub, &id), cx));
+                            .update(cx, |hub, cx| hub.open(review(hub, &id, None), cx));
                     }),
                 )
             }))

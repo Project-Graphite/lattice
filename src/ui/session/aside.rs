@@ -441,6 +441,7 @@ mod tests {
                     message.pieces.push(Piece {
                         label: "notes".to_owned(),
                         text: pasted.to_owned(),
+                        is_own: false,
                     });
                     tab.asks_aside(&message, window, cx)
                         .then(|| tab.aside.as_ref()?.question.clone())

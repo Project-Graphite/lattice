@@ -325,13 +325,20 @@ impl Notifier {
         match decision {
             Some((id, allowed)) => {
                 let decision = if allowed {
-                    Decision::Allow
+                    self.hub.update(cx, |hub, cx| hub.allowing(id, cx))
                 } else {
-                    Decision::Deny { message: None }
+                    Ok(Decision::Deny { message: None })
                 };
-                self.hub.update(cx, |hub, cx| {
-                    hub.tell_beacon(Request::Decide { id, decision }, cx);
-                });
+                match decision {
+                    Ok(decision) => self.hub.update(cx, |hub, cx| {
+                        hub.tell_beacon(Request::Decide { id, decision }, cx);
+                    }),
+                    Err(told) => {
+                        self.hub.fail(told, cx);
+                        let session = notice.and_then(|notice| notice.session);
+                        cx.emit(NotifierEvent::Open(session));
+                    }
+                }
             }
             None => cx.emit(NotifierEvent::Open(
                 notice.and_then(|notice| notice.session),

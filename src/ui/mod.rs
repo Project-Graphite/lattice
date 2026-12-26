@@ -43,7 +43,9 @@ mod palette;
 mod parts;
 mod picker;
 mod pill;
+mod plan;
 mod preferences;
+mod remarks;
 mod request_body;
 mod requests;
 mod saying;
@@ -76,8 +78,10 @@ pub use windows::options as window_options;
 pub use workspace::Workspace;
 
 use crate::agents::background::Job;
+use crate::agents::edits::Record;
 use crate::agents::limits::{self, Limits};
 use crate::agents::options::Picks;
+use crate::agents::proposal;
 use crate::agents::review::Kept;
 use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, launch};
 use crate::alerts::{Entry, Log};
@@ -100,21 +104,24 @@ use crate::shared_mods::Brought;
 use crate::system;
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, corner, ink};
-use beacon_core::Request;
 use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
+use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
+use changes::Proposal;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use parts::{Pressed, after, on_mail};
+use plan::Plan;
 use preferences::wanted;
+use remarks::Remark;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use viewer::safety::Stamp;
 
@@ -210,6 +217,7 @@ pub enum Open {
     Review {
         root: PathBuf,
         id: String,
+        answer: Option<u64>,
     },
     Kept(Box<Open>),
     Member(Member),
@@ -221,6 +229,10 @@ pub enum Open {
     Workspace(PathBuf),
     About(asker::About),
     AddToMessage(Vec<PathBuf>),
+    Remark {
+        remark: Entity<Remark>,
+        session: Option<String>,
+    },
     HandOver(String),
     Script(Box<Script>),
     Place(PathBuf),
@@ -234,6 +246,11 @@ pub enum Open {
         left: Option<PathBuf>,
         right: PathBuf,
     },
+    Proposal {
+        root: PathBuf,
+        proposal: WeakEntity<Proposal>,
+    },
+    Plan(WeakEntity<Plan>),
     History {
         path: PathBuf,
         lines: Option<(usize, usize)>,
@@ -278,6 +295,7 @@ pub enum HubEvent {
     SessionDeleted(String),
     Customised,
     Staged,
+    Reviewed(String),
     PagesKept,
     Restart,
 }
@@ -308,10 +326,15 @@ pub struct Hub {
     pub claimed: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
+    pub talks: HashMap<String, WeakEntity<session::SessionTab>>,
     asleep: HashMap<String, u64>,
     pub without_tab: HashMap<String, Entity<session::SessionTab>>,
     held: HashMap<String, saying::Queue>,
     links: HashMap<String, linked::Linked>,
+    pub reviews: HashMap<String, WeakEntity<changes::ChangesTab>>,
+    records: HashMap<String, Weak<Mutex<Record>>>,
+    proposals: HashMap<u64, WeakEntity<Proposal>>,
+    plans: HashMap<u64, WeakEntity<Plan>>,
     pub first_words: HashMap<String, String>,
     pub background: bool,
     pub log: Log,
@@ -441,10 +464,15 @@ impl Hub {
             claimed: HashSet::new(),
             terminals: HashMap::new(),
             tabs: HashMap::new(),
+            talks: HashMap::new(),
             asleep: HashMap::new(),
             without_tab: HashMap::new(),
             held: HashMap::new(),
             links: HashMap::new(),
+            reviews: HashMap::new(),
+            records: HashMap::new(),
+            proposals: HashMap::new(),
+            plans: HashMap::new(),
             first_words: HashMap::new(),
             screens: Default::default(),
             scopes: Vec::new(),
@@ -1142,12 +1170,93 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    pub fn sessions_at_hand(&self) -> Vec<&SessionRecord> {
+        let read = self.reviews.iter().filter(|(_, tab)| tab.is_upgradable());
+        let open = self.tabs.iter().chain(&self.talks);
+        let open = open.filter(|(_, tab)| tab.is_upgradable());
+        let live = self.live.sessions.iter().map(|live| &live.id);
+        let ids = read
+            .map(|(id, _)| id)
+            .chain(open.map(|(id, _)| id))
+            .chain(live)
+            .collect::<HashSet<_>>();
+        let sessions = self.index.sessions.iter();
+        sessions
+            .filter(|session| ids.contains(&session.id))
+            .collect()
+    }
+
+    pub fn record_of(&mut self, id: &str) -> Arc<Mutex<Record>> {
+        self.records.retain(|_, record| record.strong_count() > 0);
+        let held = self.records.get(id).and_then(Weak::upgrade);
+        held.unwrap_or_else(|| {
+            let record = Arc::default();
+            self.records.insert(id.to_owned(), Arc::downgrade(&record));
+            record
+        })
+    }
+
+    pub fn proposal_of(
+        &mut self,
+        request: &PendingDecision,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Proposal>> {
+        self.proposals
+            .retain(|_, proposal| proposal.upgrade().is_some());
+        if let Some(known) = self.proposals.get(&request.id) {
+            return known.upgrade();
+        }
+        let call = (request.tool_name.as_str(), &request.tool_input);
+        let changes = proposal::claude(call.0, call.1);
+        if changes.is_empty() {
+            return None;
+        }
+        let folder = request.cwd.as_deref().map(PathBuf::from);
+        let made = cx.new(|_| Proposal::new(Agent::Claude, call, changes, folder));
+        self.proposals.insert(request.id, made.downgrade());
+        Some(made)
+    }
+
+    pub fn proposed_plan(
+        &mut self,
+        request: &PendingDecision,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Plan>> {
+        self.plans.retain(|_, plan| plan.upgrade().is_some());
+        if request.kind != PermissionKind::Plan {
+            return None;
+        }
+        if let Some(known) = self.plans.get(&request.id) {
+            return known.upgrade();
+        }
+        let text = redact(request.plan.as_deref().unwrap_or_default());
+        let folder = request.cwd.as_deref().map(PathBuf::from);
+        let made = cx.new(|_| Plan::asked(text, Agent::Claude, folder));
+        self.plans.insert(request.id, made.downgrade());
+        Some(made)
+    }
+
+    pub fn allowing(&self, request: u64, cx: &mut Context<Self>) -> Result<Decision, &'static str> {
+        let known = self.proposals.get(&request).and_then(WeakEntity::upgrade);
+        known.map_or(Ok(Decision::Allow), |proposal| {
+            proposal.update(cx, Proposal::allowed)
+        })
+    }
+
+    pub fn changed_files_of(&mut self, id: &str, problem: Option<String>, cx: &mut Context<Self>) {
+        if let Some(problem) = problem {
+            self.fail(problem, cx);
+        }
+        cx.emit(HubEvent::Reviewed(id.to_owned()));
+    }
+
     pub fn keep_changes(&mut self, id: &str, keep: impl FnOnce(&mut Kept), cx: &mut Context<Self>) {
         let mut kept = std::mem::take(&mut self.state.kept);
         keep(kept.entry(id.to_owned()).or_default());
         kept.retain(|id, _| self.session(id).is_some());
         self.state.kept = kept;
         self.save_state(cx);
+        cx.emit(HubEvent::Reviewed(id.to_owned()));
     }
 
     pub fn toggle_pinned(&mut self, id: &str, cx: &mut Context<Self>) {

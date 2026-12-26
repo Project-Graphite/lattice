@@ -1,9 +1,12 @@
+use super::conversation::without_images;
+use super::review::Glance;
 use super::saved::Saved;
 use super::transcript::{self, Entry};
-use super::{Agent, text};
+use super::{Agent, antigravity, steps, text};
 use crate::{files, wsl};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use similar::TextDiff;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +33,7 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Did {
     Changed(Vec<Part>),
-    Made,
+    Made(String),
     Deleted(String),
     Wrote,
     Replaced {
@@ -49,13 +52,7 @@ pub struct Edit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
     pub at_ms: u64,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Whole {
-    pub at_ms: u64,
-    pub path: PathBuf,
+    pub place: u64,
     pub text: String,
 }
 
@@ -63,36 +60,22 @@ pub struct Whole {
 pub struct Record {
     pub edits: Vec<Edit>,
     pub asked: Vec<Asked>,
-    pub whole: Vec<Whole>,
     pub moved: Vec<(u64, PathBuf)>,
+    plans: BTreeSet<PathBuf>,
     read_to: BTreeMap<PathBuf, u64>,
-    begun: BTreeMap<u64, (String, Vec<(String, String)>)>,
-}
-
-struct Made {
-    path: String,
-    did: Did,
-    whole: Option<String>,
-    is_moved: bool,
-}
-
-impl Made {
-    fn new(path: String, did: Did) -> Self {
-        Self {
-            path,
-            did,
-            whole: None,
-            is_moved: false,
-        }
-    }
+    begun: BTreeMap<(PathBuf, u64), (String, Did)>,
+    pub(super) glances: BTreeMap<String, Glance>,
 }
 
 pub fn uncut(agent: Agent, transcript: &Path) -> Option<PathBuf> {
     let uncut = transcript.with_file_name("transcript_full.jsonl");
-    (agent == Agent::Antigravity && uncut.is_file()).then_some(uncut)
+    (agent == Agent::Antigravity && uncut != transcript && uncut.is_file()).then_some(uncut)
 }
 
-fn helpers(transcript: &Path) -> Vec<PathBuf> {
+fn helpers(agent: Agent, transcript: &Path) -> io::Result<Vec<PathBuf>> {
+    if agent == Agent::Antigravity {
+        return antigravity::helpers(transcript).map_err(io::Error::other);
+    }
     let mut found = Vec::new();
     let mut folders = vec![transcript.with_extension("").join("subagents")];
     while let Some(folder) = folders.pop() {
@@ -105,145 +88,189 @@ fn helpers(transcript: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    found
+    Ok(found)
 }
 
 impl Record {
+    pub fn read_all(
+        &mut self,
+        agent: Agent,
+        transcript: &Path,
+        earlier: &[(PathBuf, u64)],
+    ) -> io::Result<()> {
+        self.read_on(agent, transcript)?;
+        let mut earlier = earlier.iter();
+        earlier.try_for_each(|(from, until_ms)| self.read_helpers(agent, from, *until_ms))
+    }
+
     pub fn read_on(&mut self, agent: Agent, transcript: &Path) -> io::Result<()> {
         let uncut = uncut(agent, transcript);
         let transcript = uncut.as_deref().unwrap_or(transcript);
         let files = std::iter::once(transcript.to_owned())
-            .chain(helpers(transcript))
+            .chain(helpers(agent, transcript)?)
             .map(|file| Ok((Saved::open(agent, &file)?.size()?, file)))
             .collect::<io::Result<Vec<_>>>()?;
         let shrank = |(size, file): &(u64, PathBuf)| Some(size) < self.read_to.get(file);
         if files.iter().any(shrank) {
             *self = Self::default();
         }
-        for (size, file) in &files {
-            if self.read_to.get(file).is_none_or(|read_to| read_to < size) {
-                self.read_file(agent, transcript, file)?;
-            }
+        for (_, file) in &files {
+            self.read_file(agent, transcript, file)?;
         }
-        self.edits.sort_by_key(|edit| edit.at_ms);
+        self.arrange();
         Ok(())
     }
 
-    pub fn read_helpers(
-        &mut self,
-        agent: Agent,
-        transcript: &Path,
-        until_ms: u64,
-    ) -> io::Result<()> {
-        let mut earlier = Self::default();
-        for file in helpers(transcript) {
-            if !self.read_to.contains_key(&file) {
-                earlier.read_file(agent, transcript, &file)?;
-            }
-        }
-        let edits = earlier.edits.into_iter();
-        self.edits
-            .extend(edits.filter(|edit| edit.at_ms < until_ms));
-        let whole = earlier.whole.into_iter();
-        self.whole
-            .extend(whole.filter(|whole| whole.at_ms < until_ms));
-        self.read_to.append(&mut earlier.read_to);
+    fn read_helpers(&mut self, agent: Agent, transcript: &Path, until_ms: u64) -> io::Result<()> {
+        let mut helpers = helpers(agent, transcript)?.into_iter();
+        let known = std::mem::take(&mut self.edits);
+        let read = helpers.try_for_each(|file| self.read_file(agent, transcript, &file));
+        self.edits.retain(|edit| edit.at_ms < until_ms);
+        self.edits.extend(known);
+        self.arrange();
+        read
+    }
+
+    fn arrange(&mut self) {
+        self.edits.retain(|edit| !self.plans.contains(&edit.path));
         self.edits.sort_by_key(|edit| edit.at_ms);
-        Ok(())
     }
 
     fn read_file(&mut self, agent: Agent, transcript: &Path, path: &Path) -> io::Result<()> {
         let mut read_to = self.read_to.get(path).copied().unwrap_or(0);
         let mut saved = Saved::open(agent, path)?;
+        if saved.size()? <= read_to {
+            return Ok(());
+        }
         saved.go_to(read_to);
         let mut reader = BufReader::with_capacity(1 << 20, saved);
         let distro = wsl::split(transcript).map(|(distro, _)| distro);
+        let steps = if agent == Agent::Antigravity {
+            antigravity::Steps::of(path)
+        } else {
+            None
+        };
         let mut line = Vec::new();
         while reader.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
-            read_to += line.len() as u64;
             if let Ok(text) = std::str::from_utf8(&line)
                 && matters(agent, text)
                 && let Ok(value) = serde_json::from_str(text)
             {
-                self.take(agent, &value, path == transcript, distro.as_deref());
+                let Ok(did) = self.did(agent, path, &value, steps.as_ref()) else {
+                    break;
+                };
+                let place = (path == transcript).then_some(read_to);
+                self.take(agent, &value, did, place, distro.as_deref());
             }
+            read_to += line.len() as u64;
             line.clear();
         }
         self.read_to.insert(path.to_owned(), read_to);
         Ok(())
     }
 
-    fn take(&mut self, agent: Agent, line: &Value, own: bool, distro: Option<&str>) {
+    fn take(
+        &mut self,
+        agent: Agent,
+        line: &Value,
+        did: Vec<(String, Did)>,
+        place: Option<u64>,
+        distro: Option<&str>,
+    ) {
         let at_ms = text::at_ms(line).unwrap_or_default();
-        let did = match agent {
-            Agent::Claude => claude(line).into_iter().collect(),
-            Agent::Codex => codex(line),
-            Agent::Antigravity => self.antigravity(line),
+        let here = |path: &str| {
+            distro.map_or_else(|| PathBuf::from(path), |distro| wsl::unc(distro, path))
         };
-        for made in did {
-            let path = distro.map_or_else(
-                || PathBuf::from(&made.path),
-                |distro| wsl::unc(distro, &made.path),
-            );
-            self.whole.extend(made.whole.map(|text| Whole {
-                at_ms,
-                path: path.clone(),
-                text,
-            }));
-            if made.is_moved {
-                self.moved.push((at_ms, path.clone()));
+        let plan = line["attachment"]["planFilePath"].as_str();
+        self.plans.extend(plan.map(here));
+        let changes = line["payload"]["item"]["changes"].as_object();
+        let changes = changes.into_iter().flatten();
+        let moved = changes.filter_map(|(_, change)| change["move_path"].as_str());
+        self.moved.extend(moved.map(|path| (at_ms, here(path))));
+        self.edits.extend(did.into_iter().map(|(path, did)| Edit {
+            at_ms,
+            path: here(&path),
+            did,
+        }));
+        if let Some(place) = place {
+            let said = transcript::entries(agent, line);
+            if said.iter().any(Entry::begins_an_answer) {
+                let has_picture = said.iter().any(|entry| matches!(entry, Entry::Picture(_)));
+                let texts = said.iter().filter_map(|entry| match entry {
+                    Entry::User(text) | Entry::Heard { text, .. } => Some(text.as_str()),
+                    _ => None,
+                });
+                let mut text = texts.collect::<Vec<_>>().join("\n\n");
+                if has_picture {
+                    text = without_images(&text);
+                }
+                if text.is_empty() {
+                    "A picture".clone_into(&mut text);
+                }
+                self.asked.push(Asked { at_ms, place, text });
             }
-            self.edits.push(Edit {
-                at_ms,
-                path,
-                did: made.did,
-            });
-        }
-        if own {
-            self.asked.extend(
-                transcript::entries(agent, line)
-                    .into_iter()
-                    .filter_map(|entry| match entry {
-                        Entry::User(text) => Some(Asked { at_ms, text }),
-                        _ => None,
-                    }),
-            );
         }
     }
 
-    fn antigravity(&mut self, line: &Value) -> Vec<Made> {
+    fn did(
+        &mut self,
+        agent: Agent,
+        path: &Path,
+        line: &Value,
+        steps: Option<&antigravity::Steps>,
+    ) -> rusqlite::Result<Vec<(String, Did)>> {
+        match agent {
+            Agent::Claude => Ok(claude(line).into_iter().collect()),
+            Agent::Codex => Ok(codex(line)),
+            Agent::Antigravity => self.antigravity(path, line, steps),
+        }
+    }
+
+    fn antigravity(
+        &mut self,
+        path: &Path,
+        line: &Value,
+        saved: Option<&antigravity::Steps>,
+    ) -> rusqlite::Result<Vec<(String, Did)>> {
         let step = line["step_index"].as_u64().unwrap_or_default();
         if line["type"] == "GENERIC" {
-            let begun = self.begun.remove(&step);
-            let done = begun.filter(|_| line["status"] == "DONE");
-            let once = text::of(&line["content"]).split_once("Made 1 replacement in ");
-            let at = once
-                .and_then(|(_, said)| said.split_once("starting at line "))
-                .and_then(|(_, at)| at.split(' ').next()?.parse().ok());
-            return done
-                .map(|(path, pieces)| Made::new(path, Did::Replaced { at, pieces }))
-                .into_iter()
-                .collect();
+            let is_done = line["status"] == "DONE";
+            let exact = match saved.filter(|_| is_done) {
+                Some(saved) if saved.hold(step)? => Some(saved.edit(step)?),
+                _ => None,
+            };
+            let mut begun = self.begun.remove(&(path.to_owned(), step));
+            if let Some(exact) = exact {
+                return Ok(exact.into_iter().collect());
+            }
+            if let Some((_, Did::Replaced { at, .. })) = &mut begun {
+                let once = text::of(&line["content"]).split_once("Made 1 replacement in ");
+                *at = once
+                    .and_then(|(_, said)| said.split_once("starting at line "))
+                    .and_then(|(_, at)| at.split(' ').next()?.parse().ok());
+            }
+            return Ok(begun.filter(|_| is_done).into_iter().collect());
         }
-        let mut made = Vec::new();
+        let mut wrote = Vec::new();
         for (call, step) in text::each(&line["tool_calls"]).zip(step + 1..) {
-            let given = &call["args"];
-            let Some(path) = given["Path"].as_str() else {
+            let did = match call["name"].as_str() {
+                Some("write_file") => Did::Wrote,
+                Some("edit_file") => Did::Replaced {
+                    at: None,
+                    pieces: steps::swapped(call),
+                },
+                _ => continue,
+            };
+            let Some(name) = steps::argument(call, "Path") else {
                 continue;
             };
-            let path = serde_json::from_str(path).unwrap_or_else(|_| path.to_owned());
-            if call["name"] == "write_file" {
-                made.push(Made::new(path, Did::Wrote));
-            } else if call["name"] == "edit_file" {
-                let several = text::each(&given["Edits"]);
-                let pieces = std::iter::once(given).chain(several).filter_map(|piece| {
-                    let side = |name: &str| piece[name].as_str().map(str::to_owned);
-                    side("Target").zip(side("Replacement"))
-                });
-                self.begun.insert(step, (path, pieces.collect()));
+            if did == Did::Wrote && saved.is_none() {
+                wrote.push((name, did));
+            } else {
+                self.begun.insert((path.to_owned(), step), (name, did));
             }
         }
-        made
+        Ok(wrote)
     }
 }
 
@@ -251,17 +278,14 @@ fn matters(agent: Agent, line: &str) -> bool {
     match agent {
         Agent::Claude => {
             line.contains("\"structuredPatch\"")
+                || line.contains("\"planFilePath\"")
+                || line.contains("\"queued_command\"")
                 || line.contains("\"type\":\"user\"") && !line.contains("\"tool_result\"")
         }
         Agent::Codex => line.contains("\"FileChange\"") || line.contains("\"role\":\"user\""),
-        Agent::Antigravity => [
-            "\"write_file\"",
-            "\"edit_file\"",
-            "\"GENERIC\"",
-            "\"USER_INPUT\"",
-        ]
-        .iter()
-        .any(|mark| line.contains(mark)),
+        Agent::Antigravity => ["GENERIC", "USER_INPUT", "edit_file", "write_file"]
+            .iter()
+            .any(|kind| line.contains(&format!("\"{kind}\""))),
     }
 }
 
@@ -289,18 +313,16 @@ fn lines<'a>(written: impl Iterator<Item = &'a str>) -> Vec<Line> {
     lines
 }
 
-fn claude(line: &Value) -> Option<Made> {
+fn claude(line: &Value) -> Option<(String, Did)> {
     let done = &line["toolUseResult"];
-    let path = done["filePath"].as_str()?.to_owned();
+    let path = Path::new(text::of(&line["cwd"])).join(done["filePath"].as_str()?);
     let parts = done["structuredPatch"].as_array()?;
-    Some(if done["type"] == "create" {
-        Made {
-            whole: done["content"].as_str().map(str::to_owned),
-            ..Made::new(path, Did::Made)
-        }
+    let did = if done["type"] == "create" {
+        Did::Made(text::of(&done["content"]).to_owned())
     } else {
-        Made::new(path, Did::Changed(parts.iter().map(part).collect()))
-    })
+        Did::Changed(parts.iter().map(part).collect())
+    };
+    Some((path.to_string_lossy().into_owned(), did))
 }
 
 pub fn part(part: &Value) -> Part {
@@ -330,7 +352,11 @@ pub fn parts(diff: &str) -> Vec<Part> {
     parts
 }
 
-fn codex(line: &Value) -> Vec<Made> {
+pub fn swapped(old: &str, new: &str) -> Vec<Part> {
+    parts(&TextDiff::from_lines(old, new).unified_diff().to_string())
+}
+
+fn codex(line: &Value) -> Vec<(String, Did)> {
     let item = &line["payload"]["item"];
     if item["type"] != "FileChange" || item["status"] != "completed" {
         return Vec::new();
@@ -339,17 +365,12 @@ fn codex(line: &Value) -> Vec<Made> {
     changes
         .filter_map(|(path, change)| {
             let did = match change["type"].as_str()? {
-                "add" => Did::Made,
+                "add" => Did::Made(text::of(&change["content"]).to_owned()),
                 "delete" => Did::Deleted(change["content"].as_str()?.to_owned()),
                 _ => Did::Changed(parts(change["unified_diff"].as_str()?)),
             };
-            let moved = change["move_path"].as_str();
-            let whole = change["content"].as_str().filter(|_| did == Did::Made);
-            Some(Made {
-                whole: whole.map(str::to_owned),
-                is_moved: moved.is_some(),
-                ..Made::new(moved.unwrap_or(path).to_owned(), did)
-            })
+            let path = change["move_path"].as_str().unwrap_or(path);
+            Some((path.to_owned(), did))
         })
         .collect()
 }
@@ -405,6 +426,38 @@ mod tests {
     }
 
     #[test]
+    fn a_short_path_starts_in_the_folder_the_agent_was_in() {
+        let mut line = edited("src/a.rs", 1, "one", "two");
+        let folder = std::env::temp_dir();
+        line["cwd"] = folder.to_str().unwrap().into();
+        let path = |line: &Value| PathBuf::from(claude(line).unwrap().0);
+        assert_eq!(path(&line), folder.join("src/a.rs"));
+        let whole = folder.join("b.rs");
+        line["toolUseResult"]["filePath"] = whole.to_str().unwrap().into();
+        assert_eq!(path(&line), whole);
+    }
+
+    #[test]
+    fn the_file_claude_keeps_its_plan_in_is_not_an_edit_of_the_work() {
+        let path = written(
+            "plan-file",
+            &[
+                json!({"type":"attachment","timestamp":"1970-01-01T00:00:01Z",
+                    "attachment":{"type":"plan_mode","planFilePath":"plans/gate.md"}}),
+                edited("plans/gate.md", 2, "one", "two"),
+                edited("gate.rs", 3, "one", "two"),
+            ],
+        );
+        let mut record = Record::default();
+        record.read_on(Agent::Claude, &path).unwrap();
+        add(&path, &[edited("plans/gate.md", 4, "two", "three")]);
+        record.read_on(Agent::Claude, &path).unwrap();
+        let paths = record.edits.iter().map(|edit| edit.path.to_str().unwrap());
+        assert_eq!(paths.collect::<Vec<_>>(), ["gate.rs"]);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn edits_and_questions_are_read_as_the_conversation_and_its_helpers_grow() {
         let path = written(
             "edits",
@@ -421,7 +474,9 @@ mod tests {
         assert_eq!(record.asked[0].text, "Fix it");
         assert_eq!(record.edits.len(), 1);
         assert_eq!(record.edits[0].did, changed("one", "two"));
-        add(&path, &[edited("a.rs", 9, "two", "three")]);
+        let queued = json!({"type":"attachment","timestamp":"1970-01-01T00:00:07Z",
+            "attachment":{"type":"queued_command","prompt":"Paint it","origin":{"kind":"human"}}});
+        add(&path, &[queued, edited("a.rs", 9, "two", "three")]);
         let helper = path.with_extension("").join("subagents").join("deep");
         fs::create_dir_all(&helper).unwrap();
         add(
@@ -429,7 +484,8 @@ mod tests {
             &[
                 json!({"type":"user","message":{"content":"Told by the agent"}}),
                 json!({"type":"user","timestamp":"1970-01-01T00:00:05Z","message":{"content":[]},
-                    "toolUseResult":{"type":"create","filePath":"b.rs","structuredPatch":[]}}),
+                    "toolUseResult":{"type":"create","filePath":"b.rs","content":"gate\n",
+                        "structuredPatch":[]}}),
             ],
         );
         record.read_on(Agent::Claude, &path).unwrap();
@@ -439,11 +495,65 @@ mod tests {
             .map(|edit| (edit.at_ms, edit.path.to_str().unwrap()))
             .collect::<Vec<_>>();
         assert_eq!(order, [(2_000, "a.rs"), (5_000, "b.rs"), (9_000, "a.rs")]);
-        assert_eq!(record.edits[1].did, Did::Made);
-        assert_eq!(record.asked.len(), 1);
+        assert_eq!(record.edits[1].did, Did::Made("gate\n".to_owned()));
+        let asked = record.asked.iter().map(|asked| (asked.at_ms, &*asked.text));
+        assert_eq!(
+            asked.collect::<Vec<_>>(),
+            [(1_000, "Fix it"), (7_000, "Paint it")]
+        );
         fs::write(&path, "").unwrap();
         record.read_on(Agent::Claude, &path).unwrap();
         assert!(record.asked.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_message_with_only_a_picture_is_a_message_too() {
+        let asks = |second: u32, said: Value| {
+            json!({"type":"user","timestamp":format!("1970-01-01T00:00:{second:02}Z"),
+                "message":{"content":said}})
+        };
+        let picture = json!({"type":"image","source":{"type":"base64","data":"iVBORw=="}});
+        let words = json!({"type":"text","text":"[Image #1] Paint it"});
+        let path = written(
+            "asked-with-a-picture",
+            &[
+                asks(1, "Fix it".into()),
+                asks(2, json!([picture])),
+                asks(3, json!([words, picture])),
+            ],
+        );
+        let mut record = Record::default();
+        record.read_on(Agent::Claude, &path).unwrap();
+        let asked = record.asked.iter().map(|asked| (asked.at_ms, &*asked.text));
+        assert_eq!(
+            asked.collect::<Vec<_>>(),
+            [(1_000, "Fix it"), (2_000, "A picture"), (3_000, "Paint it")]
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_message_of_another_session_is_a_message_too() {
+        let said = json!({"type":"user","timestamp":"1970-01-01T00:00:01Z",
+            "message":{"content":"Fix it"}});
+        let origin = json!({"kind":"peer","name":"Paint the gate","body":"It is dry"});
+        let heard = json!({"type":"user","isMeta":true,"timestamp":"1970-01-01T00:00:02Z",
+            "origin":origin,"message":{"content":"It is dry"}});
+        let queued = json!({"type":"attachment","timestamp":"1970-01-01T00:00:03Z",
+            "attachment":{"type":"queued_command","origin":origin}});
+        let path = written("asked-by-a-session", &[said, heard, queued]);
+        let mut record = Record::default();
+        record.read_on(Agent::Claude, &path).unwrap();
+        let asked = record.asked.iter().map(|asked| (asked.at_ms, &*asked.text));
+        assert_eq!(
+            asked.collect::<Vec<_>>(),
+            [
+                (1_000, "Fix it"),
+                (2_000, "It is dry"),
+                (3_000, "It is dry")
+            ]
+        );
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -470,7 +580,7 @@ mod tests {
                 .unwrap();
             let paths = record.edits.iter().map(|edit| edit.path.to_str().unwrap());
             assert_eq!(paths.collect::<Vec<_>>(), ["b.rs", "a.rs"]);
-            assert_eq!(record.whole.len(), 1);
+            assert_eq!(record.edits[0].did, Did::Made("x".to_owned()));
         }
         fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     }
@@ -504,7 +614,7 @@ mod tests {
             [
                 changed("one", "two"),
                 Did::Deleted("gone\n".to_owned()),
-                Did::Made
+                Did::Made("new\n".to_owned())
             ]
         );
         assert_eq!(record.asked[0].at_ms, 1_000);
@@ -527,6 +637,25 @@ mod tests {
                 did: Did::Wrote
             }]
         );
+        let swap = r#"[{"Target":"top\none","Replacement":"top\ntwo"}]"#;
+        for args in [
+            json!({"Path":"b.rs","Edits":serde_json::from_str::<Value>(swap).unwrap()}),
+            json!({"Path":r#""b.rs""#,"Edits":swap}),
+            json!({"Path":"b.rs","Target":"top\none","Replacement":"top\ntwo"}),
+            json!({"Path":r#""b.rs""#,"Target":r#""top\none""#,"Replacement":r#""top\ntwo""#}),
+        ] {
+            let call = json!({"tool_calls":[{"name":"edit_file","args":args}]});
+            assert_eq!(record.antigravity(&path, &call, None), Ok(Vec::new()));
+            let done = json!({"type":"GENERIC","step_index":1,"status":"DONE"});
+            let replaced = Did::Replaced {
+                at: None,
+                pieces: vec![("top\none".to_owned(), "top\ntwo".to_owned())],
+            };
+            assert_eq!(
+                record.antigravity(&path, &done, None),
+                Ok(vec![("b.rs".to_owned(), replaced)])
+            );
+        }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

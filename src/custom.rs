@@ -315,6 +315,31 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         &["shift-alt-f5"],
     ),
     shortcut(
+        "editor::NextAgentChange",
+        "Next change by an agent",
+        &["alt-j"],
+    ),
+    shortcut(
+        "editor::PreviousAgentChange",
+        "Previous change by an agent",
+        &["shift-alt-j"],
+    ),
+    shortcut(
+        "editor::KeepAgentChange",
+        "Keep the agent's change here",
+        &["alt-enter"],
+    ),
+    shortcut(
+        "editor::UndoAgentChange",
+        "Undo the agent's change here",
+        &["shift-alt-enter"],
+    ),
+    shortcut(
+        "editor::WriteNote",
+        "Write a note to the agent on these lines",
+        &["shift-alt-k"],
+    ),
+    shortcut(
         "editor::CompareWithCommit",
         "Compare with the last commit",
         &[],

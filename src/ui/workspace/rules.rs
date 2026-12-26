@@ -1,4 +1,6 @@
 use crate::ui::changes::What;
+use crate::ui::plan;
+use gpui_kit::WeakEntity;
 use std::path::PathBuf;
 
 #[derive(Clone, PartialEq)]
@@ -12,6 +14,7 @@ pub enum Subject {
     Settings,
     Customise,
     Diff(PathBuf, What),
+    Plan(WeakEntity<plan::Plan>),
     History(PathBuf, Option<(usize, usize)>),
     Shell(Option<PathBuf>),
     Own,

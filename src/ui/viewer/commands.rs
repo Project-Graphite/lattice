@@ -41,6 +41,11 @@ actions!(
         TogglePreview,
         NextChange,
         PreviousChange,
+        NextAgentChange,
+        PreviousAgentChange,
+        KeepAgentChange,
+        UndoAgentChange,
+        WriteNote,
         CompareWithCommit,
         FormatJson,
         FileHistory,
@@ -133,6 +138,31 @@ pub fn palette_commands() -> Vec<Command> {
         ),
         command(IconName::ArrowDown, "Next change", NextChange),
         command(IconName::ArrowUp, "Previous change", PreviousChange),
+        command(
+            IconName::ArrowDown,
+            "Next change by an agent",
+            NextAgentChange,
+        ),
+        command(
+            IconName::ArrowUp,
+            "Previous change by an agent",
+            PreviousAgentChange,
+        ),
+        command(
+            IconName::Check,
+            "Keep the agent's change here",
+            KeepAgentChange,
+        ),
+        command(
+            IconName::Undo2,
+            "Undo the agent's change here",
+            UndoAgentChange,
+        ),
+        command(
+            IconName::MessageSquareText,
+            "Write a note to the agent on these lines",
+            WriteNote,
+        ),
         command(IconName::Braces, "Format file", FormatJson),
         command(IconName::RotateCcwClock, "File history", FileHistory),
         command(
@@ -451,6 +481,11 @@ impl FileTab {
         })
         .on::<NextChange>(|this, _, cx| this.jump_to_change(true, cx))
         .on::<PreviousChange>(|this, _, cx| this.jump_to_change(false, cx))
+        .on::<NextAgentChange>(|this, window, cx| this.step_to_change(true, window, cx))
+        .on::<PreviousAgentChange>(|this, window, cx| this.step_to_change(false, window, cx))
+        .on::<KeepAgentChange>(|this, window, cx| this.decide_here(true, window, cx))
+        .on::<UndoAgentChange>(|this, window, cx| this.decide_here(false, window, cx))
+        .on::<WriteNote>(Self::remark_here)
         .on::<CompareWithCommit>(Self::compare)
         .on::<FormatJson>(Self::format)
         .on::<FileHistory>(|this, _, cx| this.show_history(cx))

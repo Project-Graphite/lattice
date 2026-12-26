@@ -5,6 +5,7 @@ use crate::ui::asker::{About, Asker, Target, To};
 use crate::ui::changes::What;
 use crate::ui::composer::{Adding, Beside};
 use crate::ui::nearby::{self as near, Nearby};
+use crate::ui::remarks::Remark;
 use crate::ui::saying::Piece;
 use crate::ui::session::SessionTab;
 use crate::ui::{Open, ago, web};
@@ -47,6 +48,9 @@ impl View {
                             if *staged { "staged" } else { "uncommitted" },
                             file.path
                         ),
+                        What::Proposal(_) => {
+                            "This is about a change to a file that an agent proposes.".to_owned()
+                        }
                         What::Commit { hash, .. } => format!("This is about commit {hash}."),
                         What::Stash { hash, message } => format!(
                             "This is about the stashed changes \"{message}\", kept by Git as {hash}."
@@ -83,6 +87,7 @@ impl View {
             Self::Session(_) => Some(Adding::Piece(Piece {
                 text: self.selection(cx)?,
                 label: format!("From {}", self.title(cx)),
+                is_own: false,
             })),
             Self::File(view) => Some(view.read(cx).adding(cx)),
             Self::Web(view) => {
@@ -214,6 +219,49 @@ impl Workspace {
         let about = About::files(&paths);
         let adding = paths.into_iter().map(|path| Adding::Place(path, None));
         self.add_to_message(adding.collect(), about, window, cx);
+    }
+
+    pub(super) fn add_remark(
+        &mut self,
+        remark: Entity<Remark>,
+        session: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let own = self.tabs_where(|tab| match &tab.view {
+            View::Session(view) => {
+                let view = view.read(cx);
+                session.is_some() && view.id.as_deref() == session && view.can_add(cx)
+            }
+            _ => false,
+        });
+        let own = own.collect::<Vec<_>>().first().copied();
+        if let Some(tab) = own.or_else(|| self.talk_to_add_to(cx))
+            && let Some(View::Session(view)) = self.view(tab)
+        {
+            let adding = Adding::Remark(remark.clone());
+            let added = view.update(cx, |view, cx| view.add(adding, window, cx));
+            let title = view.read(cx).title(cx);
+            match added {
+                Ok(()) if self.shown_tabs(cx).contains(&tab) => return,
+                Ok(()) => {
+                    let told = format!("Goes with your next message to {title}");
+                    return self.say(told.into(), false, cx);
+                }
+                Err(error) => self.say(error.into(), true, cx),
+            }
+        }
+        let remark = remark.read(cx);
+        let about = About {
+            label: remark.label(),
+            text: remark.place(None).trim_end().to_owned(),
+            ..About::default()
+        };
+        let (desk, words) = (self.desk.clone(), remark.words.clone());
+        let running = self.running(cx);
+        let asker = cx.new(|cx| Asker::new(desk, about, running, window, cx));
+        asker.update(cx, |asker, cx| asker.write(&words, window, cx));
+        self.raise(asker, false, window, cx);
     }
 
     fn add_to_message(
@@ -401,10 +449,93 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.activate(Some(id), window, cx);
-        if let Some(View::Session(view)) = self.view(id)
-            && let Some(terminal) = view.read(cx).terminal.clone()
-        {
+        let Some(View::Session(view)) = self.view(id) else {
+            return;
+        };
+        if view.read(cx).is_read() {
+            let request = Adding::Words(text.to_owned());
+            view.update(cx, |view, cx| view.add(request, window, cx).ok());
+        } else if let Some(terminal) = view.read(cx).terminal.clone() {
             terminal.update(cx, |terminal, cx| terminal.paste_text(text, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::spaces::tests::{Rig, run, shut};
+    use super::*;
+    use crate::agents::Agent;
+    use crate::settings::State;
+    use crate::ui::Open;
+    use crate::ui::remarks::At;
+    use crate::ui::saying::NOT_READY;
+    use gpui_kit::TestAppContext;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_note_an_agent_can_not_take_yet_stays_in_the_ask_box(cx: &mut TestAppContext) {
+        let rig = Rig::new("noted-early", cx);
+        let state = State {
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let (_, program) = run(&workspace, &rig.at("one"), &mut window);
+        program.update(&mut window, |view, _| view.agent = Some(Agent::Claude));
+        workspace.update_in(&mut window, |this, window, cx| {
+            let at = At::Lines {
+                path: PathBuf::from("gate.rs"),
+                lines: (4, 4),
+                of: None,
+            };
+            let remark = cx.new(|_| Remark::new(at, "hinge"));
+            remark.update(cx, |remark, _| remark.words = "Oil it".to_owned());
+            let session = None;
+            this.open(Open::Remark { remark, session }, window, cx);
+            assert_eq!(this.message, Some((NOT_READY.into(), true)));
+            let raised = this.palette.as_ref().map(|(view, _)| view.clone());
+            let asker = raised.unwrap().downcast::<Asker>().unwrap();
+            assert_eq!(asker.read(cx).written(cx), "Oil it");
+        });
+        drop(program);
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_request_for_a_session_joins_the_notes_in_its_message(cx: &mut TestAppContext) {
+        let rig = Rig::new("request-and-notes", cx);
+        let state = State {
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let (tab, program) = run(&workspace, &rig.at("one"), &mut window);
+        program.update_in(&mut window, |view, window, cx| {
+            (view.agent, view.id) = (Some(Agent::Claude), Some("gate".to_owned()));
+            view.turn(window, cx);
+        });
+        workspace.update_in(&mut window, |this, window, cx| {
+            let at = At::Lines {
+                path: PathBuf::from("gate.rs"),
+                lines: (4, 4),
+                of: None,
+            };
+            let remark = cx.new(|_| Remark::new(at, "hinge"));
+            remark.update(cx, |remark, _| remark.words = "Oil it".to_owned());
+            let session = None;
+            this.open(Open::Remark { remark, session }, window, cx);
+            this.type_into(tab, "Review the gate", window, cx);
+        });
+        assert_eq!(
+            program.read_with(&window, |view, cx| view.message(cx).whole()),
+            "On gate.rs:4:\n> hinge\n\nOil it\n\nReview the gate"
+        );
+        drop(program);
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
     }
 }

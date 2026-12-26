@@ -251,7 +251,7 @@ impl Conversation {
 
     pub fn answer(&self) -> Option<&str> {
         let since = self.entries.iter().rev();
-        let mut since = since.take_while(|entry| !matches!(entry, Entry::User(_)));
+        let mut since = since.take_while(|entry| !entry.begins_an_answer());
         since.find_map(|entry| match entry {
             Entry::Reply(text) => Some(text.as_str()),
             _ => None,

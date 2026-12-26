@@ -69,6 +69,7 @@ pub(super) struct Risks {
     pub busy: usize,
     pub downloading: bool,
     pub note: bool,
+    pub unsent: bool,
     pub unkept: usize,
     pub twice: BTreeSet<String>,
 }
@@ -102,7 +103,12 @@ impl View {
                         subject,
                     },
                     What::Compare { left, right } => Open::Compare { left, right },
-                    What::Session(id) => Open::Review { root, id },
+                    What::Session(id) => Open::Review {
+                        root,
+                        id,
+                        answer: None,
+                    },
+                    What::Proposal(_) => return None,
                     What::Stash { hash, message } => Open::Stash {
                         root,
                         hash,
@@ -739,6 +745,7 @@ impl Workspace {
             match &tab.view {
                 View::Session(view) => {
                     risks.busy += usize::from(view.read(cx).closing_stops(cx).is_some());
+                    risks.unsent |= view.read(cx).loses_notes(cx);
                 }
                 View::File(view) => {
                     let is_kept = view.update(cx, |view, cx| view.keep_draft_now(cx));
@@ -842,6 +849,7 @@ impl Risks {
             busy: self.busy + other.busy,
             downloading: self.downloading || other.downloading,
             note: self.note || other.note,
+            unsent: self.unsent || other.unsent,
             unkept: self.unkept + other.unkept,
             twice: &self.twice | &other.twice,
         }
@@ -864,6 +872,8 @@ impl Risks {
                 .then(|| "A download is still running and stops.".to_owned()),
             self.note
                 .then(|| "A note has text that is not in Strata yet.".to_owned()),
+            self.unsent
+                .then(|| "Notes in a message box are not sent, and they are lost.".to_owned()),
             (self.unkept > 0).then(|| {
                 format!(
                     "The unsaved text in {} could not be kept and is lost.",

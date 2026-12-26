@@ -241,11 +241,12 @@ async function ask($, asked, signal) {
 }
 
 async function consult($, asked, signal) {
-  const front = mode !== 'plan' || asked.tool === 'AskUserQuestion'
+  const isPlan = asked.tool === 'ExitPlanMode'
+  const front = mode !== 'plan' || isPlan || asked.tool === 'AskUserQuestion'
   while (!signal.aborted) {
     const answer = front ? await ask($, { role: 'ask', ...asked }, signal) : {}
     if (answer.decision || answer.answers) return answer
-    await ask($, { role: 'hold', front, agent: asked.agent }, signal)
+    if (!isPlan) await ask($, { role: 'hold', front, agent: asked.agent }, signal)
   }
   return {}
 }
@@ -404,7 +405,7 @@ export function register(on) {
 
   on('classic.PermissionRequest', async ($, e, next) => {
     const [tool, input, at] = [e.tool_name, e.tool_input, crypto.randomUUID()]
-    if (tool === 'ExitPlanMode') return next(e)
+    if (tool === 'ExitPlanMode' && e.agent_id !== undefined) return next(e)
     const call = exactly(tool, input)
     const stop = new AbortController()
     const check = [...asking.values()].find((one) => one.call === call && one.agent === e.agent_id && !one.stop) ?? {}
@@ -423,7 +424,7 @@ export function register(on) {
         return beneath
       }
       if (answer.lasting) allowed.add(answer.lasting === 'tool' ? tool : call)
-      if (answer.decision === 'allow') return { decision: { behavior: 'allow', updatedPermissions: answer.rules } }
+      if (answer.decision === 'allow') return { decision: { behavior: 'allow', updatedInput: answer.input, updatedPermissions: answer.rules } }
       if (answer.decision === 'deny') return { decision: { behavior: 'deny', message: answer.reason, interrupt: answer.stop || undefined } }
       return beneath
     } finally {

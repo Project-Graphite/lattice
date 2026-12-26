@@ -319,15 +319,24 @@ impl Asker {
         cx.notify();
     }
 
+    pub fn write(&self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            input.replace(words.to_owned(), window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub fn written(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
     pub fn continues(
         &mut self,
         session: SessionRecord,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.input.update(cx, |input, cx| {
-            input.replace("Continue this work.", window, cx);
-        });
+        self.write("Continue this work.", window, cx);
         self.targets
             .sort_by_key(|target| target.agent == session.agent);
         self.chosen = 0;
