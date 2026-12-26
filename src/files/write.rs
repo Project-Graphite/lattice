@@ -8,8 +8,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut random = [0; 8];
     system::random(&mut random)?;
-    let mut name = target.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{:016x}.lattice-save", u64::from_ne_bytes(random)));
+    let name = format!(".{:016x}.lattice-save", u64::from_ne_bytes(random));
     let temporary = target.with_file_name(name);
     let mut file = fs::File::create_new(&temporary)?;
     if let Err(problem) = file.write_all(bytes).and_then(|()| file.sync_all()) {
@@ -48,6 +47,10 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("lattice-save-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let (file, linked) = (folder.join("a.txt"), folder.join("b.txt"));
+        let long = folder.join("a".repeat(240));
+        write(&long, b"plum").unwrap();
+        assert_eq!(fs::read(&long).unwrap(), b"plum");
+        fs::remove_file(long).unwrap();
         write(&file, b"one").unwrap();
         write(&file, b"two").unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"two");

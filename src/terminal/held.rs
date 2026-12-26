@@ -8,6 +8,7 @@ const LANDS: Duration = Duration::from_millis(150);
 impl Terminal {
     pub fn hold(&mut self, agent: Agent, held: String) {
         self.held = Some((agent, held));
+        self.drafted = false;
     }
 
     pub fn held(&self) -> Option<&str> {
@@ -35,7 +36,10 @@ impl Terminal {
         let Some(bytes) = keys::escape_sequence(keystroke, self.mode()) else {
             return false;
         };
-        let has_text = self.held().is_some_and(|held| !held.is_empty());
+        let has_text = self.drafted || self.held().is_some_and(|held| !held.is_empty());
+        if self.drafted && self.held() == Some("") && *bytes != *b"\r" {
+            return false;
+        }
         let kept = self.keep(
             match &*bytes {
                 b"\r" if has_text => "\r",
@@ -70,5 +74,45 @@ impl Terminal {
         }
         self.held = Some((agent, rest.to_owned()));
         Some(line.len() < held.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn keys_pressed_while_the_held_words_go_in_still_count(cx: &mut TestAppContext) {
+        let terminal = cx.update(|cx| Terminal::replay((120, 32), &Settings::default(), cx));
+        let is_kept = |key: &'static str, cx: &mut TestAppContext| {
+            terminal.update(cx, |terminal, cx| {
+                terminal.keep_key(&Keystroke::parse(key).unwrap(), cx)
+            })
+        };
+        let held = |cx: &mut TestAppContext| {
+            terminal.read_with(cx, |terminal, _| terminal.held().map(str::to_owned))
+        };
+        let hold = |words: &'static str, cx: &mut TestAppContext| {
+            terminal.update(cx, |terminal, _| {
+                terminal.hold(Agent::Claude, words.to_owned());
+            });
+        };
+        hold("", cx);
+        assert!(is_kept("enter", cx) && is_kept("backspace", cx));
+        assert_eq!(held(cx).as_deref(), Some(""));
+        hold("plum", cx);
+        let typing = terminal.update(cx, |terminal, cx| terminal.let_go(cx));
+        cx.run_until_parked();
+        assert!(!is_kept("backspace", cx) && is_kept("enter", cx));
+        assert_eq!(held(cx).as_deref(), Some("\r"));
+        for _ in 0..4 {
+            cx.executor().advance_clock(LANDS);
+            cx.run_until_parked();
+        }
+        assert!(terminal.read_with(cx, |terminal, _| terminal.sent));
+        assert_eq!(held(cx), None);
+        drop(typing);
     }
 }

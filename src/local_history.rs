@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const PER_FILE: usize = 50;
 pub const DAYS: u64 = 30;
@@ -100,13 +100,18 @@ fn holds_a_key(bytes: &[u8]) -> bool {
 }
 
 fn ignored(path: &Path, why: Why) -> bool {
-    static ASKED: Mutex<Vec<(PathBuf, Instant, bool)>> = Mutex::new(Vec::new());
+    static ASKED: Mutex<Vec<(PathBuf, Instant, Option<SystemTime>, bool)>> = Mutex::new(Vec::new());
     let Some(parent) = path.parent().filter(|parent| git::place(parent).is_some()) else {
         return false;
     };
+    let rules = path.ancestors().skip(1).filter_map(|folder| {
+        let rules = fs::metadata(folder.join(".gitignore"));
+        rules.and_then(|rules| rules.modified()).ok()
+    });
+    let rules = rules.max();
     let mut asked = locked(&ASKED);
-    asked.retain(|(known, at, _)| {
-        at.elapsed() < ASKED_AGAIN && (known != path || why == Why::Outside)
+    asked.retain(|(known, at, read, _)| {
+        at.elapsed() < ASKED_AGAIN && (known != path || why == Why::Outside && *read == rules)
     });
     if let Some((.., is_ignored)) = asked.iter().find(|(known, ..)| known == path) {
         return *is_ignored;
@@ -117,7 +122,7 @@ fn ignored(path: &Path, why: Why) -> bool {
         .arg(files::name(path))
         .status()
         .map_or(true, |status| status.code() != Some(1));
-    locked(&ASKED).push((path.to_owned(), Instant::now(), is_ignored));
+    locked(&ASKED).push((path.to_owned(), Instant::now(), rules, is_ignored));
     is_ignored
 }
 
@@ -297,15 +302,16 @@ mod tests {
     }
 
     #[test]
-    fn git_is_asked_once_a_minute_about_a_file_that_keeps_changing() {
+    fn git_is_asked_once_a_minute_or_when_its_rules_change() {
         let root = scratch("asked");
         let (data, log) = (root.join("data"), root.join("gate.log"));
         git::run(&root, &["init", "-q"]).unwrap();
         keep_bytes(&data, &log, b"open", Why::Outside).unwrap();
-        fs::write(root.join(".gitignore"), "gate.log\n").unwrap();
+        fs::write(root.join(".git/info/exclude"), "gate.log\n").unwrap();
         keep_bytes(&data, &log, b"shut", Why::Outside).unwrap();
         assert_eq!(versions(&data, &log).len(), 2);
-        for why in [Why::Saved, Why::Outside] {
+        fs::write(root.join(".gitignore"), "gate.log\n").unwrap();
+        for why in [Why::Outside, Why::Saved] {
             keep_bytes(&data, &log, b"ajar", why).unwrap();
             assert_eq!(versions(&data, &log).len(), 2);
         }

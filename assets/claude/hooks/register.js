@@ -152,8 +152,19 @@ async function ask($, asked, signal) {
   await send($)
   if (signal.aborted) return
   const at = crypto.randomUUID()
-  signal.addEventListener('abort', () => void post($, { role: 'unask', at }).catch(() => {}))
-  return post($, { role: 'ask', at, ...asked })
+  let isOpen = true
+  const withdraw = async () => {
+    while (isOpen) {
+      await post($, { role: 'unask', at })
+      await $.clock.sleep(GATHERED_BEHIND)
+    }
+  }
+  signal.addEventListener('abort', () => void withdraw().catch(() => {}))
+  try {
+    return await post($, { role: 'ask', at, ...asked })
+  } finally {
+    isOpen = false
+  }
 }
 
 export function register(on) {
