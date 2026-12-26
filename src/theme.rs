@@ -145,6 +145,12 @@ impl Colours {
             }
             self.named.insert(name.clone(), colour);
         }
+        let behind = ["background", "surface"].map(|name| self.number(name));
+        for (name, least) in [("accent", 3.), ("mark", 3.), ("link", 4.5)] {
+            if look.contains_key(name) {
+                self.set(name, readable(self.number(name), &behind, least));
+            }
+        }
         let [accent, words] = ["accent", "on_accent"].map(|name| self.number(name));
         if look.contains_key("accent") && contrast(accent, words) < 4.5 {
             self.set("on_accent", words_on(accent));
