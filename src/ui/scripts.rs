@@ -4,7 +4,7 @@ use super::session::SessionTab;
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files;
 use crate::scripts::{self, Script, Source};
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{ink, mono};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -248,7 +248,7 @@ impl ScriptsPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(MONO_FONT),
+                    .font_family(mono(cx)),
             )
             .when_some(time, |this, time| {
                 this.child(quiet(11., time, cx).flex_shrink_0())

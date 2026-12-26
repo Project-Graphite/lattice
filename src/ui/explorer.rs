@@ -1280,7 +1280,10 @@ impl Explorer {
                     .w(px(12.))
                     .flex_shrink_0()
                     .when(line.item.folder, |this| {
-                        this.child(chevron(open, 12.).text_color(ink.muted))
+                        this.child(
+                            chevron(line.item.path.to_string_lossy().into_owned(), open, 12.)
+                                .text_color(ink.muted),
+                        )
                     }),
             )
             .child(icon(glyph, 14.).text_color(if line.root { ink.text } else { ink.muted }));

@@ -5,7 +5,7 @@ use crate::agents::edits::Kind;
 use crate::agents::steps::{Change, Ending, Picture, Step};
 use crate::agents::transcript::Entry;
 use crate::files;
-use crate::theme::{Ink, MONO_FONT, ink};
+use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::links::open_link;
 use crate::ui::parts::{HubExt, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
@@ -28,6 +28,7 @@ const TALLEST_PICTURE: f32 = 360.;
 const LINES_SHOWN: usize = 24;
 const LINES_RUNNING: usize = 8;
 const WORTH_TELLING: u64 = 2_000;
+pub(super) const ARRIVING: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
@@ -255,6 +256,15 @@ impl SessionTab {
         })
     }
 
+    pub(super) fn notice_arrivals(&mut self, cx: &App) {
+        let entries = self.conversation.entries.len();
+        let known = self.seen.replace(entries).unwrap_or(entries);
+        if self.part.is_none() && entries.saturating_sub(known) <= ARRIVING {
+            let now = cx.background_executor().now();
+            self.arrived.add(known..entries, now);
+        }
+    }
+
     pub(super) fn arrange(&mut self) {
         let rows = rows(
             &self.said().entries,
@@ -278,14 +288,36 @@ impl SessionTab {
         self.rows = rows;
     }
 
-    pub(super) fn way_down(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn way_down(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let ink = ink(cx);
-        if self.part.is_some()
-            || self.list.is_following_tail()
-            || self.list.is_scrolled_to_end() == Some(true)
-        {
-            return None;
-        }
+        let is_away = self.part.is_none()
+            && !self.list.is_following_tail()
+            && self.list.is_scrolled_to_end() != Some(true);
+        let show_latest = cx.listener(|this, _, _, cx| this.show_latest(cx));
+        let pill = || {
+            h_flex()
+                .id("down")
+                .h(px(32.))
+                .px_3()
+                .gap_1p5()
+                .rounded_full()
+                .border_1()
+                .border_color(ink.outline_strong)
+                .bg(ink.overlay)
+                .shadow_md()
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(ink.text)
+                .hover(|style| style.bg(ink.raised))
+                .child(icon(IconName::ArrowDown, 13.))
+                .child(if self.is_working {
+                    "Follow along"
+                } else {
+                    "Latest"
+                })
+                .on_click(show_latest)
+        };
+        let pill = motion::while_here("way-down", is_away, pill, window, cx)?;
         Some(
             h_flex()
                 .absolute()
@@ -293,29 +325,7 @@ impl SessionTab {
                 .left_0()
                 .right_0()
                 .justify_center()
-                .child(
-                    h_flex()
-                        .id("down")
-                        .h(px(32.))
-                        .px_3()
-                        .gap_1p5()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(ink.outline_strong)
-                        .bg(ink.overlay)
-                        .shadow_md()
-                        .cursor_pointer()
-                        .text_size(px(13.))
-                        .text_color(ink.text)
-                        .hover(|style| style.bg(ink.raised))
-                        .child(icon(IconName::ArrowDown, 13.))
-                        .child(if self.is_working {
-                            "Follow along"
-                        } else {
-                            "Latest"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.show_latest(cx))),
-                ),
+                .child(pill),
         )
     }
 
@@ -332,13 +342,13 @@ impl SessionTab {
             && !matches!(self.said().entries[index], Entry::Step(_))
     }
 
-    pub(super) fn row(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        match self.rows.get(at) {
-            Some(&Row::Entry(index)) => self.entry(index, at, cx),
-            Some(&Row::Steps(from, to)) => self.steps(from, to, cx),
-            None => div(),
-        }
-        .into_any_element()
+    pub(super) fn row(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (index, row) = match self.rows.get(at) {
+            Some(&Row::Entry(index)) => (index, self.entry(index, at, window, cx)),
+            Some(&Row::Steps(from, to)) => (from, self.steps(from, to, cx)),
+            None => return div().into_any_element(),
+        };
+        self.arrived.show(index, row, window, cx).into_any_element()
     }
 
     fn wide(&self) -> Div {
@@ -374,13 +384,13 @@ impl SessionTab {
                 .min_h(px(32.))
                 .px_3()
                 .gap_2()
-                .rounded(px(8.))
+                .rounded(corner(8.))
                 .bg(ink.surface)
                 .cursor_pointer()
                 .text_size(self.small())
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text).bg(ink.raised))
-                .child(chevron(open, 14.))
+                .child(chevron("opened", open, 14.))
                 .child(div().flex_shrink_0().child(match count {
                     0 => "Thinking".to_owned(),
                     _ => plural(count, "step"),
@@ -415,7 +425,7 @@ impl SessionTab {
         )
     }
 
-    fn entry(&self, index: usize, at: usize, cx: &mut Context<Self>) -> Div {
+    fn entry(&self, index: usize, at: usize, window: &Window, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let sought = self
             .search
@@ -424,7 +434,7 @@ impl SessionTab {
             .is_some_and(|place| self.is_at(index, place));
         let state = self.said().state(index);
         let wide = self.wide().when(sought, |this| {
-            this.rounded(px(8.)).bg(ink.selection.opacity(0.6))
+            this.rounded(corner(8.)).bg(ink.selection.opacity(0.6))
         });
         let markdown = |text: &String| {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
@@ -465,7 +475,7 @@ impl SessionTab {
                             .relative()
                             .px_4()
                             .py_3()
-                            .rounded(px(10.))
+                            .rounded(corner(10.))
                             .bg(ink.yours)
                             .when(is_sending, |this| this.opacity(0.7))
                             .child(
@@ -503,7 +513,7 @@ impl SessionTab {
                     .text_size(self.small())
                     .child(markdown(text).text_color(ink.muted)),
             ),
-            Some(Entry::Thought(text)) => self.thought(wide, index, at, text, cx),
+            Some(Entry::Thought(text)) => self.thought(wide, index, at, text, window, cx),
             Some(Entry::Mark(text)) => wide.py_2().child(
                 h_flex()
                     .gap_3()
@@ -516,7 +526,7 @@ impl SessionTab {
             Some(Entry::Picture(picture)) => {
                 wide.py_1().child(shown(self.unfolded.picture(picture)))
             }
-            Some(Entry::Step(step)) => self.step_row(wide, index, at, step, cx),
+            Some(Entry::Step(step)) => self.step_row(wide, index, at, step, window, cx),
             None => div(),
         }
     }
@@ -527,6 +537,7 @@ impl SessionTab {
         index: usize,
         at: usize,
         text: &str,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = ink(cx);
@@ -562,20 +573,19 @@ impl SessionTab {
                 ),
         )
         .when(is_open, |this| {
-            this.child(
-                div()
-                    .ml(px(27.))
-                    .pl_3()
-                    .pb_2()
-                    .border_l_1()
-                    .border_color(ink.outline_strong)
-                    .text_size(self.small())
-                    .child(
-                        TextView::markdown(("thinking", index), text.to_owned())
-                            .selectable(true)
-                            .text_color(ink.muted),
-                    ),
-            )
+            let words = div()
+                .ml(px(27.))
+                .pl_3()
+                .pb_2()
+                .border_l_1()
+                .border_color(ink.outline_strong)
+                .text_size(self.small())
+                .child(
+                    TextView::markdown(("thinking", index), text.to_owned())
+                        .selectable(true)
+                        .text_color(ink.muted),
+                );
+            this.child(self.unfolding.show(index, words, window, cx))
         })
     }
 
@@ -609,6 +619,7 @@ impl SessionTab {
         index: usize,
         at: usize,
         step: &Step,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = ink(cx);
@@ -628,7 +639,10 @@ impl SessionTab {
             paths.join(", ")
         };
         let result = self.result(index, step, cx);
-        let body = is_open.then(|| self.body(index, at, step, cx));
+        let body = is_open.then(|| {
+            let body = self.body(index, at, step, cx);
+            self.unfolding.show(index, body, window, cx)
+        });
         wide.child(
             h_flex()
                 .id(("tool", index))
@@ -636,7 +650,7 @@ impl SessionTab {
                 .px_2()
                 .ml_3()
                 .gap_2()
-                .rounded(px(6.))
+                .rounded(corner(6.))
                 .cursor_pointer()
                 .text_size(self.small())
                 .text_color(ink.muted)
@@ -653,11 +667,11 @@ impl SessionTab {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(MONO_FONT)
+                        .font_family(mono(cx))
                         .child(detail),
                 )
                 .child(result)
-                .child(chevron(is_open, 13.))
+                .child(chevron("opened", is_open, 13.))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.turn_step(index, at, !is_open, cx)),
                 ),
@@ -675,6 +689,10 @@ impl SessionTab {
 
     fn turn_step(&mut self, index: usize, at: usize, open: bool, cx: &mut Context<Self>) {
         self.unfolded.turned.insert(self.key(index), open);
+        if open {
+            let now = cx.background_executor().now();
+            self.unfolding.add([index], now);
+        }
         self.list.pause_following_tail();
         self.list.remeasure_items(at..at + 1);
         cx.notify();
@@ -749,7 +767,7 @@ impl SessionTab {
                                 div()
                                     .id(SharedString::from(format!("open-{key}-{}", change.path)))
                                     .text_size(small)
-                                    .font_family(MONO_FONT)
+                                    .font_family(mono(cx))
                                     .text_color(ink.muted)
                                     .cursor_pointer()
                                     .hover(|style| style.text_color(ink.text).underline())
@@ -763,7 +781,7 @@ impl SessionTab {
                                     div()
                                         .h((small * CODE_LINE * lines as f32 + px(10.))
                                             .min(TALLEST))
-                                        .rounded(px(8.))
+                                        .rounded(corner(8.))
                                         .overflow_hidden()
                                         .border_1()
                                         .border_color(ink.outline_strong)
@@ -848,7 +866,7 @@ fn shown(picture: Arc<Image>) -> Img {
         .max_w_full()
         .max_h(px(TALLEST_PICTURE))
         .object_fit(ObjectFit::ScaleDown)
-        .rounded(px(8.))
+        .rounded(corner(8.))
 }
 
 #[cfg(test)]

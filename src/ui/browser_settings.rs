@@ -4,7 +4,7 @@ use super::parts::HubExt;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
@@ -49,7 +49,7 @@ impl Render for BrowserSettings {
                 .px_2p5()
                 .flex()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(corner(6.))
                 .border_1()
                 .border_color(if settings.links_in == target.links {
                     ink.text

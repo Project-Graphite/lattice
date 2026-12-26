@@ -61,7 +61,7 @@ use super::groups::{GroupsEvent, GroupsPanel};
 use super::home::Home;
 use super::launcher::Launcher;
 use super::mod_panel::ModPanel;
-use super::motion::{fade, rise, working};
+use super::motion::{Veil, fade, leave_over, leaving, rise, working};
 use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
@@ -966,6 +966,8 @@ pub struct Workspace {
     landing: Option<(SharedString, bool)>,
     bare: Option<Area>,
     palette: Option<(AnyView, Subscription)>,
+    closing: Option<(AnyView, Task<()>)>,
+    veil: Entity<Veil>,
     searching: Option<Mode>,
     switching: Option<Switching>,
     trails: BTreeMap<u64, trail::Trail>,
@@ -1220,6 +1222,8 @@ impl Workspace {
             landing: None,
             bare: None,
             palette: None,
+            closing: None,
+            veil: cx.new(|cx| Veil::new(cx)),
             searching: None,
             switching: None,
             trails: BTreeMap::new(),
@@ -3025,12 +3029,25 @@ impl Workspace {
             }
         });
         self.palette = Some((view.into(), subscription));
+        self.closing = None;
         self.settle(window, cx);
         cx.notify();
     }
 
     fn hide_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
+        if let Some((palette, _)) = self.palette.take()
+            && !cx.reduce_motion()
+        {
+            let gone = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(leaving()).await;
+                this.update(cx, |this, cx| {
+                    this.closing = None;
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.closing = Some((palette, gone));
+        }
         self.searching = None;
         self.settle(window, cx);
         self.focus_active(window, cx);
@@ -3454,6 +3471,16 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        let shade = || {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(90.))
+                .bg(ink.background.opacity(0.45))
+        };
         if self.covers(window, cx) != self.covered {
             cx.defer_in(window, Self::rearranged);
         }
@@ -3519,19 +3546,15 @@ impl Render for Workspace {
                 )
                 .with_priority(2)
             }))
+            .children(self.closing.as_ref().map(|(palette, _)| {
+                deferred(leave_over("palette-out", shade().child(palette.clone()))).with_priority(1)
+            }))
             .children(self.palette.as_ref().map(|(palette, _)| {
                 deferred(fade(
                     "palette-in",
-                    div()
+                    shade()
                         .id("palette-shade")
-                        .absolute()
-                        .inset_0()
                         .occlude()
-                        .flex()
-                        .justify_center()
-                        .items_start()
-                        .pt(px(90.))
-                        .bg(ink.background.opacity(0.45))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.hide_palette(window, cx)),
@@ -3547,6 +3570,7 @@ impl Render for Workspace {
                 .with_priority(1)
             }))
             .children(self.crossing(cx))
+            .child(self.veil.clone())
     }
 }
 
@@ -3824,6 +3848,10 @@ mod tests {
                 workspace.read_with(cx, |this, _| assert!(this.palette.is_some(), "{keys}"));
                 cx.simulate_keystrokes("down right escape");
                 workspace.read_with(cx, |this, _| assert!(this.palette.is_none(), "{keys}"));
+                workspace.read_with(cx, |this, _| assert!(this.closing.is_some(), "{keys}"));
+                cx.executor().advance_clock(leaving());
+                cx.run_until_parked();
+                workspace.read_with(cx, |this, _| assert!(this.closing.is_none(), "{keys}"));
             }
             for (keys, searching) in [
                 ("ctrl-shift-k", Some(Mode::Everything)),

@@ -1,8 +1,7 @@
 use super::icon;
-use super::motion::fade;
-use super::parts::chevron;
+use super::motion::{fade, turned};
 use super::preferences::wanted;
-use crate::theme::{Ink, ink};
+use crate::theme::{Ink, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
@@ -22,7 +21,7 @@ pub fn toggle(
         .h(px(28.))
         .px_2p5()
         .gap_1p5()
-        .rounded(px(7.))
+        .rounded(corner(7.))
         .text_size(px(12.5))
         .text_color(if on { ink.text } else { ink.muted })
         .bg(if on { ink.overlay } else { ink.background })
@@ -46,6 +45,8 @@ pub fn ticks(ticks: impl IntoIterator<Item = Toggle>) -> Div {
     h_flex().flex_1().flex_wrap().gap_2().children(ticks)
 }
 
+pub const PICTURE: Size<Pixels> = size(px(136.), px(84.));
+
 pub fn choice(
     name: &'static str,
     on: bool,
@@ -62,7 +63,7 @@ pub fn choice(
         .tab_index(0)
         .p(px(5.))
         .gap_2()
-        .rounded(px(10.))
+        .rounded(corner(10.))
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|style| style.border_color(ink.muted))
@@ -75,15 +76,16 @@ pub fn choice(
                 .w(size.width)
                 .h(size.height)
                 .p(px(2.))
-                .rounded(px(8.))
+                .rounded(corner(8.))
                 .border_1()
                 .border_color(if on { ink.text } else { ink.outline_strong })
-                .child(picture.size_full().rounded(px(5.)).overflow_hidden()),
+                .child(picture.size_full().rounded(corner(5.)).overflow_hidden()),
         )
 }
 
-pub fn pictured<T: Copy + PartialEq + 'static>(
-    options: [(&'static str, T, Div); 3],
+pub fn pictured<T: Copy + PartialEq + 'static, const N: usize>(
+    options: [(&'static str, T, Div); N],
+    picture: Size<Pixels>,
     now: T,
     cx: &App,
     pick: impl Fn(T, &mut App) + Clone + 'static,
@@ -93,9 +95,9 @@ pub fn pictured<T: Copy + PartialEq + 'static>(
         .flex_wrap()
         .gap_2()
         .ml(px(-6.))
-        .children(options.map(|(name, option, picture)| {
+        .children(options.map(|(name, option, inside)| {
             let pick = pick.clone();
-            choice(name, option == now, size(px(136.), px(84.)), picture, cx)
+            choice(name, option == now, picture, inside, cx)
                 .items_center()
                 .child(name)
                 .on_click(move |_, _, cx| pick(option, cx))
@@ -173,7 +175,13 @@ impl RenderOnce for Fold {
                             Button::new(self.title)
                                 .ghost()
                                 .small()
-                                .icon(chevron(shown, 13.))
+                                .icon(turned(
+                                    format!("{} turned", self.title),
+                                    shown,
+                                    13.,
+                                    window,
+                                    cx,
+                                ))
                                 .label(self.title)
                                 .aria_expanded(shown)
                                 .on_click(move |_, _, cx| {

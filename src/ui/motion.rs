@@ -1,19 +1,21 @@
+use super::icon;
+use crate::settings::{Motion, WorkingMark};
+use crate::theme::ink;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::animation::cubic_bezier;
-use gpui_kit::base::motion::{Spring, spring};
+use gpui_kit::base::motion::{Presence, Spring, Transition, spring};
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::f32::consts::PI;
-use std::time::Duration;
+use std::cell::Cell;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::time::{Duration, Instant};
 
-const FAST: Duration = Duration::from_millis(120);
-const SLOW: Duration = Duration::from_millis(240);
-const STAGGER: Duration = Duration::from_millis(35);
 const FILL: Duration = Duration::from_millis(700);
 const CALL: Duration = Duration::from_millis(3_000);
 const ROUND: Duration = Duration::from_millis(1_120);
-const GLIDE: Spring = Spring::new(Duration::from_millis(280))
-    .with_damping(0.86)
-    .with_epsilon(0.2);
+const RISES: f32 = 10.;
 const RING: [(u8, u8); 8] = [
     (0, 0),
     (1, 0),
@@ -24,6 +26,70 @@ const RING: [(u8, u8); 8] = [
     (0, 2),
     (0, 1),
 ];
+const DIM: f32 = 0.2;
+
+#[derive(Clone, Copy)]
+struct Pace {
+    fast: Duration,
+    slow: Duration,
+    stagger: Duration,
+    travel: f32,
+    spring: Spring,
+}
+
+impl Pace {
+    const CALM: Self = Self {
+        fast: Duration::from_millis(90),
+        slow: Duration::from_millis(160),
+        stagger: Duration::from_millis(20),
+        travel: 0.4,
+        spring: Spring::new(Duration::from_millis(200)).with_epsilon(0.2),
+    };
+    const USUAL: Self = Self {
+        fast: Duration::from_millis(120),
+        slow: Duration::from_millis(240),
+        stagger: Duration::from_millis(35),
+        travel: 1.,
+        spring: Spring::new(Duration::from_millis(280))
+            .with_damping(0.86)
+            .with_epsilon(0.2),
+    };
+    const LIVELY: Self = Self {
+        fast: Duration::from_millis(150),
+        slow: Duration::from_millis(360),
+        stagger: Duration::from_millis(55),
+        travel: 2.,
+        spring: Spring::new(Duration::from_millis(420))
+            .with_damping(0.6)
+            .with_epsilon(0.2),
+    };
+
+    fn of(motion: Motion) -> Self {
+        match motion {
+            Motion::Calm => Self::CALM,
+            Motion::Off | Motion::Usual => Self::USUAL,
+            Motion::Lively => Self::LIVELY,
+        }
+    }
+}
+
+thread_local! {
+    static PACE: Cell<Pace> = const { Cell::new(Pace::USUAL) };
+    static MARK: Cell<WorkingMark> = const { Cell::new(WorkingMark::Lap) };
+}
+
+pub fn set(motion: Motion, mark: WorkingMark, cx: &mut App) {
+    PACE.set(Pace::of(motion));
+    MARK.set(mark);
+    set_reduce_motion_preference(
+        if motion == Motion::Off {
+            ReduceMotionPreference::Reduce
+        } else {
+            ReduceMotionPreference::System
+        },
+        cx,
+    );
+}
 
 pub fn settle(progress: f32) -> f32 {
     cubic_bezier(0.2, 0.8, 0.2, 1.)(progress)
@@ -36,7 +102,29 @@ pub fn glide(
     window: &mut Window,
     cx: &mut App,
 ) -> Pixels {
-    px(spring(id.into(), to, GLIDE.with_travel(moves), window, cx))
+    let policy = PACE.get().spring.with_travel(moves);
+    px(spring(id.into(), to, policy, window, cx))
+}
+
+pub fn glide_as(
+    motion: Motion,
+    id: impl Into<ElementId>,
+    to: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
+    let policy = Pace::of(motion).spring.with_travel(motion != Motion::Off);
+    px(spring(id.into(), to, policy, window, cx))
+}
+
+fn lowered<E: Styled>(element: E, shown: f32) -> E {
+    element
+        .top(px(RISES * PACE.get().travel * (1. - shown)))
+        .opacity(shown)
+}
+
+fn risen<E: Styled>(element: E, shown: f32) -> E {
+    lowered(element.relative(), shown)
 }
 
 pub fn rise<E: IntoElement + Styled + 'static>(
@@ -44,19 +132,28 @@ pub fn rise<E: IntoElement + Styled + 'static>(
     order: usize,
     element: E,
 ) -> AnimationElement<E> {
-    let wait = STAGGER * order as u32;
-    let share = SLOW.as_secs_f32() / (wait + SLOW).as_secs_f32();
+    let Pace { slow, stagger, .. } = PACE.get();
+    let wait = stagger * order as u32;
+    let share = slow.as_secs_f32() / (wait + slow).as_secs_f32();
     element.with_animation(
         id,
-        Animation::new(wait + SLOW)
+        Animation::new(wait + slow)
             .with_easing(move |passed| settle(((passed - 1.) / share + 1.).max(0.))),
-        |element, shown| {
-            element
-                .relative()
-                .top(px(10. * (1. - shown)))
-                .opacity(shown)
-        },
+        risen,
     )
+}
+
+pub fn leave_over<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+) -> AnimationElement<E> {
+    element.with_animation(id, Animation::new(leaving()), |element, gone| {
+        lowered(element, 1. - gone)
+    })
+}
+
+pub fn leaving() -> Duration {
+    PACE.get().fast.mul_f32(0.75)
 }
 
 pub fn slide_in<E: IntoElement + Styled + 'static>(
@@ -64,13 +161,14 @@ pub fn slide_in<E: IntoElement + Styled + 'static>(
     from: f32,
     element: E,
 ) -> AnimationElement<E> {
+    let Pace { slow, travel, .. } = PACE.get();
     element.with_animation(
         id,
-        Animation::new(SLOW).with_easing(settle),
+        Animation::new(slow).with_easing(settle),
         move |element, shown| {
             element
                 .relative()
-                .left(px(from * (1. - shown)))
+                .left(px(from * travel * (1. - shown)))
                 .opacity(shown)
         },
     )
@@ -80,21 +178,94 @@ pub fn fade<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     element: E,
 ) -> AnimationElement<E> {
-    element.with_animation(id, Animation::new(FAST), |element, shown| {
+    element.with_animation(id, Animation::new(PACE.get().fast), |element, shown| {
         element.opacity(shown)
     })
 }
 
-pub fn filling(bar: Div, share: f32) -> AnimationElement<Div> {
-    bar.with_animation(
-        "fill",
-        Animation::new(FILL).with_easing(settle),
-        move |bar, filled| bar.w(relative(share * filled)),
-    )
+pub fn while_here<E: IntoElement + Styled>(
+    id: &'static str,
+    here: bool,
+    element: impl FnOnce() -> E,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<E> {
+    let change = Transition::new(PACE.get().fast).ease(settle);
+    let sample = Presence::new(id, here)
+        .transition(change)
+        .sample(window, cx);
+    sample
+        .should_render()
+        .then(|| risen(element(), sample.progress))
+}
+
+fn shown_since(since: Instant, window: &Window, cx: &App) -> f32 {
+    let passed = cx.background_executor().now() - since;
+    let share = passed.as_secs_f32() / PACE.get().slow.as_secs_f32();
+    if share >= 1. || cx.reduce_motion() {
+        return 1.;
+    }
+    window.request_animation_frame();
+    settle(share)
+}
+
+pub fn arriving<E: Styled>(element: E, since: Instant, window: &Window, cx: &App) -> E {
+    match shown_since(since, window, cx) {
+        1. => element,
+        shown => risen(element, shown),
+    }
+}
+
+#[derive(Default)]
+pub struct Arrivals(Vec<(usize, Instant)>);
+
+impl Arrivals {
+    pub fn add(&mut self, places: impl IntoIterator<Item = usize>, now: Instant) {
+        let slow = PACE.get().slow;
+        self.0.retain(|(_, since)| now - *since < slow);
+        self.0.extend(places.into_iter().map(|place| (place, now)));
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[cfg(test)]
+    pub fn places(&self) -> Vec<usize> {
+        self.0.iter().map(|(place, _)| *place).collect()
+    }
+
+    pub fn show<E: Styled>(&self, place: usize, element: E, window: &Window, cx: &App) -> E {
+        match self.0.iter().rev().find(|(known, _)| *known == place) {
+            Some((_, since)) => arriving(element, *since, window, cx),
+            None => element,
+        }
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Filling {
+    bar: Div,
+    share: f32,
+}
+
+pub fn filling(bar: Div, share: f32) -> Filling {
+    Filling { bar, share }
+}
+
+impl RenderOnce for Filling {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let percent = f32::from(glide("share", self.share * 100., true, window, cx));
+        self.bar.with_animation(
+            "fill",
+            Animation::new(FILL).with_easing(settle),
+            move |bar, filled| bar.w(relative((percent / 100. * filled).clamp(0., 1.))),
+        )
+    }
 }
 
 pub fn popping(icon: Icon) -> AnimationElement<Icon> {
-    icon.with_animation("pop", Animation::new(SLOW), |icon, passed| {
+    icon.with_animation("pop", Animation::new(PACE.get().slow), |icon, passed| {
         let past = passed - 1.;
         let scale = 1. + 2.7 * past.powi(3) + 1.7 * past.powi(2);
         icon.transform(Transformation::scale(size(scale, scale)))
@@ -107,72 +278,205 @@ pub fn calling(ring: Div, color: Hsla) -> AnimationElement<Div> {
     })
 }
 
-pub fn working(color: Hsla, cx: &App) -> AnyElement {
-    if cx.active_window().is_none() {
-        return div()
-            .size(px(11.))
-            .flex_shrink_0()
-            .child(ring(0., color))
-            .into_any_element();
+pub fn turned(
+    key: impl Into<ElementId>,
+    open: bool,
+    size: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Icon {
+    let degrees = f32::from(glide(key, if open { 90. } else { 0. }, true, window, cx));
+    match degrees {
+        90. => icon(IconName::ChevronDown, size),
+        0. => icon(IconName::ChevronRight, size),
+        _ => icon(IconName::ChevronRight, size)
+            .transform(Transformation::rotate(radians(degrees / 90. * FRAC_PI_2))),
     }
-    Working(color).into_any_element()
 }
 
 #[derive(IntoElement)]
-struct Working(Hsla);
+pub struct Lit {
+    id: ElementId,
+    cell: Stateful<Div>,
+}
+
+pub fn lit(id: impl Into<ElementId>, cell: Stateful<Div>) -> Lit {
+    Lit {
+        id: id.into(),
+        cell,
+    }
+}
+
+impl RenderOnce for Lit {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let own = |part: &'static str| ElementId::NamedChild(self.id.clone().into(), part.into());
+        let over = window.use_keyed_state(own("over"), cx, |_, _| false);
+        let to = if *over.read(cx) { 100. } else { 0. };
+        let light = f32::from(glide(own("light"), to, true, window, cx)) / 200.;
+        self.cell
+            .relative()
+            .on_hover(move |inside, _, cx| {
+                over.update(cx, |over, cx| {
+                    *over = *inside;
+                    cx.notify();
+                });
+            })
+            .when(light > 0., |cell| {
+                cell.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(ink(cx).mark.opacity(light)),
+                )
+            })
+    }
+}
+
+pub struct Veil {
+    shown: Hsla,
+    from: Option<Hsla>,
+    changes: usize,
+}
+
+impl Veil {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            shown: ink(cx).background,
+            from: None,
+            changes: 0,
+        }
+    }
+}
+
+impl Render for Veil {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = ink(cx).background;
+        if now != self.shown {
+            self.from = Some(std::mem::replace(&mut self.shown, now));
+            self.changes += 1;
+        }
+        div().absolute().inset_0().children(self.from.map(|colour| {
+            div().size_full().bg(colour).with_animation(
+                ("veil", self.changes),
+                Animation::new(PACE.get().slow).with_easing(settle),
+                |veil, gone| veil.opacity(0.8 * (1. - gone)),
+            )
+        }))
+    }
+}
+
+pub fn working(color: Hsla, cx: &App) -> AnyElement {
+    let working = Working {
+        color,
+        mark: MARK.get(),
+        size: 11.,
+    };
+    if cx.active_window().is_none() {
+        return working.drawn(0.).into_any_element();
+    }
+    working.into_any_element()
+}
+
+pub fn working_as(mark: WorkingMark, size: f32, color: Hsla) -> impl IntoElement {
+    Working { color, mark, size }
+}
+
+#[derive(Clone, Copy, IntoElement, PartialEq)]
+struct Working {
+    color: Hsla,
+    mark: WorkingMark,
+    size: f32,
+}
+
+impl Working {
+    fn drawn(self, turn: f32) -> Div {
+        let Self { color, mark, size } = self;
+        div().size(px(size)).flex_shrink_0().child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let dot = size / 11.;
+                    for x in 0..3 {
+                        for y in 0..3 {
+                            let corner = bounds.origin
+                                + point(px(4. * dot * x as f32), px(4. * dot * y as f32));
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(corner, gpui_kit::size(px(3. * dot), px(3. * dot))),
+                                    color.opacity(strength(mark, turn, x, y)),
+                                )
+                                .corner_radii(px(dot)),
+                            );
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+    }
+}
 
 impl RenderOnce for Working {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         window.with_global_id("working".into(), |id, window| {
-            window.with_element_state(id, |known: Option<(Hsla, Entity<Turning>)>, _| {
-                let (color, turning) = known
-                    .filter(|(color, _)| *color == self.0)
-                    .unwrap_or_else(|| (self.0, cx.new(|_| Turning(self.0))));
-                (turning.clone(), (color, turning))
+            window.with_element_state(id, |known: Option<(Self, Entity<Turning>)>, _| {
+                let (working, turning) = known
+                    .filter(|(working, _)| *working == self)
+                    .unwrap_or_else(|| (self, cx.new(|_| Turning(self))));
+                (turning.clone(), (working, turning))
             })
         })
     }
 }
 
-struct Turning(Hsla);
+struct Turning(Working);
 
 impl Render for Turning {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let color = self.0;
-        div().size(px(11.)).flex_shrink_0().with_animation(
+        let working = self.0;
+        let (round, steps) = match working.mark {
+            WorkingMark::Lap => (ROUND, RING.len()),
+            WorkingMark::Sweep | WorkingMark::Bars => (ROUND, 2 * RING.len()),
+            WorkingMark::Breath => (2 * ROUND, 3 * RING.len()),
+        };
+        div().flex_shrink_0().with_animation(
             "turning",
-            Animation::new(ROUND).repeat_synced().with_steps(RING.len()),
-            move |frame, turn| frame.child(ring(turn, color)),
+            Animation::new(round).repeat_synced().with_steps(steps),
+            move |frame, turn| frame.child(working.drawn(turn)),
         )
     }
 }
 
-fn ring(turn: f32, color: Hsla) -> impl IntoElement {
-    let head = (turn * RING.len() as f32).round() as usize;
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let mut dot = |(x, y): (u8, u8), strength: f32| {
-                let corner = bounds.origin + point(px(4. * x as f32), px(4. * y as f32));
-                window.paint_quad(
-                    fill(
-                        Bounds::new(corner, size(px(3.), px(3.))),
-                        color.opacity(strength),
-                    )
-                    .corner_radii(px(1.)),
-                );
-            };
-            dot((1, 1), 0.2);
-            for (at, place) in RING.into_iter().enumerate() {
-                let behind = (head + RING.len() - at) % RING.len();
-                dot(
-                    place,
-                    [1., 0.75, 0.5, 0.32].get(behind).copied().unwrap_or(0.2),
-                );
-            }
-        },
-    )
-    .size_full()
+fn strength(mark: WorkingMark, turn: f32, x: u8, y: u8) -> f32 {
+    let wave = |phase: f32| 0.5 - 0.5 * (TAU * phase).cos();
+    let lit = match mark {
+        WorkingMark::Lap => {
+            let head = (turn * RING.len() as f32).round() as usize;
+            return RING
+                .iter()
+                .position(|place| *place == (x, y))
+                .and_then(|at| {
+                    [1., 0.75, 0.5, 0.32]
+                        .get((head + RING.len() - at) % RING.len())
+                        .copied()
+                })
+                .unwrap_or(DIM);
+        }
+        WorkingMark::Sweep => {
+            let front = turn * 8. - 2.;
+            (1. - (front - f32::from(x + y)).abs() / 1.6).max(0.)
+        }
+        WorkingMark::Breath => {
+            let far = f32::from(x.abs_diff(1) + y.abs_diff(1));
+            wave(turn - 0.09 * far)
+        }
+        WorkingMark::Bars => {
+            let height = 3. * wave(turn + f32::from(x) / 3.);
+            (height + 0.5 - f32::from(2 - y)).clamp(0., 1.)
+        }
+    };
+    DIM + (1. - DIM) * lit
 }
 
 #[cfg(test)]
@@ -204,5 +508,53 @@ mod tests {
         assert_eq!(around.read_with(cx, |around, _| around.0), drawn);
         let built = cx.update(|window, _| window.layout_stats().views_built);
         assert!(built >= RING.len() as u64, "{built}");
+    }
+
+    struct Rows(Arrivals);
+
+    impl Render for Rows {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows = [0, 1].map(|at| self.0.show(at, div().size_full(), window, cx));
+            div().size_full().children(rows)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_arrives_moves_for_a_moment_and_then_asks_for_no_more_frames(cx: &mut TestAppContext) {
+        let (rows, cx) = cx.add_window_view(|_, _| Rows(Arrivals::default()));
+        let frames = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx))
+        };
+        assert_eq!(frames(cx), 0);
+        let arrives = |rows: &mut Rows, cx: &mut Context<Rows>| {
+            rows.0.add([1], cx.background_executor().now());
+            cx.notify();
+        };
+        rows.update(cx, arrives);
+        assert_eq!(frames(cx), 1);
+        cx.executor().advance_clock(Pace::USUAL.slow);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+        cx.update(|_, cx| set(Motion::Off, WorkingMark::Lap, cx));
+        rows.update(cx, arrives);
+        assert_eq!(frames(cx), 0);
+    }
+
+    #[test]
+    fn every_mark_of_work_moves_and_never_goes_out() {
+        for (name, mark) in WorkingMark::CHOICES {
+            let frames = (0..24).map(|at| {
+                let turn = at as f32 / 24.;
+                [0, 1, 2].map(|x| [0, 1, 2].map(|y| strength(mark, turn, x, y)))
+            });
+            let frames = frames.collect::<Vec<_>>();
+            let lights = frames.iter().flatten().flatten();
+            assert!(
+                lights.copied().all(|light| (DIM..=1.).contains(&light)),
+                "{name}"
+            );
+            assert!(frames.iter().any(|frame| *frame != frames[0]), "{name}");
+        }
     }
 }

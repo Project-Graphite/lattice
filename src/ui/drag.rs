@@ -1,7 +1,7 @@
 use super::Open;
 use super::workspace::crossing::{follow_from_the_start, is_outside};
 use crate::groups::Member;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -56,7 +56,7 @@ pub fn chip(title: SharedString, cx: &App) -> Div {
                 .py_1()
                 .max_w(px(208.))
                 .truncate()
-                .rounded(px(7.))
+                .rounded(corner(7.))
                 .bg(ink.overlay)
                 .border_1()
                 .border_color(ink.outline_strong)

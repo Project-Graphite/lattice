@@ -10,7 +10,7 @@ use crate::groups::{Group, Groups, Mark, Member, summary};
 use crate::live::{Activity, InBeacon};
 use crate::scopes::{Sight, homes, lead};
 use crate::settings::Shared;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::vscode_groups::{self, Found};
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -969,7 +969,7 @@ impl GroupsPanel {
             .pl(px(30.))
             .pr_2()
             .gap_2()
-            .rounded(px(6.))
+            .rounded(corner(6.))
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
@@ -1057,7 +1057,7 @@ impl GroupsPanel {
             .absolute()
             .right_1()
             .top(px(10.))
-            .rounded(px(6.))
+            .rounded(corner(6.))
             .bg(ink.raised)
             .invisible()
             .group_hover("group", |style| style.visible())
@@ -1109,13 +1109,13 @@ impl GroupsPanel {
             .h(px(46.))
             .px_2()
             .gap_2()
-            .rounded(px(6.))
+            .rounded(corner(6.))
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
             .when(on_screen, |this| this.bg(ink.overlay))
             .hover(|style| style.bg(ink.raised))
-            .child(chevron(!folded, 12.).text_color(ink.muted))
+            .child(chevron("folded", !folded, 12.).text_color(ink.muted))
             .child(icon(group.mark.icon(), 14.))
             .child(v_flex().flex_1().min_w_0().map(|this| {
                 match naming {
@@ -1207,7 +1207,7 @@ impl GroupsPanel {
                         .mr_2()
                         .mb_1()
                         .p_2()
-                        .rounded(px(6.))
+                        .rounded(corner(6.))
                         .border_1()
                         .border_dashed()
                         .border_color(ink.outline_strong)
@@ -1241,7 +1241,7 @@ impl Render for GroupsPanel {
             .mt_1()
             .justify_center()
             .gap_2()
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .border_1()
             .border_dashed()
             .border_color(ink.outline_strong)
@@ -1340,7 +1340,7 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                         .w(px(CARD))
                         .p_3()
                         .gap_2()
-                        .rounded(px(10.))
+                        .rounded(corner(10.))
                         .border_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.background)

@@ -1,13 +1,14 @@
+use super::motion::turned;
 use super::{Hub, Open, dialogs, icon};
 use crate::custom::Custom;
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
-use crate::theme::{DISPLAY_FONT, Ink, ink};
+use crate::theme::{DISPLAY_FONT, Ink, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex};
+use gpui_kit::component::{Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::VecDeque;
@@ -193,7 +194,7 @@ pub fn choice_button(id: &'static str, on: bool, cx: &App) -> Stateful<Div> {
     let ink = ink(cx);
     h_flex()
         .id(id)
-        .rounded(px(6.))
+        .rounded(corner(6.))
         .cursor_pointer()
         .text_color(if on { ink.text } else { ink.muted })
         .when(on, |this| this.bg(ink.overlay))
@@ -224,17 +225,41 @@ pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
     quiet(11., text.into(), cx)
         .flex_shrink_0()
         .px_1p5()
-        .rounded(px(4.))
+        .rounded(corner(4.))
         .bg(ink(cx).overlay)
 }
 
-pub fn chevron(open: bool, size: f32) -> Icon {
-    let glyph = if open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
-    icon(glyph, size)
+#[derive(IntoElement)]
+pub struct Chevron {
+    key: ElementId,
+    open: bool,
+    size: f32,
+    color: Option<Hsla>,
+}
+
+pub fn chevron(key: impl Into<ElementId>, open: bool, size: f32) -> Chevron {
+    Chevron {
+        key: key.into(),
+        open,
+        size,
+        color: None,
+    }
+}
+
+impl Chevron {
+    pub fn text_color(self, color: Hsla) -> Self {
+        Self {
+            color: Some(color),
+            ..self
+        }
+    }
+}
+
+impl RenderOnce for Chevron {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        turned(self.key, self.open, self.size, window, cx)
+            .when_some(self.color, |icon, color| icon.text_color(color))
+    }
 }
 
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
@@ -248,7 +273,7 @@ pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(corner(4.))
         .hover(|style| style.bg(ink.outline_strong))
         .child(icon(IconName::Close, 12.))
 }

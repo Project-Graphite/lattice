@@ -1,4 +1,5 @@
 use super::links::open_link;
+use super::motion::arriving;
 use super::parts::{HubExt, button, spawn_then};
 use super::request_body::{Body, facts, has_secrets, small};
 use super::{Hub, icon, now_ms, tool};
@@ -7,7 +8,7 @@ use crate::beacon::ask;
 use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -390,11 +391,11 @@ impl RequestCard {
         v_flex()
             .gap_2()
             .p_3()
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .border_1()
             .border_color(ink.outline_strong)
             .child(self.quiet("Always allow what matches", cx))
-            .child(Input::new(&self.rule).small().font_family(MONO_FONT))
+            .child(Input::new(&self.rule).small().font_family(mono(cx)))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -407,7 +408,7 @@ impl RequestCard {
                             .px_2()
                             .flex()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(corner(6.))
                             .border_1()
                             .border_color(if on { ink.text } else { ink.outline_strong })
                             .text_size(self.small())
@@ -449,9 +450,9 @@ impl RequestCard {
             )
     }
 
-    fn hint(&self, key: String) -> Div {
+    fn hint(&self, key: String, cx: &App) -> Div {
         div()
-            .font_family(MONO_FONT)
+            .font_family(mono(cx))
             .text_size(px(if self.here.is_some() { 13. } else { 12. }))
             .opacity(0.8)
             .child(key)
@@ -534,7 +535,7 @@ impl RequestCard {
                                     .items_start()
                                     .gap_2()
                                     .p_2()
-                                    .rounded(px(6.))
+                                    .rounded(corner(6.))
                                     .border_1()
                                     .border_color(if chosen {
                                         ink.text
@@ -556,7 +557,7 @@ impl RequestCard {
                                     )
                                     .when(chosen, |this| this.child(icon(IconName::Check, 13.)))
                                     .when(has_key && index < 9, |this| {
-                                        this.child(self.hint(format!("Alt+{}", index + 1)))
+                                        this.child(self.hint(format!("Alt+{}", index + 1), cx))
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pick(at, label.clone(), cx);
@@ -576,7 +577,7 @@ impl RequestCard {
 }
 
 impl Render for RequestCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         if self.here.is_some() {
@@ -601,7 +602,7 @@ impl Render for RequestCard {
         };
         let why = self.here.as_ref().and_then(|here| here.why.clone());
         let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
-        v_flex()
+        arriving(v_flex(), self.came, window, cx)
             .gap_3()
             .p_4()
             .child(
@@ -664,7 +665,7 @@ impl Render for RequestCard {
 impl RequestCard {
     fn buttons(&self, kind: PermissionKind, is_answered: bool, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let hint = |key: &str| self.hint(key.to_owned());
+        let hint = |key: &str| self.hint(key.to_owned(), cx);
         let allow = self.keys.map(|(allow, _)| hint(allow));
         let deny = self.keys.map(|(_, deny)| hint(deny));
         h_flex()

@@ -7,7 +7,7 @@ use crate::groups::{Group, Member};
 use crate::live::Activity;
 use crate::panes::{Rect, Tree};
 use crate::scopes::lead;
-use crate::theme::{Ink, ink};
+use crate::theme::{Ink, corner, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
 use crate::ui::parts::{one_line, plural};
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
@@ -454,7 +454,7 @@ impl Workspace {
                                 .h(px(LINE))
                                 .px_2()
                                 .gap_2()
-                                .rounded(px(6.))
+                                .rounded(corner(6.))
                                 .cursor_pointer()
                                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                                 .child(agent_icon(Some(agent), 14.))
@@ -786,7 +786,7 @@ impl Picker {
             .id(("layout", at))
             .p_3()
             .gap_2()
-            .rounded(px(10.))
+            .rounded(corner(10.))
             .border_1()
             .border_color(if aimed {
                 ink.muted
@@ -887,7 +887,7 @@ impl Render for Picker {
             .overflow_y_scroll()
             .p_4()
             .gap_4()
-            .rounded(px(14.))
+            .rounded(corner(14.))
             .border_1()
             .border_color(ink.outline_strong)
             .bg(ink.surface)

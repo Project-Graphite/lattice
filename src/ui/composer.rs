@@ -6,7 +6,7 @@ use crate::agents::Agent;
 use crate::agents::options::{Choice, What};
 use crate::direct::Offers;
 use crate::files::forget_older;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -644,7 +644,7 @@ impl Composer {
                 .min_w_0()
                 .px_2()
                 .gap_1p5()
-                .rounded(px(7.))
+                .rounded(corner(7.))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(if danger { ink.danger } else { ink.muted })
@@ -717,13 +717,13 @@ impl Composer {
                     .child(
                         div()
                             .size(px(THUMBNAIL))
-                            .rounded(px(8.))
+                            .rounded(corner(8.))
                             .bg(ink.raised)
                             .children(picture.image.clone().map(|image| {
                                 img(image)
                                     .size_full()
                                     .object_fit(ObjectFit::Cover)
-                                    .rounded(px(8.))
+                                    .rounded(corner(8.))
                             })),
                     )
                     .child(
@@ -832,7 +832,7 @@ impl Render for Composer {
             .children(self.list.as_ref().map(|list| {
                 div()
                     .p_1()
-                    .rounded(px(10.))
+                    .rounded(corner(10.))
                     .border_1()
                     .border_color(ink.outline_strong)
                     .bg(ink.surface)
@@ -852,7 +852,7 @@ impl Render for Composer {
             }))
             .child(
                 v_flex()
-                    .rounded(px(12.))
+                    .rounded(corner(12.))
                     .border_1()
                     .border_color(if self.is_focused(window, cx) {
                         ink.muted

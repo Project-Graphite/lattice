@@ -3,7 +3,7 @@ use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
-use crate::theme::{Ink, MONO_FONT, ink};
+use crate::theme::{Ink, corner, ink, mono};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
@@ -232,7 +232,7 @@ impl UsageTab {
         let cell = || div().w(px(84.)).flex_shrink_0().text_right();
         let number = |count| {
             cell()
-                .font_family(MONO_FONT)
+                .font_family(mono(cx))
                 .text_size(px(12.))
                 .child(tokens(count))
         };
@@ -306,7 +306,7 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
                 div()
                     .w(px(36.))
                     .text_right()
-                    .font_family(MONO_FONT)
+                    .font_family(mono(cx))
                     .child(format!("{used:.0}%"))
             };
             let note = || {
@@ -419,7 +419,7 @@ impl Render for UsageTab {
                     h_flex()
                         .border_1()
                         .border_color(ink.outline_strong)
-                        .rounded(px(10.))
+                        .rounded(corner(10.))
                         .overflow_hidden()
                         .children(
                             Agent::ALL

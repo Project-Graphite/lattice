@@ -42,10 +42,17 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
 | `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"` or `"patrol"`. Each has a dark and a light side |
+| `accent` | `"of_the_theme"` | The colour of buttons, links, marks and your own messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
+| `corners` | `"usual"` | How round corners are: `"sharp"`, `"usual"` or `"round"` |
+| `compact` | `false` | Less space in the side rail, the status bar, the start page and the list of sessions |
+| `motion` | `"usual"` | The animations: `"off"`, `"calm"`, `"usual"` or `"lively"`. When the system asks for less motion, they stay off |
+| `working_mark` | `"lap"` | The small mark of an agent at work: `"lap"`, `"sweep"`, `"breath"` or `"bars"` |
+| `code_font` | `null` | The font of terminals, code and files. `null` is the usual one; otherwise the name of any installed font whose letters are all as wide |
 | `zoom` | `100` | The size of the whole window in percent, from `50` to `200` |
 | `shell` | `null` | The program a new terminal starts |
 | `terminal_font_size` | `13.0` | The size of a terminal's text, from `8` to `28` |
 | `terminal_line_spacing` | `1.0` | How far apart a terminal's rows are, from `1.0` to `1.6` |
+| `terminal_cursor` | `"block"` | The cursor of a terminal: `"block"`, `"bar"` or `"underline"`. A program can still choose its own |
 | `conversation_first` | `false` | After your first message, a session shows the conversation instead of its terminal |
 | `live_view` | `true` | A conversation connects to its agent: words appear as they are written, and you answer requests and change the model there. Off, it reads the saved history. An open Claude Code or Antigravity session follows a change the next time it starts. While it is on, Antigravity runs on its own in each terminal instead of through a shared `agy server`, so a session can move between the terminal and the conversation |
 | `conversation_text_size` | `14.0` | The size of the text in a conversation, from `10` to `32` |

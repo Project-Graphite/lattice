@@ -8,7 +8,7 @@ mod providers;
 
 use crate::files;
 use crate::lsp::{Config, prettier, servers, text};
-use crate::theme::ink;
+use crate::theme::{corner, ink, mono};
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
 use crate::ui::parts::{HubExt, after, after_in};
@@ -1323,7 +1323,7 @@ impl Language {
                 .flex_shrink_0()
                 .px_1()
                 .gap_1()
-                .rounded(px(4.))
+                .rounded(corner(4.))
                 .cursor_pointer()
                 .hover(|style| style.bg(ink.soft))
                 .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
@@ -1465,7 +1465,7 @@ impl Language {
             .editor
             .read(cx)
             .range_to_bounds(&(self.cursor..self.cursor))?;
-        let (corner, at) = if above {
+        let (anchor, at) = if above {
             (Anchor::BottomLeft, bounds.origin)
         } else {
             (Anchor::TopLeft, bounds.bottom_left())
@@ -1474,14 +1474,14 @@ impl Language {
         Some(
             deferred(
                 anchored()
-                    .anchor(corner)
+                    .anchor(anchor)
                     .position(at)
                     .snap_to_window()
                     .child(
                         content
                             .px_2()
                             .py_1()
-                            .rounded(px(8.))
+                            .rounded(corner(8.))
                             .border_1()
                             .border_color(ink.outline_strong)
                             .bg(ink.surface)
@@ -1504,13 +1504,7 @@ impl Render for Language {
                 let text = self.editor.read(cx).text();
                 text.offset_to_point(self.cursor).row == *line as usize
             })
-            .and_then(|(_, label)| {
-                self.popup(
-                    div().font_family(crate::theme::MONO_FONT).child(label),
-                    true,
-                    cx,
-                )
-            });
+            .and_then(|(_, label)| self.popup(div().font_family(mono(cx)).child(label), true, cx));
         let renaming = self.renaming.as_ref().and_then(|(input, _)| {
             self.popup(
                 div().w(px(260.)).child(Input::new(input).small()),

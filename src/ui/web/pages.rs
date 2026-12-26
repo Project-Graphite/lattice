@@ -1,6 +1,6 @@
 use super::{START, WebTab, destination};
 use crate::browsers::{Saved, host, is_local};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::{heading, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -67,7 +67,7 @@ impl WebTab {
             .h(px(32.))
             .px_2p5()
             .gap_2p5()
-            .rounded(px(7.))
+            .rounded(corner(7.))
             .cursor_pointer()
             .text_size(px(13.))
             .when(picked, |this| this.bg(ink.raised))

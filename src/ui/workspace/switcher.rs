@@ -6,7 +6,7 @@ use super::{DeedOn, Dragged, GoToWorkspace, NewWorkspace, Workspace};
 use crate::custom::WORKSPACES;
 use crate::scopes::{Scope, lead};
 use crate::settings::TopStrip;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::drag::chip;
 use crate::ui::parts::{cross, menu_item, one_line};
 use crate::ui::{icon, state_mark, tool};
@@ -117,7 +117,7 @@ impl Workspace {
             .pr_1()
             .gap_1p5()
             .when(tight, |this| this.pl_1p5().gap_1())
-            .rounded(px(7.))
+            .rounded(corner(7.))
             .cursor_pointer()
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)

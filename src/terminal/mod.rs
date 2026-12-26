@@ -14,7 +14,7 @@ use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
 use crate::agents::terminal_state::{Told, read};
 use crate::live::Activity;
-use crate::settings::Settings;
+use crate::settings::{Settings, TerminalCursor};
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
@@ -36,7 +36,7 @@ use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::tty::{self, Options, Shell};
 #[cfg(test)]
 use alacritty_terminal::vte::ansi::Processor;
-use alacritty_terminal::vte::ansi::Rgb;
+use alacritty_terminal::vte::ansi::{self, CursorShape, Rgb};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -217,6 +217,14 @@ fn config(settings: &Settings) -> Config {
     Config {
         scrolling_history: settings.terminal_history,
         osc52: Osc52::OnlyCopy,
+        default_cursor_style: ansi::CursorStyle {
+            shape: match settings.terminal_cursor {
+                TerminalCursor::Block => CursorShape::Block,
+                TerminalCursor::Bar => CursorShape::Beam,
+                TerminalCursor::Underline => CursorShape::Underline,
+            },
+            blinking: false,
+        },
         ..Config::default()
     }
 }

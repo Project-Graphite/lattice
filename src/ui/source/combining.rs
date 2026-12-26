@@ -3,7 +3,7 @@ use super::manage::entry;
 use super::picker::pick;
 use crate::git::combine::{self, Underway};
 use crate::git::{self, Change, Repository};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::icon;
 use crate::ui::parts::{confirm, one_line, plural, small_button, spawn_then};
 use gpui_kit::assets::IconName;
@@ -206,7 +206,7 @@ impl SourcePanel {
             .px_2()
             .py_1()
             .gap_2()
-            .rounded(px(6.))
+            .rounded(corner(6.))
             .bg(ink.raised)
             .text_size(px(12.))
             .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))

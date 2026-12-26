@@ -206,6 +206,47 @@ fn a_session_that_only_draws_itself_again_leaves_the_window_alone(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn sessions_glide_to_a_new_place_and_one_open_twice_comes_to_rest(cx: &mut TestAppContext) {
+    let rig = Rig::new("glide", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    let frames = |window: &mut VisualTestContext| {
+        window.run_until_parked();
+        window.update(|window, cx| window.simulate_next_frame(cx))
+    };
+    let list = |ids: &[&str], window: &mut VisualTestContext| {
+        hub.update(window, |hub, cx| {
+            hub.live.sessions = ids
+                .iter()
+                .map(|id| LiveSession {
+                    activity: Activity::Idle,
+                    cwd: Some(rig.at("one")),
+                    ..live_session(id, None)
+                })
+                .collect();
+            cx.notify();
+        });
+        let moved = frames(window) > 0;
+        for _ in 0..40 {
+            window.executor().advance_clock(Duration::from_millis(50));
+            frames(window);
+        }
+        (moved, frames(window))
+    };
+    window.simulate_keystrokes("ctrl-shift-s");
+    list(&["two", "three"], &mut window);
+    assert_eq!(list(&["three", "two"], &mut window), (true, 0));
+    assert_eq!(list(&["two", "two"], &mut window).1, 0);
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
 fn the_title_counts_the_sessions_that_need_you(cx: &mut TestAppContext) {
     let rig = Rig::new("title", cx);
     let state = State {

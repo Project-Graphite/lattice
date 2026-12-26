@@ -9,7 +9,7 @@ use super::{Hub, Open, heading, icon, log_lines, panel_header, row, tool};
 use crate::debug::adapters::{for_file, kind, prepared};
 use crate::debug::configs::{self, Choice, Place};
 use crate::files;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{ink, mono};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -298,7 +298,7 @@ impl DebugPanel {
         let code = |text: SharedString| {
             div()
                 .truncate()
-                .font_family(MONO_FONT)
+                .font_family(mono(cx))
                 .text_size(px(12.))
                 .child(text)
         };
@@ -396,7 +396,9 @@ impl DebugPanel {
                             .w(px(14.))
                             .flex_shrink_0()
                             .when(variable.reference > 0, |this| {
-                                this.child(chevron(node.open, 12.).text_color(ink.muted))
+                                this.child(
+                                    chevron(key.clone(), node.open, 12.).text_color(ink.muted),
+                                )
                             }),
                     )
                     .child(
@@ -644,7 +646,7 @@ impl Render for DebugPanel {
                 }))
                 .when(going, |this| {
                     this.child(
-                        div().p_2().font_family(MONO_FONT).child(
+                        div().p_2().font_family(mono(cx)).child(
                             Input::new(&self.console)
                                 .small()
                                 .prefix(icon(IconName::ChevronRight, 13.).text_color(ink.muted)),

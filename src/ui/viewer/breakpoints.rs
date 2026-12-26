@@ -1,7 +1,7 @@
 use super::FileTab;
 use super::lines;
 use super::text::{self, Code};
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{ink, mono};
 use crate::ui::Hub;
 use crate::ui::debugger::{Debugger, DebuggerEvent};
 use gpui_kit::component::Sizable;
@@ -254,7 +254,7 @@ impl FileTab {
         Some(
             text::popover(top, ink(cx))
                 .p_1()
-                .font_family(MONO_FONT)
+                .font_family(mono(cx))
                 .child(Input::new(input).small().appearance(false)),
         )
     }

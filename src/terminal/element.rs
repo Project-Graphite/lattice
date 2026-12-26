@@ -1,5 +1,5 @@
 use super::{GridSize, Terminal};
-use crate::theme::{Ink, MONO_FONT, ink};
+use crate::theme::{Ink, ink, mono};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
@@ -109,7 +109,7 @@ fn drawn(flags: Flags, linked: bool) -> Flags {
     drawn
 }
 
-fn run(drawn: Flags, color: Hsla, len: usize) -> TextRun {
+fn run(family: &SharedString, drawn: Flags, color: Hsla, len: usize) -> TextRun {
     TextRun {
         len,
         font: Font {
@@ -123,7 +123,7 @@ fn run(drawn: Flags, color: Hsla, len: usize) -> TextRun {
             } else {
                 FontStyle::Normal
             },
-            ..font(MONO_FONT)
+            ..font(family.clone())
         },
         color,
         background_color: None,
@@ -190,7 +190,8 @@ impl Element for TerminalElement {
         let terminal = self.terminal.read(cx);
         let (font_size, row) = (terminal.font_size, 1.08 * terminal.line_spacing.max(1.));
         let text = window.text_system().clone();
-        let font_id = text.resolve_font(&font(MONO_FONT));
+        let family = mono(cx);
+        let font_id = text.resolve_font(&font(family.clone()));
         let cell = size(
             text.ch_advance(font_id, font_size)
                 .unwrap_or(font_size * 0.6),
@@ -318,7 +319,7 @@ impl Element for TerminalElement {
             let drawn = drawn(current.flags, linked);
             match ready.runs.last_mut() {
                 Some(last) if ready.drawn == drawn && last.color == look.fg => last.len += len,
-                _ => ready.runs.push(run(drawn, look.fg, len)),
+                _ => ready.runs.push(run(&family, drawn, look.fg, len)),
             }
             ready.drawn = drawn;
             ready.next = column + width;
@@ -352,6 +353,7 @@ impl Element for TerminalElement {
                             under.c.to_string().into(),
                             font_size,
                             &[run(
+                                &family,
                                 drawn(under.flags, false),
                                 ink.background,
                                 under.c.len_utf8(),
@@ -367,7 +369,7 @@ impl Element for TerminalElement {
                 font_size,
                 &[TextRun {
                     background_color: Some(ink.overlay),
-                    ..run(Flags::UNDERLINE, ink.text, marked.len())
+                    ..run(&family, Flags::UNDERLINE, ink.text, marked.len())
                 }],
                 None,
             );

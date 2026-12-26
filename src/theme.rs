@@ -1,13 +1,82 @@
 use crate::mods::Look;
-use crate::settings::{Appearance, ThemeName};
+use crate::settings::{Accent, Appearance, Corners, ThemeName};
 use gpui_kit::component::{ActiveTheme, Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance};
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px};
 use serde::Deserialize;
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub use crate::system::{DISPLAY_FONT, FONT, MONO_FONT};
+
+const USUAL_RADIUS: f32 = 6.;
+const ON_ACCENT: u32 = 0x16_161A;
+
+thread_local! {
+    static RADIUS: Cell<f32> = const { Cell::new(USUAL_RADIUS) };
+}
+
+fn rounded(usual: f32, radius: f32) -> f32 {
+    if radius < USUAL_RADIUS {
+        usual * radius / USUAL_RADIUS
+    } else {
+        usual + radius - USUAL_RADIUS
+    }
+}
+
+pub fn corner(usual: f32) -> Pixels {
+    px(rounded(usual, RADIUS.get()))
+}
+
+pub fn radius_of(corners: Corners) -> Option<u32> {
+    match corners {
+        Corners::Sharp => Some(1),
+        Corners::Usual => None,
+        Corners::Round => Some(12),
+    }
+}
+
+pub fn corner_of(corners: Corners, usual: f32) -> Pixels {
+    px(rounded(
+        usual,
+        radius_of(corners).map_or(USUAL_RADIUS, |radius| radius as f32),
+    ))
+}
+
+pub fn accent_and_yours(theme: ThemeName, accent: Accent, cx: &App) -> [Hsla; 2] {
+    let mut look = Look::default();
+    tint(&mut look, accent);
+    let Source { dark, light, .. } = Source::of(theme, &look);
+    let side = if cx.theme().is_dark() { dark } else { light };
+    ["$accent", "$yours"].map(|name| side.colour(name))
+}
+
+pub fn mono(cx: &App) -> SharedString {
+    cx.theme().mono_font_family.clone()
+}
+
+pub fn tint(look: &mut Look, accent: Accent) {
+    let Some((dark, light)) = accent.shades() else {
+        return;
+    };
+    for (colours, [accent, hover, pressed, yours]) in
+        [(&mut look.dark, dark), (&mut look.light, light)]
+    {
+        colours.extend(
+            [
+                ("accent", accent),
+                ("link", accent),
+                ("mark", accent),
+                ("accent_hover", hover),
+                ("accent_pressed", pressed),
+                ("yours", yours),
+            ]
+            .map(|(name, colour)| (name.to_owned(), colour)),
+        );
+    }
+    look.dark.insert("on_accent".to_owned(), ON_ACCENT);
+}
 
 pub struct Ink {
     pub background: Hsla,
@@ -216,16 +285,22 @@ pub fn paint(look: &Look, cx: &mut App) {
 fn show(cx: &mut App) {
     let Shown { chosen, look, .. } = cx.global::<Shown>();
     let source = Source::of(chosen.0, look);
+    let radius = look.radius.map_or(USUAL_RADIUS, |radius| radius as f32);
+    RADIUS.set(radius);
+    let code_font = look
+        .code_font
+        .as_ref()
+        .filter(|font| cx.text_system().all_font_names().contains(font))
+        .map_or_else(|| MONO_FONT.into(), |font| font.clone().into());
     let [dark, light] = [(&source.dark, "dark"), (&source.light, "light")].map(|(side, mode)| {
         let mut theme = side.filled(&source.name, mode);
-        if let Some(radius) = look.radius {
-            theme["radius"] = radius.into();
-            theme["radius.lg"] = (radius + 4).into();
+        for (name, usual) in [("radius", USUAL_RADIUS), ("radius.lg", 10.)] {
+            theme[name] = (rounded(usual, radius).round() as u32).into();
         }
         let mut theme =
             serde_json::from_value::<ThemeConfig>(theme).expect("the bundled theme is valid");
         theme.font_family = Some(FONT.into());
-        theme.mono_font_family = Some(MONO_FONT.into());
+        theme.mono_font_family = Some(SharedString::clone(&code_font));
         Rc::new(theme)
     });
     Theme::update(cx, |theme| {
@@ -262,16 +337,19 @@ pub fn dark() -> Ink {
 #[cfg(test)]
 mod tests {
     use super::Source;
+    use super::{rounded, tint};
     use crate::mods::Look;
-    use crate::settings::ThemeName;
+    use crate::settings::{Accent, ThemeName};
     use serde_json::Value;
     use std::collections::BTreeSet;
 
-    fn themes() -> Vec<Value> {
+    fn themes(accent: Accent) -> Vec<Value> {
+        let mut look = Look::default();
+        tint(&mut look, accent);
         ThemeName::ALL
             .into_iter()
             .flat_map(|theme| {
-                let source = Source::of(theme, &Look::default());
+                let source = Source::of(theme, &look);
                 [(&source.dark, "dark"), (&source.light, "light")].map(|(side, mode)| {
                     let mut theme = side.filled(&source.name, mode);
                     for name in ["yours", "yours_text", "mark", "surface"] {
@@ -302,7 +380,10 @@ mod tests {
 
     #[test]
     fn words_are_readable_and_what_you_said_stands_out() {
-        for theme in themes() {
+        for theme in Accent::CHOICES
+            .into_iter()
+            .flat_map(|(_, accent)| themes(accent))
+        {
             let name = &theme["name"];
             let own = |name: &str| theme[name].as_str().unwrap();
             let colour = |name: &str| theme["colors"][name].as_str().unwrap();
@@ -357,8 +438,18 @@ mod tests {
     }
 
     #[test]
+    fn corners_keep_their_order_however_round_they_are() {
+        for radius in [0., 1., 6., 12., 16.] {
+            let shown = [4., 6., 8., 10.].map(|usual| rounded(usual, radius));
+            assert!(shown.is_sorted() && shown[0] >= 0., "{radius}: {shown:?}");
+        }
+        assert_eq!(rounded(8., 6.), 8.);
+        assert_eq!(rounded(8., 0.), 0.);
+    }
+
+    #[test]
     fn code_is_coloured_and_readable_on_everything_it_sits_on() {
-        for theme in themes() {
+        for theme in themes(Accent::OfTheTheme) {
             let highlight = &theme["highlight"];
             let behind = [
                 &highlight["editor.background"],

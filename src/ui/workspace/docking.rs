@@ -5,7 +5,7 @@ use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
 use crate::live::Activity;
 use crate::panes::Rect;
 use crate::settings::Shared;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
 use crate::ui::mod_panel::ModPanel;
@@ -769,7 +769,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .cursor_pointer()
                     .text_color(if on { ink.text } else { ink.muted })
                     .when(on, |this| this.bg(ink.overlay))
@@ -796,7 +796,7 @@ impl Workspace {
         let (shade, line) = (ink.text.opacity(0.09), ink.text.opacity(0.45));
         div()
             .id(id)
-            .rounded(px(9.))
+            .rounded(corner(9.))
             .border_2()
             .border_dashed()
             .border_color(ink.outline_strong)
@@ -1044,7 +1044,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(9.))
+            .rounded(corner(9.))
             .border_2()
             .border_dashed()
             .border_color(ink.outline_strong)

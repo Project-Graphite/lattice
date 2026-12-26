@@ -13,7 +13,7 @@ use crate::ask;
 use crate::files;
 
 use crate::live::InBeacon;
-use crate::theme::{DISPLAY_FONT, ink};
+use crate::theme::{DISPLAY_FONT, corner, ink};
 use crate::wsl;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -630,7 +630,7 @@ impl Asker {
             .h(px(ROW))
             .px_3()
             .gap_2p5()
-            .rounded(px(7.))
+            .rounded(corner(7.))
             .cursor_pointer()
             .text_size(px(13.))
             .text_color(if picked { ink.text } else { ink.muted })
@@ -662,7 +662,7 @@ fn pill(id: &'static str, on: bool, cx: &App) -> Stateful<Div> {
         .h(px(28.))
         .px_2p5()
         .gap_1p5()
-        .rounded(px(7.))
+        .rounded(corner(7.))
         .border_1()
         .border_color(ink.outline)
         .cursor_pointer()
@@ -685,7 +685,7 @@ impl Render for Asker {
             .bg(cx.theme().popover)
             .border_1()
             .border_color(ink.outline_strong)
-            .rounded(px(14.))
+            .rounded(corner(14.))
             .shadow_lg()
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 match &this.list {
@@ -740,7 +740,7 @@ impl Render for Asker {
                                 .truncate()
                                 .px_2()
                                 .py_0p5()
-                                .rounded(px(6.))
+                                .rounded(corner(6.))
                                 .bg(ink.raised)
                                 .text_size(px(12.))
                                 .text_color(ink.muted)

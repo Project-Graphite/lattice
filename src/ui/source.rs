@@ -13,7 +13,7 @@ use super::parts::{
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
 use crate::ui::parts::small_button;
 use crate::watch::{self, Watch};
 use crate::wsl;
@@ -764,7 +764,7 @@ impl SourcePanel {
                     .h(ROW)
                     .gap_1p5()
                     .cursor_pointer()
-                    .child(chevron(!folded, 12.).text_color(ink.muted))
+                    .child(chevron(section.name(), !folded, 12.).text_color(ink.muted))
                     .child(heading(section.name(), cx))
                     .child(quiet(11.5, count.to_string(), cx).flex_1())
                     .children(self.header_tool(section, cx))
@@ -790,7 +790,7 @@ impl SourcePanel {
                         tinted(12., color, file.change.letter())
                             .w(px(12.))
                             .flex_shrink_0()
-                            .font_family(MONO_FONT),
+                            .font_family(mono(cx)),
                     )
                     .child(div().flex_shrink_0().max_w(px(200.)).truncate().child(name))
                     .child(quiet(11.5, folder, cx).flex_1().min_w_0().truncate())
@@ -885,7 +885,7 @@ impl SourcePanel {
                     .child(
                         quiet(11.5, commit.hash.clone(), cx)
                             .flex_shrink_0()
-                            .font_family(MONO_FONT),
+                            .font_family(mono(cx)),
                     )
                     .children(names(&commit.refs, cx))
                     .child(one_line(commit.subject.clone()))
@@ -930,7 +930,7 @@ impl SourcePanel {
                             .h(px(26.))
                             .px_2()
                             .gap_1p5()
-                            .rounded(px(6.))
+                            .rounded(corner(6.))
                             .bg(ink.raised)
                             .cursor_pointer()
                             .hover(|style| style.bg(ink.overlay))
@@ -1074,7 +1074,7 @@ fn names(refs: &[String], cx: &App) -> Vec<Div> {
                 .min_w(px(28.))
                 .max_w(px(96.))
                 .px_1()
-                .rounded(px(4.))
+                .rounded(corner(4.))
                 .border_1()
                 .border_color(if current {
                     ink.muted

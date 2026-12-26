@@ -10,7 +10,7 @@ use crate::agents::{Agent, Origin};
 use crate::files;
 use crate::finder::{self, Cache, Matcher};
 use crate::settings::Shared;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, kbd::Kbd, v_flex};
@@ -744,7 +744,7 @@ impl Render for Palette {
             .bg(cx.theme().popover)
             .border_1()
             .border_color(ink.outline_strong)
-            .rounded(px(12.))
+            .rounded(corner(12.))
             .shadow_lg()
             .overflow_hidden()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -804,7 +804,7 @@ impl Render for Palette {
                                         .right(px(8.))
                                         .top(glide("picked", y, true, window, cx))
                                         .h(px(ROW))
-                                        .rounded(px(7.))
+                                        .rounded(corner(7.))
                                         .bg(ink.overlay),
                                 )
                                 .children(self.headings.iter().map(|(kind, y)| {

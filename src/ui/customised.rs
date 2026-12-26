@@ -11,6 +11,7 @@ use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
 use crate::terminal::Launch;
+use crate::theme;
 use crate::watch;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
@@ -87,6 +88,11 @@ impl Hub {
             look.radius = next.radius.or(look.radius);
             look.hide.extend(next.hide.iter().cloned());
         }
+        let own = &self.settings;
+        theme::tint(&mut look, own.accent);
+        look.compact = own.compact.then_some(true).or(look.compact);
+        look.radius = theme::radius_of(own.corners).or(look.radius);
+        look.code_font.clone_from(&own.code_font);
         look
     }
 

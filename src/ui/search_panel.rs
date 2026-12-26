@@ -595,7 +595,10 @@ impl SearchPanel {
                     .to_owned();
                 base.pl_2()
                     .pr_2()
-                    .child(chevron(!self.folded.contains(&file), 12.).text_color(ink.muted))
+                    .child(
+                        chevron(("folded", file), !self.folded.contains(&file), 12.)
+                            .text_color(ink.muted),
+                    )
                     .child(icon(file_icon(&name), 14.).text_color(ink.muted))
                     .child(div().flex_shrink_0().child(name))
                     .child(

@@ -3,7 +3,7 @@ use super::{BOTTOM, DeedOn, Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::system::WINDOW_BUTTONS;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
 use crate::ui::parts::{cross, menu_item};
@@ -427,7 +427,7 @@ impl Workspace {
         let cell = (pane << 32) + id * 2 + row as u64;
         let pill = h_flex()
             .size_full()
-            .rounded(px(7.))
+            .rounded(corner(7.))
             .when(!active, |this| {
                 this.group_hover("tab", |style| style.bg(ink.raised).text_color(ink.text))
             })
@@ -457,7 +457,10 @@ impl Workspace {
                             .size(px(18.))
                             .flex_shrink_0()
                             .when(tight && !has_mark, |this| {
-                                this.absolute().right(px(5.)).top(px(5.)).rounded(px(4.))
+                                this.absolute()
+                                    .right(px(5.))
+                                    .top(px(5.))
+                                    .rounded(corner(4.))
                             })
                             .children(mark.map(|mark| {
                                 div()
@@ -584,7 +587,7 @@ impl Workspace {
                     .top(glide(key("pill-y"), y, moves, window, cx))
                     .w(glide(key("pill-w"), wide, moves, window, cx))
                     .h(px(PILL))
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .map(|this| {
                         if focused {
                             this.bg(ink.overlay)
@@ -772,7 +775,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .border_1()
                     .border_color(transparent_black())
                     .map(|this| {

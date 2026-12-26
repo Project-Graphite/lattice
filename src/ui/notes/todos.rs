@@ -1,7 +1,7 @@
 use super::lists::listed;
 use super::{NotesPanel, View};
 use crate::strata::{Page, Task as Todo, date_in, split_due};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::parts::HubExt;
 use crate::ui::{Open, empty, row};
 use gpui_kit::assets::IconName;
@@ -161,7 +161,7 @@ impl NotesPanel {
                     .id(("finish", at))
                     .size(px(15.))
                     .flex_shrink_0()
-                    .rounded(px(4.))
+                    .rounded(corner(4.))
                     .border_1()
                     .border_color(ink.muted)
                     .cursor_pointer()

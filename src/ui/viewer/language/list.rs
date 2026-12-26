@@ -1,5 +1,5 @@
 pub use super::answers::Spot;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::row;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
@@ -194,7 +194,7 @@ impl Render for List {
             .max_w_full()
             .p_1()
             .gap_1()
-            .rounded(px(10.))
+            .rounded(corner(10.))
             .border_1()
             .border_color(colours.outline_strong)
             .bg(colours.surface)
