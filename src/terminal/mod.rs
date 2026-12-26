@@ -640,6 +640,8 @@ impl Terminal {
                 }
                 if *bytes == *b"\r" {
                     self.sent |= std::mem::take(&mut self.drafted) || self.unsent().is_some();
+                } else if self.has_prompt() {
+                    self.drafted = false;
                 }
                 self.type_text(bytes, cx);
             }

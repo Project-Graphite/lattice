@@ -5,6 +5,16 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 const TITLE_CHARS: usize = 120;
+const ADDED_BY_AGENTS: [&str; 8] = [
+    "agent-",
+    "bash-",
+    "command-",
+    "cross-session-",
+    "local-command-",
+    "system-",
+    "task-",
+    "user-prompt-",
+];
 
 pub fn of(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -58,10 +68,11 @@ pub fn spoken(text: &str) -> Option<String> {
 
 fn unwrapped(text: &str) -> Option<&str> {
     let name = text.strip_prefix('<')?.split(['>', ' ', '\n']).next()?;
+    let is_added = name.contains('_')
+        || name == "skill"
+        || ADDED_BY_AGENTS.iter().any(|start| name.starts_with(start));
     let close = format!("</{name}>");
-    let at = text
-        .find(&close)
-        .filter(|_| name.contains(['-', '_']) || name == "skill")?;
+    let at = text.find(&close).filter(|_| is_added)?;
     Some(text[at + close.len()..].trim_start())
 }
 
@@ -124,6 +135,11 @@ mod tests {
         assert_eq!(
             spoken("<T> is not used").as_deref(),
             Some("<T> is not used")
+        );
+        assert_eq!(
+            spoken("<task-notification>a</task-notification>\n<my-button>Save</my-button> is off")
+                .as_deref(),
+            Some("<my-button>Save</my-button> is off")
         );
     }
 

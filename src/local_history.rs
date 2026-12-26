@@ -97,7 +97,7 @@ fn holds_a_key(bytes: &[u8]) -> bool {
 }
 
 fn ignored(path: &Path) -> bool {
-    let Some(parent) = path.parent().filter(|parent| git::root(parent).is_some()) else {
+    let Some(parent) = path.parent().filter(|parent| git::place(parent).is_some()) else {
         return false;
     };
     git::command(parent)
@@ -288,6 +288,10 @@ mod tests {
             keep_bytes(&data, &root.join(name), b"text", Why::Saved).unwrap();
             assert!(versions(&data, &root.join(name)).is_empty(), "{name}");
         }
+        git::run(&root, &["config", "filter.a.clean", "echo"]).unwrap();
+        assert!(git::held_back(&root).is_some());
+        keep_bytes(&data, &root.join("built.txt"), b"text", Why::Saved).unwrap();
+        assert!(versions(&data, &root.join("built.txt")).is_empty());
         let pasted = root.join("notes.txt");
         let key = b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n";
         keep_bytes(&data, &pasted, key, Why::Saved).unwrap();

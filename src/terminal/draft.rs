@@ -274,6 +274,7 @@ impl Terminal {
             return false;
         };
         if !typed.is_empty() {
+            self.drafted = false;
             self.type_text(typed.into_bytes(), cx);
         }
         cx.notify();
@@ -337,7 +338,7 @@ impl Terminal {
 mod tests {
     use super::*;
     use crate::settings::Settings;
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::{Entity, KeyDownEvent, TestAppContext};
 
     const RULE: &str = "────────────────────────────────────────────────────────────";
 
@@ -470,6 +471,36 @@ mod tests {
             assert_eq!(press(&empty, "ctrl-a", cx), None);
             assert!(empty.read_with(cx, |empty, _| empty.has_prompt()
                 && empty.unsent().is_none()));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_erased_draft_is_not_sent_with_enter(cx: &mut TestAppContext) {
+        let empty = format!("{RULE}\n❯ \n{RULE}");
+        let begun = format!("{RULE}\n❯ men\n{RULE}");
+        for (screen, cursor, keys, is_sent) in [
+            (empty.as_str(), (1, 2), "enter", true),
+            (&empty, (1, 2), "backspace enter", false),
+            (&begun, (1, 5), "backspace enter", true),
+            (&begun, (1, 5), "ctrl-a backspace", false),
+            ("Name: men", (0, 9), "backspace enter", true),
+        ] {
+            let terminal = shown(screen, cursor, cx);
+            let window = cx.add_empty_window();
+            window.update(|window, cx| {
+                terminal.update(cx, |terminal, cx| {
+                    (terminal.exit_code, terminal.drafted) = (None, true);
+                    for key in keys.split(' ') {
+                        let event = KeyDownEvent {
+                            keystroke: Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        terminal.key_down(&event, window, cx);
+                    }
+                    assert_eq!(terminal.sent, is_sent, "{screen} {keys}");
+                });
+            });
         }
     }
 

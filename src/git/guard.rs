@@ -6,7 +6,10 @@ use std::sync::{PoisonError, RwLock};
 
 static TRUSTED: RwLock<BTreeMap<PathBuf, bool>> = RwLock::new(BTreeMap::new());
 const STARTS_PROGRAMS: [(&str, &[&str]); 10] = [
-    ("core", &["sshcommand", "gitproxy"]),
+    (
+        "core",
+        &["alternaterefscommand", "askpass", "gitproxy", "sshcommand"],
+    ),
     ("credential", &["helper"]),
     ("diff", &["external", "command", "textconv"]),
     ("filter", &["clean", "smudge", "process"]),
@@ -111,6 +114,7 @@ mod tests {
             "[Filter \"a]b\"] Process=run this",
             "[core]\n\tbare = false\n[diff.words]\ntextconv = run this",
             "[include]\n\tpath = ../elsewhere",
+            "[core]\n\taskPass = run this",
             "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f; run this",
         ] {
             assert!(starts_programs(config), "{config}");

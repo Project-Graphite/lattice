@@ -89,6 +89,15 @@ pub const TITLE: &str = "Lattice";
 pub const IDENTITY: &str = "ProjectGraphite.Lattice";
 const PROVEN_AFTER: Duration = Duration::from_secs(3);
 
+fn keep_named_folders_in_place() {
+    for name in ["LATTICE_DATA", "BEACON_HOME"] {
+        let named = std::env::var_os(name).and_then(|named| std::path::absolute(named).ok());
+        if let Some(folder) = named {
+            unsafe { std::env::set_var(name, folder) };
+        }
+    }
+}
+
 fn paths() -> Result<Paths, String> {
     let missing = || format!("{} did not say where your user folder is", system::NAME);
     let data = std::env::var_os("LATTICE_DATA")
@@ -266,6 +275,7 @@ fn main() {
     let plain = first == Some("--plain") || system::shift_is_held();
     forget_the_parent_session();
     let_terminals_find_lattice();
+    keep_named_folders_in_place();
     let paths = match paths() {
         Ok(paths) => paths,
         Err(problem) => return system::tell(&problem),

@@ -169,7 +169,8 @@ A folder becomes the folder you work in; a file opens in a tab. They appear in s
 | `hide` | Parts to hide: `status-bar`, `workspace-button` (the workspace's name in the status bar), `workspace-strip` (the strip at the top), `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits` |
 
 A look change asks for nothing new: it applies while the mod is on. When two mods set the same
-thing, the one later by name wins. What you choose under **Settings > Look** wins over a mod.
+thing, the one later by name wins. What you choose under **Settings > Look** wins over
+a mod; **Usual** there leaves it to the mods.
 
 ## What a mod cannot do
 

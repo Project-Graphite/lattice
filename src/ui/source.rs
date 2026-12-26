@@ -1114,7 +1114,7 @@ impl Render for SourcePanel {
                 (_, None) if self.nearby.held_back.is_some() => this.child(empty(
                     IconName::ShieldAlert,
                     "This repository can start programs",
-                    "Its own Git settings name programs to run. Trust it only if you know where it comes from.",
+                    "Its own Git settings name programs to run. Trust the folder only if you know where it comes from: code help and debuggers may then start in it too.",
                     Some(
                         small_button("trust-repository", "Trust it")
                             .outline()

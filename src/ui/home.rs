@@ -162,7 +162,7 @@ impl Home {
             )
     }
 
-    fn live(&self, session: &LiveSession, cx: &App) -> AnyElement {
+    fn live(&self, at: usize, session: &LiveSession, cx: &App) -> AnyElement {
         let ink = ink(cx);
         let place = [
             session.cwd.as_deref().map(files::name),
@@ -225,7 +225,7 @@ impl Home {
                     ),
             )
             .on_click(opens(&self.hub, Open::Session(session.id.clone())));
-        lit(SharedString::from(session.id.clone()), card).into_any_element()
+        lit(("live", at), card).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -648,7 +648,10 @@ impl Render for Home {
                                         .grid()
                                         .grid_cols(columns as u16)
                                         .children(
-                                            sessions.iter().map(|session| self.live(session, cx)),
+                                            sessions
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(at, session)| self.live(at, session, cx)),
                                         )
                                         .children((0..blanks).map(|_| div().bg(ink.background)))
                                 },
