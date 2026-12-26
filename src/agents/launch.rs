@@ -233,12 +233,7 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
     [flag, &session.id]
 }
 
-pub fn serve(session: &SessionRecord, is_unchecked: bool, home: &Path) -> Result<Launch, String> {
-    let args = match session.agent {
-        Agent::Codex => vec!["app-server"],
-        _ if is_unchecked => vec!["acp", "--dangerously-skip-permissions"],
-        _ => vec!["acp"],
-    };
+fn started_beside(session: &SessionRecord, args: Vec<&str>, home: &Path) -> Result<Launch, String> {
     if let Some(cwd) = session.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
         return Err(format!("{} no longer exists", cwd.display()));
     }
@@ -248,6 +243,34 @@ pub fn serve(session: &SessionRecord, is_unchecked: bool, home: &Path) -> Result
         session.cwd.clone(),
         home,
     )
+}
+
+pub fn branch(session: &SessionRecord, more: &[&str], home: &Path) -> Result<Launch, String> {
+    let mut args = vec![
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--resume",
+        &session.id,
+        "--fork-session",
+        "--strict-mcp-config",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+    ];
+    args.extend(more);
+    started_beside(session, args, home)
+}
+
+pub fn serve(session: &SessionRecord, is_unchecked: bool, home: &Path) -> Result<Launch, String> {
+    let args = match session.agent {
+        Agent::Codex => vec!["app-server"],
+        _ if is_unchecked => vec!["acp", "--dangerously-skip-permissions"],
+        _ => vec!["acp"],
+    };
+    started_beside(session, args, home)
 }
 
 pub fn powershell_quoted(text: &str) -> String {
@@ -445,6 +468,24 @@ mod tests {
             format!("cd {quoted}; codex resume abc")
         );
         assert_eq!(powershell_quoted(r"C:\it’s"), r"'C:\it’’s'");
+    }
+
+    #[test]
+    fn a_copy_runs_no_hooks_and_none_of_your_mcp_servers() {
+        let home = std::env::temp_dir().join(format!("lattice-branch-{}", std::process::id()));
+        let programs = home.join(".local").join("bin");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join(format!("claude{EXE_SUFFIX}")), "").unwrap();
+        let mut record = session(Agent::Claude, Origin::Terminal);
+        record.cwd = Some(home.clone());
+        let more = ["--resume-session-at", "row"];
+        let args = branch(&record, &more, &home).unwrap().args;
+        std::fs::remove_dir_all(home).unwrap();
+        let has = |words: &[&str]| args.windows(words.len()).any(|part| part == words);
+        assert!(has(&["--resume", "abc", "--fork-session"]));
+        assert!(has(&["--settings", r#"{"disableAllHooks":true}"#]));
+        assert!(has(&["--strict-mcp-config"]) && !has(&["--mcp-config"]));
+        assert!(args.ends_with(&more.map(str::to_owned)));
     }
 
     #[cfg(windows)]

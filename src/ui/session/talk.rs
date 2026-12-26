@@ -1,9 +1,11 @@
+use super::aside::ASIDE;
 use super::glance::Glance;
 use super::link::Notice;
 use super::{SessionEvent, SessionTab};
 use crate::agents::steps::Ending;
 use crate::agents::{Agent, launch};
 use crate::direct::claude::SAY_ONE_LINE;
+use crate::direct::{Offer, aside};
 use crate::live::Activity;
 use crate::theme::{Ink, ink, mono};
 use crate::ui::cast::model_name;
@@ -63,6 +65,7 @@ impl SessionTab {
             window,
             |this, _, event, window, cx| match event {
                 ComposerEvent::Changed => {
+                    this.reached = None;
                     if this.composer.read(cx).is_empty(cx) {
                         this.direct.notice = None;
                     } else if this.problem.is_none() && !this.can_take_over(cx) {
@@ -93,7 +96,18 @@ impl SessionTab {
     }
 
     pub(super) fn show_offers(&self, cx: &mut Context<Self>) {
-        let offers = self.direct.offers.clone();
+        let mut offers = self.direct.offers.clone();
+        if self.agent.is_some_and(aside::is_possible)
+            && let Some(commands) = &mut offers.commands
+        {
+            commands.retain(|known| known.key != ASIDE);
+            commands.push(Offer {
+                key: ASIDE.to_owned(),
+                name: ASIDE.to_owned(),
+                about: "Ask a side question".to_owned(),
+                opens_terminal: false,
+            });
+        }
         self.composer
             .update(cx, |composer, cx| composer.know(offers, cx));
     }
@@ -228,9 +242,11 @@ impl SessionTab {
         Some(message).filter(|message| !message.is_empty() && !self.direct.is_moving())
     }
 
-    fn send_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accepts = self.direct.notice.take();
-        if let Some(mut message) = self.written(cx).filter(|_| self.takes_messages(cx)) {
+        if let Some(mut message) = self.written(cx).filter(|_| self.takes_messages(cx))
+            && !self.asks_aside(&message, window, cx)
+        {
             message.accepts = accepts;
             self.tell(message, false, window, cx);
         }
@@ -279,6 +295,9 @@ impl SessionTab {
             }
             return;
         };
+        if self.asks_aside(&message, window, cx) || !self.is_done_going_back() {
+            return;
+        }
         if self.takes_words() {
             match self.answer_in_words(&message, cx) {
                 Ok(()) => self.clear_box(window, cx),
@@ -449,7 +468,7 @@ impl SessionTab {
         })
     }
 
-    fn bar(&self, id: &'static str, glyph: IconName, color: Hsla, text: String) -> Div {
+    pub(super) fn bar(&self, id: &'static str, glyph: IconName, color: Hsla, text: String) -> Div {
         h_flex()
             .min_h(px(36.))
             .gap_2()
@@ -667,6 +686,7 @@ impl SessionTab {
             self.bar("undelivered", IconName::TriangleAlert, ink.danger, words)
         }));
         rows.extend(self.notice(cx));
+        rows.extend(self.back_rows(cx));
         if self.direct.is_returning {
             let words = "The terminal opens when this turn ends".to_owned();
             rows.push(

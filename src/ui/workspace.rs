@@ -122,6 +122,8 @@ actions!(
         SwitchFolder,
         AskAgent,
         AddToMessage,
+        AskAside,
+        CopySession,
         TurnSession,
         ChooseFolder,
         NewSession,
@@ -301,7 +303,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 46] = [
+const DEEDS: [(&dyn Action, Deed); 48] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SendToStrata, Workspace::send_to_strata),
@@ -392,6 +394,22 @@ const DEEDS: [(&dyn Action, Deed); 46] = [
             view.update(cx, |view, cx| view.turn(window, cx));
         }
     }),
+    (&AskAside, |this, window, cx| {
+        if let Some(View::Session(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.begin_aside(window, cx));
+        }
+    }),
+    (&CopySession, |this, _, cx| {
+        if let Some(View::Session(view)) = this.active_view()
+            && let Some(id) = view.read(cx).id.clone()
+        {
+            this.hub.update(cx, |hub, cx| {
+                if hub.can_copy(&id) {
+                    hub.copy_session(&id, cx);
+                }
+            });
+        }
+    }),
     (&NewNote, |this, window, cx| {
         if !this.notes_shown(window, cx) {
             this.toggle_notes(window, cx);
@@ -437,7 +455,7 @@ fn pdf(path: &Path) -> Option<String> {
 fn subject_of(open: &Open) -> (Subject, Sort) {
     let diff = |root: &Path, what| (Subject::Diff(root.to_owned(), what), Sort::Diff);
     match open {
-        Open::Session(id) | Open::Message { session: id, .. } => {
+        Open::Session(id) | Open::Aside(id) | Open::Message { session: id, .. } => {
             (Subject::Session(id.clone()), Sort::Conversation)
         }
         Open::Resume(id) => (Subject::Session(id.clone()), Sort::Terminal),
@@ -1303,7 +1321,10 @@ impl Workspace {
     ) -> (View, Option<Subscription>) {
         let (hub, desk) = (self.hub.clone(), self.desk.clone());
         match open {
-            Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
+            Open::Session(id)
+            | Open::Resume(id)
+            | Open::Aside(id)
+            | Open::Message { session: id, .. } => {
                 let kept = hub.update(cx, |hub, _| hub.without_tab.remove(&id));
                 let view = match kept.filter(|view| view.read(cx).is_running(cx)) {
                     Some(view) => {
@@ -1650,7 +1671,10 @@ impl Workspace {
                 | Open::Ask { .. }
                 | Open::Tab { private: true, .. }
         );
-        if let Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } = &open
+        if let Open::Session(id)
+        | Open::Resume(id)
+        | Open::Aside(id)
+        | Open::Message { session: id, .. } = &open
             && let Some(at) = self.parked_session(id, cx)
         {
             self.show_space(at, window, cx);
@@ -1728,6 +1752,9 @@ impl Workspace {
                 let wanted = (place, kind, session);
                 view.update(cx, |view, cx| view.set_up(wanted, window, cx));
             }
+            (View::Session(view), Open::Aside(_)) => view.update(cx, |_, cx| {
+                cx.defer_in(window, |view, window, cx| view.begin_aside(window, cx));
+            }),
             (View::Session(view), Open::Message { query, place, .. }) => {
                 view.update(cx, |view, cx| view.look_for(query, place, window, cx));
             }
@@ -2958,10 +2985,23 @@ impl Workspace {
                     "Switch between the conversation and its terminal",
                     Box::new(TurnSession),
                 );
+                let copy: (IconName, _, Box<dyn Action>) = (
+                    IconName::GitFork,
+                    "Copy this session",
+                    Box::new(CopySession),
+                );
+                let aside: (IconName, _, Box<dyn Action>) = (
+                    IconName::MessageCircleQuestionMark,
+                    "Ask a side question",
+                    Box::new(AskAside),
+                );
+                let can_copy = view.id.as_ref().is_some_and(|id| hub.can_copy(id));
                 view.terminal
                     .iter()
                     .flat_map(|terminal| terminal.read(cx).palette_commands())
                     .chain(view.turns(cx).then_some(turn))
+                    .chain(can_copy.then_some(copy))
+                    .chain(view.can_ask_aside(cx).then_some(aside))
                     .collect()
             }
             _ => Vec::new(),

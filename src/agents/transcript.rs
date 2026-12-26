@@ -1,9 +1,9 @@
+use super::saved::Saved;
 use super::steps::{self, Outcome, Picture, Step};
 use super::{Agent, text};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 const TAIL_BYTES: u64 = 6 * 1024 * 1024;
@@ -53,34 +53,34 @@ pub struct Said {
 }
 
 pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
+    let saved = Saved::open(agent, path)?;
+    let size = saved.size()?;
     if from == 0 || size < from {
         Ok(Transcript {
             from_the_start: true,
-            ..part(agent, file, size.saturating_sub(TAIL_BYTES), size)?
+            ..part(agent, saved, size.saturating_sub(TAIL_BYTES), size)?
         })
     } else {
         Ok(Transcript {
             truncated: false,
-            ..part(agent, file, from, size)?
+            ..part(agent, saved, from, size)?
         })
     }
 }
 
 pub fn whole(agent: Agent, path: &Path) -> io::Result<Transcript> {
-    part(agent, File::open(path)?, 0, u64::MAX)
+    part(agent, Saved::open(agent, path)?, 0, u64::MAX)
 }
 
 pub fn around(agent: Agent, path: &Path, place: u64) -> io::Result<Transcript> {
     let from = place.saturating_sub(TAIL_BYTES / 2);
-    part(agent, File::open(path)?, from, from + TAIL_BYTES)
+    part(agent, Saved::open(agent, path)?, from, from + TAIL_BYTES)
 }
 
-fn part(agent: Agent, mut file: File, from: u64, until: u64) -> io::Result<Transcript> {
+fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Transcript> {
     let mut read_to = from.saturating_sub(1);
-    file.seek(SeekFrom::Start(read_to))?;
-    let mut reader = BufReader::new(file);
+    saved.go_to(read_to);
+    let mut reader = BufReader::new(saved);
     if from > 0 {
         read_to += reader.read_until(b'\n', &mut Vec::new())? as u64;
     }
@@ -190,6 +190,17 @@ fn user(text: &str, entries: &mut Vec<Entry>) {
     }
 }
 
+fn told(content: &Value, entries: &mut Vec<Entry>) {
+    user(text::of(content), entries);
+    for block in text::each(content) {
+        match block["type"].as_str() {
+            Some("text") => user(text::of(&block["text"]), entries),
+            Some("image") => entries.extend(steps::picture(block).map(Entry::Picture)),
+            _ => {}
+        }
+    }
+}
+
 fn reply(text: &str, on_the_way: bool, entries: &mut Vec<Entry>) {
     let text = text.trim().to_owned();
     if !text.is_empty() {
@@ -234,13 +245,7 @@ fn claude(line: &Value, read: &mut Found) {
                 let id = block["tool_use_id"].as_str()?.to_owned();
                 Some((id, steps::claude(line, block, alone)))
             }));
-            for block in blocks {
-                match block["type"].as_str() {
-                    Some("text") => user(text::of(&block["text"]), entries),
-                    Some("image") => entries.extend(steps::picture(block).map(Entry::Picture)),
-                    _ => {}
-                }
-            }
+            told(content, entries);
         }
         ("assistant", Value::Array(blocks)) => {
             let on_the_way = line["message"]["stop_reason"] == "tool_use";
@@ -266,7 +271,7 @@ fn claude(line: &Value, read: &mut Found) {
         ("attachment", _) => {
             let said = &line["attachment"];
             if said["type"] == "queued_command" && said["origin"]["kind"] == "human" {
-                user(text::of(&said["prompt"]), entries);
+                told(&said["prompt"], entries);
             }
         }
         ("system", _) if line["subtype"] == "compact_boundary" => {
@@ -596,10 +601,20 @@ mod tests {
 
     #[test]
     fn what_you_say_while_claude_works_is_yours() {
-        let queued = |kind: &str| json!({"type":"attachment","attachment":{"type":"queued_command","prompt":"Also this","origin":{"kind":kind}}});
+        let queued = |kind: &str, prompt: Value| json!({"type":"attachment","attachment":{"type":"queued_command","prompt":prompt,"origin":{"kind":kind}}});
         let read = |line: Value| entries(Agent::Claude, &line);
-        assert_eq!(read(queued("human")), [Entry::User("Also this".to_owned())]);
-        assert_eq!(read(queued("task")), []);
+        assert_eq!(
+            read(queued("human", json!("Also this"))),
+            [Entry::User("Also this".to_owned())]
+        );
+        assert_eq!(read(queued("task", json!("Also this"))), []);
+        let blocks = json!([{"type":"text","text":"Also this"},
+            {"type":"image","source":{"type":"base64","data":"iVBORw=="}}]);
+        let picture = Entry::Picture(std::sync::Arc::new(b"\x89PNG".to_vec()));
+        assert_eq!(
+            read(queued("human", blocks)),
+            [Entry::User("Also this".to_owned()), picture]
+        );
         let stopped = json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}});
         assert_eq!(read(stopped), [Entry::Mark(STOPPED.to_owned())]);
         let summarised = json!({"type":"system","subtype":"compact_boundary"});

@@ -11,6 +11,7 @@ mod companions;
 mod composer;
 mod context;
 mod controls;
+mod copies;
 mod customise;
 mod customised;
 mod deleting;
@@ -137,6 +138,7 @@ impl Paths {
 pub enum Open {
     Session(String),
     Resume(String),
+    Aside(String),
     Message {
         session: String,
         query: String,
@@ -430,6 +432,7 @@ impl Hub {
                     this.leave_out_deleted();
                     this.keep_names(cx);
                     this.leave_archive_to_codex(cx);
+                    this.know_copies();
                     if let Some(problem) = this.index.problem.clone() {
                         this.fail(format!("Session history: {problem}"), cx);
                     }

@@ -1,10 +1,10 @@
+use super::saved::Saved;
 use super::transcript::{self, Entry};
 use super::{Agent, text};
 use crate::{files, wsl};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +33,10 @@ pub enum Did {
     Made,
     Deleted(String),
     Wrote,
+    Replaced {
+        at: Option<usize>,
+        pieces: Vec<(String, String)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,11 +52,44 @@ pub struct Asked {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Whole {
+    pub at_ms: u64,
+    pub path: PathBuf,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct Record {
     pub edits: Vec<Edit>,
     pub asked: Vec<Asked>,
+    pub whole: Vec<Whole>,
+    pub moved: Vec<(u64, PathBuf)>,
     read_to: BTreeMap<PathBuf, u64>,
+    begun: BTreeMap<u64, (String, Vec<(String, String)>)>,
+}
+
+struct Made {
+    path: String,
+    did: Did,
+    whole: Option<String>,
+    is_moved: bool,
+}
+
+impl Made {
+    fn new(path: String, did: Did) -> Self {
+        Self {
+            path,
+            did,
+            whole: None,
+            is_moved: false,
+        }
+    }
+}
+
+pub fn uncut(agent: Agent, transcript: &Path) -> Option<PathBuf> {
+    let uncut = transcript.with_file_name("transcript_full.jsonl");
+    (agent == Agent::Antigravity && uncut.is_file()).then_some(uncut)
 }
 
 fn helpers(transcript: &Path) -> Vec<PathBuf> {
@@ -73,9 +110,11 @@ fn helpers(transcript: &Path) -> Vec<PathBuf> {
 
 impl Record {
     pub fn read_on(&mut self, agent: Agent, transcript: &Path) -> io::Result<()> {
+        let uncut = uncut(agent, transcript);
+        let transcript = uncut.as_deref().unwrap_or(transcript);
         let files = std::iter::once(transcript.to_owned())
             .chain(helpers(transcript))
-            .map(|file| Ok((fs::metadata(&file)?.len(), file)))
+            .map(|file| Ok((Saved::open(agent, &file)?.size()?, file)))
             .collect::<io::Result<Vec<_>>>()?;
         let shrank = |(size, file): &(u64, PathBuf)| Some(size) < self.read_to.get(file);
         if files.iter().any(shrank) {
@@ -90,11 +129,34 @@ impl Record {
         Ok(())
     }
 
+    pub fn read_helpers(
+        &mut self,
+        agent: Agent,
+        transcript: &Path,
+        until_ms: u64,
+    ) -> io::Result<()> {
+        let mut earlier = Self::default();
+        for file in helpers(transcript) {
+            if !self.read_to.contains_key(&file) {
+                earlier.read_file(agent, transcript, &file)?;
+            }
+        }
+        let edits = earlier.edits.into_iter();
+        self.edits
+            .extend(edits.filter(|edit| edit.at_ms < until_ms));
+        let whole = earlier.whole.into_iter();
+        self.whole
+            .extend(whole.filter(|whole| whole.at_ms < until_ms));
+        self.read_to.append(&mut earlier.read_to);
+        self.edits.sort_by_key(|edit| edit.at_ms);
+        Ok(())
+    }
+
     fn read_file(&mut self, agent: Agent, transcript: &Path, path: &Path) -> io::Result<()> {
         let mut read_to = self.read_to.get(path).copied().unwrap_or(0);
-        let mut file = File::open(path)?;
-        file.seek(SeekFrom::Start(read_to))?;
-        let mut reader = BufReader::with_capacity(1 << 20, file);
+        let mut saved = Saved::open(agent, path)?;
+        saved.go_to(read_to);
+        let mut reader = BufReader::with_capacity(1 << 20, saved);
         let distro = wsl::split(transcript).map(|(distro, _)| distro);
         let mut line = Vec::new();
         while reader.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
@@ -116,13 +178,27 @@ impl Record {
         let did = match agent {
             Agent::Claude => claude(line).into_iter().collect(),
             Agent::Codex => codex(line),
-            Agent::Antigravity => antigravity(line),
+            Agent::Antigravity => self.antigravity(line),
         };
-        self.edits.extend(did.into_iter().map(|(path, did)| Edit {
-            at_ms,
-            path: distro.map_or_else(|| PathBuf::from(&path), |distro| wsl::unc(distro, &path)),
-            did,
-        }));
+        for made in did {
+            let path = distro.map_or_else(
+                || PathBuf::from(&made.path),
+                |distro| wsl::unc(distro, &made.path),
+            );
+            self.whole.extend(made.whole.map(|text| Whole {
+                at_ms,
+                path: path.clone(),
+                text,
+            }));
+            if made.is_moved {
+                self.moved.push((at_ms, path.clone()));
+            }
+            self.edits.push(Edit {
+                at_ms,
+                path,
+                did: made.did,
+            });
+        }
         if own {
             self.asked.extend(
                 transcript::entries(agent, line)
@@ -134,6 +210,41 @@ impl Record {
             );
         }
     }
+
+    fn antigravity(&mut self, line: &Value) -> Vec<Made> {
+        let step = line["step_index"].as_u64().unwrap_or_default();
+        if line["type"] == "GENERIC" {
+            let begun = self.begun.remove(&step);
+            let done = begun.filter(|_| line["status"] == "DONE");
+            let once = text::of(&line["content"]).split_once("Made 1 replacement in ");
+            let at = once
+                .and_then(|(_, said)| said.split_once("starting at line "))
+                .and_then(|(_, at)| at.split(' ').next()?.parse().ok());
+            return done
+                .map(|(path, pieces)| Made::new(path, Did::Replaced { at, pieces }))
+                .into_iter()
+                .collect();
+        }
+        let mut made = Vec::new();
+        for (call, step) in text::each(&line["tool_calls"]).zip(step + 1..) {
+            let given = &call["args"];
+            let Some(path) = given["Path"].as_str() else {
+                continue;
+            };
+            let path = serde_json::from_str(path).unwrap_or_else(|_| path.to_owned());
+            if call["name"] == "write_file" {
+                made.push(Made::new(path, Did::Wrote));
+            } else if call["name"] == "edit_file" {
+                let several = text::each(&given["Edits"]);
+                let pieces = std::iter::once(given).chain(several).filter_map(|piece| {
+                    let side = |name: &str| piece[name].as_str().map(str::to_owned);
+                    side("Target").zip(side("Replacement"))
+                });
+                self.begun.insert(step, (path, pieces.collect()));
+            }
+        }
+        made
+    }
 }
 
 fn matters(agent: Agent, line: &str) -> bool {
@@ -143,7 +254,14 @@ fn matters(agent: Agent, line: &str) -> bool {
                 || line.contains("\"type\":\"user\"") && !line.contains("\"tool_result\"")
         }
         Agent::Codex => line.contains("\"FileChange\"") || line.contains("\"role\":\"user\""),
-        Agent::Antigravity => line.contains("\"write_file\"") || line.contains("\"USER_INPUT\""),
+        Agent::Antigravity => [
+            "\"write_file\"",
+            "\"edit_file\"",
+            "\"GENERIC\"",
+            "\"USER_INPUT\"",
+        ]
+        .iter()
+        .any(|mark| line.contains(mark)),
     }
 }
 
@@ -171,16 +289,18 @@ fn lines<'a>(written: impl Iterator<Item = &'a str>) -> Vec<Line> {
     lines
 }
 
-fn claude(line: &Value) -> Option<(String, Did)> {
+fn claude(line: &Value) -> Option<Made> {
     let done = &line["toolUseResult"];
-    let path = done["filePath"].as_str()?;
+    let path = done["filePath"].as_str()?.to_owned();
     let parts = done["structuredPatch"].as_array()?;
-    let did = if done["type"] == "create" {
-        Did::Made
+    Some(if done["type"] == "create" {
+        Made {
+            whole: done["content"].as_str().map(str::to_owned),
+            ..Made::new(path, Did::Made)
+        }
     } else {
-        Did::Changed(parts.iter().map(part).collect())
-    };
-    Some((path.to_owned(), did))
+        Made::new(path, Did::Changed(parts.iter().map(part).collect()))
+    })
 }
 
 pub fn part(part: &Value) -> Part {
@@ -210,7 +330,7 @@ pub fn parts(diff: &str) -> Vec<Part> {
     parts
 }
 
-fn codex(line: &Value) -> Vec<(String, Did)> {
+fn codex(line: &Value) -> Vec<Made> {
     let item = &line["payload"]["item"];
     if item["type"] != "FileChange" || item["status"] != "completed" {
         return Vec::new();
@@ -223,18 +343,13 @@ fn codex(line: &Value) -> Vec<(String, Did)> {
                 "delete" => Did::Deleted(change["content"].as_str()?.to_owned()),
                 _ => Did::Changed(parts(change["unified_diff"].as_str()?)),
             };
-            let path = change["move_path"].as_str().unwrap_or(path);
-            Some((path.to_owned(), did))
-        })
-        .collect()
-}
-
-fn antigravity(line: &Value) -> Vec<(String, Did)> {
-    text::each(&line["tool_calls"])
-        .filter(|call| call["name"] == "write_file")
-        .filter_map(|call| {
-            let path = call["args"]["Path"].as_str()?;
-            Some((path.trim_matches('"').replace(r"\\", r"\"), Did::Wrote))
+            let moved = change["move_path"].as_str();
+            let whole = change["content"].as_str().filter(|_| did == Did::Made);
+            Some(Made {
+                whole: whole.map(str::to_owned),
+                is_moved: moved.is_some(),
+                ..Made::new(moved.unwrap_or(path).to_owned(), did)
+            })
         })
         .collect()
 }
@@ -243,6 +358,7 @@ fn antigravity(line: &Value) -> Vec<(String, Did)> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs::{self, File};
     use std::io::Write;
 
     fn written(name: &str, lines: &[Value]) -> PathBuf {
@@ -332,6 +448,34 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_knows_what_the_helpers_of_its_original_did_before_it_was_made() {
+        let copy = written("copied-edits", &[edited("a.rs", 2, "one", "two")]);
+        let original = copy.with_file_name("original.jsonl");
+        let helpers = original.with_extension("").join("subagents");
+        fs::create_dir_all(&helpers).unwrap();
+        let made = |second: u32, name: &str| {
+            json!({"type":"user","timestamp":format!("1970-01-01T00:00:{second:02}Z"),
+                "message":{"content":[]},
+                "toolUseResult":{"type":"create","filePath":name,"content":"x","structuredPatch":[]}})
+        };
+        add(
+            &helpers.join("agent-1.jsonl"),
+            &[made(1, "b.rs"), made(8, "late.rs")],
+        );
+        let mut record = Record::default();
+        for _ in 0..2 {
+            record.read_on(Agent::Claude, &copy).unwrap();
+            record
+                .read_helpers(Agent::Claude, &original, 5_000)
+                .unwrap();
+            let paths = record.edits.iter().map(|edit| edit.path.to_str().unwrap());
+            assert_eq!(paths.collect::<Vec<_>>(), ["b.rs", "a.rs"]);
+            assert_eq!(record.whole.len(), 1);
+        }
+        fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn codex_and_antigravity_edits_read_the_same_way() {
         let path = written(
             "codex-edits",
@@ -382,6 +526,55 @@ mod tests {
                 path: PathBuf::from(r"C:\work\a.rs"),
                 did: Did::Wrote
             }]
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn antigravity_edits_are_read_from_its_uncut_log_once_they_are_done() {
+        let path = written("antigravity-uncut", &[]);
+        let edit = |step: u32, target: &str| {
+            json!({"type":"PLANNER_RESPONSE","step_index":step,"created_at":"1970-01-01T00:00:02Z",
+                "tool_calls":[
+                    {"name":"edit_file","args":{"Path":r"C:\work\a.rs","Target":target,"Replacement":"new"}},
+                    {"name":"edit_file","args":{"Path":r"C:\work\b.rs",
+                        "Edits":[{"Target":"one","Replacement":"two"}]}}]})
+        };
+        let done = |step: u32, status: &str, said: &str| {
+            json!({"type":"GENERIC","step_index":step,"status":status,
+                "created_at":"1970-01-01T00:00:03Z","content":said})
+        };
+        let once = r"Made 1 replacement in C:\work\a.rs starting at line 12 (+1/-1 lines).";
+        add(
+            &path.with_file_name("transcript_full.jsonl"),
+            &[
+                edit(4, "old"),
+                done(5, "DONE", once),
+                done(
+                    6,
+                    "DONE",
+                    r"Applied 1 edit (1 replacement) in C:\work\b.rs (+1/-1 lines).",
+                ),
+                edit(9, "refused"),
+                done(10, "ERROR", "No edits were applied"),
+            ],
+        );
+        let mut record = Record::default();
+        record.read_on(Agent::Antigravity, &path).unwrap();
+        let replaced = |path: &str, at, old: &str, new: &str| Edit {
+            at_ms: 3_000,
+            path: PathBuf::from(path),
+            did: Did::Replaced {
+                at,
+                pieces: vec![(old.to_owned(), new.to_owned())],
+            },
+        };
+        assert_eq!(
+            record.edits,
+            [
+                replaced(r"C:\work\a.rs", Some(12), "old", "new"),
+                replaced(r"C:\work\b.rs", None, "one", "two"),
+            ]
         );
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

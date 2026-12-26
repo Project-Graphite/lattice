@@ -30,6 +30,8 @@ pub fn replace(old: &Path, new: &Path) -> io::Result<()> {
     fs::rename(new, old)
 }
 
+pub fn keep_writers_out(_: &mut fs::OpenOptions, _: bool) {}
+
 pub fn links(path: &Path) -> u32 {
     fs::metadata(path).map_or(0, |file| file.nlink() as u32)
 }

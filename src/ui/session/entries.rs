@@ -13,6 +13,7 @@ use crate::ui::scripts::lasted;
 use crate::ui::viewer::media::linked;
 use crate::ui::{Open, icon, motion, tool};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
@@ -198,7 +199,13 @@ fn last_lines(text: &str, most: usize) -> String {
     lines[lines.len().saturating_sub(most)..].join("\n")
 }
 
-fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
+pub(super) fn copies_code(code: String) -> Button {
+    tool("copy-code", IconName::Copy, "Copy this code").on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+    })
+}
+
+pub(super) fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
     h_flex()
         .gap_1()
         .when(added > 0, |this| {
@@ -460,17 +467,14 @@ impl SessionTab {
                 .style(TextViewStyle::default().code_block(code))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
-                .code_block_actions(|block, _, _| {
-                    let code = block.code().to_string();
-                    tool("copy-code", IconName::Copy, "Copy this code").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                    })
-                })
+                .code_block_actions(|block, _, _| copies_code(block.code().to_string()))
                 .on_link_click(move |link, _, _, cx| {
                     let open = open_link(link, folder.as_deref());
                     hub.open(open, cx);
                 })
         };
+        let branches = self.branches(index, cx);
+        let is_reached = self.reached == Some(index);
         let this = cx.weak_entity();
         let copy = |text: &String, saves: bool| {
             let (text, saved, this) = (text.clone(), text.clone(), this.clone());
@@ -478,8 +482,16 @@ impl SessionTab {
                 .absolute()
                 .top_1()
                 .right_1()
-                .invisible()
-                .group_hover("said", |style| style.visible())
+                .map(|this| {
+                    if is_reached {
+                        return this.track_focus(&self.tools);
+                    }
+                    this.invisible()
+                        .group_hover("said", |style| style.visible())
+                })
+                .rounded(corner(6.))
+                .bg(ink.raised)
+                .children(branches)
                 .child(
                     tool(("copy", index), IconName::Copy, "Copy this message").on_click(
                         move |_, _, cx| {

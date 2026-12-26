@@ -3,11 +3,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CopyFileW, GetFileInformationByHandle, GetLongPathNameW,
-    MoveFileExW, ReplaceFileW,
+    BY_HANDLE_FILE_INFORMATION, CopyFileW, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    GetFileInformationByHandle, GetLongPathNameW, MoveFileExW, ReplaceFileW,
 };
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
@@ -62,6 +63,10 @@ pub fn replace(old: &Path, new: &Path) -> io::Result<()> {
             std::ptr::null(),
         )
     })
+}
+
+pub fn keep_writers_out(options: &mut fs::OpenOptions, can_move: bool) {
+    options.share_mode(FILE_SHARE_READ | if can_move { FILE_SHARE_DELETE } else { 0 });
 }
 
 pub fn links(path: &Path) -> u32 {

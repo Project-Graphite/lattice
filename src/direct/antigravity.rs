@@ -62,7 +62,28 @@ pub struct Antigravity {
     stops: usize,
 }
 
-fn trouble(error: &Value) -> String {
+pub(super) fn hello() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {"elicitation": {"form": {}}},
+        "clientInfo": {"name": "lattice", "version": env!("CARGO_PKG_VERSION")}
+    })
+}
+
+pub(super) fn outdated(message: &Value) -> Option<String> {
+    let version = message["result"]["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or_default();
+    let numbers = version
+        .split('.')
+        .filter_map(|number| number.parse().ok())
+        .collect::<Vec<u32>>();
+    (numbers[..] < OLDEST[..]).then(|| {
+        format!("Version {version} of the agent is too old for this. Update it, then try again")
+    })
+}
+
+pub(super) fn trouble(error: &Value) -> String {
     match error["code"].as_i64() {
         Some(-32000) => "You are signed out. Sign in from the terminal, then try again".to_owned(),
         Some(-32002) => "The agent has no conversation with this id any more".to_owned(),
@@ -224,17 +245,8 @@ impl Antigravity {
     }
 
     fn met(&mut self, message: &Value, out: &mut Out) {
-        let version = message["result"]["agentInfo"]["version"]
-            .as_str()
-            .unwrap_or_default();
-        let numbers = version
-            .split('.')
-            .filter_map(|number| number.parse().ok())
-            .collect::<Vec<u32>>();
-        if numbers[..] < OLDEST[..] {
-            out.tell(Event::Gone(Some(format!(
-                "Version {version} of the agent is too old for this view. Update it, then try again"
-            ))));
+        if let Some(problem) = outdated(message) {
+            out.tell(Event::Gone(Some(problem)));
         } else {
             let call = out.ask(
                 "session/resume",
@@ -829,14 +841,7 @@ impl Protocol for Antigravity {
     const MARKED: bool = true;
 
     fn begin(&mut self, out: &mut Out) {
-        let call = out.ask(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {"elicitation": {"form": {}}},
-                "clientInfo": {"name": "lattice", "version": env!("CARGO_PKG_VERSION")}
-            }),
-        );
+        let call = out.ask("initialize", hello());
         self.waits = Some((call, Waits::Hello));
     }
 

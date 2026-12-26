@@ -1,13 +1,16 @@
 use super::index::{Usage, UsageEntry};
 use super::limits::Limits;
 use super::{Agent, Origin, SessionRecord, Tally, read_only, text};
+use crate::wsl;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+const DATABASE: &str = "state_5.sqlite";
+const LONG: &str = r"\\?\";
 const TAIL_BYTES: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -26,29 +29,33 @@ fn names(home: &Path) -> HashMap<String, String> {
 }
 
 pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
-    let database = home.join("state_5.sqlite");
+    let database = home.join(DATABASE);
     if !database.is_file() {
         return Ok(Vec::new());
     }
     let mut names = names(home);
     let connection = read_only(&database)?;
-    let mut statement = connection.prepare(
+    let has_names = connection.prepare("SELECT name FROM threads").is_ok();
+    let name = if has_names { "name" } else { "NULL" };
+    let mut statement = connection.prepare(&format!(
         "SELECT id, rollout_path, updated_at, source, cwd, title, git_branch, archived, model, \
-         first_user_message FROM threads",
-    )?;
+         first_user_message, {name} FROM threads"
+    ))?;
     statement
         .query_map([], |row| {
             let id: String = row.get(0)?;
             let source: String = row.get(3)?;
             let title: String = row.get(5)?;
             let first: String = row.get(9)?;
+            let name: Option<String> = row.get(10)?;
             let title = names
                 .remove(&id)
+                .or(name)
                 .unwrap_or_else(|| text::titled([&title, &first]));
             let own_title = Some(text::titled([&first])).filter(|own| *own != title);
             let path = |at: usize| -> rusqlite::Result<PathBuf> {
                 let path: String = row.get(at)?;
-                Ok(path.trim_start_matches(r"\\?\").into())
+                Ok(path.trim_start_matches(LONG).into())
             };
             Ok(SessionRecord {
                 id,
@@ -72,6 +79,22 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             })
         })?
         .collect()
+}
+
+pub fn saved(beside: &Path, id: &str) -> io::Result<PathBuf> {
+    let database = beside
+        .ancestors()
+        .map(|folder| folder.join(DATABASE))
+        .find(|database| database.is_file())
+        .ok_or(io::ErrorKind::NotFound)?;
+    let path = read_only(&database)
+        .and_then(|connection| {
+            let of = "SELECT rollout_path FROM threads WHERE id = ?1";
+            connection.query_row(of, [id], |row| row.get::<_, String>(0))
+        })
+        .map_err(io::Error::other)?;
+    let path = path.trim_start_matches(LONG);
+    Ok(wsl::split(beside).map_or_else(|| path.into(), |(distro, _)| wsl::unc(&distro, path)))
 }
 
 #[derive(Deserialize)]
@@ -295,6 +318,29 @@ mod tests {
         );
         assert!(!known[0].archived && known[1].archived);
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_name_you_gave_is_the_title() {
+        let home = std::env::temp_dir().join(format!("lattice-codex-name-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let database = Connection::open(home.join(DATABASE)).unwrap();
+        database
+            .execute_batch(
+                r"CREATE TABLE threads (id, rollout_path, updated_at, source, cwd, title,
+                      git_branch, archived, model, first_user_message, name);
+                  INSERT INTO threads VALUES
+                      ('a', 'a.jsonl', 1, 'cli', 'orchard', 'Mend it', NULL, 0, NULL, 'Mend it',
+                          'The gate'),
+                      ('b', 'b.jsonl', 1, 'cli', 'orchard', 'Mend it', NULL, 0, NULL, 'Mend it',
+                          NULL);",
+            )
+            .unwrap();
+        drop(database);
+        let titles = sessions(&home).unwrap().into_iter();
+        let titles = titles.map(|session| session.title).collect::<Vec<_>>();
+        assert_eq!(titles, ["The gate", "Mend it"]);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

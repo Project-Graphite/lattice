@@ -81,6 +81,7 @@ impl ChangesTab {
             record.title.clone(),
         );
         let kept = hub.state.kept.get(id).cloned().unwrap_or_default();
+        let earlier = hub.copied_from(id);
         let session = self.session.get_or_insert_default();
         session.title = title;
         let (record, since, root) = (session.record.clone(), session.since, self.root.clone());
@@ -88,6 +89,12 @@ impl ChangesTab {
             let mut record = locked(&record);
             record
                 .read_on(agent, &transcript)
+                .and_then(|()| {
+                    let mut earlier = earlier.iter();
+                    earlier.try_for_each(|(from, until_ms)| {
+                        record.read_helpers(agent, from, *until_ms)
+                    })
+                })
                 .map_err(|error| format!("{}: {error}", transcript.display()))?;
             let review = review::look(&record, since, &kept, &root);
             let patch = review.files.iter().map(Reviewed::patch).collect::<String>();

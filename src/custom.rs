@@ -112,6 +112,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Switch between the conversation and its terminal",
         &["ctrl-shift-i"],
     ),
+    shortcut("lattice::AskAside", "Ask a side question", &[]),
+    shortcut("lattice::CopySession", "Copy this session", &[]),
     shortcut(
         "lattice::NewTerminal",
         "New terminal",

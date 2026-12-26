@@ -106,6 +106,22 @@ impl Direct {
         self.taking.is_some() || self.link.as_ref().is_some_and(|link| link.is_leaving)
     }
 
+    pub fn move_on(&mut self) {
+        let now = self.now();
+        *self = Self {
+            status: Status {
+                model: now.model,
+                effort: now.effort,
+                mode: now.mode,
+                ..Status::default()
+            },
+            offers: std::mem::take(&mut self.offers),
+            returns_with: self.returns_with.take(),
+            known_ms: now_ms(),
+            ..Self::default()
+        };
+    }
+
     fn with_picks(&self, mut status: Status) -> Status {
         for (_, picked) in &self.picked {
             if picked.model.is_some() {
@@ -711,6 +727,11 @@ impl SessionTab {
             self.turn_state(cx).or(self.direct.seems),
             Some(Activity::Working | Activity::Stalled)
         )
+    }
+
+    pub(super) fn is_mid_turn(&self, cx: &App) -> bool {
+        let told = self.live(cx).map(|session| session.activity);
+        self.is_working || told.or(self.direct.seems) == Some(Activity::NeedsYou)
     }
 
     pub(super) fn be_in_front(&mut self, cx: &App) {
@@ -1377,7 +1398,7 @@ impl SessionTab {
         is_clear
     }
 
-    fn take_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
         let terminal = self.terminal.as_ref();
         let left = terminal
             .and_then(|terminal| terminal.update(cx, |terminal, cx| terminal.take_unsent(cx)));
@@ -1388,7 +1409,7 @@ impl SessionTab {
         }
     }
 
-    fn is_clear(&mut self, takes_over: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn is_clear(&mut self, takes_over: bool, cx: &mut Context<Self>) -> bool {
         let Some(terminal) = self.terminal.clone() else {
             return true;
         };

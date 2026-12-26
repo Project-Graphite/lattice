@@ -1,3 +1,4 @@
+use crate::agents::back::Copied;
 use crate::agents::limits::Window;
 use crate::agents::options::Picks;
 use crate::agents::review::Kept;
@@ -805,6 +806,7 @@ pub struct State {
     pub drafts: BTreeMap<String, String>,
     pub names: BTreeMap<String, Named>,
     pub unread: BTreeSet<String>,
+    pub copies: BTreeMap<String, Copied>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

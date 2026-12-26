@@ -1,8 +1,10 @@
-use super::disk::{links, replace};
+use super::disk::{keep_writers_out, links, recycle, replace};
+use super::ops::told;
 use crate::system;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, ErrorKind, Read as _, Seek as _, Write as _};
 use std::path::Path;
+use std::slice;
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -36,6 +38,69 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     fs::remove_file(&temporary).ok();
     written
+}
+
+fn holding(
+    path: &Path,
+    bytes: &[u8],
+    options: &mut fs::OpenOptions,
+) -> io::Result<Option<fs::File>> {
+    let mut file = match options.open(path) {
+        Err(problem)
+            if matches!(
+                problem.kind(),
+                ErrorKind::NotFound | ErrorKind::AlreadyExists
+            ) =>
+        {
+            return Ok(None);
+        }
+        opened => opened?,
+    };
+    let mut held = Vec::new();
+    file.read_to_end(&mut held)?;
+    Ok((held == bytes).then_some(file))
+}
+
+fn fill(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.rewind()?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()
+}
+
+pub fn swap(path: &Path, from: Option<&[u8]>, to: &[u8]) -> io::Result<bool> {
+    let mut options = fs::File::options();
+    options.read(true).write(true).create_new(from.is_none());
+    keep_writers_out(&mut options, false);
+    let Some(mut file) = holding(path, from.unwrap_or_default(), &mut options)? else {
+        return Ok(false);
+    };
+    let Err(problem) = fill(&mut file, to) else {
+        return Ok(true);
+    };
+    if let Some(from) = from {
+        fill(&mut file, from)?;
+    } else {
+        drop(file);
+        fs::remove_file(path)?;
+    }
+    Err(problem)
+}
+
+pub fn discard(path: &Path, from: &[u8]) -> Result<bool, String> {
+    let mut options = fs::File::options();
+    options.read(true);
+    keep_writers_out(&mut options, true);
+    let held = holding(path, from, &mut options).map_err(|error| told(path, error))?;
+    let Some(held) = held else {
+        return Ok(false);
+    };
+    let recycled = recycle(slice::from_ref(&path.to_owned()));
+    drop(held);
+    if path.exists() {
+        recycled?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -74,6 +139,64 @@ mod tests {
             assert_eq!(fs::read(&linked).unwrap(), b"three");
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_a_file_that_still_holds_what_is_expected_is_swapped_or_discarded() {
+        let folder = std::env::temp_dir().join(format!("lattice-swap-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (file, linked) = (folder.join("a.txt"), folder.join("b.txt"));
+        assert!(!swap(&file, Some(b"plum"), b"pear").unwrap() && !file.exists());
+        assert!(swap(&file, None, b"plums and pears").unwrap());
+        assert!(!swap(&file, None, b"pear").unwrap());
+        assert!(!swap(&file, Some(b"plum"), b"pear").unwrap());
+        assert!(!discard(&file, b"plum").unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"plums and pears");
+        fs::hard_link(&file, &linked).unwrap();
+        assert!(swap(&file, Some(b"plums and pears"), b"pear").unwrap());
+        assert_eq!(fs::read(&linked).unwrap(), b"pear");
+        #[cfg(windows)]
+        {
+            let writes = fs::File::options().append(true).open(&file).unwrap();
+            assert!(swap(&file, Some(b"pear"), b"plum").is_err());
+            assert!(discard(&file, b"pear").is_err());
+            drop(writes);
+            assert_eq!(fs::read(&file).unwrap(), b"pear");
+        }
+        assert!(discard(&file, b"pear").unwrap() && !file.exists());
+        assert!(!discard(&file, b"pear").unwrap());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nothing_that_is_saved_meanwhile_is_lost_to_a_swap() {
+        let folder = std::env::temp_dir().join(format!("lattice-race-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.txt");
+        fs::write(&file, "0").unwrap();
+        let counts = || {
+            let mut counted = 0_u32;
+            while counted < 10 {
+                let Ok(held) = fs::read_to_string(&file) else {
+                    continue;
+                };
+                let next = held.parse::<u32>().unwrap_or_default() + 1;
+                let next = next.to_string();
+                counted += u32::from(matches!(
+                    swap(&file, Some(held.as_bytes()), next.as_bytes()),
+                    Ok(true)
+                ));
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(counts);
+            }
+        });
+        assert_eq!(fs::read_to_string(&file).unwrap(), "40");
         fs::remove_dir_all(folder).unwrap();
     }
 }
