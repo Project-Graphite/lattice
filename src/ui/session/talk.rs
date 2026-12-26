@@ -8,7 +8,7 @@ use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
 use crate::ui::parts::{HubExt, Pressed};
-use crate::ui::saying::{Message, as_a_prompt, type_into};
+use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
 use crate::ui::viewer::media::linked;
@@ -349,17 +349,23 @@ impl SessionTab {
             }
     }
 
-    pub fn add(&self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn add(
+        &self,
+        adding: Adding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
         if self.reading {
             self.composer.update(cx, |composer, cx| {
                 composer.add(adding, window, cx);
                 composer.focus(window, cx);
             });
-            return;
+            return Ok(());
         }
-        let Some(terminal) = &self.terminal else {
-            return;
-        };
+        let terminal = self.terminal.as_ref();
+        let terminal = terminal
+            .filter(|terminal| terminal.read(cx).takes_a_paste())
+            .ok_or(NOT_READY)?;
         let text = match adding {
             Adding::Place(path, lines) => {
                 let path = match self
@@ -377,6 +383,7 @@ impl SessionTab {
             Adding::Words(words) => words + " ",
         };
         terminal.update(cx, |terminal, cx| terminal.paste_text(&text, cx));
+        Ok(())
     }
 
     pub(super) fn situation(&self, cx: &App) -> Option<Situation> {

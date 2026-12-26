@@ -1464,8 +1464,11 @@ pub(super) mod tests {
                     assert!(!composer.paste(&short, window, cx));
                     composer.write("Mend", window, cx);
                 });
+                let place = || Adding::Place(gate.clone(), Some((4, 9)));
+                tab.reading = false;
+                assert!(tab.add(place(), window, cx).is_err());
                 tab.reading = true;
-                tab.add(Adding::Place(gate, Some((4, 9))), window, cx);
+                assert!(tab.add(place(), window, cx).is_ok());
             });
         });
         assert_eq!(wire.written(&mut told), "Mend gate.rs:4-9 ");

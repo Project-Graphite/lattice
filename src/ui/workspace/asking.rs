@@ -183,11 +183,14 @@ impl Workspace {
         };
         self.activate(Some(tab), window, cx);
         if let Some(View::Session(view)) = self.view(tab) {
-            view.update(cx, |view, cx| {
-                for adding in adding {
-                    view.add(adding, window, cx);
-                }
+            let added = view.update(cx, |view, cx| {
+                adding
+                    .into_iter()
+                    .try_for_each(|adding| view.add(adding, window, cx))
             });
+            if let Err(error) = added {
+                self.say(error.into(), true, cx);
+            }
         }
     }
 
