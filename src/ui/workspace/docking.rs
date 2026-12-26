@@ -10,7 +10,7 @@ use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::motion::{fade, rise, slide_in};
-use crate::ui::parts::{dispatches, menu_item};
+use crate::ui::parts::{Pressed, dispatches, menu_item};
 use crate::ui::{empty, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -820,6 +820,8 @@ impl Workspace {
                 let badge = self.badge(&item.key, cx);
                 let button = div()
                     .id(SharedString::from(format!("heading-{}", item.key)))
+                    .pressable(item.title.clone(), ink)
+                    .aria_toggled(on.into())
                     .relative()
                     .size(px(28.))
                     .flex_shrink_0()

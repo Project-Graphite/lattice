@@ -1,5 +1,5 @@
 use super::asker::About;
-use super::parts::{HubExt, after_in, one_line};
+use super::parts::{HubExt, Pressed, after_in, one_line};
 use super::viewer::{Shape, language_of as language};
 use super::{Hub, Open, ago, empty, heading, icon, row, segments, tool};
 use crate::files;
@@ -434,6 +434,7 @@ impl HistoryTab {
         let ink = ink(cx);
         let Some(item) = self.timeline.items.get(at) else {
             return row("more-history", false, cx)
+                .named("Show older commits")
                 .h(ROW)
                 .justify_center()
                 .cursor_pointer()
@@ -461,6 +462,7 @@ impl HistoryTab {
             ),
         };
         row(("version", at), at == self.chosen, cx)
+            .named(told.clone())
             .h(ROW)
             .items_start()
             .pt(px(5.))

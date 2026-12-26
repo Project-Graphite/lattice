@@ -3,7 +3,7 @@ use super::controls::columns;
 use super::desk::Desk;
 use super::groups::cards;
 use super::motion::{glide, lit, rise, settle};
-use super::parts::{dispatches, one_line, opens};
+use super::parts::{Pressed, dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
 use super::{
@@ -87,6 +87,7 @@ impl Home {
         let tile = |id: &'static str, glyph: Icon, label: &'static str| {
             h_flex()
                 .id(id)
+                .pressable(label, ink)
                 .flex_1()
                 .min_w_0()
                 .h(px(56.))
@@ -151,6 +152,7 @@ impl Home {
                     .child(
                         h_flex()
                             .id("start-folder")
+                            .pressable("Choose the folder to start in", ink)
                             .gap_1()
                             .font_family(DISPLAY_FONT)
                             .font_semibold()
@@ -186,6 +188,7 @@ impl Home {
         let (done, all) = session.tasks;
         let card = v_flex()
             .id(SharedString::from(session.id.clone()))
+            .pressable(session.title.clone(), ink)
             .min_h(px(124.))
             .p_4()
             .gap_1p5()
@@ -252,6 +255,7 @@ impl Home {
     ) -> AnyElement {
         let ink = ink(cx);
         row(SharedString::from(id.clone()), false, cx)
+            .pressable(title.clone(), ink)
             .mx(px(-12.))
             .w_auto()
             .h(px(34.))
@@ -351,6 +355,14 @@ impl Home {
                     .children(own.map(|own| {
                         h_flex()
                             .id("whose-sessions")
+                            .pressable(
+                                if everything {
+                                    "Show only this workspace"
+                                } else {
+                                    "Show every workspace"
+                                },
+                                ink,
+                            )
                             .px_2()
                             .h(px(22.))
                             .rounded(corner(6.))
@@ -420,6 +432,7 @@ impl Home {
         Some(
             h_flex()
                 .id("gathering")
+                .pressable("Round table", ink)
                 .h(px(56.))
                 .px_4()
                 .gap_3()

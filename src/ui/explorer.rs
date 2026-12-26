@@ -5,7 +5,7 @@ use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
 use super::kinds::file_icon;
-use super::parts::{HubExt, chevron, entry, spawn_then, spawn_then_in};
+use super::parts::{HubExt, Pressed, chevron, entry, spawn_then, spawn_then_in};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files::ops::{self, Done};
 use crate::files::{self, Item, clipboard};
@@ -1261,6 +1261,7 @@ impl Explorer {
             Mark::Ignored => (ink.faint, ""),
         });
         let row = row(index, self.picked.contains(&line.item.path), cx)
+            .named(line.item.name.clone())
             .h(ROW)
             .pl(px(8. + 14. * line.depth as f32))
             .gap_1p5()

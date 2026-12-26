@@ -1,4 +1,5 @@
 use crate::theme::ink;
+use crate::ui::parts::Pressed;
 use crate::ui::row;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{WindowExt, v_flex};
@@ -108,6 +109,7 @@ impl Render for Picker {
                             .map(|at| {
                                 let option = this.options[this.shown[at]].clone();
                                 row(("branch", at), at == this.at, cx)
+                                    .named(option.clone())
                                     .h(ROW)
                                     .cursor_pointer()
                                     .child(div().min_w_0().truncate().child(option.clone()))

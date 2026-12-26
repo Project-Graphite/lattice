@@ -6,6 +6,7 @@ use crate::frame::Frame;
 use crate::live::{Activity, Live, LiveSession};
 use crate::settings::{PillOpens, PillPlace, PillSize};
 use crate::theme::{corner, ink};
+use crate::ui::parts::Pressed;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
@@ -303,6 +304,7 @@ impl Pill {
         };
         h_flex()
             .id("pill")
+            .named(label(live))
             .w(self.size.width)
             .h(self.size.height)
             .flex_shrink_0()
@@ -359,6 +361,7 @@ impl Pill {
                 let id = session.id.clone();
                 h_flex()
                     .id(SharedString::from(id.clone()))
+                    .named(session.title.clone())
                     .px_4()
                     .py_2()
                     .gap_3()

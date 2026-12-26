@@ -11,7 +11,7 @@ use crate::lsp::{Config, prettier, servers, text};
 use crate::theme::{corner, ink, mono};
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
-use crate::ui::parts::{HubExt, after, after_in};
+use crate::ui::parts::{HubExt, Pressed, after, after_in};
 use crate::ui::viewer::commands::{Command, Handles, command};
 use crate::ui::viewer::format::Indent;
 use crate::ui::viewer::text::replace_text;
@@ -1320,6 +1320,7 @@ impl Language {
         Some(
             h_flex()
                 .id("symbol-chain")
+                .pressable("Everything in this file", ink)
                 .flex_shrink_0()
                 .px_1()
                 .gap_1()

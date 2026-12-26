@@ -11,6 +11,7 @@ use super::safety::Stamp;
 use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, corner, ink};
+use crate::ui::parts::Pressed;
 use crate::ui::workspace::AskAgent;
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{
@@ -476,6 +477,7 @@ impl FileTab {
             let target = code.editor.clone();
             div()
                 .id(("sticky", line))
+                .named(written.clone())
                 .h(height)
                 .pl(left)
                 .whitespace_nowrap()
@@ -516,6 +518,7 @@ impl FileTab {
                 ends.entry(line).or_default().push(
                     div()
                         .id(("lens", at))
+                        .named(title.to_owned())
                         .flex_shrink_0()
                         .occlude()
                         .cursor_pointer()

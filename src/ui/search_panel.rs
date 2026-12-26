@@ -1,7 +1,7 @@
 use super::asker::About;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::parts::{HubExt, after, chevron, plural};
+use super::parts::{HubExt, Pressed, after, chevron, plural};
 use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
@@ -612,7 +612,8 @@ impl SearchPanel {
                     .rsplit_once('/')
                     .map_or("", |(folder, _)| folder)
                     .to_owned();
-                base.pl_2()
+                base.named(name.clone())
+                    .pl_2()
                     .pr_2()
                     .child(
                         chevron(("folded", file), !self.folded.contains(&file), 12.)
@@ -680,7 +681,8 @@ impl SearchPanel {
                     ));
                 }
                 text.push_str(after);
-                base.pl(px(34.))
+                base.named(text.trim().to_owned())
+                    .pl(px(34.))
                     .pr_2()
                     .child(
                         div()

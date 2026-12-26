@@ -1,5 +1,6 @@
 pub use super::answers::Spot;
 use crate::theme::{corner, ink};
+use crate::ui::parts::Pressed;
 use crate::ui::row;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
@@ -256,6 +257,7 @@ impl Render for List {
                             .map(|index| {
                                 let found = &this.rows[this.shown[index]];
                                 row(("found", index), index == this.selected, cx)
+                                    .named(found.label.clone())
                                     .h(px(ROW))
                                     .pl(px(12. + 14. * found.depth as f32))
                                     .cursor_pointer()

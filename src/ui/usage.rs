@@ -1,5 +1,5 @@
 use super::controls::columns;
-use super::parts::{choice_button, headline, quiet};
+use super::parts::{Pressed, choice_button, headline, quiet};
 use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
@@ -446,6 +446,8 @@ impl Render for UsageTab {
                                     let on = self.agent == Some(agent);
                                     v_flex()
                                         .id(agent.key())
+                                        .pressable(agent.name(), ink)
+                                        .aria_toggled(on.into())
                                         .flex_1()
                                         .p_4()
                                         .gap_1()

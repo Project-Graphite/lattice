@@ -7,7 +7,7 @@ use super::browser_settings::BrowserSettings;
 use super::controls::{PICTURE, fold, pictured, sections, small_window, tick, ticks};
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
-use super::parts::{HubExt, ask_for_folders, button, headline, one_line, quiet, tip};
+use super::parts::{HubExt, Pressed, ask_for_folders, button, headline, one_line, quiet, tip};
 use super::viewer::sample::Sample;
 use super::{
     Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_section, tool,
@@ -1026,6 +1026,8 @@ impl Preferences {
             let (name, glyph) = page.shown();
             h_flex()
                 .id(name)
+                .pressable(name, ink)
+                .aria_selected(on)
                 .h(px(PAGE - 2.))
                 .px_2p5()
                 .gap_2p5()

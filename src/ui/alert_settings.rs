@@ -1,5 +1,5 @@
 use super::controls::ticks;
-use super::parts::{HubExt, button, quiet, tip};
+use super::parts::{HubExt, Pressed, button, quiet, tip};
 use super::preferences::{SettingsExt, wanted};
 use super::{Hub, Setting, setting, settings_section};
 #[cfg(windows)]
@@ -37,7 +37,7 @@ pub struct AlertSettings {
 
 impl AlertSettings {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().tab_stop(true);
         Self {
             _subscriptions: [
                 cx.observe(&hub, |_, _, cx| cx.notify()),
@@ -281,7 +281,9 @@ impl AlertSettings {
             .child(
                 h_flex()
                     .id("shortcut")
+                    .named("Shortcut everywhere")
                     .track_focus(&self.focus)
+                    .focus_visible(|style| style.border_color(ink.text))
                     .h(px(30.))
                     .px_3()
                     .rounded(corner(8.))

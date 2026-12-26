@@ -1,6 +1,6 @@
 use super::icon;
 use super::kinds::file_icon;
-use super::parts::{spawn_then, tinted};
+use super::parts::{Pressed, spawn_then, tinted};
 use crate::agents::Agent;
 use crate::agents::options::{self, Choice, What};
 use crate::files;
@@ -98,6 +98,7 @@ impl<K> List<K> {
                 let choose = choose.clone();
                 h_flex()
                     .id(("item", at))
+                    .named(item.text.clone())
                     .h(px(ROW))
                     .flex_shrink_0()
                     .px_3()

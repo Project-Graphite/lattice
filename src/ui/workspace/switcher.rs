@@ -8,7 +8,7 @@ use crate::scopes::{self, Scope, lead};
 use crate::settings::{Accent, TopStrip};
 use crate::theme::{corner, ink, marked};
 use crate::ui::drag::chip;
-use crate::ui::parts::{cross, menu_item, one_line};
+use crate::ui::parts::{Pressed, cross, menu_item, one_line};
 use crate::ui::{icon, state_mark, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -148,6 +148,9 @@ impl Workspace {
         };
         h_flex()
             .id(("space", id as usize))
+            .named(name.clone())
+            .role(Role::Tab)
+            .aria_selected(shown)
             .group("space")
             .occlude()
             .flex_1()

@@ -3,7 +3,7 @@ use crate::mailbox::locked;
 use crate::settings;
 use crate::strata::{Branch, Leaf, Note, Page, Pins, Written, toggle_pin, tree};
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, chevron, one_line, quiet, spawn_then};
+use crate::ui::parts::{HubExt, Pressed, chevron, one_line, quiet, spawn_then};
 use crate::ui::{HubEvent, Open, empty, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::v_flex;
@@ -146,6 +146,7 @@ impl NotesPanel {
         let ink = ink(cx);
         let opened = page.clone();
         row((group, at), false, cx)
+            .pressable(titled(&page.title), ink)
             .h(px(30.))
             .flex_shrink_0()
             .cursor_pointer()
@@ -255,6 +256,7 @@ impl NotesPanel {
                 let open = self.open.contains(&branch);
                 let arrow = div()
                     .id(("unfold", at))
+                    .named(if open { "Fold" } else { "Unfold" })
                     .size(px(18.))
                     .flex_shrink_0()
                     .flex()
@@ -270,6 +272,13 @@ impl NotesPanel {
                         }
                     }));
                 let line = row(("branch", at), false, cx)
+                    .pressable(
+                        match &leaf {
+                            Leaf::Space(name) => (*name).to_owned(),
+                            Leaf::Page(page) => titled(&page.title),
+                        },
+                        ink,
+                    )
                     .h(px(28.))
                     .flex_shrink_0()
                     .pl(px(8. + 14. * depth as f32))

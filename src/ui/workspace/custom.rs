@@ -14,6 +14,7 @@ use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::links::runs;
 use crate::ui::motion::{self, fade, glide};
+use crate::ui::parts::Pressed;
 use crate::ui::{Hub, Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
@@ -371,6 +372,8 @@ impl Workspace {
             let badge = self.badge(&item.key, cx);
             let button = div()
                 .id(item.key.clone())
+                .pressable(item.title.clone(), ink)
+                .aria_toggled(on.into())
                 .relative()
                 .flex_shrink_0()
                 .size(px(size))

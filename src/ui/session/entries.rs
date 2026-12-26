@@ -7,7 +7,7 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::links::open_link;
-use crate::ui::parts::{HubExt, chevron, one_line, plural};
+use crate::ui::parts::{HubExt, Pressed, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
 use crate::ui::{Open, icon, motion, tool};
@@ -304,6 +304,7 @@ impl SessionTab {
         let pill = || {
             h_flex()
                 .id("down")
+                .pressable("Go to the latest", ink)
                 .h(px(32.))
                 .px_3()
                 .gap_1p5()
@@ -571,6 +572,8 @@ impl SessionTab {
         wide.child(
             h_flex()
                 .id(("folded", index))
+                .pressable(shown.label, ink)
+                .aria_expanded(is_open)
                 .min_h(px(28.))
                 .pl_5()
                 .gap_2()
@@ -665,6 +668,8 @@ impl SessionTab {
         wide.child(
             h_flex()
                 .id(("tool", index))
+                .pressable(called(step), ink)
+                .aria_expanded(is_open)
                 .min_h(px(32.))
                 .px_2()
                 .ml_3()
@@ -785,6 +790,7 @@ impl SessionTab {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("open-{key}-{}", change.path)))
+                                    .pressable(format!("Open {}", change.path), ink)
                                     .text_size(small)
                                     .font_family(mono(cx))
                                     .text_color(ink.muted)
@@ -825,6 +831,7 @@ impl SessionTab {
                     this.child(
                         div()
                             .id(("whole", index))
+                            .pressable("Show all of it", ink)
                             .text_size(small)
                             .text_color(ink.muted)
                             .cursor_pointer()

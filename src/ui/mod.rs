@@ -91,7 +91,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use parts::{after, on_mail};
+use parts::{Pressed, after, on_mail};
 use preferences::wanted;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1205,6 +1205,9 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                     let (on, pick) = (option == now, pick.clone());
                     div()
                         .id(label)
+                        .pressable(label, ink)
+                        .role(Role::RadioButton)
+                        .aria_selected(on)
                         .h(px(26.))
                         .px_3()
                         .flex()

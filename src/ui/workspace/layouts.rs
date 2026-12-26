@@ -9,7 +9,7 @@ use crate::panes::{Rect, Tree};
 use crate::scopes::lead;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
-use crate::ui::parts::{one_line, plural};
+use crate::ui::parts::{Pressed, one_line, plural};
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -451,6 +451,7 @@ impl Workspace {
                         |(at, (id, agent, title, when))| {
                             h_flex()
                                 .id(("vacant-session", at))
+                                .pressable(title.clone(), ink)
                                 .h(px(LINE))
                                 .px_2()
                                 .gap_2()
@@ -784,6 +785,7 @@ impl Picker {
         let keys = (choice.section == Section::Open && at < 9).then(|| format!("{}", at + 1));
         v_flex()
             .id(("layout", at))
+            .named(choice.name.clone())
             .p_3()
             .gap_2()
             .rounded(corner(10.))
