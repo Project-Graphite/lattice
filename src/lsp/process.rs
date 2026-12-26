@@ -12,6 +12,8 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
+#[cfg(test)]
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
@@ -89,7 +91,7 @@ pub fn start_tree(command: &mut Command) -> io::Result<(Child, Tree)> {
     start_within(command, JOB_OBJECT_LIMIT_BREAKAWAY_OK)
 }
 
-fn start_within(command: &mut Command, limit: JOB_OBJECT_LIMIT) -> io::Result<(Child, Tree)> {
+fn job(limit: JOB_OBJECT_LIMIT) -> io::Result<Tree> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
@@ -108,10 +110,26 @@ fn start_within(command: &mut Command, limit: JOB_OBJECT_LIMIT) -> io::Result<(C
     if limited == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(tree)
+}
+
+#[cfg(test)]
+pub fn end_all_with_the_tests() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let tree = job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK).unwrap();
+        let assigned = unsafe { AssignProcessToJobObject(tree.0, GetCurrentProcess()) };
+        assert_ne!(assigned, 0, "{}", io::Error::last_os_error());
+        std::mem::forget(tree);
+    });
+}
+
+fn start_within(command: &mut Command, limit: JOB_OBJECT_LIMIT) -> io::Result<(Child, Tree)> {
+    let tree = job(limit)?;
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
         .spawn()?;
-    if unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) } == 0 {
+    if unsafe { AssignProcessToJobObject(tree.0, child.as_raw_handle()) } == 0 {
         let error = io::Error::last_os_error();
         let _ = child.kill();
         let _ = child.wait();
