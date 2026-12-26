@@ -8,7 +8,8 @@ use crate::alerts::tests::session as live_session;
 use crate::groups::Member;
 use crate::live::LiveSession;
 use crate::settings::State;
-use crate::ui::handover::continue_elsewhere;
+use crate::ui::asker::About;
+use crate::ui::parts::entry;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
 
@@ -212,12 +213,10 @@ fn a_window_opened_from_a_menu_takes_the_keys(cx: &mut TestAppContext) {
     let (workspace, mut window) = rig.open(State::default(), cx);
     workspace.update_in(&mut window, |this, window, cx| {
         let hub = this.hub.clone();
-        hub.update(cx, |hub, _| {
-            hub.installed = vec![Agent::Claude, Agent::Antigravity];
-            hub.index.sessions = vec![record("one")];
-        });
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            menu.item(continue_elsewhere(&hub, "one".to_owned()))
+            menu.item(entry(&hub, "Ask", IconName::Plus, |hub, _, cx| {
+                hub.open(Open::About(About::default()), cx);
+            }))
         });
         this.show_menu(Point::default(), menu, window, cx);
     });

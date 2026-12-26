@@ -266,7 +266,7 @@ mod tests {
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::fs;
     use std::prelude::v1::test;
 
@@ -285,8 +285,8 @@ mod tests {
         }
     }
 
-    fn show_a_prompt(told: &mut Told, terminal: &Entity<Terminal>, draft: &str) {
-        terminal.update(told.cx, |terminal, cx| {
+    fn show_a_prompt(cx: &mut VisualTestContext, terminal: &Entity<Terminal>, draft: &str) {
+        terminal.update(cx, |terminal, cx| {
             let screen = format!("\x1b[?2004h\x1b[2J\x1b[H\u{203a} {draft}");
             terminal.feed(screen.as_bytes(), cx);
         });
@@ -340,7 +340,7 @@ mod tests {
         });
         shows(&mut told, false);
         told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
-        show_a_prompt(&mut told, &terminal, "");
+        show_a_prompt(told.cx, &terminal, "");
         wire.say(
             &mut told,
             [
@@ -354,10 +354,10 @@ mod tests {
         assert!(!is_due(&mut told));
         wire.say(&mut told, [Event::Left(Some(0))]);
         assert!(is_due(&mut told));
-        show_a_prompt(&mut told, &terminal, "Oil");
+        show_a_prompt(told.cx, &terminal, "Oil");
         assert!(!is_due(&mut told));
         shows(&mut told, true);
-        show_a_prompt(&mut told, &terminal, "");
+        show_a_prompt(told.cx, &terminal, "");
         assert!(!is_due(&mut told));
 
         tab.update(told.cx, |tab, cx| {
@@ -382,7 +382,7 @@ mod tests {
                 assert!(args.contains(kept), "{args}");
             }
         });
-        show_a_prompt(&mut told, &woken, "");
+        show_a_prompt(told.cx, &woken, "");
         told.until(|cx| {
             woken.read_with(cx, |terminal, _| {
                 let text = terminal.screen_text();
@@ -390,33 +390,37 @@ mod tests {
             })
         });
 
-        let is_idle = |told: &mut Told| {
-            told.hub.clone().update(told.cx, |hub, _| {
+        let hub = told.hub.clone();
+        let is_idle = |cx: &mut VisualTestContext, terminal: &Entity<Terminal>| {
+            hub.update(cx, |hub, _| {
                 hub.live.sessions = vec![live("gate", Activity::Idle, now_ms())];
             });
+            show_a_prompt(cx, terminal, "");
         };
-        is_idle(&mut told);
-        show_a_prompt(&mut told, &woken, "");
-        tab.update(told.cx, |tab, cx| {
-            assert!(tab.can_sleep(cx));
-            tab.sleep(cx);
+        told.until(|cx| {
+            is_idle(cx, &woken);
+            tab.update(cx, |tab, cx| {
+                tab.sleep(cx);
+                tab.is_asleep(cx)
+            })
         });
-        told.hub.clone().update(told.cx, |hub, cx| {
+        hub.update(told.cx, |hub, cx| {
             assert_eq!(hub.say_to("gate", "Oil the hinge".to_owned(), cx), Ok(true));
         });
         let woken = wake_up(&mut told, &tab);
-        is_idle(&mut told);
-        show_a_prompt(&mut told, &woken, "");
         told.until(|cx| {
-            woken.read_with(cx, |terminal, _| {
-                terminal.screen_text().contains("Oil the hinge")
-            })
+            let text = woken.read_with(cx, |terminal, _| terminal.screen_text());
+            let is_sent = text.contains("Oil the hinge");
+            if !is_sent {
+                is_idle(cx, &woken);
+            }
+            is_sent
         });
-        told.hub.clone().read_with(told.cx, |hub, _| {
+        hub.read_with(told.cx, |hub, _| {
             assert!(hub.waiting_for("gate").next().is_none());
         });
         woken.update(told.cx, |terminal, cx| terminal.stop(cx));
-        drop((wire, tab, terminal, woken));
+        drop((wire, tab, terminal, woken, hub));
         told.end();
     }
 }
