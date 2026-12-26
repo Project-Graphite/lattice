@@ -11,6 +11,7 @@ use crate::ui::parts::HubExt;
 use crate::ui::saying::{Message, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
+use crate::ui::viewer::media::linked;
 use crate::ui::{icon, motion, now_ms, state_mark, tool};
 use crate::worktime::dollars;
 use beacon_core::Request;
@@ -394,7 +395,10 @@ impl SessionTab {
                             .max_h(px(360.))
                             .overflow_y_scroll()
                             .text_size(px(self.look.0))
-                            .child(TextView::markdown("plan-text", plan))
+                            .child(
+                                TextView::markdown("plan-text", plan)
+                                    .image_source(|link| linked(link, None)),
+                            )
                     }))
                     .children(question.map(|question| {
                         div()

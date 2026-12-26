@@ -3,11 +3,13 @@ use flate2::read::DeflateDecoder;
 use std::collections::HashMap;
 use std::io::Read as _;
 
-const LARGEST: u64 = 512 * 1024 * 1024;
+const MB: usize = 1024 * 1024;
+const MOST_TIMES_LARGER: usize = 50;
 
 struct Entry {
     header: usize,
     packed: usize,
+    size: usize,
     deflated: bool,
 }
 
@@ -42,11 +44,14 @@ impl Package {
                 .windows(4)
                 .rposition(|mark| mark == b"PK\x05\x06")?;
         let mut at = number(&bytes, end + 16, 4)?;
+        let mut room = bytes.len() + (bytes.len() * MOST_TIMES_LARGER).clamp(32 * MB, 512 * MB);
         let mut entries = HashMap::new();
         for _ in 0..number(&bytes, end + 10, 2)? {
             if bytes.get(at..at + 4)? != b"PK\x01\x02" {
                 return None;
             }
+            let size = number(&bytes, at + 24, 4)?;
+            room = room.checked_sub(size)?;
             let name = number(&bytes, at + 28, 2)?;
             entries.insert(
                 String::from_utf8_lossy(bytes.get(at + 46..at + 46 + name)?)
@@ -55,6 +60,7 @@ impl Package {
                 Entry {
                     header: number(&bytes, at + 42, 4)?,
                     packed: number(&bytes, at + 20, 4)?,
+                    size,
                     deflated: number(&bytes, at + 10, 2)? == 8,
                 },
             );
@@ -75,7 +81,7 @@ impl Package {
         }
         let mut part = Vec::new();
         DeflateDecoder::new(packed)
-            .take(LARGEST)
+            .take(entry.size as u64)
             .read_to_end(&mut part)
             .ok()?;
         Some(part)
@@ -239,5 +245,21 @@ pub mod tests {
         assert!(links["r2"].outside);
         assert_eq!(linked(&links, "image"), Some("media/a.png"));
         assert!(Package::read(b"PK not a package".to_vec()).is_none());
+    }
+
+    #[test]
+    fn a_small_file_that_would_fill_the_memory_is_not_read() {
+        let file = |size: usize| {
+            let mut file = packed(&[("a.xml", "<gate/>"), ("b.xml", "<plum/>")]);
+            for at in 0..file.len() - 4 {
+                if &file[at..at + 4] == b"PK\x01\x02" {
+                    file[at + 24..at + 28].copy_from_slice(&(size as u32).to_le_bytes());
+                }
+            }
+            Package::read(file)
+        };
+        assert_eq!(file(16 * MB).unwrap().text("b.xml").unwrap(), "<plum/>");
+        assert_eq!(file(3).unwrap().text("b.xml").unwrap(), "<pl");
+        assert!(file(17 * MB).is_none());
     }
 }

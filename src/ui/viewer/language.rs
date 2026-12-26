@@ -263,7 +263,7 @@ impl Offered {
     }
 }
 
-fn folder_of(desk: &Desk, path: &Path, cx: &App) -> Option<PathBuf> {
+pub fn folder_of(desk: &Desk, path: &Path, cx: &App) -> Option<PathBuf> {
     let hub = desk.hub.read(cx);
     let deepest = |folders: &mut dyn Iterator<Item = &PathBuf>| {
         folders

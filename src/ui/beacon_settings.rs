@@ -101,6 +101,8 @@ fn plan_text(report: &str) -> String {
         .join("\n")
 }
 
+const NO_TOKEN: &str = "Only if the address needs one";
+
 pub struct BeaconSettings {
     hub: Entity<Hub>,
     agents: Vec<Agent>,
@@ -134,23 +136,26 @@ impl BeaconSettings {
                 .placeholder(if saved {
                     "Saved. Type to replace it"
                 } else {
-                    "Only if the address needs one"
+                    NO_TOKEN
                 })
         });
         let mut this = Self {
             _subscriptions: vec![
                 cx.observe(&hub, |_, _, cx| cx.notify()),
-                cx.subscribe(&url, |this, url, event, cx| {
+                cx.subscribe_in(&url, window, |this, url, event, window, cx| {
                     if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         let typed = url.read(cx).value().trim().to_owned();
                         let turn_on = this.setting_up && !typed.is_empty();
                         this.change_away(
                             |away| {
-                                away.url = typed;
+                                away.point_at(typed);
                                 away.enabled |= turn_on;
                             },
                             cx,
                         );
+                        if !this.has_token() {
+                            this.empty_token(window, cx);
+                        }
                     }
                 }),
                 cx.subscribe(&token, |this, token, event, cx| {
@@ -257,6 +262,17 @@ impl BeaconSettings {
             self.hub.fail(problem, cx);
         }
         cx.notify();
+    }
+
+    fn has_token(&self) -> bool {
+        self.away.as_ref().is_ok_and(|away| !away.token.is_empty())
+    }
+
+    fn empty_token(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.token.update(cx, |token, cx| {
+            token.set_value("", window, cx);
+            token.set_placeholder(NO_TOKEN, window, cx);
+        });
     }
 
     fn test_away(&mut self, cx: &mut Context<Self>) {
@@ -405,7 +421,18 @@ impl BeaconSettings {
                 ))
                 .child(div().flex_1().child(Input::new(&self.url).small())),
         )
-        .child(setting("Access token").child(div().flex_1().child(Input::new(&self.token).small())))
+        .child(
+            setting("Access token")
+                .child(div().flex_1().child(Input::new(&self.token).small()))
+                .children(self.has_token().then(|| {
+                    button("forget-token", "Remove")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.change_away(|away| away.token.clear(), cx);
+                            this.empty_token(window, cx);
+                        }))
+                })),
+        )
         .child(
             setting("Away means idle for")
                 .child(segments(

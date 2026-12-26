@@ -660,6 +660,12 @@ impl Codex {
                 self.files.remove(&at);
             }
         }
+        if method == "serverRequest/resolved" {
+            let key = params["requestId"].to_string();
+            if self.open.remove(&key).is_some() {
+                out.tell(Event::Settled(key));
+            }
+        }
         if params["threadId"]
             .as_str()
             .is_some_and(|thread| thread != self.id)
@@ -719,12 +725,6 @@ impl Codex {
                     }
                     applied(&wanted, is_applied, out);
                     self.go_on(out);
-                }
-            }
-            "serverRequest/resolved" => {
-                let key = params["requestId"].to_string();
-                if self.open.remove(&key).is_some() {
-                    out.tell(Event::Settled(key));
                 }
             }
             "skills/changed" => self.ask_skills(out),
@@ -1740,6 +1740,10 @@ mod tests {
             talk.hear(&[told("serverRequest/resolved", json!({"requestId": 9}))]),
             [Event::Settled("9".to_owned())]
         );
+        talk.ask(10, approval, json!({"command": "ls", "threadId": "helper"}));
+        let mut resolved = told("serverRequest/resolved", json!({"requestId": 10}));
+        resolved["params"]["threadId"] = "helper".into();
+        assert_eq!(talk.hear(&[resolved]), [Event::Settled("10".to_owned())]);
     }
 
     #[test]

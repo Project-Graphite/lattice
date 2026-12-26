@@ -346,8 +346,18 @@ impl FileTab {
             cx.observe(&editor, |this, _, cx| this.moved(cx)),
             cx.observe_global::<Theme>(Self::draw_minimap),
         ];
-        let preview = Rich::of(&self.path)
-            .map(|rich| Preview::new(rich, self.hub.clone(), &self.path, &editor, window, cx));
+        let preview = Rich::of(&self.path).map(|rich| {
+            let root = language::folder_of(self.desk.read(cx), &self.path, cx);
+            Preview::new(
+                rich,
+                self.hub.clone(),
+                &self.path,
+                root,
+                &editor,
+                window,
+                cx,
+            )
+        });
         self.body = Body::Text(Box::new(Code {
             editor,
             saved,

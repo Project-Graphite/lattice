@@ -1,6 +1,8 @@
 use super::{Terminal, text_of};
+use crate::agents::Agent;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Line;
+use alacritty_terminal::term::TermMode;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -21,11 +23,9 @@ pub struct Question {
     pub marked: usize,
 }
 
-fn is_ruled(line: &str) -> bool {
-    line.contains(['─', '━', '▔'])
-}
+const RULES: [char; 3] = ['─', '━', '▔'];
 
-fn question(lines: &[String]) -> Option<Question> {
+fn question(lines: &[String], has_gaps: bool, is_whole: bool) -> Option<Question> {
     static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\s*([❯›>]\s*)?([1-9])\.\s+(\S.*)$").expect("a valid pattern")
     });
@@ -46,7 +46,7 @@ fn question(lines: &[String]) -> Option<Question> {
                 more: hint.trim().to_owned(),
             });
             (is_open, below) = (true, 0);
-        } else if line.is_empty() || is_ruled(line) {
+        } else if line.is_empty() || line.contains(RULES) {
             is_open = false;
         } else if let Some(choice) = choices.last_mut().filter(|_| is_open) {
             choice.more = format!("{} {}", choice.more, line.trim()).trim().to_owned();
@@ -58,13 +58,22 @@ fn question(lines: &[String]) -> Option<Question> {
     if is_answered || choices.iter().any(|choice| choice.words.starts_with('[')) {
         return None;
     }
-    let above = &lines[first.saturating_sub(LONGEST)..first];
+    let above = &lines[..first];
     let ends = above.iter().rposition(|line| !line.trim().is_empty());
     let above = &above[..ends.map_or(0, |at| at + 1)];
-    let ruled = above.iter().rposition(|line| is_ruled(line));
+    let is_rule =
+        |line: &String| line.starts_with(RULES) && line.trim_end().trim_matches(RULES).is_empty();
     let is_gap = |rows: &[String]| rows.iter().all(|line| line.trim().is_empty());
-    let apart = || above.windows(2).rposition(is_gap).map(|at| at + 1);
-    let above = above[ruled.or_else(apart).map_or(0, |at| at + 1)..].iter();
+    let asks = |rows: &[String]| {
+        is_gap(&rows[..2]) && rows[2].starts_with(' ') && rows[2].trim_end().ends_with('?')
+    };
+    let title = above.windows(3).position(asks).filter(|_| has_gaps);
+    let start = title
+        .map(|at| at + 2)
+        .or_else(|| Some(above.iter().rposition(is_rule)? + 1))
+        .or_else(|| (is_whole && !above.windows(2).any(is_gap)).then_some(0))
+        .filter(|start| first - start <= LONGEST)?;
+    let above = above[start..].iter();
     let above = above.filter(|line| line.is_empty() || !line.trim().trim_matches('╌').is_empty());
     let spoken = above.clone().filter(|line| !line.trim().is_empty());
     let shared = spoken
@@ -86,17 +95,18 @@ fn question(lines: &[String]) -> Option<Question> {
 }
 
 impl Terminal {
-    pub fn question(&self) -> Option<Question> {
+    pub fn question(&self, agent: Agent) -> Option<Question> {
         let term = self.term.lock();
-        let last = term.bottommost_line();
-        let first = term.topmost_line().max(last - LINES_READ);
+        let (top, last) = (term.topmost_line(), term.bottommost_line());
+        let first = top.max(last - LINES_READ);
+        let is_whole = first == top && !term.mode().contains(TermMode::ALT_SCREEN);
         let lines = (first.0..=last.0).map(|line| {
             text_of(&term, Line(line), Line(line))
                 .trim_end_matches('\n')
                 .to_owned()
         });
         let lines = lines.collect::<Vec<_>>();
-        question(&lines)
+        question(&lines, agent == Agent::Codex, is_whole)
     }
 }
 
@@ -105,7 +115,8 @@ mod tests {
     use super::*;
 
     fn asked(screen: &str) -> Option<Question> {
-        question(&screen.lines().map(str::to_owned).collect::<Vec<_>>())
+        let lines = screen.lines().map(str::to_owned).collect::<Vec<_>>();
+        question(&lines, true, true)
     }
 
     fn choice(words: &str, more: &str) -> Choice {
@@ -208,6 +219,37 @@ mod tests {
         assert_eq!(question.choices, [choice("Yes", ""), choice("No", "")]);
         assert!(question.text.starts_with("Bash command\n\n 1. Oil"));
         assert!(!question.text.contains('╌'));
+    }
+
+    #[test]
+    fn a_question_that_may_not_be_whole_is_left_to_the_terminal() {
+        let rule = "─".repeat(30);
+        let ends = " Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+        let asks = |said: &str| format!("{rule}\n Bash command\n\n{said}\n\n{ends}");
+        let read = |screen: &str, has_gaps: bool, is_whole: bool| {
+            let lines = screen.lines().map(str::to_owned).collect::<Vec<_>>();
+            question(&lines, has_gaps, is_whole).map(|question| question.text)
+        };
+        let ruled = asks(&format!("   echo plum\n   {rule}\n\n\n   echo pear"));
+        let text = read(&ruled, true, true).unwrap();
+        assert!(text.starts_with("Bash command\n\n  echo plum\n"));
+        assert_eq!(
+            read(&asks(&["   echo plum"; 30].join("\n")), true, true),
+            None
+        );
+        let cut = format!("   echo plum\n   echo pear\n\n{ends}");
+        assert!(read(&cut, true, true).is_some());
+        assert_eq!(read(&cut, true, false), None);
+        let apart = format!("   echo plum\n\n\n   echo pear\n\n{ends}");
+        assert_eq!(read(&apart, true, true), None);
+        assert!(read(&format!("   echo plum\n\n\n{ends}"), true, true).is_some());
+        let twice = format!("\n\n Run this?\n\n   echo plum\n\n\n{ends}");
+        let text = read(&twice, true, false).unwrap();
+        assert!(text.starts_with("Run this?\n\n  echo plum\n"));
+        assert_eq!(
+            read(&format!("   echo plum\n\n\n{ends}"), false, true),
+            None
+        );
     }
 
     #[test]

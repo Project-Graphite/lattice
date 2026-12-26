@@ -1,5 +1,6 @@
 use super::claude::{Told, asked, reply};
-use super::{Answer, Command, Connection, Event};
+use super::{Answer, Command, Connection, Event, text};
+use crate::base64;
 use crate::files;
 use crate::mailbox::{Mailbox, locked};
 use crate::socket::{self, Listener, Stream};
@@ -20,15 +21,23 @@ pub const ARG: &str = "--bridge";
 const ANSWERED_WITHIN: Duration = Duration::from_secs(590);
 
 struct Asking {
+    at: Value,
     is_of_turn: bool,
     answers: Sender<Answer>,
 }
 
+struct Call {
+    stream: Stream,
+    said: String,
+    key: String,
+}
+
 #[derive(Default)]
 struct Session {
-    taken_by: Option<Value>,
+    key: String,
+    is_taken: bool,
     told: Told,
-    hears: Option<Arc<Stream>>,
+    hears: Option<Arc<Call>>,
     in_front: bool,
     stops: bool,
 }
@@ -69,7 +78,7 @@ pub fn open(data: &Path) -> io::Result<(String, Connection)> {
                 && !serving.is_closed.load(Ordering::SeqCst)
             {
                 let shared = serving.clone();
-                thread::spawn(move || shared.serve(&Arc::new(stream)));
+                thread::spawn(move || shared.serve(stream));
             }
             let _ = fs::remove_file(&serving.address);
         })?;
@@ -80,36 +89,58 @@ pub fn open(data: &Path) -> io::Result<(String, Connection)> {
     ))
 }
 
+impl Call {
+    fn answer(&self, told: &Value) -> io::Result<()> {
+        let told = told.to_string();
+        let proof = proof(&self.key, &[&self.said, &told]);
+        let answer = json!({"said": told, "proof": proof}).to_string();
+        send(&self.stream, "HTTP/1.1 200 OK", &answer)
+    }
+}
+
 impl Session {
     fn say(&mut self) -> io::Result<()> {
-        self.hears.take().map_or(Ok(()), |stream| {
+        self.hears.take().map_or(Ok(()), |call| {
             let stops = std::mem::take(&mut self.stops);
-            answer(&stream, &json!({"front": self.in_front, "stop": stops}))
+            call.answer(&json!({"front": self.in_front, "stop": stops}))
         })
     }
 }
 
 impl Shared {
-    fn serve(&self, stream: &Arc<Stream>) -> io::Result<()> {
-        let said = serde_json::from_str::<Value>(&body(stream)?)?;
-        let me = &said["me"];
-        if locked(&self.session)
-            .taken_by
-            .get_or_insert_with(|| me.clone())
-            != me
-        {
-            return Err(io::ErrorKind::ResourceBusy.into());
+    fn meet(&self, stream: Stream) -> io::Result<Call> {
+        let sent = serde_json::from_str::<Value>(&body(&stream)?)?;
+        let said = text(&sent["said"]);
+        let mut session = locked(&self.session);
+        let key = match &sent["key"] {
+            Value::String(key) if !session.is_taken => key.clone(),
+            _ => session.key.clone(),
+        };
+        if key.is_empty() || sent["proof"] != proof(&key, &[&said]) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
+        session.key = key.clone();
+        session.is_taken = true;
+        Ok(Call { stream, said, key })
+    }
+
+    fn serve(&self, stream: Stream) -> io::Result<()> {
+        let call = Arc::new(self.meet(stream)?);
+        let said = serde_json::from_str::<Value>(&call.said)?;
         match said["role"].as_str() {
             Some("tell") => {
                 self.hear(&said["list"]);
-                answer(stream, &json!({}))
+                call.answer(&json!({}))
             }
-            Some("hear") => self.hold(stream, said["front"] == true),
-            Some("ask") => answer(stream, &self.wait(&said)),
+            Some("hear") => self.hold(&call, said["front"] == true),
+            Some("ask") => call.answer(&self.wait(&said)),
+            Some("unask") => {
+                locked(&self.asked).retain(|_, asking| asking.at != said["at"]);
+                call.answer(&json!({}))
+            }
             _ => {
                 self.lose();
-                answer(stream, &json!({}))
+                call.answer(&json!({}))
             }
         }
     }
@@ -128,21 +159,21 @@ impl Shared {
         }
     }
 
-    fn hold(&self, stream: &Arc<Stream>, known: bool) -> io::Result<()> {
+    fn hold(&self, call: &Arc<Call>, known: bool) -> io::Result<()> {
         {
             let mut session = locked(&self.session);
-            session.hears = Some(stream.clone());
+            session.hears = Some(call.clone());
             if session.stops || session.in_front != known {
                 return session.say();
             }
         }
-        stream.set_read_timeout(Some(ANSWERED_WITHIN))?;
-        let left = (&**stream).read(&mut [0]);
+        call.stream.set_read_timeout(Some(ANSWERED_WITHIN))?;
+        let left = (&call.stream).read(&mut [0]);
         let mut session = locked(&self.session);
         let is_held = session
             .hears
             .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(held, stream));
+            .is_some_and(|held| Arc::ptr_eq(held, call));
         match left {
             _ if !is_held => Ok(()),
             Err(problem)
@@ -164,11 +195,11 @@ impl Shared {
     fn release(&self) {
         locked(&self.asked).clear();
         let mut session = locked(&self.session);
-        session.taken_by = None;
+        session.is_taken = false;
         session.told = Told::default();
         session.stops = false;
-        if let Some(stream) = session.hears.take() {
-            let _ = stream.shutdown(Shutdown::Both);
+        if let Some(call) = session.hears.take() {
+            let _ = call.stream.shutdown(Shutdown::Both);
         }
     }
 
@@ -189,6 +220,7 @@ impl Shared {
             waiting.insert(
                 key.clone(),
                 Asking {
+                    at: first["at"].clone(),
                     is_of_turn: first["agent"].is_null(),
                     answers,
                 },
@@ -236,16 +268,17 @@ impl Shared {
     }
 }
 
+fn proof(key: &str, said: &[&str]) -> String {
+    let words = [&[key], said, &[key]].concat().join("\n");
+    base64::encode(&system::sha256(words.as_bytes()))
+}
+
 fn send(mut to: &Stream, first: &str, said: &str) -> io::Result<()> {
     let length = said.len();
     to.write_all(
         format!("{first}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{said}")
             .as_bytes(),
     )
-}
-
-fn answer(to: &Stream, said: &Value) -> io::Result<()> {
-    send(to, "HTTP/1.1 200 OK", &said.to_string())
 }
 
 fn body(from: &Stream) -> io::Result<String> {
@@ -317,18 +350,33 @@ mod tests {
         }
     }
 
+    fn signed(key: &str, said: &Value) -> String {
+        let said = said.to_string();
+        json!({"proof": proof(key, &[&said]), "said": said, "key": key}).to_string()
+    }
+
     #[test]
     fn a_session_tells_hears_and_asks_through_one_address() {
         let data = std::env::temp_dir().join(format!("lattice-bridge-{}", std::process::id()));
         let (address, connection) = open(&data).unwrap();
+        assert_eq!(
+            proof("plum", &[r#"{"role":"leave"}"#, "{}"]),
+            "kb/IZX7VpVdKSru9VTiW/BeIR1Bq9i9eALBuTQZM5AU="
+        );
         let mut heard = Heard(&connection, VecDeque::new());
-        let say = |said: Value| -> JoinHandle<Value> {
+        let say_as = |key: &'static str, said: Value| -> JoinHandle<Value> {
             let address = address.clone();
             thread::spawn(move || {
-                let answer = post(&address, &said.to_string()).unwrap_or_default();
-                serde_json::from_str(&answer).unwrap_or_default()
+                let answer = post(&address, &signed(key, &said)).unwrap_or_default();
+                let answer = serde_json::from_str::<Value>(&answer).unwrap_or_default();
+                let told = answer["said"].as_str().unwrap_or("null");
+                if told != "null" {
+                    assert_eq!(answer["proof"], proof(key, &[&said.to_string(), told]));
+                }
+                serde_json::from_str(told).unwrap()
             })
         };
+        let say = |said: Value| say_as("plum", said);
         let said = |answer: JoinHandle<Value>| answer.join().unwrap();
         let hears = |front: bool| say(json!({"role": "hear", "front": front}));
         let told = say(json!({"role": "tell", "list": [{"k": "turn"}]}));
@@ -360,18 +408,27 @@ mod tests {
         connection.tell(Command::Front(false));
         assert_eq!(said(asks), json!({}));
         assert_eq!(heard.next(), Event::Settled(key));
-        let stranger = say(json!({"me": "another", "role": "tell", "list": [{"k": "turn"}]}));
-        assert_eq!(said(stranger), Value::Null);
+        connection.tell(Command::Front(true));
+        let asks = say(json!({"role": "ask", "at": "7", "agent": "h", "tool": "Bash"}));
+        let Event::Asks(asked) = heard.next() else {
+            panic!("a helper did not ask");
+        };
+        assert_eq!(said(say(json!({"role": "unask", "at": "7"}))), json!({}));
+        assert_eq!(said(asks), json!({}));
+        assert_eq!(heard.next(), Event::Settled(asked.key));
+        connection.tell(Command::Front(false));
+        let turn = json!({"role": "tell", "list": [{"k": "turn"}]});
+        assert_eq!(said(say_as("another", turn.clone())), Value::Null);
         let leaves = socket::connect(&address).unwrap();
-        send(
-            &leaves,
-            "POST / HTTP/1.1",
-            r#"{"role":"hear","front":false}"#,
-        )
-        .unwrap();
+        let hear = signed("plum", &json!({"role": "hear", "front": false}));
+        send(&leaves, "POST / HTTP/1.1", &hear).unwrap();
         thread::sleep(Duration::from_millis(50));
         drop(leaves);
         assert_eq!(heard.next(), Event::Gone(None));
+        let mut returns = serde_json::from_str::<Value>(&signed("plum", &turn)).unwrap();
+        returns["key"].take();
+        assert!(!post(&address, &returns.to_string()).unwrap().is_empty());
+        assert_eq!(heard.next(), Event::Began);
         connection.tell(Command::End);
         let since = Instant::now();
         while socket::connect(&address).is_ok() || Path::new(&address).exists() {

@@ -8,7 +8,7 @@ mod grow;
 mod history;
 pub mod language;
 mod lines;
-mod media;
+pub mod media;
 mod minimap;
 mod office;
 mod paged;

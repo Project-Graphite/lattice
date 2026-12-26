@@ -1,7 +1,8 @@
 use super::links::open_link;
 use super::motion::arriving;
 use super::parts::{HubExt, button, spawn_then};
-use super::request_body::{Body, facts, has_secrets, small};
+use super::request_body::{Body, facts, has_secrets, hide, small};
+use super::viewer::media::linked;
 use super::{Hub, icon, now_ms, tool};
 use crate::agents::Agent;
 use crate::beacon::ask;
@@ -9,7 +10,7 @@ use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{corner, ink, mono};
-use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
+use beacon_core::{Decision, PendingDecision, PermissionKind, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -319,7 +320,7 @@ impl RequestCard {
 
     fn readable(&self, text: &str) -> String {
         if self.masked {
-            redact(text)
+            hide(text)
         } else {
             text.to_owned()
         }
@@ -495,6 +496,7 @@ impl RequestCard {
                                 "plan-text",
                                 self.readable(self.request.plan.as_deref().unwrap_or_default()),
                             )
+                            .image_source(|link| linked(link, None))
                             .on_link_click(move |link, _, _, cx| {
                                 hub.open(open_link(link, folder.as_deref()), cx);
                             }),
@@ -865,6 +867,9 @@ pub fn press(
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
     use std::prelude::v1::test;
 
     pub fn request(tool: &str, input: Value) -> PendingDecision {
@@ -880,6 +885,61 @@ pub mod tests {
             "tool_use_id": null,
         }))
         .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_allow_only_what_was_there_long_enough_to_read(cx: &mut TestAppContext) {
+        let told = Told::new("allowing", cx);
+        let answers = Rc::<RefCell<Vec<Answer>>>::default();
+        let [plain, risky, plan] = [
+            (PermissionKind::Tool, "echo plum"),
+            (PermissionKind::Tool, "rm -rf plums"),
+            (PermissionKind::Plan, ""),
+        ]
+        .map(|(kind, command)| {
+            let asked = Asked {
+                key: "1".to_owned(),
+                kind,
+                tool: "Bash".to_owned(),
+                input: json!({ "command": command }),
+                why: None,
+                plan: None,
+                lasting: Vec::new(),
+            };
+            let (hub, heard) = (told.hub.clone(), answers.clone());
+            let answer: Answering = Rc::new(move |answer, _| heard.borrow_mut().push(answer));
+            told.cx.update(|window, cx| {
+                let about = (Agent::Claude, "gate".to_owned(), None);
+                [cx.new(|cx| RequestCard::here(hub, asked, about, answer, window, cx))]
+            })
+        });
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse("a").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let mut allows = |card: &[Entity<RequestCard>], plan: Option<&str>| {
+            told.cx.update(|window, cx| {
+                if let Some(plan) = plan {
+                    card[0].update(cx, |card, cx| card.take_plan(Some(plan.to_owned()), cx));
+                    settle(card, cx);
+                }
+                press(card, &event, window, cx);
+            });
+            answers.borrow_mut().pop() == Some(Answer::Allow)
+        };
+        let wait = || std::thread::sleep(SETTLE + Duration::from_millis(50));
+        assert!(!allows(&plain, None) && !allows(&risky, None));
+        wait();
+        assert!(allows(&plain, None) && !allows(&plain, None));
+        assert!(!allows(&risky, None) && !allows(&risky, None));
+        wait();
+        assert!(allows(&risky, None));
+        assert!(!allows(&plan, None) && !allows(&plan, Some("# Paint the gate")));
+        wait();
+        assert!(allows(&plan, None));
+        drop((plain, risky, plan));
+        told.end();
     }
 
     #[test]

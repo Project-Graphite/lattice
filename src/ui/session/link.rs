@@ -4,6 +4,7 @@ use crate::ui::parts::HubExt;
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
 use crate::agents::{Agent, codex, launch, options};
+use crate::alerts::risky_script;
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::{
@@ -187,9 +188,11 @@ impl SessionTab {
     }
 
     fn read_question(&mut self, cx: &mut Context<Self>) {
-        let terminal = self.terminal.as_ref();
+        let terminal = self.terminal.as_ref().zip(self.agent);
         let terminal = terminal.filter(|_| self.asks_in_terminal(cx));
-        let question = terminal.and_then(|terminal| terminal.read(cx).question());
+        let question = terminal
+            .and_then(|(terminal, agent)| terminal.read(cx).question(agent))
+            .filter(|question| !risky_script(&question.text));
         let is_the_same = |text: &str| {
             let question = question.as_ref();
             question.is_some_and(|question| question.text == text)
@@ -339,7 +342,7 @@ impl SessionTab {
             }
             Some(agent @ Agent::Antigravity) => {
                 self.direct.status = Status {
-                    mode: started(agent).or(status.mode.clone()),
+                    mode: started(agent).or(status.mode.clone().filter(|mode| mode != "skip")),
                     ..status
                 };
             }
@@ -722,22 +725,24 @@ impl SessionTab {
         let Some(link) = &mut self.direct.link else {
             return;
         };
-        if self.direct.began.take().is_some() {
-            self.direct.over = Some(Over {
-                at: Instant::now(),
-                ending: Ending::Stopped,
-                took_ms: 0,
-            });
-        }
+        let began = self.direct.began.take();
         if !link.has_taken_over {
             link.asks.clear();
             link.is_ready = false;
+            self.direct.status = Status::default();
             self.direct.told = None;
             self.direct.asks_in_terminal = false;
             if let Some(id) = self.id.clone() {
                 self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
             }
             return;
+        }
+        if began.is_some() {
+            self.direct.over = Some(Over {
+                at: Instant::now(),
+                ending: Ending::Stopped,
+                took_ms: 0,
+            });
         }
         let is_leaving = link.is_leaving;
         let returns = is_leaving || link.is_ready || self.direct.had_terminal;
@@ -1104,9 +1109,13 @@ impl SessionTab {
     }
 
     fn keep_settings(&mut self, cx: &App) {
+        let now = self.direct.now();
         self.direct.returns_with = Some(Status {
-            mode: self.mode(cx),
-            ..self.direct.now()
+            mode: now
+                .mode
+                .clone()
+                .or_else(|| self.mode(cx).filter(|mode| mode != "skip")),
+            ..now
         });
     }
 
@@ -1507,6 +1516,35 @@ mod tests {
         wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
         wire.tab.read_with(told.cx, |tab, cx| {
             assert!(!tab.is_linked() && tab.is_running(cx));
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_live_view_that_breaks_off_forgets_what_it_showed_and_comes_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("broken-off", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let status = Status {
+            model: Some("opus".to_owned()),
+            ..Status::default()
+        };
+        let events = [Event::Ready, Event::Began, Event::Status(status.clone())];
+        wire.say(&mut told, events.clone());
+        wire.say(&mut told, [Event::Gone(None)]);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.is_linked() && tab.direct.over.is_none());
+            assert_eq!(tab.direct.status, Status::default());
+        });
+        wire.say(&mut told, events);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.is_linked() && tab.is_working);
+            assert_eq!(tab.direct.status, status);
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
@@ -1974,6 +2012,46 @@ mod tests {
             assert!(!tab.direct.is_alone);
         });
         drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn only_the_start_of_a_terminal_can_switch_the_checks_off(cx: &mut TestAppContext) {
+        let mut told = Told::new("own-start", cx);
+        let file = std::env::temp_dir().join(format!("lattice-mode-{}.json", std::process::id()));
+        let unchecked = "--dangerously-skip-permissions".to_owned();
+        let own = ["#".to_owned(), unchecked.clone()];
+        for (given, written, mode) in [
+            (&[][..], "skip", "default"),
+            (&own, "default", "skip"),
+            (&own, "skip", "skip"),
+        ] {
+            std::fs::write(&file, json!({ "mode": written }).to_string()).unwrap();
+            let terminal = told.cx.update(|_, cx| {
+                let settings = told.hub.read(cx).settings.clone();
+                let mut launch = echoing();
+                launch.args.extend_from_slice(given);
+                Terminal::open(launch, &settings, cx).unwrap()
+            });
+            terminal.update(told.cx, |terminal, _| terminal.tells_in(file.clone()));
+            let wire = Wire::new(&mut told, Some(terminal.clone()));
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.agent = Some(Agent::Antigravity);
+                tab.direct.status.mode = Some("skip".to_owned());
+                tab.learn_from_launch(&terminal, cx);
+                tab.learn_from_terminal(cx);
+                assert_eq!(tab.mode(cx).as_deref(), Some(mode), "{written}");
+                tab.keep_settings(cx);
+                let settings = tab
+                    .direct
+                    .settings(Agent::Antigravity, &tab.hub.read(cx).settings);
+                let args = &settings.agent_args["antigravity"];
+                assert_eq!(args.contains(&unchecked), mode == "skip", "{written}");
+            });
+            terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+            drop((wire, terminal));
+        }
+        std::fs::remove_file(file).unwrap();
         told.end();
     }
 
