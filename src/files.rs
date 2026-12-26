@@ -177,6 +177,15 @@ pub fn name(path: &Path) -> String {
     })
 }
 
+#[cfg(all(test, unix))]
+pub fn install_program(path: &Path, text: &str) {
+    let source = path.with_extension("source");
+    fs::write(&source, text).unwrap();
+    let mut install = std::process::Command::new("install");
+    let install = install.arg("-m755").arg(&source).arg(path);
+    assert!(install.status().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

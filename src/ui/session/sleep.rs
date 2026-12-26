@@ -277,12 +277,7 @@ mod tests {
         #[cfg(windows)]
         fs::copy(std::env::var_os("ComSpec").unwrap(), bin.join("claude.exe")).unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let program = bin.join("claude");
-            fs::write(&program, "#!/bin/sh\necho '>'\nexec cat\n").unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::files::install_program(&bin.join("claude"), "#!/bin/sh\necho '>'\nexec cat\n");
     }
 
     fn show_a_prompt(cx: &mut VisualTestContext, terminal: &Entity<Terminal>, draft: &str) {

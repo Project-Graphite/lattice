@@ -152,12 +152,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(if cfg!(windows) { "agent.cmd" } else { "agent" });
-        fs::write(&path, if cfg!(windows) { windows } else { linux }).unwrap();
+        let text = if cfg!(windows) { windows } else { linux };
+        #[cfg(windows)]
+        fs::write(&path, text).unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::files::install_program(&path, text);
         path
     }
 
