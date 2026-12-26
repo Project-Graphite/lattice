@@ -1,7 +1,8 @@
 use crate::agents::Agent;
 use crate::custom;
 use crate::files;
-use crate::system::{self, Quietly};
+use crate::lsp::process::start_tree;
+use crate::system;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -868,18 +869,22 @@ pub fn program(name: &str, folder: &Path, path: Option<&std::ffi::OsStr>) -> Pat
 }
 
 pub fn run_quietly(run: &Run, folder: &Path) -> Result<String, String> {
-    let child = Command::new(program(
-        &run.program,
-        folder,
-        std::env::var_os("PATH").as_deref(),
-    ))
-    .args(&run.args)
-    .current_dir(folder)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .quietly()
-    .spawn()
+    run_for(LONGEST_RUN, run, folder)
+}
+
+pub fn run_for(patience: Duration, run: &Run, folder: &Path) -> Result<String, String> {
+    let (child, tree) = start_tree(
+        Command::new(program(
+            &run.program,
+            folder,
+            std::env::var_os("PATH").as_deref(),
+        ))
+        .args(&run.args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped()),
+    )
     .map_err(|error| format!("{} did not start: {error}", run.program))?;
     let pid = child.id();
     let (done, finished) = mpsc::channel();
@@ -887,10 +892,16 @@ pub fn run_quietly(run: &Run, folder: &Path) -> Result<String, String> {
         let _ = done.send(child.wait_with_output());
     });
     let output = finished
-        .recv_timeout(LONGEST_RUN)
+        .recv_timeout(patience)
         .map_err(|_| {
-            system::end(pid);
-            format!("{} took more than a minute and was stopped", run.program)
+            if system::is_running(pid) {
+                tree.end();
+            }
+            let time = match patience.as_secs() / 60 {
+                minutes @ 2.. => format!("{minutes} minutes"),
+                _ => "a minute".to_owned(),
+            };
+            format!("{} took more than {time} and was stopped", run.program)
         })?
         .map_err(|error| error.to_string())?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -1205,5 +1216,18 @@ mod tests {
         let here = std::env::temp_dir();
         assert_eq!(run_quietly(&run("echo hi"), &here).unwrap().trim(), "hi");
         assert!(run_quietly(&run("exit 3"), &here).is_err());
+        let long = here.join(format!("lattice-long-{}", std::process::id()));
+        fs::create_dir_all(&long).unwrap();
+        let line = if cfg!(windows) {
+            "ping -n 60 127.0.0.1 >nul& echo late"
+        } else {
+            "sleep 60; echo late"
+        };
+        let problem = run_for(Duration::from_secs(1), &run(line), &long).unwrap_err();
+        assert!(problem.ends_with("was stopped"), "{problem}");
+        assert!((0..100).any(|_| {
+            thread::sleep(Duration::from_millis(100));
+            fs::remove_dir_all(&long).is_ok()
+        }));
     }
 }
