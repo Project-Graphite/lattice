@@ -194,6 +194,7 @@ impl Library {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS file (
                  path TEXT PRIMARY KEY, agent TEXT NOT NULL, modified INTEGER NOT NULL,
                  offset INTEGER NOT NULL, head TEXT NOT NULL
@@ -294,14 +295,24 @@ impl Library {
                 Some((distro.name, home, distro.generation))
             })
             .collect::<Vec<_>>();
-        let found = self.find(&due);
-        self.files.retain(|path, file| {
-            self.left.out(file.agent)
-                || found.contains_key(path)
-                || wsl::split(path).is_some_and(|(name, _)| {
-                    !wsl::gone(&name) && !due.iter().any(|(read, ..)| *read == name)
-                })
-        });
+        let (found, read) = self.find(&due);
+        let gone = self
+            .files
+            .extract_if(|path, _| {
+                !found.contains_key(path)
+                    && (read.iter().any(|root| path.starts_with(root))
+                        || wsl::split(path).is_some_and(|(name, _)| wsl::gone(&name)))
+            })
+            .collect::<Vec<_>>();
+        if !gone.is_empty() {
+            let transaction = self.connection.transaction()?;
+            for (path, _) in gone {
+                transaction
+                    .prepare_cached("DELETE FROM file WHERE path = ?1")?
+                    .execute([path.to_string_lossy()])?;
+            }
+            transaction.commit()?;
+        }
         for (name, home, generation) in due {
             let share = Share {
                 generation,
@@ -392,32 +403,32 @@ impl Library {
         sessions
     }
 
-    fn find(&self, due: &[(String, PathBuf, u64)]) -> HashMap<PathBuf, Found> {
-        let mut found = HashMap::new();
+    fn find(&self, due: &[(String, PathBuf, u64)]) -> (HashMap<PathBuf, Found>, Vec<PathBuf>) {
+        let (mut found, mut read) = (HashMap::new(), Vec::new());
         for home in std::iter::once(&self.home).chain(due.iter().map(|(_, home, _)| home)) {
-            self.find_in(home, &mut found);
+            self.find_in(home, &mut found, &mut read);
         }
-        found
+        (found, read)
     }
 
-    fn find_in(&self, home: &Path, found: &mut HashMap<PathBuf, Found>) {
+    fn find_in(&self, home: &Path, found: &mut HashMap<PathBuf, Found>, read: &mut Vec<PathBuf>) {
         let gemini = home.join(".gemini");
         for (agent, root) in [
             (Agent::Claude, home.join(".claude").join("projects")),
             (Agent::Codex, home.join(".codex").join("sessions")),
             (Agent::Codex, home.join(".codex").join("archived_sessions")),
         ] {
-            if !self.left.out(agent) {
+            if !self.left.out(agent) && is_in_reach(&root) {
                 walk(&root, agent, found);
+                read.push(root);
             }
         }
-        let brains: &[&str] = if self.left.out(Agent::Antigravity) {
-            &[]
-        } else {
-            &["antigravity", "antigravity-cli"]
-        };
-        for &folder in brains {
-            for entry in files::entries(&gemini.join(folder).join("brain")) {
+        for folder in ["antigravity", "antigravity-cli"] {
+            let root = gemini.join(folder).join("brain");
+            if self.left.out(Agent::Antigravity) || !is_in_reach(&root) {
+                continue;
+            }
+            for entry in files::entries(&root) {
                 if let Some(id) = entry.file_name().to_str() {
                     let path = antigravity::transcript(&gemini, folder, id);
                     if let Ok(metadata) = fs::metadata(&path) {
@@ -425,6 +436,7 @@ impl Library {
                     }
                 }
             }
+            read.push(root);
         }
     }
 
@@ -635,6 +647,16 @@ fn folders(sessions: &[SessionRecord], home: &Path) -> Vec<PathBuf> {
     folders
 }
 
+fn is_in_reach(folder: &Path) -> bool {
+    match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => folder
+            .ancestors()
+            .find(|above| fs::symlink_metadata(above).is_ok())
+            .is_some_and(Path::exists),
+        read => read.is_ok(),
+    }
+}
+
 fn walk(folder: &Path, agent: Agent, found: &mut HashMap<PathBuf, Found>) {
     for entry in files::entries(folder) {
         let Ok(metadata) = entry.metadata() else {
@@ -791,6 +813,61 @@ mod tests {
         bring_up_to_date(session);
         assert_eq!(library.refresh(&outbox).unwrap().usage[0].usage.output, 58);
         drop((held, library));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_the_index_and_one_out_of_reach_stays() {
+        let home = std::env::temp_dir().join(format!("lattice-forgets-{}", std::process::id()));
+        let project = home.join(".claude").join("projects").join("C--garden");
+        fs::create_dir_all(&project).unwrap();
+        for (name, asked) in [("one", "Water the quinces"), ("two", "Paint the gate")] {
+            let line = format!(
+                r#"{{"type":"user","timestamp":"2026-12-22T10:00:00Z","cwd":"C:\\garden","message":{{"content":"{asked}"}}}}"#
+            );
+            fs::write(project.join(format!("{name}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        let outbox = Mailbox::new();
+        let database = home.join("index.db");
+        let open = || Library::open(home.clone(), &database, Left::default()).unwrap();
+        let kept = |word: &str| {
+            let bytes = fs::read(&database).unwrap();
+            bytes
+                .windows(word.len())
+                .any(|held| held == word.as_bytes())
+        };
+        let mut library = open();
+        let mut index = library.refresh(&outbox).unwrap();
+        library.listen(&mut index, true);
+        let away = PathBuf::from(r"\\wsl.localhost\Orchard\home\me\.claude\projects\p\three.jsonl");
+        let elsewhere = library.files[&project.join("two.jsonl")].head.clone();
+        library
+            .store(vec![Scanned {
+                path: away.clone(),
+                file: FileState {
+                    agent: Agent::Claude,
+                    modified: 1,
+                    offset: 1,
+                    head: elsewhere,
+                },
+                entries: HashMap::new(),
+                limits: None,
+            }])
+            .unwrap();
+        drop(library);
+        assert!(kept("quinces"));
+
+        fs::remove_file(project.join("one.jsonl")).unwrap();
+        let mut library = open();
+        let mut index = library.refresh(&outbox).unwrap();
+        library.listen(&mut index, true);
+        drop(library);
+        assert!(!kept("quinces") && kept("Paint the gate"));
+        assert!(open().files.contains_key(&away));
+
+        assert!(is_in_reach(&project.join("never").join("made")));
+        assert!(!is_in_reach(&database));
+        assert!(!is_in_reach(Path::new(r"\\?\Volume{0}\projects")));
         fs::remove_dir_all(home).unwrap();
     }
 }
