@@ -45,7 +45,6 @@ pub struct Situation {
     pub hint: Option<&'static str>,
     pub is_sending: bool,
     pub can_stop: bool,
-    pub can_send_now: bool,
     pub takes_pictures: bool,
     pub has_settings: bool,
     pub has_modes: bool,
@@ -509,7 +508,6 @@ impl Composer {
     }
 
     fn send(&mut self, now: bool, cx: &mut Context<Self>) {
-        let now = now && self.situation.can_send_now;
         if (now || !self.is_empty(cx)) && !self.situation.is_sending {
             cx.emit(ComposerEvent::Send { now });
         }

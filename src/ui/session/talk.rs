@@ -240,18 +240,23 @@ impl SessionTab {
             && (self.agent == Some(Agent::Claude) || self.has_taken_over())
     }
 
-    fn change_waiting(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn can_send_waiting(&self, cx: &App) -> bool {
+        self.can_send_now(cx)
+            || self.takes_messages(cx) && self.activity(cx) == Some(Activity::Failed)
+    }
+
+    fn change_waiting(&self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.id.as_ref();
-        let message = id.and_then(|id| self.hub.update(cx, |hub, cx| hub.unsay(id, at, cx)));
+        let message = id.and_then(|id| self.hub.update(cx, |hub, cx| hub.unsay(id, number, cx)));
         self.put_in_box(message.into_iter().collect(), window, cx);
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
-    fn send_waiting(&self, at: usize, cx: &mut Context<Self>) {
+    fn send_waiting(&self, only: Option<u64>, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             self.hub.update(cx, |hub, cx| {
-                if let Err(problem) = hub.say_now(id, at, cx) {
+                if let Err(problem) = hub.say_now(id, only, cx) {
                     hub.fail(problem, cx);
                 }
             });
@@ -260,8 +265,13 @@ impl SessionTab {
 
     pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self.written(cx) else {
-            if now && self.can_send_now(cx) && self.composer.read(cx).is_empty(cx) {
-                self.send_waiting(0, cx);
+            let first = self.id.as_ref().and_then(|id| {
+                let mut held = self.hub.read(cx).held_for(id);
+                held.next().map(|message| message.number)
+            });
+            let is_free = self.composer.read(cx).is_empty(cx) && self.can_send_waiting(cx);
+            if now && is_free && first.is_some() {
+                self.send_waiting(first, cx);
             }
             return;
         };
@@ -277,7 +287,7 @@ impl SessionTab {
         }
         if self.takes_messages(cx) {
             if self.look_before(message.takes_over, window, cx) {
-                self.tell(message, now, window, cx);
+                self.tell(message, now && self.can_send_now(cx), window, cx);
             }
             return;
         }
@@ -350,7 +360,6 @@ impl SessionTab {
             },
             is_sending: self.sending || self.direct.is_moving(),
             can_stop: here && is_working,
-            can_send_now,
             takes_pictures: is_steered,
             has_settings: is_steered,
             has_modes: !is_claude || self.is_linked(),
@@ -504,8 +513,8 @@ impl SessionTab {
         let held = self
             .id
             .iter()
-            .flat_map(|id| self.hub.read(cx).waiting_for(id))
-            .cloned()
+            .flat_map(|id| self.hub.read(cx).held_for(id))
+            .map(|message| (message.number, message.text.clone(), message.is_command()))
             .collect::<Vec<_>>();
         let waiting = |text: String| {
             h_flex()
@@ -515,49 +524,46 @@ impl SessionTab {
                 .child(icon(IconName::Clock, 13.).text_color(ink.muted))
                 .child(note(text, ink))
         };
-        let has_failed = self.activity(cx) == Some(Activity::Failed);
-        let can_send = self.can_send_now(cx) || has_failed && self.takes_messages(cx);
-        let count = held.len();
-        let can_send_all = count > 1 && self.can_send_now(cx);
+        let can_send = self.can_send_waiting(cx);
+        let can_send_all =
+            can_send && held.len() > 1 && held.iter().all(|(.., is_command)| !is_command);
         let mut rows = held
             .into_iter()
             .enumerate()
-            .map(|(at, text)| {
+            .map(|(at, (number, text, _))| {
                 waiting(text)
                     .when(at == 0 && can_send_all, |this| {
                         this.child(
                             Button::new("say-all")
                                 .ghost()
                                 .label("Send all now")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    for _ in 0..count {
-                                        this.send_waiting(0, cx);
-                                    }
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.send_waiting(None, cx);
                                 })),
                         )
                     })
                     .when(can_send, |this| {
                         this.child(
-                            Button::new(("say-now", at))
+                            Button::new(("say-now", number))
                                 .ghost()
                                 .label("Send now")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send_waiting(at, cx);
+                                    this.send_waiting(Some(number), cx);
                                 })),
                         )
                     })
                     .child(
-                        tool(("change", at), IconName::SquarePen, "Change it").on_click(
+                        tool(("change", number), IconName::SquarePen, "Change it").on_click(
                             cx.listener(move |this, _, window, cx| {
-                                this.change_waiting(at, window, cx);
+                                this.change_waiting(number, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        tool(("unsay", at), IconName::Close, "Do not send it").on_click(
+                        tool(("unsay", number), IconName::Close, "Do not send it").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(id) = &this.id {
-                                    this.hub.update(cx, |hub, cx| hub.unsay(id, at, cx));
+                                    this.hub.update(cx, |hub, cx| hub.unsay(id, number, cx));
                                 }
                             }),
                         ),

@@ -99,9 +99,10 @@ impl Desk {
     }
 
     pub fn known_folders(&self, cx: &App) -> Vec<PathBuf> {
-        let mut folders = self
-            .folder
-            .iter()
+        let start = self.start_folder();
+        let mut folders = start
+            .into_iter()
+            .chain(&self.folder)
             .chain(&self.folders)
             .filter(|folder| wsl::is_dir(folder))
             .cloned()
@@ -110,7 +111,9 @@ impl Desk {
         folders.extend(hub.folders());
         let sight = self.sight(hub);
         let mut seen = std::collections::HashSet::new();
-        folders.retain(|folder| sight.holds(folder) && seen.insert(folder.clone()));
+        folders.retain(|folder| {
+            (Some(folder) == start || sight.holds(folder)) && seen.insert(folder.clone())
+        });
         folders.truncate(FOLDERS_KEPT);
         folders
     }

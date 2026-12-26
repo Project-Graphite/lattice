@@ -8,7 +8,6 @@ use crate::agents::{Agent, launch, limits};
 use crate::files;
 use crate::theme::{DISPLAY_FONT, corner, ink};
 use crate::ui::parts::Pressed;
-use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -73,14 +72,6 @@ impl Launcher {
         });
         let known = hub.read(cx);
         let mut folders = desk.read(cx).known_folders(cx);
-        if let Some(first) = desk
-            .read(cx)
-            .start_folder()
-            .filter(|path| wsl::is_dir(path))
-        {
-            folders.retain(|folder| folder != first);
-            folders.insert(0, first.clone());
-        }
         if !folders.contains(&known.paths.home) {
             folders.push(known.paths.home.clone());
         }

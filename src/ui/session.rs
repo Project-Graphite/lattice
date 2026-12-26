@@ -1211,7 +1211,12 @@ impl SessionTab {
         let hub = self.hub.read(cx);
         let (record, live) = (self.record(cx), self.live(cx));
         let job = self.job(cx).cloned();
-        let elsewhere = live.is_some() && job.is_none() && !self.is_open_here();
+        let is_known = live.is_some()
+            || self.id.as_ref().is_some_and(|id| {
+                let mut hidden = hub.live.hidden.iter();
+                hidden.any(|session| session.id == *id)
+            });
+        let elsewhere = is_known && job.is_none() && !self.is_open_here();
         let tally = record.map(|record| &record.tally);
         let below = self.reading && self.takes_messages(cx);
         let is_told_below = self.reading && self.situation(cx).is_some();
