@@ -310,10 +310,6 @@ pub fn readable(database: &Path) -> PathBuf {
     copy
 }
 
-fn said(command: Command) -> std::io::Result<Option<String>> {
-    Ok(answer(command)?.and_then(|(well, said)| well.then_some(said)))
-}
-
 fn answer(mut command: Command) -> std::io::Result<Option<(bool, String)>> {
     let mut child = command
         .env("WSL_UTF8", "1")
@@ -362,17 +358,24 @@ fn names(said: &str) -> Vec<String> {
         .collect()
 }
 
-fn running() -> std::io::Result<Vec<String>> {
-    let mut command = Command::new("wsl.exe");
-    command.args(["--list", "--quiet", "--running"]);
-    Ok(said(command)?.map(|said| names(&said)).unwrap_or_default())
+fn running(answered: Option<(bool, String)>, known: Vec<Distro>) -> Vec<String> {
+    match answered {
+        Some((true, said)) => names(&said),
+        Some((false, _)) => Vec::new(),
+        None => known
+            .into_iter()
+            .filter(|distro| distro.running)
+            .map(|distro| distro.name)
+            .collect(),
+    }
 }
 
 fn home(distro: &str) -> Option<String> {
     let mut command = command(distro, "/");
     command.args(["printenv", "HOME"]);
-    let home = said(command).ok()??.trim().to_owned();
-    home.starts_with('/').then_some(home)
+    let (went_well, said) = answer(command).ok()??;
+    let home = said.trim();
+    (went_well && home.starts_with('/')).then(|| home.to_owned())
 }
 
 fn look(
@@ -382,7 +385,9 @@ fn look(
 ) -> std::io::Result<Vec<Distro>> {
     let all = names(&system::distributions().join("\n"));
     let running = if asks && !all.is_empty() {
-        running()?
+        let mut command = Command::new("wsl.exe");
+        command.args(["--list", "--quiet", "--running"]);
+        running(answer(command)?, distros())
     } else {
         Vec::new()
     };
@@ -607,6 +612,22 @@ mod tests {
         assert!(!is_the_one(stat, Some("99")));
         assert!(!is_the_one("524 (claude) Z 1 524", None));
         assert!(!is_the_one("", None));
+    }
+
+    #[test]
+    fn a_list_that_does_not_come_in_time_leaves_what_runs_as_it_was() {
+        let known = [("Ubuntu", true), ("Debian", false)].map(|(name, running)| Distro {
+            name: name.to_owned(),
+            running,
+            home: None,
+            generation: 0,
+            drive: Drive::default(),
+            windows_programs: Vec::new(),
+        });
+        let running = |answered| super::running(answered, known.to_vec());
+        assert_eq!(running(None), ["Ubuntu"]);
+        assert_eq!(running(Some((true, "Debian\r\n".to_owned()))), ["Debian"]);
+        assert!(running(Some((false, "Nothing runs".to_owned()))).is_empty());
     }
 
     #[test]

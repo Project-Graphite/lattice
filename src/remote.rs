@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{SendError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -56,7 +56,22 @@ impl Ask {
     }
 }
 
-pub type Asked = (Ask, Sender<Result<(), String>>);
+pub struct Reply {
+    to: Sender<Result<(), String>>,
+    is_settled: Arc<AtomicBool>,
+}
+
+impl Reply {
+    pub fn begin(&self) -> bool {
+        !self.is_settled.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn send(&self, answer: Result<(), String>) -> Result<(), SendError<Result<(), String>>> {
+        self.to.send(answer)
+    }
+}
+
+pub type Asked = (Ask, Reply);
 
 pub struct Remote(Arc<Shared>);
 
@@ -227,11 +242,18 @@ impl Shared {
     }
 
     fn ask(&self, ask: Ask) -> Result<(), String> {
-        let (reply, answer) = channel();
+        let (to, answer) = channel();
+        let is_settled = Arc::<AtomicBool>::default();
+        let reply = Reply {
+            to,
+            is_settled: is_settled.clone(),
+        };
         self.asks.send((ask, reply));
-        answer
-            .recv_timeout(PATIENCE)
-            .unwrap_or_else(|_| Err("Lattice is busy".to_owned()))
+        let answered = answer.recv_timeout(PATIENCE).ok().or_else(|| {
+            let has_begun = is_settled.swap(true, Ordering::SeqCst);
+            has_begun.then(|| answer.recv().ok())?
+        });
+        answered.unwrap_or_else(|| Err("Lattice is busy".to_owned()))
     }
 }
 
@@ -441,6 +463,22 @@ mod tests {
         assert_eq!(line(&mut pipe), json!({"ok": false, "error": "gone"}));
         let missing = json!({"op": "start", "agent": "claude", "folder": home.0.join("missing")});
         assert_eq!(line(&mut home.connect(None, &missing))["ok"], false);
+    }
+
+    #[test]
+    fn a_request_called_busy_is_not_carried_out_later() {
+        let home = Home::new("busy");
+        let (_remote, asks) = Remote::start(&home.0, Vec::new()).unwrap();
+        let open = |id: &str| home.connect(None, &json!({"op": "open", "id": id}));
+        let mut slow = open("slow");
+        let (_, begun) = next(&asks);
+        assert!(begun.begin());
+        let mut late = open("late");
+        let (_, left) = next(&asks);
+        assert_eq!(line(&mut late)["error"], "Lattice is busy");
+        assert!(!left.begin());
+        begun.send(Ok(())).unwrap();
+        assert_eq!(line(&mut slow), json!({"ok": true}));
     }
 
     #[test]

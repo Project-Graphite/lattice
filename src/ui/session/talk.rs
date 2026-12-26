@@ -299,7 +299,9 @@ impl SessionTab {
                 Some(PromptPath::Prefill) => "Open in VS Code",
                 Some(PromptPath::CopyAndJump) => "Copy and show its window",
                 Some(PromptPath::AtTurnEnd) => "Send after this turn",
-                None if is_working || is_asking => "Send after this turn",
+                None if is_working || is_asking && !self.asks_after_the_turn() => {
+                    "Send after this turn"
+                }
                 _ => "Send",
             },
             hint: match () {
@@ -586,16 +588,21 @@ impl SessionTab {
         (None, words)
     }
 
+    pub(super) fn cost(&self, cx: &App) -> Option<f64> {
+        let saved = self.record(cx).and_then(|record| record.tally.cost);
+        let costs = [self.direct.status.cost, saved].into_iter();
+        costs.flatten().find(|cost| *cost > 0.)
+    }
+
     fn status_line(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let status = &self.direct.status;
-        let tally = self.record(cx).map(|record| &record.tally);
-        let window = tally.and_then(|tally| tally.window).or(status.window);
+        let window = self.record(cx).and_then(|record| record.tally.window);
+        let window = window.or(status.window);
         let fill = match status.used {
             Some(tokens) if tokens > 0 => Some(Fill { tokens, window }),
             _ => self.id.as_ref().and_then(|id| self.hub.read(cx).fill(id)),
         };
-        let cost = tally.and_then(|tally| tally.cost).or(status.cost);
         let tasks = self.live(cx).map_or((0, 0), |live| live.tasks);
         let background = status.background.filter(|count| *count > 0);
         let (at_work, words) = self.doing(cx);
@@ -634,7 +641,7 @@ impl SessionTab {
                 )
             })
             .children(
-                cost.filter(|cost| *cost > 0.)
+                self.cost(cx)
                     .map(|cost| div().flex_shrink_0().child(dollars(cost))),
             )
             .children(fill.map(|fill| context::mark(fill, "status-context", cx)))

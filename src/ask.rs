@@ -1,10 +1,12 @@
 use crate::agents::{Agent, launch};
+use crate::files;
 use crate::system::Quietly;
 use crate::versions::PROGRAM;
 use beacon_core::now_ms;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const MOD_BRIEF: &str = include_str!("../assets/briefs/mod.md");
@@ -12,6 +14,7 @@ const APP_BRIEF: &str = include_str!("../assets/briefs/app.md");
 const FORMAT: &str = include_str!("../docs/mods.md");
 const BRANCH: &str = "custom-";
 const LONGEST_ARGUMENT: usize = 8_000;
+const BRIEFS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
@@ -47,6 +50,7 @@ fn quoted(request: &str) -> String {
 
 pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
     let folder = data.join("briefs");
+    files::forget_older(&folder, BRIEFS_KEPT);
     let file = folder.join(format!("{}.md", now_ms()));
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&file, brief))
@@ -133,6 +137,22 @@ mod tests {
         assert!(fits_a_command(script, "Fix this"));
         assert!(!fits_a_command(program, "--help"));
         assert!(!fits_a_command(program, &"a".repeat(LONGEST_ARGUMENT)));
+    }
+
+    #[test]
+    fn a_new_brief_clears_those_older_than_a_week() {
+        let data = std::env::temp_dir().join(format!("lattice-briefs-{}", std::process::id()));
+        prompt(&data, "Paint the gate").unwrap();
+        let brief = files::entries(&data.join("briefs")).next().unwrap().path();
+        let old = data.join("briefs").join("1.md");
+        for (file, days) in [(&old, 8), (&brief, 6)] {
+            let written = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+            let file = fs::File::create(file).unwrap();
+            file.set_modified(written).unwrap();
+        }
+        prompt(&data, "Oil the hinge").unwrap();
+        assert!(!old.exists() && brief.exists());
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

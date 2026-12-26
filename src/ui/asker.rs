@@ -4,6 +4,7 @@ use super::parts::{HubExt, after, tip};
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
 use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
+use super::saying::as_a_prompt;
 use super::session::PROMPT;
 use super::{Hub, Open, icon};
 use crate::agents::Agent;
@@ -472,7 +473,7 @@ impl Asker {
             .collect::<Vec<_>>()
             .join("\n\n");
         match target.to {
-            To::New(agent) => self.start(agent, &text, cx),
+            To::New(agent) => self.start(agent, text, cx),
             To::Tab(id) => cx.emit(PaletteEvent::Chosen(Act::Type(id, text))),
             To::Listening(session, path) => {
                 let sending = self.hub.read(cx).message(&session, path, text, cx);
@@ -488,16 +489,17 @@ impl Asker {
         }
     }
 
-    fn start(&mut self, agent: Agent, text: &str, cx: &mut Context<Self>) {
+    fn start(&mut self, agent: Agent, text: String, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let cwd = self.folder(cx).unwrap_or_else(|| hub.paths.home.clone());
         let picks = self.picks.get(&agent).cloned().unwrap_or_default();
         let name = Some(self.name.read(cx).value().trim().to_owned())
             .filter(|name| !name.is_empty() && agent == Agent::Claude);
         let background = self.background && agent == Agent::Claude;
+        let text = as_a_prompt(text);
         let prompt = match wsl::split(&cwd) {
-            Some(_) => Ok(text.to_owned()),
-            None => ask::for_agent(agent, &hub.paths.home, &hub.paths.data, text),
+            Some(_) => Ok(text),
+            None => ask::for_agent(agent, &hub.paths.home, &hub.paths.data, &text),
         };
         match prompt {
             Ok(prompt) => {
@@ -935,6 +937,12 @@ mod tests {
             Some(Open::Ask { prompt, picks: sent, .. })
                 if prompt == "Read @src/forecast.rs in @src/" && sent == picks
         ));
+        cx.update(|_, cx| {
+            asker.update(cx, |asker, cx| {
+                asker.start(Agent::Claude, "--help me".to_owned(), cx)
+            });
+        });
+        assert!(matches!(sent.take(), Some(Open::Ask { prompt, .. }) if prompt == " --help me"));
         hub.read_with(cx, |hub, _| {
             let kept = &hub.state.prompt_picks["claude"];
             assert_eq!((&kept.model, &kept.permissions), (&picks.model, &None));

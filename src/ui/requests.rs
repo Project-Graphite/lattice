@@ -1,6 +1,6 @@
 use super::links::open_link;
 use super::motion::arriving;
-use super::parts::{HubExt, button, spawn_then};
+use super::parts::{HubExt, Pressed, button, spawn_then};
 use super::request_body::{Body, facts, has_secrets, hide, small};
 use super::viewer::media::linked;
 use super::{Hub, icon, now_ms, tool};
@@ -405,6 +405,8 @@ impl RequestCard {
                         let on = self.scope == at;
                         div()
                             .id(*label)
+                            .pressable(*label, ink)
+                            .aria_selected(on)
                             .h(px(24.))
                             .px_2()
                             .flex()
@@ -534,6 +536,8 @@ impl RequestCard {
                                 let has_key = self.here.is_some() && at == self.asks_now();
                                 h_flex()
                                     .id(at * 100 + index)
+                                    .pressable(label.clone(), ink)
+                                    .aria_selected(chosen)
                                     .items_start()
                                     .gap_2()
                                     .p_2()

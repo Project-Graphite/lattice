@@ -777,7 +777,10 @@ impl View {
             Self::History(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Customise(view) => view.update(cx, |view, cx| view.show(shown, cx)),
-            Self::Changes(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::Changes(view) => {
+                let shown = shown && window.is_visible();
+                view.update(cx, |view, cx| view.show(shown, cx));
+            }
             Self::Usage(_) | Self::Preferences(_) => {}
         }
     }
@@ -1135,6 +1138,7 @@ impl Workspace {
                 this.show_menu(*at, menu.clone(), window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| this.woke(window, cx)),
+            cx.observe_window_visibility(window, |this, _, window, cx| this.settle(window, cx)),
             cx.observe_window_bounds(window, |this, window, cx| this.keep_zoom(window, cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::system_changed(window.appearance(), cx);
@@ -2073,6 +2077,7 @@ impl Workspace {
         let shows = |panel: Panel| panels.iter().any(|key| key == panel.key());
         self.source.update(cx, |source, cx| {
             source.set_watching(awake && shows(Panel::Git), cx);
+            source.hide(!shows(Panel::Git) || !window.is_visible(), cx);
         });
         self.scripts.update(cx, |scripts, cx| {
             scripts.set_watching(awake && shows(Panel::Scripts), cx);

@@ -1,5 +1,5 @@
 use super::{command, run};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::{fs, io};
 
 const OVERLAP: &str =
@@ -42,6 +42,19 @@ pub fn folder(root: &Path) -> Option<PathBuf> {
     }
     let told = fs::read_to_string(git).ok()?;
     Some(root.join(told.strip_prefix("gitdir:")?.trim()))
+}
+
+pub fn folders(root: &Path) -> Vec<PathBuf> {
+    let own = folder(root);
+    let shared = own.as_ref().and_then(|own| {
+        let told = fs::read_to_string(own.join("commondir")).ok()?;
+        Some(own.join(told.trim()))
+    });
+    let known = own.into_iter().chain(shared);
+    known
+        .filter_map(|folder| path::absolute(folder).ok())
+        .filter(|folder| folder.is_dir())
+        .collect()
 }
 
 pub fn underway(root: &Path) -> Option<Underway> {

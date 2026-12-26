@@ -164,6 +164,15 @@ export function register(on) {
     return started
   })
 
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    if (loaded.id) {
+      allowed.clear()
+      void introduce($).catch(() => {})
+    }
+    return loaded
+  })
+
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       running = e.turnId

@@ -575,6 +575,33 @@ fn nothing_moves_to_a_window_that_closed_meanwhile(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_agent_without_a_tab_is_still_heard_when_its_window_closes(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-alone", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    knows_a_session(&workspace, rig.at("two"), &mut window);
+    let (tab, agent) = run(&other, &rig.at("two"), &mut beside);
+    other.update_in(&mut beside, |this, window, cx| {
+        agent.update(cx, |agent, _| agent.id = Some("said".to_owned()));
+        this.close_and_keep(tab, "said".to_owned(), window, cx);
+    });
+    drop(other);
+    shut(&mut beside);
+    window.run_until_parked();
+    agent.update(&mut window, |agent, _| agent.agent = None);
+    knows_a_session(&workspace, rig.at("two"), &mut window);
+    window.run_until_parked();
+    agent.read_with(&window, |agent, cx| {
+        assert!(agent.is_running(cx));
+        assert_eq!(agent.agent, Some(Agent::Codex));
+    });
+    workspace.update(&mut window, |this, cx| {
+        this.hub.update(cx, |hub, _| hub.without_tab.clear());
+    });
+    drop(agent);
+    close(rig, vec![(workspace, window)]);
+}
+
+#[gpui_kit::test]
 fn what_is_not_open_yet_leaves_the_window_it_is_dragged_from_alone(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-empty", cx);
     let (workspace, mut window) = rig.open(started(&rig), cx);
