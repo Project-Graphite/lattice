@@ -172,6 +172,13 @@ pub fn call(
     })
 }
 
+pub fn give_name(launch: &mut Launch, name: String) {
+    let is_plain = |letter: char| letter.is_alphanumeric() || " -_.,:'".contains(letter);
+    if launch.program != "cmd.exe" || name.chars().all(is_plain) {
+        launch.args.extend(["--name".to_owned(), name]);
+    }
+}
+
 pub fn run(
     agent: Agent,
     args: Vec<String>,
@@ -302,7 +309,17 @@ pub fn open_in_windows_terminal(wt: &Path, launch: Launch) -> Result<(), String>
 }
 
 pub fn can_resume(session: &SessionRecord) -> bool {
-    !(session.agent == Agent::Antigravity && session.origin == Origin::App)
+    keeps_from_going_on(session).is_none()
+}
+
+pub fn keeps_from_going_on(session: &SessionRecord) -> Option<&'static str> {
+    if session.archived {
+        Some("Codex keeps this session in its archive. Move it out of there to continue it")
+    } else if session.agent == Agent::Antigravity && session.origin == Origin::App {
+        Some("This session belongs to the Antigravity app and can only continue there")
+    } else {
+        None
+    }
 }
 
 pub fn resume(session: &SessionRecord, settings: &Settings, home: &Path) -> Result<Launch, String> {
@@ -325,10 +342,8 @@ fn continued(
     settings: &Settings,
     home: &Path,
 ) -> Result<Launch, String> {
-    if !can_resume(session) {
-        return Err(
-            "This session belongs to the Antigravity app and can only continue there".into(),
-        );
+    if let Some(problem) = keeps_from_going_on(session) {
+        return Err(problem.into());
     }
     launch(
         session.agent,
@@ -394,6 +409,26 @@ mod tests {
             transcript: PathBuf::new(),
             tally: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_name_that_the_command_prompt_would_change_stays_here() {
+        let given = |program: &str, name: &str| {
+            let mut launch = Launch {
+                program: program.to_owned(),
+                ..Launch::default()
+            };
+            give_name(&mut launch, name.to_owned());
+            launch.args
+        };
+        for name in ["Plums & pears", "a|b", "%PATH%", "\" & more", "one\ntwo"] {
+            assert_eq!(given("cmd.exe", name), Vec::<String>::new());
+            assert_eq!(given("claude.exe", name), ["--name", name]);
+        }
+        assert_eq!(
+            given("cmd.exe", "Späte Birnen, 2"),
+            ["--name", "Späte Birnen, 2"]
+        );
     }
 
     #[test]

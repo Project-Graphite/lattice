@@ -301,7 +301,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 45] = [
+const DEEDS: [(&dyn Action, Deed); 46] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SendToStrata, Workspace::send_to_strata),
@@ -405,6 +405,12 @@ const DEEDS: [(&dyn Action, Deed); 45] = [
             if let Some(id) = this.place(open, None, window, cx) {
                 this.activate(Some(id), window, cx);
             }
+        }
+    }),
+    (&ShowSessions, |this, window, cx| {
+        this.show_panel(Panel::Sessions, window, cx);
+        if this.shows(Panel::Sessions.key(), window, cx) {
+            window.focus(&this.sessions.focus_handle(cx), cx);
         }
     }),
     (&ShowFiles, |this, window, cx| {
@@ -1065,6 +1071,7 @@ impl Workspace {
                 | HubEvent::Typed(..)
                 | HubEvent::Deliver(..)
                 | HubEvent::Interrupt(_)
+                | HubEvent::Named(..)
                 | HubEvent::Wake(_) => {}
                 HubEvent::Undoable(text) => {
                     this.say(text.clone(), false, cx);
@@ -1388,6 +1395,11 @@ impl Workspace {
                 SessionEvent::Changed => {
                     this.latch(cx);
                     this.remember(cx);
+                    if this.sessions.read(cx).selected != view.read(cx).id
+                        && matches!(this.active_view(), Some(View::Session(active)) if active == *view)
+                    {
+                        this.mark_session(cx);
+                    }
                 }
                 SessionEvent::Finished => {
                     let shows =
@@ -2012,9 +2024,13 @@ impl Workspace {
     fn mark_session(&self, cx: &mut Context<Self>) {
         if let Some(View::Session(view)) = self.active_view() {
             let id = view.read(cx).id.clone();
+            if let Some(id) = &id
+                && cx.active_window() == Some(self.window)
+            {
+                self.hub.update(cx, |hub, cx| hub.came_to(id, cx));
+            }
             self.sessions.update(cx, |sessions, cx| {
-                sessions.selected = id;
-                cx.notify();
+                sessions.follow(id, cx);
             });
         }
     }
@@ -3397,8 +3413,7 @@ impl Workspace {
             element = Self::acts(element, action, open, cx, Self::open);
         }
         for (action, panel) in [
-            (&ShowSessions as &dyn Action, Panel::Sessions),
-            (&ShowGit, Panel::Git),
+            (&ShowGit as &dyn Action, Panel::Git),
             (&ShowScripts, Panel::Scripts),
             (&ShowGroups, Panel::Groups),
         ] {

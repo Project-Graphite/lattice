@@ -90,17 +90,24 @@ fn so_far(
     if is_cut {
         text += " The oldest part is left out.";
     }
+    Ok(under_names(text, parts.into_iter().rev()))
+}
+
+pub(super) fn under_names<'a>(
+    mut text: String,
+    parts: impl Iterator<Item = (&'a str, String)>,
+) -> String {
     let mut last = None;
-    for (by, part) in parts.into_iter().rev() {
+    for (by, part) in parts {
         if last.replace(by) != Some(by) {
             text += &format!("\n\n## {by}");
         }
         text += &format!("\n\n{part}");
     }
-    Ok(text + "\n")
+    text + "\n"
 }
 
-fn line_of(step: &Step) -> String {
+pub(super) fn line_of(step: &Step) -> String {
     let paths = step.changes.iter().map(|change| change.path.as_str());
     let paths = paths.collect::<Vec<_>>().join(", ");
     let line = if paths.is_empty() {

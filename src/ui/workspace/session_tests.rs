@@ -655,3 +655,62 @@ fn a_new_group_asks_for_its_name_first(cx: &mut TestAppContext) {
     shut(&mut window);
     rig.remove();
 }
+
+#[gpui_kit::test]
+fn an_unread_mark_stays_until_you_go_to_the_session(cx: &mut TestAppContext) {
+    let rig = Rig::new("unread", cx);
+    let tab = |id: &str| SavedTab::Session { id: id.to_owned() };
+    let state = State {
+        panes: pane(vec![tab("one"), tab("two")], 2),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    let both = ["one", "two"].map(str::to_owned);
+    hub.update(&mut window, |hub, cx| {
+        hub.index.sessions = vec![record("one"), record("two")];
+        hub.set_unread(&both.clone().into(), true, cx);
+    });
+    window.simulate_keystrokes("ctrl-shift-s");
+    window.run_until_parked();
+    let unread = |window: &VisualTestContext| {
+        hub.read_with(window, |hub, _| hub.state.unread.clone().into_iter())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unread(&window), both);
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(this.sessions.focus_handle(cx).is_focused(window));
+        assert_eq!(this.sessions.read(cx).selected.as_deref(), Some("two"));
+    });
+    let go_to = |window: &mut VisualTestContext, id: &str| {
+        workspace.update_in(window, |this, window, cx| {
+            this.open(Open::Session(id.to_owned()), window, cx);
+        });
+        window.run_until_parked();
+    };
+    go_to(&mut window, "one");
+    assert_eq!(unread(&window), both);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    assert_eq!(unread(&window), both);
+    go_to(&mut window, "one");
+    assert_eq!(unread(&window), ["two"]);
+    go_to(&mut window, "two");
+    assert!(unread(&window).is_empty());
+    workspace.update(&mut window, |this, cx| {
+        let Some(View::Session(view)) = this.active_view() else {
+            panic!("a session is in front");
+        };
+        view.update(cx, |view, cx| {
+            view.id = Some("one".to_owned());
+            cx.emit(SessionEvent::Changed);
+        });
+    });
+    window.run_until_parked();
+    let selected = workspace.read_with(&window, |this, cx| this.sessions.read(cx).selected.clone());
+    assert_eq!(selected.as_deref(), Some("one"));
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}

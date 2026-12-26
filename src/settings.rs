@@ -764,6 +764,12 @@ pub struct WindowPlace {
     pub screen: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Named {
+    pub name: String,
+    pub theirs: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -797,6 +803,8 @@ pub struct State {
     pub split_diffs: bool,
     pub prompt_picks: BTreeMap<String, Picks>,
     pub drafts: BTreeMap<String, String>,
+    pub names: BTreeMap<String, Named>,
+    pub unread: BTreeSet<String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

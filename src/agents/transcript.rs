@@ -68,6 +68,10 @@ pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
     }
 }
 
+pub fn whole(agent: Agent, path: &Path) -> io::Result<Transcript> {
+    part(agent, File::open(path)?, 0, u64::MAX)
+}
+
 pub fn around(agent: Agent, path: &Path, place: u64) -> io::Result<Transcript> {
     let from = place.saturating_sub(TAIL_BYTES / 2);
     part(agent, File::open(path)?, from, from + TAIL_BYTES)

@@ -471,9 +471,10 @@ impl SessionTab {
                     hub.open(open, cx);
                 })
         };
-        let copy = |text: &String| {
-            let text = text.clone();
-            div()
+        let this = cx.weak_entity();
+        let copy = |text: &String, saves: bool| {
+            let (text, saved, this) = (text.clone(), text.clone(), this.clone());
+            h_flex()
                 .absolute()
                 .top_1()
                 .right_1()
@@ -486,6 +487,24 @@ impl SessionTab {
                         },
                     ),
                 )
+                .when(saves, |buttons| {
+                    buttons.child(
+                        tool(
+                            ("save", index),
+                            IconName::Save,
+                            "Save this answer as Markdown",
+                        )
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                let (title, text) = (this.title(cx), saved.clone());
+                                this.hub.update(cx, |hub, cx| {
+                                    hub.save_markdown(&title, move || Ok(text), cx);
+                                });
+                            })
+                            .ok();
+                        }),
+                    )
+                })
         };
         match self.said().entries.get(index) {
             Some(Entry::User(text)) => {
@@ -510,7 +529,7 @@ impl SessionTab {
                                         ..Default::default()
                                     })),
                             )
-                            .child(copy(text)),
+                            .child(copy(text, false)),
                     )
                     .when(is_sending, |this| {
                         this.child(
@@ -528,7 +547,9 @@ impl SessionTab {
                     .group("said")
                     .relative()
                     .child(markdown(text).text_color(ink.text))
-                    .when(state != Some(State::Open), |this| this.child(copy(text))),
+                    .when(state != Some(State::Open), |this| {
+                        this.child(copy(text, true))
+                    }),
             ),
             Some(Entry::Note(text)) => wide.py_1().child(
                 div()

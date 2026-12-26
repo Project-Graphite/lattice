@@ -173,6 +173,18 @@ pub fn entry<T: 'static>(
     menu_item(&this.downgrade(), label, glyph, run)
 }
 
+pub fn afterwards<T: 'static>(
+    this: &Entity<T>,
+    label: &'static str,
+    glyph: IconName,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + Clone + 'static,
+) -> PopupMenuItem {
+    entry(this, label, glyph, move |_, window, cx| {
+        let run = run.clone();
+        cx.defer_in(window, |_, window, cx| cx.defer_in(window, run));
+    })
+}
+
 pub fn dispatches(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
     move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)
 }

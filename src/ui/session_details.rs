@@ -1,8 +1,11 @@
 use super::context::{self, Fill};
-use super::parts::{HubExt, Pressed, spawn_then};
+use super::kinds::file_icon;
+use super::parts::{HubExt, Pressed, one_line, spawn_then};
 use super::{Hub, Open, ago, empty, heading, icon, tokens};
+use crate::agents::documents::{self, Document};
 use crate::agents::{Agent, Tally};
 use crate::beacon;
+use crate::files;
 use crate::theme::ink;
 use crate::worktime::{Spent, dollars, length, of_session};
 use beacon_core::progress::{Step, StepKind, StepStatus};
@@ -19,6 +22,9 @@ pub struct SessionDetails {
     id: String,
     detail: Option<SessionDetail>,
     seen: Option<(u64, Option<String>)>,
+    documents: Vec<Document>,
+    looked: Option<u64>,
+    _looking: Option<Task<()>>,
     _asking: Option<Task<()>>,
     _hub: Subscription,
 }
@@ -49,10 +55,74 @@ impl SessionDetails {
             id,
             detail: None,
             seen: None,
+            documents: Vec::new(),
+            looked: None,
+            _looking: None,
             _asking: None,
         };
         this.ask(cx);
         this
+    }
+
+    fn look_for_documents(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.hub.read(cx).session(&self.id) else {
+            return;
+        };
+        if self.looked.replace(session.updated_ms) == Some(session.updated_ms) {
+            return;
+        }
+        let session = session.clone();
+        let looking = async move { documents::of(&session) };
+        self._looking = Some(spawn_then(cx, looking, |this, documents, cx| {
+            this.documents = documents;
+            cx.notify();
+        }));
+    }
+
+    fn documents(&self, cx: &App) -> Option<Div> {
+        let ink = ink(cx);
+        (!self.documents.is_empty()).then(|| {
+            let rows = self.documents.iter().enumerate().map(|(at, document)| {
+                let (hub, path) = (self.hub.clone(), document.path.clone());
+                let about = document.about.clone();
+                h_flex()
+                    .id(("document", at))
+                    .pressable(document.name(), ink)
+                    .items_start()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(ink.text))
+                    .child(
+                        icon(file_icon(&files::name(&document.path)), 12.)
+                            .mt(px(3.))
+                            .text_color(ink.muted),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(one_line(document.name()))
+                            .children(about.map(|about| {
+                                div()
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .text_color(ink.muted)
+                                    .child(about)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(ink.muted)
+                            .child(ago(document.updated_ms)),
+                    )
+                    .on_click(move |_, _, cx| hub.open(Open::File(path.clone()), cx))
+            });
+            v_flex()
+                .gap_2()
+                .child(heading("Documents", cx))
+                .children(rows)
+        })
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
@@ -232,11 +302,12 @@ fn spent_rows(spent: Spent) -> Vec<(&'static str, String)> {
 
 impl Render for SessionDetails {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.look_for_documents(cx);
         let hub = self.hub.read(cx);
         let usage = hub
             .live_session(&self.id)
             .and_then(|live| live.beacon.as_ref()?.usage.as_ref());
-        let mut parts = Vec::new();
+        let mut parts = Vec::from_iter(self.documents(cx));
         parts.extend(hub.fill(&self.id).map(|fill| self.context(fill, cx)));
         parts.extend(
             hub.session(&self.id)

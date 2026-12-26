@@ -1,9 +1,10 @@
 pub use graphite_usage_limits::iso_ms;
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+pub const UNTITLED: &str = "Untitled session";
 const TITLE_CHARS: usize = 120;
 const ADDED_BY_AGENTS: [&str; 8] = [
     "agent-",
@@ -44,20 +45,27 @@ pub fn title(text: &str) -> Option<String> {
     Some(title)
 }
 
-pub fn titled(texts: [&str; 2]) -> String {
+pub fn titled<const N: usize>(texts: [&str; N]) -> String {
     texts
         .into_iter()
         .find_map(title)
-        .unwrap_or_else(|| "Untitled session".to_owned())
+        .unwrap_or_else(|| UNTITLED.to_owned())
 }
 
 pub fn spoken(text: &str) -> Option<String> {
     static MARKS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)<open_file>.*?</open_file>\s*|</?pasted_content\b[^>]*>\r?\n?").unwrap()
+        Regex::new(concat!(
+            r"(?s)<open_file>.*?</open_file>\s*|</?pasted_content\b[^>]*>\r?\n?|",
+            r"(?m:^)<system-reminder>.*?</system-reminder>([^\n]*)\s*"
+        ))
+        .unwrap()
     });
     let text = between(text, "<USER_REQUEST>", "</USER_REQUEST>").unwrap_or(text);
     let is_pasted = text.contains("<pasted_content");
-    let text = MARKS.replace_all(text, "");
+    let text = MARKS.replace_all(text, |found: &Captures| match found.get(1) {
+        Some(rest) if !rest.as_str().trim().is_empty() => found[0].to_owned(),
+        _ => String::new(),
+    });
     let mut text = text.trim();
     while let Some(rest) = unwrapped(text) {
         text = rest;
@@ -143,6 +151,30 @@ mod tests {
                 .as_deref(),
             Some("<my-button>Save</my-button> is off")
         );
+    }
+
+    #[test]
+    fn what_only_the_agent_was_told_is_left_out_wherever_it_stands() {
+        assert_eq!(
+            spoken(
+                "Mend the gate\n\n<system-reminder>\nIt is late\n</system-reminder>\nand oil it"
+            )
+            .as_deref(),
+            Some("Mend the gate\n\nand oil it")
+        );
+        assert_eq!(
+            spoken("<system-reminder>It is late</system-reminder>"),
+            None
+        );
+        for typed in [
+            "What does <system-reminder> do?",
+            "Explain <system-reminder>example</system-reminder>",
+            "Explain:\n<system-reminder>example</system-reminder> and why\nIn short",
+        ] {
+            assert_eq!(spoken(typed).as_deref(), Some(typed));
+            let told = format!("{typed}\n<system-reminder>\nIt is late\n</system-reminder>\n");
+            assert_eq!(spoken(&told).as_deref(), Some(typed));
+        }
     }
 
     #[test]

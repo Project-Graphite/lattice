@@ -5,7 +5,7 @@ use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
 use super::kinds::file_icon;
-use super::parts::{HubExt, Pressed, chevron, entry, spawn_then, spawn_then_in};
+use super::parts::{HubExt, Pressed, afterwards, chevron, entry, spawn_then, spawn_then_in};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files::ops::{self, Done};
 use crate::files::{self, Item, clipboard};
@@ -15,7 +15,7 @@ use crate::theme::ink;
 use crate::watch;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ElementExt, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -116,18 +116,6 @@ fn folder_of(item: &Item) -> Option<PathBuf> {
     } else {
         item.path.parent().map(Path::to_owned)
     }
-}
-
-fn afterwards(
-    this: &Entity<Explorer>,
-    label: &'static str,
-    glyph: IconName,
-    run: impl Fn(&mut Explorer, &mut Window, &mut Context<Explorer>) + Clone + 'static,
-) -> PopupMenuItem {
-    entry(this, label, glyph, move |_, window, cx| {
-        let run = run.clone();
-        cx.defer_in(window, |_, window, cx| cx.defer_in(window, run));
-    })
 }
 
 impl Explorer {
@@ -1126,7 +1114,7 @@ impl Explorer {
                     |this, window, cx| this.name(None, true, window, cx),
                 ))
                 .separator();
-            let menu = add_menu(menu, &hub, member, window, cx);
+            let menu = add_menu(menu, &hub, vec![member], window, cx);
             let (reveal, opened) = (path.clone(), path.clone());
             let menu = menu
                 .item(open(

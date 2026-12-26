@@ -114,8 +114,9 @@ async function write($, mine) {
 
 async function listen($, mine) {
   while (line === mine) {
-    const { front, stop } = await post($, { role: 'hear', front: isInFront })
+    const { front, stop, name } = await post($, { role: 'hear', front: isInFront })
     isInFront = front
+    if (name) void $.command.run({ command: 'rename', args: name }).catch(() => {})
     if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
   }
 }

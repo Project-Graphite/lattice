@@ -172,6 +172,12 @@ impl SessionTab {
                 .is_some_and(|link| link.has_taken_over)
     }
 
+    pub(super) fn take_name(&self, name: &str) {
+        if let Some(link) = &self.direct.link {
+            link.connection.tell(Command::Name(name.to_owned()));
+        }
+    }
+
     pub(super) fn is_linked(&self) -> bool {
         self.direct.link.as_ref().is_some_and(|link| link.is_ready)
     }
@@ -195,6 +201,10 @@ impl SessionTab {
     pub(super) fn look_at_terminal(&mut self, cx: &mut Context<Self>) {
         let terminal = self.terminal.as_ref().zip(self.agent);
         self.direct.seems = terminal.and_then(|(terminal, agent)| terminal.read(cx).seems(agent));
+        if !self.works(cx) {
+            let state = self.turn_state(cx).or(self.direct.seems);
+            self.place.asks = state == Some(Activity::NeedsYou);
+        }
         self.keep_working(cx);
         self.read_question(cx);
     }
@@ -1355,7 +1365,7 @@ pub(super) mod tests {
     use super::*;
     use crate::agents::steps::Step;
     use crate::direct::Answer;
-    use crate::mailbox::Mailbox;
+    use crate::mailbox::{Mailbox, locked};
     use crate::ui::HubEvent;
     use crate::ui::asker::About;
     use crate::ui::composer::{Adding, Beside};
@@ -1364,22 +1374,22 @@ pub(super) mod tests {
     use beacon_core::PermissionKind;
     use gpui_kit::{Empty, TestAppContext};
     use serde_json::json;
-    use std::cell::RefCell;
     use std::prelude::v1::test;
+    use std::sync::{Arc, Mutex};
 
     pub struct Wire {
         told: Mailbox<Event>,
-        commands: Rc<RefCell<Vec<Command>>>,
+        commands: Arc<Mutex<Vec<Command>>>,
         pub tab: Entity<SessionTab>,
     }
 
     impl Wire {
         pub fn new(told: &mut Told, terminal: Option<Entity<Terminal>>) -> Self {
             let mailbox = Mailbox::new();
-            let commands = Rc::<RefCell<Vec<_>>>::default();
+            let commands = Arc::<Mutex<Vec<_>>>::default();
             let (hub, heard) = (told.hub.clone(), commands.clone());
             let connection = Connection::new(mailbox.clone(), move |command| {
-                heard.borrow_mut().push(command);
+                locked(&heard).push(command);
             });
             let tab = told.cx.update(|window, cx| {
                 cx.new(|cx| {
@@ -1423,7 +1433,7 @@ pub(super) mod tests {
         }
 
         fn sent(&self) -> Vec<String> {
-            let commands = self.commands.borrow();
+            let commands = locked(&self.commands);
             let sent = commands.iter().filter_map(|command| match command {
                 Command::Send { text, .. } => Some(text.clone()),
                 _ => None,
@@ -1548,9 +1558,9 @@ pub(super) mod tests {
                 .update(|window, cx| wire.tab.update(cx, |tab, cx| tab.turn(window, cx)));
         };
         turn(&mut told);
-        assert!(!wire.commands.borrow().contains(&Command::End));
+        assert!(!locked(&wire.commands).contains(&Command::End));
         wire.say(&mut told, [Event::Began, Event::Over(Ending::Done)]);
-        assert!(wire.commands.borrow().contains(&Command::End));
+        assert!(locked(&wire.commands).contains(&Command::End));
         drop(wire);
         told.end();
     }
@@ -1582,7 +1592,7 @@ pub(super) mod tests {
                 Event::Asks(asked),
             ],
         );
-        assert_eq!(wire.commands.borrow()[..], [Command::Front(true)]);
+        assert_eq!(locked(&wire.commands)[..], [Command::Front(true)]);
         assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
         wire.tab.read_with(told.cx, |tab, _| {
             assert!(tab.is_working);
@@ -1595,7 +1605,7 @@ pub(super) mod tests {
             key: "7".to_owned(),
             answer: Answer::Allow,
         };
-        assert_eq!(wire.commands.borrow().last(), Some(&allowed));
+        assert_eq!(locked(&wire.commands).last(), Some(&allowed));
         wire.say(&mut told, [Event::Settled("7".to_owned())]);
         assert_eq!(wire.activity(&mut told), Some(Activity::Working));
         wire.tab
@@ -1620,7 +1630,7 @@ pub(super) mod tests {
             key: "8".to_owned(),
             answer: Answer::Answers(given.unwrap()),
         };
-        assert_eq!(wire.commands.borrow()[2..], [answered]);
+        assert_eq!(locked(&wire.commands)[2..], [answered]);
         wire.say(&mut told, [Event::Settled("8".to_owned())]);
 
         wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
@@ -1855,7 +1865,7 @@ pub(super) mod tests {
         told.cx.simulate_keystrokes("alt-y alt-y");
         told.cx.run_until_parked();
         let answered = |wire: &Wire| {
-            let commands = wire.commands.borrow();
+            let commands = locked(&wire.commands);
             let keys = commands.iter().filter_map(|command| match command {
                 Command::Answer { key, .. } => Some(key.clone()),
                 _ => None,
@@ -1895,10 +1905,10 @@ pub(super) mod tests {
             tab.pick_mode("read-only".to_owned(), cx);
             assert_eq!(tab.mode(cx).as_deref(), Some("read-only"));
         });
-        assert!(wire.commands.borrow().is_empty());
+        assert!(locked(&wire.commands).is_empty());
         wire.say(&mut told, [Event::Ready]);
         assert!(
-            matches!(&wire.commands.borrow()[..], [Command::Set(picked), Command::Send { .. }]
+            matches!(&locked(&wire.commands)[..], [Command::Set(picked), Command::Send { .. }]
             if picked.mode.as_deref() == Some("read-only"))
         );
         assert_eq!(wire.sent(), ["/tidy it"]);
@@ -1930,7 +1940,7 @@ pub(super) mod tests {
             cx.emit(HubEvent::Interrupt("gate".to_owned()));
         });
         assert_eq!(wire.written(&mut told), "Oil the hinge");
-        assert!(wire.commands.borrow().is_empty());
+        assert!(locked(&wire.commands).is_empty());
         told.cx.update(|window, cx| {
             wire.tab.update(cx, |tab, cx| {
                 tab.composer

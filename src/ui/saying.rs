@@ -488,8 +488,8 @@ impl Hub {
         if self.live_session(id).is_some() {
             return Err("This session is running outside Lattice".to_owned());
         }
-        if !launch::can_resume(session) {
-            return Err("This session can only continue in the Antigravity app".to_owned());
+        if let Some(problem) = launch::keeps_from_going_on(session) {
+            return Err(problem.to_owned());
         }
         self.can_be_told(session.agent, session.cwd.as_deref())?;
         self.first_words.insert(id.to_owned(), as_a_prompt(text));

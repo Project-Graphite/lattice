@@ -273,6 +273,7 @@ impl Workspace {
             self.focus_active(window, cx);
         }
         let left_behind = [
+            (Panel::Sessions, self.sessions.focus_handle(cx)),
             (Panel::Files, self.explorer.focus_handle(cx)),
             (Panel::Search, self.search.focus_handle(cx)),
         ]

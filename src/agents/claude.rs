@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 pub struct Head {
     pub title: Option<String>,
     pub named: bool,
+    #[serde(default)]
+    pub own_title: Option<String>,
+    #[serde(skip)]
+    pub lacks_own_title: bool,
     pub prompt: Option<String>,
     pub cwd: Option<String>,
     pub branch: Option<String>,
@@ -81,8 +85,16 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         head.tally.started_ms = line.timestamp.as_deref().and_then(text::iso_ms);
     }
     match line.kind.as_str() {
-        "ai-title" if !head.named => head.title = line.ai_title.or(head.title.take()),
+        "ai-title" => {
+            head.own_title = line.ai_title.or(head.own_title.take());
+            if !head.named {
+                head.title.clone_from(&head.own_title);
+            }
+        }
         "custom-title" => {
+            if !head.named {
+                head.own_title = head.own_title.take().or(head.title.take());
+            }
             head.named = true;
             head.title = line.custom_title;
         }
@@ -150,14 +162,14 @@ fn first_text(content: &Value) -> Option<String> {
 
 pub fn record(path: &Path, updated_ms: u64, head: &Head) -> Option<SessionRecord> {
     let cwd = head.cwd.as_ref()?;
+    let titled = |title: &Option<String>| {
+        let title = title.as_ref().or(head.prompt.as_ref());
+        title.map_or_else(|| text::UNTITLED.to_owned(), String::clone)
+    };
     Some(SessionRecord {
         id: path.file_stem()?.to_str()?.to_owned(),
         agent: Agent::Claude,
-        title: head
-            .title
-            .clone()
-            .or_else(|| head.prompt.clone())
-            .unwrap_or_else(|| "Untitled session".to_owned()),
+        title: titled(&head.title),
         cwd: Some(PathBuf::from(cwd)),
         branch: head
             .branch
@@ -173,7 +185,10 @@ pub fn record(path: &Path, updated_ms: u64, head: &Head) -> Option<SessionRecord
         },
         archived: false,
         transcript: path.to_owned(),
-        tally: head.tally.clone(),
+        tally: Tally {
+            own_title: head.named.then(|| titled(&head.own_title)),
+            ..head.tally.clone()
+        },
     })
 }
 
@@ -331,5 +346,16 @@ mod tests {
         read_line(r#"{"type":"custom-title","customTitle":"Mine"}"#, &mut head);
         read_line(r#"{"type":"ai-title","aiTitle":"Generated"}"#, &mut head);
         assert_eq!(head.title.as_deref(), Some("Mine"));
+        head.cwd = Some(r"C:\orchard".to_owned());
+        let named = record(Path::new("a.jsonl"), 1, &head).unwrap();
+        assert_eq!(named.title, "Mine");
+        assert_eq!(named.tally.own_title.as_deref(), Some("Generated"));
+
+        head.named = false;
+        (head.title, head.own_title) = (Some("Generated earlier".to_owned()), None);
+        read_line(r#"{"type":"custom-title","customTitle":"Mine"}"#, &mut head);
+        let named = record(Path::new("a.jsonl"), 1, &head).unwrap();
+        let own = named.tally.own_title;
+        assert_eq!(own.as_deref(), Some("Generated earlier"));
     }
 }

@@ -152,6 +152,16 @@ impl SessionTab {
         cx.notify();
     }
 
+    pub(super) fn wakes_to_words(&self, cx: &App) -> bool {
+        let mut waiting = self.id.iter().flat_map(|id| self.hub.read(cx).held_for(id));
+        let typed = self.terminal.as_ref();
+        let typed = typed.and_then(|terminal| terminal.read(cx).held());
+        self.is_asleep(cx)
+            && (waiting.next().is_some()
+                || typed.is_some_and(|typed| !typed.is_empty())
+                || !self.composer.read(cx).is_empty(cx))
+    }
+
     fn start_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let before = self.terminal.clone();
         let handle = before.as_ref().map(|before| before.focus_handle(cx));
@@ -260,7 +270,7 @@ fn in_its_window<R>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::direct::{Event, Status};
     use crate::ui::saying::tests::{echoing, live};
@@ -270,7 +280,7 @@ mod tests {
     use std::fs;
     use std::prelude::v1::test;
 
-    fn install_an_agent(told: &mut Told) {
+    pub fn install_an_agent(told: &mut Told) {
         let home = told.hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
         let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
