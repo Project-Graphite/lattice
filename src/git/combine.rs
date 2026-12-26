@@ -1,5 +1,6 @@
 use super::{command, run};
-use std::path::{self, Path, PathBuf};
+use crate::files;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 const OVERLAP: &str =
@@ -52,7 +53,7 @@ pub fn folders(root: &Path) -> Vec<PathBuf> {
     });
     let known = own.into_iter().chain(shared);
     known
-        .filter_map(|folder| path::absolute(folder).ok())
+        .map(|folder| files::resolved(&folder))
         .filter(|folder| folder.is_dir())
         .collect()
 }
