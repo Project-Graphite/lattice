@@ -31,7 +31,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -90,7 +90,7 @@ struct Form {
 struct Dragged {
     is_icon: bool,
     key: SharedString,
-    icon: IconName,
+    icon: Icon,
     title: SharedString,
 }
 
@@ -105,7 +105,7 @@ impl Render for Dragged {
             .bg(ink.overlay)
             .text_color(ink.text)
             .text_size(px(13.))
-            .child(icon(self.icon, 14.))
+            .child(self.icon.clone())
             .child(self.title.clone())
     }
 }
@@ -585,7 +585,7 @@ impl Customise {
         let dragged = Dragged {
             is_icon: area == Area::Left,
             key: item.key.clone(),
-            icon: item.icon,
+            icon: self.hub.read(cx).bar_icon(item.icon, 14.),
             title: item.title.clone(),
         };
         h_flex()
@@ -600,7 +600,12 @@ impl Customise {
             .cursor_grab()
             .text_size(px(13.))
             .hover(|style| style.bg(ink.raised))
-            .child(icon(item.icon, 15.).text_color(ink.muted))
+            .child(
+                self.hub
+                    .read(cx)
+                    .bar_icon(item.icon, 15.)
+                    .text_color(ink.muted),
+            )
             .child(one_line(item.title.clone()))
             .child(menu)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))

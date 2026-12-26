@@ -1,5 +1,5 @@
 use super::parts::spawn_then;
-use super::{Hub, HubEvent, Open};
+use super::{Hub, HubEvent, Open, icon};
 use crate::agents::{Agent, launch};
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
@@ -10,10 +10,12 @@ use crate::handed;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
+use crate::settings::Icons;
 use crate::terminal::Launch;
 use crate::theme;
 use crate::watch;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -465,6 +467,14 @@ pub fn customise() -> Item {
 }
 
 impl Hub {
+    pub fn bar_icon(&self, name: IconName, size: f32) -> Icon {
+        let drawn = icon(name, size);
+        match self.settings.icons {
+            Icons::Lucide => drawn,
+            Icons::Material => drawn.path(name.path().replacen("icons", "material", 1)),
+        }
+    }
+
     pub fn mod_items(&self, wanted: ModPart) -> Vec<Item> {
         let mut items = Vec::new();
         for (found, manifest) in self.active_mods() {

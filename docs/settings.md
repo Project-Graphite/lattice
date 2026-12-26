@@ -48,6 +48,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `your_words` | `null` | The colour of their text. `null` is whatever reads best. A colour that can't be read there is made lighter or darker |
 | `accent` | `"of_the_theme"` | The colour of buttons, links, marks and your own messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | How round corners are: `"sharp"`, `"usual"` or `"round"` |
+| `icons` | `"lucide"` | The icons of the side bar: `"lucide"` or `"material"`, Google's Material Symbols |
 | `compact` | `false` | Less space in the side rail, the status bar, the start page and the list of sessions |
 | `motion` | `"usual"` | The animations: `"off"`, `"calm"`, `"usual"` or `"lively"`. When the system asks for less motion, they stay off |
 | `working_mark` | `"lap"` | The small mark of an agent at work: `"lap"`, `"sweep"`, `"breath"` or `"bars"` |

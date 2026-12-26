@@ -1048,7 +1048,8 @@ impl Workspace {
                 HubEvent::Said(text, failed) => this.say(text.clone(), *failed, cx),
                 HubEvent::Folder(folder) => {
                     this.look_in(folder.clone(), window, cx, |this, folder, _, cx| {
-                        this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                        this.desk
+                            .update(cx, |desk, cx| desk.pick_folder(folder, cx));
                     });
                 }
                 HubEvent::Staged
@@ -3036,7 +3037,8 @@ impl Workspace {
             this.keep_folder(folder.clone(), cx);
             if launching {
                 this.look_in(folder, window, cx, |this, folder, window, cx| {
-                    this.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
+                    this.desk
+                        .update(cx, |desk, cx| desk.pick_folder(folder, cx));
                     this.show_launcher(window, cx);
                 });
             } else {

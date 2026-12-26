@@ -15,7 +15,7 @@ use crate::ui::customised::{Item, ModPart};
 use crate::ui::links::runs;
 use crate::ui::motion::{self, fade, glide};
 use crate::ui::parts::Pressed;
-use crate::ui::{Hub, Open, icon};
+use crate::ui::{Hub, Open};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
@@ -387,7 +387,7 @@ impl Workspace {
                     let style = style.text_color(ink.text);
                     if on { style } else { style.bg(ink.raised) }
                 })
-                .child(icon(item.icon, 17.))
+                .child(self.hub.read(cx).bar_icon(item.icon, 17.))
                 .children(badge.map(|badge| badge.top(px(3.)).right(px(3.))))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)));

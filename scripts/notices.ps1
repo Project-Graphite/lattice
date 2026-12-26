@@ -46,6 +46,7 @@ $list = foreach ($name in $sorted.Keys) {
     "$name`n    $($package['license'])`n    $place"
 }
 Add-Text 'Microsoft Edge WebView2 loader' (Join-Path $repository 'assets\licences\webview2-sdk.txt')
+Add-Text 'Material Symbols' (Join-Path $repository 'assets\licences\material-symbols.txt')
 
 $line = '-' * 80
 $out = @(
@@ -55,6 +56,7 @@ $out = @(
     "The Rust standard library`n    MIT OR Apache-2.0`n    Copyright (c) The Rust Project contributors`n    https://github.com/rust-lang/rust"
     "SQLite`n    Public domain`n    https://www.sqlite.org/copyright.html"
     "Lucide icons, partly from Feather`n    ISC AND MIT, in the texts below under gpui-kit-assets`n    https://lucide.dev"
+    "Material Symbols, the second set of side bar icons`n    Apache-2.0, in the texts below`n    https://github.com/google/material-design-icons"
     "Microsoft Edge WebView2 loader, on Windows`n    BSD-3-Clause, in the texts below`n    https://developer.microsoft.com/microsoft-edge/webview2"
     "$line`nPACKAGES`n$line"
     ($list -join "`n`n")

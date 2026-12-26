@@ -46,6 +46,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Window",
         &[
             "Corners: round rounded sharp square radius",
+            "Side bar icons: material lucide google symbols rail set style",
             "Spacing: compact density tight space rows",
             "Zoom: size scale bigger smaller interface",
             "Company: companions pets bears dogs cats characters walking animals strip fun",

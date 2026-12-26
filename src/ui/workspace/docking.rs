@@ -544,7 +544,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (this, items) = (cx.weak_entity(), self.placed_items(cx));
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        let hub = self.hub.clone();
+        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
             let others = items
                 .into_iter()
                 .filter(|(item, from)| *from != area && item.key != CUSTOMISE);
@@ -552,7 +553,7 @@ impl Workspace {
                 menu.item(menu_item(
                     &this,
                     item.title,
-                    item.icon,
+                    hub.read(cx).bar_icon(item.icon, 14.),
                     move |this, window, cx| {
                         let panel = Self::is_panel(&item.key);
                         this.move_item(&item.key, panel, area, None, window, cx);
@@ -833,7 +834,7 @@ impl Workspace {
                     .text_color(if on { ink.text } else { ink.muted })
                     .when(on, |this| this.bg(ink.overlay))
                     .hover(|style| style.text_color(ink.text))
-                    .child(icon(item.icon, 15.))
+                    .child(self.hub.read(cx).bar_icon(item.icon, 15.))
                     .children(badge.map(|badge| badge.top(px(3.)).right(px(3.))))
                     .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {

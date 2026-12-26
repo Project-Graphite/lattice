@@ -1211,7 +1211,12 @@ impl SessionTab {
         let hub = self.hub.read(cx);
         let (record, live) = (self.record(cx), self.live(cx));
         let job = self.job(cx).cloned();
-        let elsewhere = live.is_some() && job.is_none() && !self.is_open_here();
+        let is_known = live.is_some()
+            || self.id.as_ref().is_some_and(|id| {
+                let mut hidden = hub.live.hidden.iter();
+                hidden.any(|session| session.id == *id)
+            });
+        let elsewhere = is_known && job.is_none() && !self.is_open_here();
         let tally = record.map(|record| &record.tally);
         let below = self.reading && self.takes_messages(cx);
         let is_told_below = self.reading && self.situation(cx).is_some();
@@ -1252,11 +1257,12 @@ impl SessionTab {
             .filter(|_| !below)
             .and_then(|id| hub.fill(id));
         let request = tally.and_then(|tally| tally.pull_request.clone());
-        let open_in = elsewhere.then(|| match record.map(|record| record.origin) {
-            Some(Origin::Editor) => "Open in VS Code",
-            Some(Origin::App) => "Open in its app",
-            _ => "Open in another terminal",
-        });
+        let place = match record.map(|record| record.origin) {
+            _ if !elsewhere => (can_continue && job.is_none()).then_some("Not running"),
+            Some(Origin::Editor) => Some("Open in VS Code"),
+            Some(Origin::App) => Some("Open in its app"),
+            _ => Some("Open in another terminal"),
+        };
         let about = h_flex()
             .flex_1()
             .min_w(px(240.))
@@ -1283,7 +1289,7 @@ impl SessionTab {
             .when(job.is_some(), |this| {
                 this.child(parts::chip("Background", cx))
             })
-            .children(open_in.map(|place| parts::chip(place, cx)))
+            .children(place.map(|place| parts::chip(place, cx)))
             .child(
                 div()
                     .flex_1()
@@ -1385,6 +1391,13 @@ impl SessionTab {
                             "Attach"
                         } else {
                             "Continue here"
+                        })
+                        .tooltip(match (&job, elsewhere) {
+                            (Some(_), _) => "Open the terminal of this background session",
+                            (_, true) => {
+                                "Open this session in this tab too. Close it in the other place first, so only one of them writes to it"
+                            }
+                            _ => "Start this session again in this tab and go on where it stopped",
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
                 )
