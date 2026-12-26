@@ -8,20 +8,34 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
-pub struct Running {
-    child: Child,
-    job: HANDLE,
+pub struct Tree(HANDLE);
+
+unsafe impl Send for Tree {}
+
+impl Tree {
+    pub fn end(&self) {
+        unsafe { TerminateJobObject(self.0, 1) };
+    }
 }
 
-unsafe impl Send for Running {}
+impl Drop for Tree {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+pub struct Running {
+    child: Child,
+    tree: Tree,
+}
 
 impl Running {
     pub fn errors(&mut self) -> Option<ChildStderr> {
@@ -31,7 +45,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        unsafe { CloseHandle(self.job) };
+        self.tree.end();
         let _ = self.child.wait();
     }
 }
@@ -59,12 +73,30 @@ pub fn start_command(
     mut command: Command,
     errors: Stdio,
 ) -> io::Result<(Running, ChildStdin, ChildStdout)> {
+    command
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(errors);
+    let (mut child, tree) = start_within(&mut command, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        unreachable!("both were asked for as pipes");
+    };
+    Ok((Running { child, tree }, input, output))
+}
+
+pub fn start_tree(command: &mut Command) -> io::Result<(Child, Tree)> {
+    start_within(command, JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+}
+
+fn start_within(command: &mut Command, limit: JOB_OBJECT_LIMIT) -> io::Result<(Child, Tree)> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
     }
+    let tree = Tree(job);
     let mut limits = unsafe { std::mem::zeroed::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.BasicLimitInformation.LimitFlags = limit;
     let limited = unsafe {
         SetInformationJobObject(
             job,
@@ -73,35 +105,20 @@ pub fn start_command(
             size_of_val(&limits) as u32,
         )
     };
-    let spawned = if limited == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        command
-            .env("NoDefaultCurrentDirectoryInExePath", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(errors)
-            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
-            .spawn()
-    };
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
-            unsafe { CloseHandle(job) };
-            return Err(error);
-        }
-    };
-    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-        unreachable!("both were asked for as pipes");
-    };
+    if limited == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut child = command
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+        .spawn()?;
     if unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) } == 0 {
         let error = io::Error::last_os_error();
         let _ = child.kill();
-        drop(Running { child, job });
+        let _ = child.wait();
         return Err(error);
     }
     resume(child.id());
-    Ok((Running { child, job }, input, output))
+    Ok((child, tree))
 }
 
 fn resume(process: u32) {

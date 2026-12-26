@@ -4,7 +4,7 @@ use crate::agents::{Agent, launch};
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
 use crate::discord::{Discord, Shown};
-use crate::docks::Area;
+use crate::docks::{Area, End};
 use crate::features::CONNECTED;
 use crate::handed;
 use crate::live::{Live, LiveSession};
@@ -90,6 +90,8 @@ impl Hub {
         }
         let own = &self.settings;
         theme::tint(&mut look, own.accent);
+        theme::colour_yours(&mut look, own.your_messages, own.your_words);
+        look.own = own.own_theme;
         look.compact = own.compact.then_some(true).or(look.compact);
         look.radius = theme::radius_of(own.corners).or(look.radius);
         look.code_font.clone_from(&own.code_font);
@@ -240,6 +242,9 @@ impl Hub {
                 self._asks = Some(cx.spawn(async move |this, cx| {
                     loop {
                         for (ask, reply) in asked.receive().await {
+                            if !reply.begin() {
+                                continue;
+                            }
                             let Ok(answer) = this.update(cx, |this, cx| this.answer(ask, cx))
                             else {
                                 return;
@@ -455,6 +460,10 @@ fn item(
     }
 }
 
+pub fn customise() -> Item {
+    item("customise", IconName::Blocks, "Customise", "")
+}
+
 impl Hub {
     pub fn mod_items(&self, wanted: ModPart) -> Vec<Item> {
         let mut items = Vec::new();
@@ -536,7 +545,6 @@ impl Hub {
             item("search", IconName::Search, "Search", "files"),
             item("git", IconName::GitBranch, "Git", "git"),
             item("scripts", IconName::Play, "Scripts", "scripts"),
-            item("debug", IconName::Bug, "Debug", "debug"),
             item("groups", IconName::Boxes, "Groups", "groups"),
         ];
         top.retain(|item| item.key != "sessions" || sessions);
@@ -590,31 +598,94 @@ impl Hub {
     }
 
     pub fn rail(&self) -> [Vec<Item>; 2] {
-        let mut panels = self.panels_in(Area::Left);
-        panels.retain(|item| item.key != "notes");
-        [panels, self.tools_in(Area::Left)]
+        let mut items = self.panels_in(Area::Left);
+        items.retain(|item| item.key != "notes");
+        items.extend(self.tools_in(Area::Left));
+        items.extend(Some(customise()).filter(|item| self.custom().area(&item.key) == Area::Left));
+        self.in_rail_order(&items, |key| key)
+            .into_iter()
+            .partition::<Vec<_>, _>(|item| self.end_of(&item.key) == End::Top)
+            .into()
+    }
+
+    pub fn end_of(&self, key: &str) -> End {
+        let is_panel = || key != "notes" && self.panels().iter().any(|panel| panel.key == key);
+        self.custom()
+            .ends
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| if is_panel() { End::Top } else { End::Bottom })
+    }
+
+    pub fn put_at(&mut self, key: &str, end: End, cx: &mut Context<Self>) {
+        if self.end_of(key) != end {
+            self.change_custom(
+                |custom| {
+                    custom.ends.insert(key.to_owned(), end);
+                },
+                cx,
+            );
+        }
+    }
+
+    pub fn icons(&self) -> Vec<Item> {
+        let mut icons = self.panels();
+        let tools = self.tools().into_iter().chain([customise()]);
+        icons.extend(tools.filter(|tool| tool.key != "notes"));
+        icons
+    }
+
+    pub fn settle(
+        &mut self,
+        (key, is_icon): (&str, bool),
+        area: Area,
+        end: End,
+        onto: Option<(&str, bool)>,
+        cx: &mut Context<Self>,
+    ) -> (bool, Area) {
+        let is_panel = self.panels().iter().any(|panel| panel.key == key);
+        let on_the_bar = area == Area::Left;
+        let panel = is_panel && !(key == "notes" && is_icon && on_the_bar);
+        let area = if is_panel && !panel {
+            self.custom().area(key)
+        } else {
+            area
+        };
+        if on_the_bar {
+            self.put_at(key, end, cx);
+        }
+        let named = if panel { place_of(key) } else { key };
+        let beside = onto.and_then(|(onto, after)| {
+            let onto = match onto {
+                _ if onto == key => named,
+                _ if on_the_bar => onto,
+                _ => place_of(onto),
+            };
+            let places = self.rail_places();
+            let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
+            custom::landing(&shown, named, onto, after).map(str::to_owned)
+        });
+        self.put_beside(key, named, area, beside.as_deref(), cx);
+        (panel, area)
     }
 
     fn rail_places(&self) -> Vec<String> {
-        self.panels()
+        let (panels, tools, own) = (self.panels(), self.tools(), customise());
+        let standard = panels
             .iter()
-            .map(|item| place_of(&item.key).to_owned())
-            .chain(self.tools().iter().map(|item| item.key.to_string()))
+            .map(|item| place_of(&item.key))
+            .chain(tools.iter().chain([&own]).map(|item| item.key.as_ref()))
+            .collect::<Vec<_>>();
+        custom::in_order(&standard, &self.custom().rail)
+            .into_iter()
+            .map(str::to_owned)
             .collect()
     }
 
-    pub fn landing(&self, key: &str, onto: &str, after: bool, panel: bool) -> Option<String> {
+    fn reorder_rail(&self, place: &str, onto: Option<&str>) -> Vec<String> {
         let places = self.rail_places();
         let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
-        let named = |key| if panel { place_of(key) } else { key };
-        custom::landing(&shown, named(key), named(onto), after).map(str::to_owned)
-    }
-
-    fn reorder_rail(&self, key: &str, onto: Option<&str>, panel: bool) -> Vec<String> {
-        let places = self.rail_places();
-        let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
-        let named = |key| if panel { place_of(key) } else { key };
-        let mut order = custom::dropped(&shown, named(key), onto.map(named));
+        let mut order = custom::dropped(&shown, place, onto);
         let away = self
             .settings
             .custom
@@ -632,6 +703,7 @@ impl Hub {
             |custom| {
                 custom.rail.clear();
                 custom.areas.clear();
+                custom.ends.clear();
             },
             cx,
         );
@@ -645,7 +717,19 @@ impl Hub {
         onto: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let order = self.reorder_rail(key, onto, panel);
+        let named = |key| if panel { place_of(key) } else { key };
+        self.put_beside(key, named(key), area, onto.map(named), cx);
+    }
+
+    fn put_beside(
+        &mut self,
+        key: &str,
+        place: &str,
+        area: Area,
+        onto: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.reorder_rail(place, onto);
         let key = key.to_owned();
         self.change_custom(
             |custom| {

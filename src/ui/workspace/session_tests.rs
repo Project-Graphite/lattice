@@ -1,3 +1,4 @@
+use super::file_tests::until;
 use super::saved::SavedSpace;
 use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
@@ -8,6 +9,8 @@ use crate::alerts::tests::session as live_session;
 use crate::groups::Member;
 use crate::live::LiveSession;
 use crate::settings::State;
+use crate::ui::asker::About;
+use crate::ui::parts::entry;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
 
@@ -188,6 +191,11 @@ fn a_session_that_only_draws_itself_again_leaves_the_window_alone(cx: &mut TestA
         };
         (this.hub.clone(), view.clone())
     });
+    until(&mut window, |cx| {
+        hub.read_with(cx, |hub, _| {
+            hub.index.today > 0 && hub.index.reading.is_none()
+        })
+    });
     hub.update(&mut window, |hub, cx| {
         hub.index.sessions = vec![record("one")];
         cx.notify();
@@ -201,6 +209,34 @@ fn a_session_that_only_draws_itself_again_leaves_the_window_alone(cx: &mut TestA
     let built = window.update(|window, _| window.layout_stats().views_built);
     assert_eq!(built, 1);
     drop((workspace, hub, view));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_window_opened_from_a_menu_takes_the_keys(cx: &mut TestAppContext) {
+    let rig = Rig::new("menu", cx);
+    let (workspace, mut window) = rig.open(State::default(), cx);
+    workspace.update_in(&mut window, |this, window, cx| {
+        let hub = this.hub.clone();
+        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+            menu.item(entry(&hub, "Ask", IconName::Plus, |hub, _, cx| {
+                hub.open(Open::About(About::default()), cx);
+            }))
+        });
+        this.show_menu(Point::default(), menu, window, cx);
+    });
+    window.run_until_parked();
+    window.simulate_keystrokes("down enter");
+    let is_open = |window: &VisualTestContext| {
+        workspace.read_with(window, |this, _| {
+            (this.menu.is_some(), this.palette.is_some())
+        })
+    };
+    assert_eq!(is_open(&window), (false, true));
+    window.simulate_keystrokes("escape");
+    assert_eq!(is_open(&window), (false, false));
+    drop(workspace);
     shut(&mut window);
     rig.remove();
 }

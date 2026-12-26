@@ -7,6 +7,7 @@ pub struct Linked {
     pub activity: Activity,
     pub since_ms: u64,
     pub has_taken_over: bool,
+    pub takes_words: bool,
 }
 
 impl Hub {
@@ -37,7 +38,7 @@ impl Hub {
         }
     }
 
-    fn hear_again(&self, cx: &mut Context<Self>) {
+    pub(super) fn hear_again(&self, cx: &mut Context<Self>) {
         let hub = cx.entity();
         cx.defer(move |cx| hub.update(cx, |hub, cx| hub.hear(hub.live.clone(), cx)));
     }

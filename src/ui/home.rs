@@ -1,8 +1,9 @@
 use super::cast::{self, Persona, Tones};
+use super::controls::columns;
 use super::desk::Desk;
 use super::groups::cards;
 use super::motion::{glide, lit, rise, settle};
-use super::parts::{dispatches, one_line, opens};
+use super::parts::{Pressed, dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
 use super::{
@@ -21,8 +22,9 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const RECENT: usize = 8;
+const RECENT: usize = 12;
 const IDLE: usize = 4;
+const TILE: f32 = 150.;
 const SPACING: f32 = 24.;
 const FIELD: f32 = 300.;
 const GLOW: f32 = 150.;
@@ -77,7 +79,7 @@ impl Home {
         live.filter(move |session| sight.has(&session.id, session.cwd.as_deref()))
     }
 
-    fn start(&self, cx: &App) -> Div {
+    fn start(&self, room: f32, cx: &App) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let folder = self.desk.read(cx).folder.as_deref();
@@ -85,6 +87,7 @@ impl Home {
         let tile = |id: &'static str, glyph: Icon, label: &'static str| {
             h_flex()
                 .id(id)
+                .pressable(label, ink)
                 .flex_1()
                 .min_w_0()
                 .h(px(56.))
@@ -97,6 +100,43 @@ impl Home {
                 .child(glyph)
                 .child(div().min_w_0().truncate().child(label))
         };
+        let mut tiles = hub
+            .agents()
+            .map(|agent| {
+                let session = Open::NewSession {
+                    agent,
+                    cwd: folder.unwrap_or(&hub.paths.home).to_owned(),
+                    account: None,
+                };
+                lit(
+                    agent.key(),
+                    tile(agent.key(), icon(agent.icon(), 18.), agent.name())
+                        .on_click(opens(&self.hub, session)),
+                )
+            })
+            .collect::<Vec<_>>();
+        tiles.push(lit(
+            "shell",
+            tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal")
+                .on_click(dispatches(workspace::NewTerminal)),
+        ));
+        if hub.on("web") {
+            tiles.push(lit(
+                "web",
+                tile("web", icon(IconName::Globe, 18.), "Web page")
+                    .on_click(dispatches(workspace::NewWebTab)),
+            ));
+        }
+        if hub.lacks_an_agent() {
+            tiles.push(lit(
+                "add",
+                tile("add", icon(IconName::Plus, 18.), "Add an agent")
+                    .on_click(dispatches(workspace::ShowCustomise)),
+            ));
+        }
+        let rows = (tiles.len() as f32 * TILE / room.max(TILE)).ceil() as usize;
+        let across = tiles.len().div_ceil(rows);
+        let blanks = tiles.len().next_multiple_of(across) - tiles.len();
         v_flex()
             .gap_3()
             .child(
@@ -112,6 +152,7 @@ impl Home {
                     .child(
                         h_flex()
                             .id("start-folder")
+                            .pressable("Choose the folder to start in", ink)
                             .gap_1()
                             .font_family(DISPLAY_FONT)
                             .font_semibold()
@@ -127,38 +168,10 @@ impl Home {
             )
             .child(
                 lattice(ink.outline_strong)
-                    .flex()
-                    .children(hub.agents().map(|agent| {
-                        let session = Open::NewSession {
-                            agent,
-                            cwd: folder.unwrap_or(&hub.paths.home).to_owned(),
-                            account: None,
-                        };
-                        lit(
-                            agent.key(),
-                            tile(agent.key(), icon(agent.icon(), 18.), agent.name())
-                                .on_click(opens(&self.hub, session)),
-                        )
-                    }))
-                    .child(lit(
-                        "shell",
-                        tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal")
-                            .on_click(dispatches(workspace::NewTerminal)),
-                    ))
-                    .children(hub.on("web").then(|| {
-                        lit(
-                            "web",
-                            tile("web", icon(IconName::Globe, 18.), "Web page")
-                                .on_click(dispatches(workspace::NewWebTab)),
-                        )
-                    }))
-                    .children(hub.lacks_an_agent().then(|| {
-                        lit(
-                            "add",
-                            tile("add", icon(IconName::Plus, 18.), "Add an agent")
-                                .on_click(dispatches(workspace::ShowCustomise)),
-                        )
-                    })),
+                    .grid()
+                    .grid_cols(across as u16)
+                    .children(tiles)
+                    .children((0..blanks).map(|_| div().bg(ink.background))),
             )
     }
 
@@ -175,6 +188,7 @@ impl Home {
         let (done, all) = session.tasks;
         let card = v_flex()
             .id(SharedString::from(session.id.clone()))
+            .pressable(session.title.clone(), ink)
             .min_h(px(124.))
             .p_4()
             .gap_1p5()
@@ -241,6 +255,7 @@ impl Home {
     ) -> AnyElement {
         let ink = ink(cx);
         row(SharedString::from(id.clone()), false, cx)
+            .pressable(title.clone(), ink)
             .mx(px(-12.))
             .w_auto()
             .h(px(34.))
@@ -300,6 +315,35 @@ impl Home {
             .cloned()
             .collect::<Vec<_>>();
         let nothing = idle.is_empty() && past.is_empty();
+        let running = idle.into_iter().take(IDLE).map(|session| {
+            self.line(
+                session.id,
+                session.agent,
+                session.title,
+                session.cwd,
+                session.since_ms,
+                Some("Open".to_owned()),
+                cx,
+            )
+        });
+        let mut lines = running.collect::<Vec<_>>();
+        for session in past {
+            let chip = self
+                .hub
+                .read(cx)
+                .job(&session.id)
+                .map(|job| format!("Background · {}", job.state.label()));
+            lines.push(self.line(
+                session.id,
+                Some(session.agent),
+                session.title,
+                session.cwd,
+                session.updated_ms,
+                chip,
+                cx,
+            ));
+        }
+        let hub = self.hub.read(cx);
         v_flex()
             .gap_1()
             .child(
@@ -311,6 +355,14 @@ impl Home {
                     .children(own.map(|own| {
                         h_flex()
                             .id("whose-sessions")
+                            .pressable(
+                                if everything {
+                                    "Show only this workspace"
+                                } else {
+                                    "Show every workspace"
+                                },
+                                ink,
+                            )
                             .px_2()
                             .h(px(22.))
                             .rounded(corner(6.))
@@ -343,33 +395,7 @@ impl Home {
                     },
                 ))
             })
-            .children(idle.into_iter().take(IDLE).map(|session| {
-                self.line(
-                    session.id,
-                    session.agent,
-                    session.title,
-                    session.cwd,
-                    session.since_ms,
-                    Some("Open".to_owned()),
-                    cx,
-                )
-            }))
-            .children(past.into_iter().map(|session| {
-                let chip = self
-                    .hub
-                    .read(cx)
-                    .job(&session.id)
-                    .map(|job| format!("Background · {}", job.state.label()));
-                self.line(
-                    session.id,
-                    Some(session.agent),
-                    session.title,
-                    session.cwd,
-                    session.updated_ms,
-                    chip,
-                    cx,
-                )
-            }))
+            .child(columns("recent", 460., size(px(56.), px(0.)), lines))
     }
 
     fn gathering(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -406,6 +432,7 @@ impl Home {
         Some(
             h_flex()
                 .id("gathering")
+                .pressable("Round table", ink)
                 .h(px(56.))
                 .px_4()
                 .gap_3()
@@ -534,13 +561,11 @@ impl Render for Home {
             .cloned()
             .partition::<Vec<_>, _>(|session| session.activity == Activity::Idle);
         let nothing = idle.is_empty() && sessions.is_empty();
-        let columns = if window.viewport_size().width > px(1_250.) {
-            3
-        } else {
-            2
-        }
-        .min(sessions.len().max(1));
-        let blanks = sessions.len().next_multiple_of(columns) - sessions.len();
+        let room = f32::from(window.viewport_size().width) - 410.;
+        let across = ((room / 290.) as usize)
+            .clamp(1, 6)
+            .min(sessions.len().max(1));
+        let blanks = sessions.len().next_multiple_of(across) - sessions.len();
         let now = now_ms();
         let mut plans = self.hub.read(cx).limits();
         plans.retain(|plan| {
@@ -590,8 +615,6 @@ impl Render for Home {
             .child(field(glow, strength.into(), ink.text))
             .child(
                 v_flex()
-                    .max_w(px(1_120.))
-                    .mx_auto()
                     .px_8()
                     .map(|this| {
                         if compact {
@@ -601,7 +624,7 @@ impl Render for Home {
                         }
                     })
                     .when(shows("overview-start"), |this| {
-                        this.child(rise("start", 0, self.start(cx)))
+                        this.child(rise("start", 0, self.start(room, cx)))
                     })
                     .when(groups, |this| {
                         this.children(cards(&self.desk, cx).map(|cards| rise("groups", 1, cards)))
@@ -646,7 +669,7 @@ impl Render for Home {
                                 } else {
                                     lattice(ink.outline_strong)
                                         .grid()
-                                        .grid_cols(columns as u16)
+                                        .grid_cols(across as u16)
                                         .children(
                                             sessions
                                                 .iter()
@@ -663,14 +686,15 @@ impl Render for Home {
                         4,
                         h_flex()
                             .items_start()
+                            .flex_wrap()
                             .gap_12()
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(300.))
                                     .when(recent, |this| this.child(self.recent(idle, cx))),
                             )
-                            .child(v_flex().w(px(340.)).flex_shrink_0().gap_8().when(
+                            .child(v_flex().w(px(340.)).max_w_full().gap_8().when(
                                 shows("overview-limits") && !limits.is_empty(),
                                 |this| {
                                     this.child(

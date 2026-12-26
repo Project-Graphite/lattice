@@ -1,9 +1,12 @@
 use super::{command, run};
+use crate::files;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 const OVERLAP: &str =
     "Some changes overlap. Open the files marked !, choose what to keep, then press Continue";
+
+const OWN_OVERLAP: &str = "It worked, but changes you had not committed overlap with it. Open the files marked ! and choose what to keep. A stash holds your changes too";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Underway {
@@ -42,6 +45,19 @@ pub fn folder(root: &Path) -> Option<PathBuf> {
     Some(root.join(told.strip_prefix("gitdir:")?.trim()))
 }
 
+pub fn folders(root: &Path) -> Vec<PathBuf> {
+    let own = folder(root);
+    let shared = own.as_ref().and_then(|own| {
+        let told = fs::read_to_string(own.join("commondir")).ok()?;
+        Some(own.join(told.trim()))
+    });
+    let known = own.into_iter().chain(shared);
+    known
+        .map(|folder| files::resolved(&folder))
+        .filter(|folder| folder.is_dir())
+        .collect()
+}
+
 pub fn underway(root: &Path) -> Option<Underway> {
     let folder = folder(root)?;
     [
@@ -57,12 +73,15 @@ pub fn underway(root: &Path) -> Option<Underway> {
 }
 
 fn combine(root: &Path, args: &[&str]) -> Result<(), String> {
-    run(root, args)
-        .map(drop)
-        .map_err(|problem| match run(root, &["ls-files", "--unmerged"]) {
-            Ok(left) if !left.is_empty() => OVERLAP.to_owned(),
-            _ => problem,
-        })
+    let done = run(root, args).map(drop);
+    match run(root, &["ls-files", "--unmerged"]) {
+        Ok(left) if !left.is_empty() => Err(match done {
+            Ok(()) => OWN_OVERLAP,
+            Err(_) => OVERLAP,
+        }
+        .to_owned()),
+        _ => done,
+    }
 }
 
 pub fn merge(root: &Path, branch: &str) -> Result<(), String> {
@@ -201,6 +220,22 @@ mod tests {
         revert(&root, "HEAD").unwrap();
         assert_eq!(subjects(&root)[0], "Revert \"main\"");
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "side\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn own_changes_that_overlap_with_what_came_in_are_told_and_kept() {
+        let root = repository_with("combine-own", &[("a.txt", "one\n")]);
+        git::manage::create_branch(&root, "side", None).unwrap();
+        commit(&root, "a.txt", "side\n");
+        git::switch(&root, "main").unwrap();
+        fs::write(root.join("a.txt"), "mine\n").unwrap();
+        assert_eq!(merge(&root, "side").unwrap_err(), OWN_OVERLAP);
+        let read = git::repository(&root).unwrap();
+        assert_eq!(read.commits[0].subject, "side");
+        assert_eq!(read.status.unstaged[0].change, Change::Conflicted);
+        assert_eq!(read.stashes.len(), 1);
+        assert!(git::stage_files(&root, &read.status.unstaged).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

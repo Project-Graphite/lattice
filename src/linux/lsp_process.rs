@@ -3,18 +3,29 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
-pub struct Running(Child);
+pub struct Tree(u32);
+
+impl Tree {
+    pub fn end(&self) {
+        unsafe { libc::kill(-(self.0 as i32), libc::SIGKILL) };
+    }
+}
+
+pub struct Running {
+    child: Child,
+    tree: Tree,
+}
 
 impl Running {
     pub fn errors(&mut self) -> Option<ChildStderr> {
-        self.0.stderr.take()
+        self.child.stderr.take()
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
-        let _ = self.0.wait();
+        self.tree.end();
+        let _ = self.child.wait();
     }
 }
 
@@ -41,16 +52,22 @@ pub fn start_command(
     mut command: Command,
     errors: Stdio,
 ) -> io::Result<(Running, ChildStdin, ChildStdout)> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(errors)
-        .process_group(0)
-        .spawn()?;
+    let (mut child, tree) = start_tree(
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(errors),
+    )?;
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
         unreachable!("both were asked for as pipes");
     };
-    Ok((Running(child), input, output))
+    Ok((Running { child, tree }, input, output))
+}
+
+pub fn start_tree(command: &mut Command) -> io::Result<(Child, Tree)> {
+    let child = command.process_group(0).spawn()?;
+    let tree = Tree(child.id());
+    Ok((child, tree))
 }
 
 #[cfg(test)]

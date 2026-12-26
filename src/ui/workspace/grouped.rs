@@ -1,7 +1,8 @@
 use super::{Panel, View, Workspace};
 use crate::groups::Member;
+use crate::theme::ink;
 use crate::ui::groups::{Opened, new_group};
-use crate::ui::parts::HubExt;
+use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::session::{SessionEvent, SessionTab};
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
@@ -278,6 +279,7 @@ impl Workspace {
         shown.then(|| {
             div()
                 .id("undo")
+                .pressable("Undo", ink(cx))
                 .flex_shrink_0()
                 .px_2()
                 .cursor_pointer()

@@ -4,15 +4,17 @@ use crate::ui::parts::HubExt;
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
 use crate::agents::{Agent, codex, launch, options};
+use crate::alerts::risky_script;
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::{
     Answer, Asked, Command, Connection, Event, Offers, Status, bridge, claude, rpc,
 };
-use crate::live::Activity;
+use crate::live::{Activity, first_line};
 use crate::settings::Settings;
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
+use crate::ui::composer::EFFORTS;
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
@@ -66,6 +68,7 @@ pub struct Direct {
     pub offers: Offers,
     pub began: Option<u64>,
     pub over: Option<Over>,
+    pub latest: Option<String>,
     pub failed: Option<String>,
     pub notice: Option<Notice>,
     pub asks_in_terminal: bool,
@@ -75,14 +78,15 @@ pub struct Direct {
     seems: Option<Activity>,
     pub is_returning: bool,
     pub is_stale: bool,
-    returns_with: Option<Status>,
+    pub returns_with: Option<Status>,
     pub picked: Vec<(u64, Status)>,
     taking: Option<Message>,
     outgoing: Vec<(String, Message)>,
     had_terminal: bool,
     is_alone: bool,
     is_unchecked: bool,
-    ending: Option<u32>,
+    pub ending: Option<u32>,
+    pub left: Option<u64>,
     known_ms: u64,
     said_at: Option<Instant>,
     sent: usize,
@@ -140,10 +144,19 @@ impl Direct {
             permissions: status.mode.clone(),
         };
         let mut settings = picks.settings(agent, settings);
-        if let Some(effort) = effort.filter(|_| agent == Agent::Codex) {
+        let effort = effort.and_then(|effort| match agent {
+            Agent::Codex => Some([
+                "-c".to_owned(),
+                format!("model_reasoning_effort=\"{effort}\""),
+            ]),
+            Agent::Claude if EFFORTS.contains(&effort.as_str()) => {
+                Some(["--effort".to_owned(), effort.clone()])
+            }
+            _ => None,
+        });
+        if let Some(effort) = effort {
             let own = settings.agent_args.entry(agent.key().to_owned());
-            let effort = format!("model_reasoning_effort=\"{effort}\"");
-            own.or_default().extend(["-c".to_owned(), effort]);
+            own.or_default().extend(effort);
         }
         settings
     }
@@ -187,9 +200,11 @@ impl SessionTab {
     }
 
     fn read_question(&mut self, cx: &mut Context<Self>) {
-        let terminal = self.terminal.as_ref();
+        let terminal = self.terminal.as_ref().zip(self.agent);
         let terminal = terminal.filter(|_| self.asks_in_terminal(cx));
-        let question = terminal.and_then(|terminal| terminal.read(cx).question());
+        let question = terminal
+            .and_then(|(terminal, agent)| terminal.read(cx).question(agent))
+            .filter(|question| !risky_script(&question.text));
         let is_the_same = |text: &str| {
             let question = question.as_ref();
             question.is_some_and(|question| question.text == text)
@@ -325,6 +340,7 @@ impl SessionTab {
         self.direct.returns_with = None;
         self.direct.had_terminal = false;
         self.direct.ending = None;
+        self.direct.over = None;
         self.direct.known_ms = now_ms();
         self.direct.terminal_told = None;
         let status = self.direct.now();
@@ -339,7 +355,7 @@ impl SessionTab {
             }
             Some(agent @ Agent::Antigravity) => {
                 self.direct.status = Status {
-                    mode: started(agent).or(status.mode.clone()),
+                    mode: started(agent).or(status.mode.clone().filter(|mode| mode != "skip")),
                     ..status
                 };
             }
@@ -377,8 +393,9 @@ impl SessionTab {
         link._hearing = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 let events = told.receive().await;
-                let heard = this.update_in(cx, |this, window, cx| this.hear(events, window, cx));
-                if heard.is_err() {
+                let heard = cx
+                    .update(|window, cx| this.update(cx, |this, cx| this.hear(events, window, cx)));
+                if !matches!(heard, Ok(Ok(()))) {
                     break;
                 }
                 cx.background_executor().timer(TOGETHER).await;
@@ -408,11 +425,12 @@ impl SessionTab {
     }
 
     pub(super) fn let_go(&mut self, cx: &mut App) {
+        let is_asleep = self.is_asleep(cx);
         let direct = &mut self.direct;
         let Some(id) = self
             .id
             .clone()
-            .filter(|_| direct.link.is_some() || direct.taking.is_some())
+            .filter(|_| direct.link.is_some() || direct.taking.is_some() || is_asleep)
         else {
             return;
         };
@@ -422,6 +440,7 @@ impl SessionTab {
             .chain(direct.taking.take());
         self.hub.update(cx, |hub, cx| {
             hub.unlink(&id, cx);
+            hub.wake_up(&id, cx);
             let draft = hub.state.drafts.get(&id).cloned();
             let unsent = unsent.chain(hub.take_back(&id)).flat_map(|message| {
                 let pictures = message.pictures.into_iter();
@@ -456,6 +475,7 @@ impl SessionTab {
                     self.adopt_meant(cx);
                 }
                 Event::Saved => is_saved = true,
+                Event::Left(left) => self.direct.left = *left,
                 Event::Taken(id) => self.direct.outgoing.retain(|(sent, _)| sent != id),
                 Event::Refused(id) => refused.push(id.clone()),
                 Event::Began => {
@@ -464,13 +484,19 @@ impl SessionTab {
                     }
                     self.direct.began = Some(now_ms());
                     self.direct.over = None;
+                    self.direct.latest = None;
                     self.direct.failed = None;
+                    self.direct.left = None;
                     self.adopt_meant(cx);
                 }
                 Event::Over(ending) => {
                     is_saved = true;
                     gives_back = matches!(ending, Ending::Failed | Ending::Stopped);
                     let began = self.direct.began.take();
+                    let result = self.conversation.last_reply();
+                    let result = result.filter(|_| *ending == Ending::Done);
+                    self.direct.latest = result.and_then(first_line);
+                    self.direct.left = self.direct.left.filter(|_| *ending == Ending::Done);
                     if *ending == Ending::Refused {
                         (self.direct.over, self.direct.told) = (None, None);
                         continue;
@@ -501,6 +527,10 @@ impl SessionTab {
                         link.asks.retain(|asked| asked.key != *key);
                     }
                 }
+                Event::Step(step) => {
+                    let line = first_line(&step.line());
+                    self.direct.latest = line.or(self.direct.latest.take());
+                }
                 Event::Plan(plan) => {
                     self.direct.plan = Some(plan.clone()).filter(|plan| !plan.is_empty());
                 }
@@ -516,7 +546,9 @@ impl SessionTab {
                         self.unqueue(window, cx);
                     }
                 }
-                Event::Problem(problem) => self.direct.failed = Some(problem.clone()),
+                Event::Problem(problem) => {
+                    self.direct.failed = Some(problem.clone()).filter(|said| !said.is_empty());
+                }
                 Event::Gone(problem) => self.lost(problem.clone(), window, cx),
                 _ => {}
             }
@@ -575,7 +607,9 @@ impl SessionTab {
             return;
         };
         if self.id.as_ref() == Some(&id)
-            || self.direct.began.is_none() && self.hub.read(cx).session(&id).is_none()
+            || self.id.is_none()
+                && self.direct.began.is_none()
+                && self.hub.read(cx).session(&id).is_none()
         {
             return;
         }
@@ -584,6 +618,7 @@ impl SessionTab {
             if let Some(old) = &old {
                 hub.unlink(old, cx);
                 hub.terminals.remove(old);
+                hub.tabs.remove(old);
                 hub.hand_on(old, &id);
             }
             hub.claimed.insert(id);
@@ -591,6 +626,8 @@ impl SessionTab {
         });
         self.direct.told = None;
         if old.is_some() {
+            self.direct.over = None;
+            self.direct.left = None;
             self.start_over();
         }
         self.offer(cx);
@@ -624,8 +661,15 @@ impl SessionTab {
             activity,
             since_ms: now_ms(),
             has_taken_over: link.has_taken_over,
+            takes_words: self.asks_after_the_turn(),
         };
         self.hub.update(cx, |hub, cx| hub.link(&id, linked, cx));
+    }
+
+    pub(super) fn asks_after_the_turn(&self) -> bool {
+        let link = self.direct.link.as_ref();
+        self.direct.began.is_none()
+            && link.is_some_and(|link| link.has_taken_over && !link.asks.is_empty())
     }
 
     pub(super) fn works(&self, cx: &App) -> bool {
@@ -722,22 +766,25 @@ impl SessionTab {
         let Some(link) = &mut self.direct.link else {
             return;
         };
-        if self.direct.began.take().is_some() {
-            self.direct.over = Some(Over {
-                at: Instant::now(),
-                ending: Ending::Stopped,
-                took_ms: 0,
-            });
-        }
+        let began = self.direct.began.take();
         if !link.has_taken_over {
             link.asks.clear();
             link.is_ready = false;
+            self.direct.status = Status::default();
+            self.direct.left = self.direct.left.filter(|_| self.is_asleep(cx));
             self.direct.told = None;
             self.direct.asks_in_terminal = false;
             if let Some(id) = self.id.clone() {
                 self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
             }
             return;
+        }
+        if began.is_some() {
+            self.direct.over = Some(Over {
+                at: Instant::now(),
+                ending: Ending::Stopped,
+                took_ms: 0,
+            });
         }
         let is_leaving = link.is_leaving;
         let returns = is_leaving || link.is_ready || self.direct.had_terminal;
@@ -789,7 +836,12 @@ impl SessionTab {
             .unwrap_or_default()
     }
 
-    fn put_in_box(&self, messages: Vec<Message>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn put_in_box(
+        &self,
+        messages: Vec<Message>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if messages.iter().all(Message::is_empty) {
             return;
         }
@@ -929,12 +981,15 @@ impl SessionTab {
             self.direct.taking = Some(message);
             return self.give_back(window, cx);
         }
+        self.is_up(window, cx);
+        let runs = self.is_running(cx);
         let terminal = self.terminal.take();
         self._terminal = None;
         if let Some(terminal) = &terminal {
             terminal.update(cx, |terminal, cx| terminal.stop(cx));
         }
         self.direct.had_terminal |= terminal.is_some();
+        let terminal = terminal.filter(|_| runs);
         let pid = terminal.and_then(|terminal| terminal.read(cx).pid());
         self.direct.ending = pid.or(self.direct.ending);
         if let Some(id) = &self.id {
@@ -942,6 +997,7 @@ impl SessionTab {
                 activity: Activity::Working,
                 since_ms: now_ms(),
                 has_taken_over: true,
+                takes_words: false,
             };
             self.hub.update(cx, |hub, cx| hub.link(id, linked, cx));
         }
@@ -1103,10 +1159,14 @@ impl SessionTab {
         self.direct.picked.push((now_ms(), picked));
     }
 
-    fn keep_settings(&mut self, cx: &App) {
+    pub(super) fn keep_settings(&mut self, cx: &App) {
+        let now = self.direct.now();
         self.direct.returns_with = Some(Status {
-            mode: self.mode(cx),
-            ..self.direct.now()
+            mode: now
+                .mode
+                .clone()
+                .or_else(|| self.mode(cx).filter(|mode| mode != "skip")),
+            ..now
         });
     }
 
@@ -1294,8 +1354,9 @@ impl SessionTab {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::agents::steps::Step;
     use crate::direct::Answer;
     use crate::mailbox::Mailbox;
     use crate::ui::HubEvent;
@@ -1307,14 +1368,14 @@ mod tests {
     use std::cell::RefCell;
     use std::prelude::v1::test;
 
-    struct Wire {
+    pub struct Wire {
         told: Mailbox<Event>,
         commands: Rc<RefCell<Vec<Command>>>,
-        tab: Entity<SessionTab>,
+        pub tab: Entity<SessionTab>,
     }
 
     impl Wire {
-        fn new(told: &mut Told, terminal: Option<Entity<Terminal>>) -> Self {
+        pub fn new(told: &mut Told, terminal: Option<Entity<Terminal>>) -> Self {
             let mailbox = Mailbox::new();
             let commands = Rc::<RefCell<Vec<_>>>::default();
             let (hub, heard) = (told.hub.clone(), commands.clone());
@@ -1343,7 +1404,7 @@ mod tests {
             }
         }
 
-        fn say(&self, told: &mut Told, events: impl IntoIterator<Item = Event>) {
+        pub fn say(&self, told: &mut Told, events: impl IntoIterator<Item = Event>) {
             for event in events {
                 self.told.send(event);
             }
@@ -1507,6 +1568,204 @@ mod tests {
         wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
         wire.tab.read_with(told.cx, |tab, cx| {
             assert!(!tab.is_linked() && tab.is_running(cx));
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_live_view_that_breaks_off_forgets_what_it_showed_and_comes_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("broken-off", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let status = Status {
+            model: Some("opus".to_owned()),
+            ..Status::default()
+        };
+        let events = [Event::Ready, Event::Began, Event::Status(status.clone())];
+        wire.say(&mut told, events.clone());
+        wire.say(&mut told, [Event::Gone(None)]);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.is_linked() && tab.direct.over.is_none());
+            assert_eq!(tab.direct.status, Status::default());
+        });
+        wire.say(&mut told, events);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.is_linked() && tab.is_working);
+            assert_eq!(tab.direct.status, status);
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_starts_over_shows_nothing_of_the_one_before(cx: &mut TestAppContext) {
+        let mut told = Told::new("cleared", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let is = |id: &str| [Event::Session(id.to_owned()), Event::Ready];
+        let answer = [
+            Event::Began,
+            Event::Text {
+                at: "a".to_owned(),
+                piece: "It opens again".to_owned(),
+            },
+            Event::Over(Ending::Done),
+        ];
+        wire.say(&mut told, is("gate").into_iter().chain(answer));
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.said().entries.is_empty() && tab.direct.over.is_some());
+        });
+        wire.say(&mut told, is("plum"));
+        wire.tab.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.id.as_deref(), Some("plum"));
+            assert!(tab.said().entries.is_empty() && tab.direct.over.is_none());
+            let hub = tab.hub.read(cx);
+            assert!(hub.terminal_of("plum", cx).is_some());
+            assert!(hub.terminal_of("gate", cx).is_none());
+        });
+
+        wire.say(&mut told, [Event::Began, Event::Over(Ending::Stopped)]);
+        wire.tab.update(told.cx, |tab, cx| {
+            assert!(tab.direct.over.is_some());
+            tab.learn_from_launch(&terminal, cx);
+            assert!(tab.direct.over.is_none());
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_beside_an_open_plan_is_sent_at_once(cx: &mut TestAppContext) {
+        let mut told = Told::new("beside-a-plan", cx);
+        let wire = Wire::new(&mut told, None);
+        let plan = Asked {
+            kind: PermissionKind::Plan,
+            plan: Some("1. Oil the hinge".to_owned()),
+            ..asks_to_run("plan")
+        };
+        let trouble = |problem: &str| Event::Problem(problem.to_owned());
+        wire.say(
+            &mut told,
+            [
+                Event::Ready,
+                Event::Began,
+                trouble("Reconnecting... 1/5"),
+                trouble(""),
+                Event::Over(Ending::Done),
+                Event::Asks(plan),
+            ],
+        );
+        wire.tab
+            .read_with(told.cx, |tab, _| assert!(tab.direct.failed.is_none()));
+        assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
+        wire.send(&mut told, "Paint it too");
+        assert_eq!(wire.sent(), ["Paint it too"]);
+        wire.send(&mut told, "Then the post");
+        assert_eq!(wire.sent().len(), 1);
+        let settled = Event::Settled("plan".to_owned());
+        wire.say(&mut told, [settled, Event::Began]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Working));
+        wire.say(&mut told, [Event::Asks(asks_to_run("1"))]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
+        assert_eq!(wire.sent().len(), 1);
+        wire.say(
+            &mut told,
+            [Event::Settled("1".to_owned()), Event::Over(Ending::Done)],
+        );
+        assert_eq!(wire.sent(), ["Paint it too", "Then the post"]);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_cost_a_session_tells_wins_over_the_saved_one(cx: &mut TestAppContext) {
+        let mut told = Told::new("cost", cx);
+        let wire = Wire::new(&mut told, None);
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.index.sessions[0].tally.cost = Some(1.5);
+        });
+        for (tells, shows) in [(None, 1.5), (Some(0.), 1.5), (Some(2.), 2.)] {
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.direct.status.cost = tells;
+                assert_eq!(tab.cost(cx), Some(shows));
+            });
+        }
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_header_tells_what_a_turn_does_and_then_what_came_of_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("progress", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let header = |told: &mut Told, activity| {
+            told.hub.clone().update(told.cx, |hub, cx| {
+                hub.live.sessions = vec![live("gate", activity, now_ms())];
+                cx.notify();
+            });
+            told.cx.run_until_parked();
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.reading = false;
+                tab.tick(cx);
+                (
+                    tab.standing(activity.label(), cx),
+                    tab.progress(cx),
+                    tab._ticking.is_some(),
+                )
+            })
+        };
+        let began = |told: &mut Told| {
+            wire.say(told, [Event::Began]);
+            wire.tab.update(told.cx, |tab, _| {
+                tab.direct.began = Some(now_ms() - 125_000);
+            });
+        };
+        wire.say(&mut told, [Event::Session("gate".to_owned()), Event::Ready]);
+        began(&mut told);
+        let step = Step::new("1", "Bash", &json!({"command": "cargo test"}));
+        wire.say(&mut told, [Event::Step(step)]);
+        let (state, now, is_ticking) = header(&mut told, Activity::Working);
+        assert_eq!(state, "Working · 2m");
+        assert_eq!(now.as_deref(), Some("Bash: cargo test"));
+        assert!(is_ticking);
+
+        let reply = Event::Text {
+            at: "a".to_owned(),
+            piece: "\nThe `gate` opens again.\nIt was the hinge.".to_owned(),
+        };
+        wire.say(&mut told, [reply, Event::Over(Ending::Done)]);
+        let (state, result, is_ticking) = header(&mut told, Activity::Idle);
+        assert_eq!(state, "Idle · took 2m 5s");
+        assert_eq!(result.as_deref(), Some("The gate opens again."));
+        assert!(!is_ticking);
+
+        began(&mut told);
+        wire.say(&mut told, [Event::Over(Ending::Stopped)]);
+        let (state, result, _) = header(&mut told, Activity::Idle);
+        assert_eq!(state, "Idle · stopped after 2m 5s");
+        assert_eq!(result, None);
+
+        began(&mut told);
+        header(&mut told, Activity::Working);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.show(false, window, cx);
+                assert!(tab._ticking.is_none());
+            });
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
@@ -1974,6 +2233,46 @@ mod tests {
             assert!(!tab.direct.is_alone);
         });
         drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn only_the_start_of_a_terminal_can_switch_the_checks_off(cx: &mut TestAppContext) {
+        let mut told = Told::new("own-start", cx);
+        let file = std::env::temp_dir().join(format!("lattice-mode-{}.json", std::process::id()));
+        let unchecked = "--dangerously-skip-permissions".to_owned();
+        let own = ["#".to_owned(), unchecked.clone()];
+        for (given, written, mode) in [
+            (&[][..], "skip", "default"),
+            (&own, "default", "skip"),
+            (&own, "skip", "skip"),
+        ] {
+            std::fs::write(&file, json!({ "mode": written }).to_string()).unwrap();
+            let terminal = told.cx.update(|_, cx| {
+                let settings = told.hub.read(cx).settings.clone();
+                let mut launch = echoing();
+                launch.args.extend_from_slice(given);
+                Terminal::open(launch, &settings, cx).unwrap()
+            });
+            terminal.update(told.cx, |terminal, _| terminal.tells_in(file.clone()));
+            let wire = Wire::new(&mut told, Some(terminal.clone()));
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.agent = Some(Agent::Antigravity);
+                tab.direct.status.mode = Some("skip".to_owned());
+                tab.learn_from_launch(&terminal, cx);
+                tab.learn_from_terminal(cx);
+                assert_eq!(tab.mode(cx).as_deref(), Some(mode), "{written}");
+                tab.keep_settings(cx);
+                let settings = tab
+                    .direct
+                    .settings(Agent::Antigravity, &tab.hub.read(cx).settings);
+                let args = &settings.agent_args["antigravity"];
+                assert_eq!(args.contains(&unchecked), mode == "skip", "{written}");
+            });
+            terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+            drop((wire, terminal));
+        }
+        std::fs::remove_file(file).unwrap();
         told.end();
     }
 

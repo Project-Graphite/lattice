@@ -147,12 +147,16 @@ pub fn save(
     bytes: &[u8],
     known: Stamp,
     after_own: bool,
+    brings_back: bool,
 ) -> io::Result<Option<Stamp>> {
     let mut last = locked(disk);
-    let changed = fs::metadata(path).is_ok_and(|metadata| {
-        let found = Stamp::of(&metadata);
-        found != known && !(after_own && *last == Some(found))
-    });
+    let changed = match fs::metadata(path) {
+        Ok(metadata) => {
+            let found = Stamp::of(&metadata);
+            found != known && !(after_own && *last == Some(found))
+        }
+        Err(error) => !brings_back && error.kind() == io::ErrorKind::NotFound,
+    };
     if changed {
         return Ok(None);
     }

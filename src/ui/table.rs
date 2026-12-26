@@ -1,6 +1,6 @@
 use super::cast::{self, Pen, Persona, Tones, along, model_name};
 use super::desk::Desk;
-use super::parts::{HubExt, after, one_line, tip};
+use super::parts::{HubExt, Pressed, after, one_line, tip};
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::files;
@@ -492,6 +492,7 @@ impl TableTab {
         let id = seat.id.clone();
         let spot = div()
             .id(key)
+            .named(title.clone())
             .absolute()
             .left(px(x - width / 2.))
             .top(px(top - BUBBLE))
@@ -766,6 +767,7 @@ impl TableTab {
                     None => party.title.clone(),
                 };
                 row(("earlier", at), false, cx)
+                    .named(title.clone())
                     .h(px(34.))
                     .rounded(corner(6.))
                     .text_size(px(13.))
@@ -779,6 +781,7 @@ impl TableTab {
                                 |(guest, seat)| {
                                     div()
                                         .id(("guest", at * 8 + guest))
+                                        .named(seat.title.clone())
                                         .size(px(24.))
                                         .flex()
                                         .items_center()

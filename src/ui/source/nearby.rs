@@ -3,7 +3,7 @@ use super::{EVERY, ROW, SourceEvent, SourcePanel};
 use crate::git::{self, Status};
 use crate::system::REVEAL;
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, quiet, tip};
+use crate::ui::parts::{HubExt, Pressed, quiet, tip};
 use crate::ui::{Open, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
@@ -244,6 +244,8 @@ impl SourcePanel {
                         .when(hidden > 0, |this| {
                             this.child(
                                 row("quiet-repositories", false, cx)
+                                    .pressable("Repositories without changes", ink)
+                                    .aria_expanded(self.nearby.all)
                                     .h(ROW)
                                     .flex_shrink_0()
                                     .cursor_pointer()
@@ -284,6 +286,8 @@ impl SourcePanel {
         };
         let (picked, asked) = (root.clone(), root.clone());
         row(("repository", at), shown, cx)
+            .pressable(crate::files::name(&root), ink)
+            .aria_selected(shown)
             .h(ROW)
             .flex_shrink_0()
             .cursor_pointer()
@@ -374,6 +378,28 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn a_linked_worktree_is_looked_at_only_after_a_change() {
+        let main = git::tests::repository_with("linked", &[("gate.md", "shut")]);
+        let root = main.with_extension("beside");
+        let at = root.to_string_lossy();
+        git::run(&main, &["worktree", "add", "-q", "-b", "beside", &at]).unwrap();
+        let (mut watches, folders) = (Vec::new(), [root.clone()]);
+        assert!(has_moved(Some(&root), &folders, &mut watches));
+        std::thread::sleep(EVERY / 25);
+        assert!(!has_moved(Some(&root), &folders, &mut watches));
+        git::run(&main, &["branch", "later"]).unwrap();
+        let started = Instant::now();
+        while !has_moved(Some(&root), &folders, &mut watches) {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+        drop(watches);
+        for folder in [root, main] {
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
     fn begin(root: &Path) {
         fs::create_dir_all(root).unwrap();
         let made = git::command(root)
@@ -446,6 +472,99 @@ mod tests {
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_takes_only_its_own_message_and_a_git_problem_is_told(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-newer-{}", std::process::id()));
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for root in [&first, &second] {
+            begin(root);
+        }
+        fs::write(first.join("plums.md"), "ripe").unwrap();
+        let (desk, panel, window) = open(&folder, cx);
+        for (typed, left) in [("plums", ""), ("plums and pears", "plums and pears")] {
+            panel.update_in(window, |panel, window, cx| {
+                let committed = ("Committing", "Committed");
+                let root = first.clone();
+                panel.record(
+                    root,
+                    "plums".to_owned(),
+                    committed,
+                    |_, _| Ok(()),
+                    window,
+                    cx,
+                );
+                let message = panel.message.clone();
+                message.update(cx, |message, cx| message.set_value(typed, window, cx));
+                panel.pick_repository(second.clone(), window, cx);
+            });
+            window.run_until_parked();
+            panel.update_in(window, |panel, window, cx| {
+                panel.pick_repository(first.clone(), window, cx);
+                assert_eq!(panel.message.read(cx).value(), left);
+            });
+            window.run_until_parked();
+        }
+        let head = first.join(".git").join("HEAD");
+        let held = fs::read(&head).unwrap();
+        for breaks in [true, false] {
+            if breaks {
+                fs::remove_file(&head).unwrap();
+            } else {
+                fs::write(&head, &held).unwrap();
+            }
+            panel.update(window, |panel, cx| panel.refresh(cx));
+            window.run_until_parked();
+            panel.read_with(window, |panel, _| {
+                assert!(panel.repository.is_some());
+                assert_eq!(panel.problem.is_some(), breaks);
+            });
+        }
+        drop((desk, panel));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        let started = Instant::now();
+        while fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_hidden_panel_counts_the_changes_and_reads_the_rest_when_shown(cx: &mut TestAppContext) {
+        let folder = git::tests::repository_with("hidden", &[("gate.md", "shut")]);
+        fs::write(folder.join(".git/info/exclude"), "*\n!new.md").unwrap();
+        let (desk, panel, window) = open(&folder, cx);
+        panel.update(window, |panel, cx| panel.set_watching(false, cx));
+        let look = |is_hidden: bool, window: &mut VisualTestContext| {
+            panel.update(window, |panel, cx| {
+                panel.hide(is_hidden, cx);
+                if is_hidden {
+                    panel.refresh(cx);
+                }
+            });
+            window.run_until_parked();
+            panel.read_with(window, |panel, _| {
+                (
+                    panel.own().map(changes),
+                    panel.repository.as_ref().map(|known| known.commits.len()),
+                )
+            })
+        };
+        assert_eq!(look(false, window), (Some(0), Some(1)));
+        git::run(&folder, &["commit", "-q", "--allow-empty", "-m", "second"]).unwrap();
+        fs::write(folder.join("new.md"), "# New").unwrap();
+        assert_eq!(look(true, window), (Some(1), Some(1)));
+        assert_eq!(look(false, window), (Some(1), Some(2)));
+        drop((desk, panel));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        let started = Instant::now();
+        while fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
     }
 
     #[gpui_kit::test]

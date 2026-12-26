@@ -1,5 +1,6 @@
 mod alert_settings;
 pub mod asker;
+mod asleep;
 mod background;
 mod beacon_settings;
 mod browser_links;
@@ -12,8 +13,6 @@ mod context;
 mod controls;
 mod customise;
 mod customised;
-mod debug_panel;
-pub mod debugger;
 mod deleting;
 mod desk;
 mod dialogs;
@@ -23,12 +22,12 @@ mod explorer;
 mod file_history;
 mod gathered;
 mod groups;
+mod handover;
 mod home;
 mod kinds;
 mod launcher;
 mod linked;
 mod links;
-mod log_lines;
 mod mod_panel;
 mod motion;
 mod notes;
@@ -94,7 +93,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use parts::{after, on_mail};
+use parts::{Pressed, after, on_mail};
 use preferences::wanted;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -194,6 +193,7 @@ pub enum Open {
     },
     Workspace(PathBuf),
     About(asker::About),
+    HandOver(String),
     Script(Box<Script>),
     Place(PathBuf),
     Handed(Handed),
@@ -239,6 +239,7 @@ pub enum HubEvent {
     Typed(String, String),
     Deliver(String, saying::Message),
     Interrupt(String),
+    Wake(String),
     Folder(PathBuf),
     SettingsChanged,
     Undoable(SharedString),
@@ -247,6 +248,7 @@ pub enum HubEvent {
     SessionDeleted(String),
     Customised,
     Staged,
+    PagesKept,
     Restart,
 }
 
@@ -271,6 +273,8 @@ pub struct Hub {
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
+    pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
+    asleep: HashMap<String, u64>,
     pub without_tab: HashMap<String, Entity<session::SessionTab>>,
     held: HashMap<String, saying::Queue>,
     links: HashMap<String, linked::Linked>,
@@ -306,7 +310,6 @@ pub struct Hub {
     pub runs: HashMap<String, scripts::Run>,
     _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
-    pub debugger: Option<Entity<debugger::Debugger>>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -394,6 +397,8 @@ impl Hub {
             host,
             claimed: HashSet::new(),
             terminals: HashMap::new(),
+            tabs: HashMap::new(),
+            asleep: HashMap::new(),
             without_tab: HashMap::new(),
             held: HashMap::new(),
             links: HashMap::new(),
@@ -402,7 +407,6 @@ impl Hub {
             scopes: Vec::new(),
             _closing: windows::follow_closing(cx),
             language: None,
-            debugger: None,
             grouping: Default::default(),
             _tasks: [
                 on_mail(indexed, cx, |this, mut updates, cx| {
@@ -432,8 +436,11 @@ impl Hub {
         this.follow_jobs(cx);
         this.follow_wsl(cx);
         let data = this.paths.data.clone();
-        cx.background_spawn(async move { composer::forget_pictures(&data) })
-            .detach();
+        cx.background_spawn(async move {
+            composer::forget_pictures(&data);
+            crate::ask::forget_briefs(&data);
+        })
+        .detach();
         this
     }
 
@@ -446,6 +453,7 @@ impl Hub {
                 session.show_in(&front, next.quiet_until_ms.is_some());
             }
         }
+        self.leave_out_sleepers(&mut next);
         self.show_links(&mut next);
         live::sort(&mut next.sessions);
         let turns = |live: &Live| {
@@ -528,7 +536,7 @@ impl Hub {
         })
         .detach();
         on_mail(changes, cx, |this, _, cx| {
-            this.indexer.refresh();
+            this.indexer.refresh_in_wsl();
             cx.notify();
         })
         .detach();
@@ -1149,6 +1157,13 @@ pub fn tool(id: impl Into<ElementId>, name: IconName, tip: &'static str) -> Butt
         .accessibility_label(tip)
 }
 
+pub fn asleep_mark(cx: &App) -> AnyElement {
+    let muted = ink(cx).muted;
+    icon(IconName::Moon, 12.)
+        .text_color(muted)
+        .into_any_element()
+}
+
 pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
     let ink = ink(cx);
     let frame = || {
@@ -1209,6 +1224,9 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                     let (on, pick) = (option == now, pick.clone());
                     div()
                         .id(label)
+                        .pressable(label, ink)
+                        .role(Role::RadioButton)
+                        .aria_selected(on)
                         .h(px(26.))
                         .px_3()
                         .flex()

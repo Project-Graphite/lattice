@@ -45,6 +45,84 @@ pub fn ticks(ticks: impl IntoIterator<Item = Toggle>) -> Div {
     h_flex().flex_1().flex_wrap().gap_2().children(ticks)
 }
 
+#[derive(IntoElement)]
+pub struct Columns {
+    id: &'static str,
+    least: f32,
+    gap: Size<Pixels>,
+    parts: Vec<AnyElement>,
+}
+
+pub fn columns<E: IntoElement>(
+    id: &'static str,
+    least: f32,
+    gap: Size<Pixels>,
+    parts: impl IntoIterator<Item = E>,
+) -> Columns {
+    Columns {
+        id,
+        least,
+        gap,
+        parts: parts
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .collect(),
+    }
+}
+
+pub fn sections(sections: impl IntoIterator<Item = AnyElement>) -> Columns {
+    columns("sections", 520., size(px(48.), px(32.)), sections)
+}
+
+impl RenderOnce for Columns {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let measured = window.use_keyed_state(self.id, cx, |window, _| {
+            f32::from(window.viewport_size().width) - 340.
+        });
+        let width = *measured.read(cx);
+        let gap = f32::from(self.gap.width);
+        let fit = ((width + gap) / (self.least + gap)) as usize;
+        let count = fit.min(self.parts.len()).max(1);
+        let mut columns = (0..count).map(|_| Vec::new()).collect::<Vec<_>>();
+        for (at, part) in self.parts.into_iter().enumerate() {
+            columns[at % count].push(part);
+        }
+        div()
+            .relative()
+            .w_full()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let now = f32::from(bounds.size.width);
+                        if now != width {
+                            window.defer(cx, move |_, cx| {
+                                measured.update(cx, |width, cx| {
+                                    *width = now;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(self.gap.width)
+                    .children(columns.into_iter().map(|parts| {
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(self.gap.height)
+                            .children(parts)
+                    })),
+            )
+    }
+}
+
 pub const PICTURE: Size<Pixels> = size(px(136.), px(84.));
 
 pub fn choice(

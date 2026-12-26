@@ -3,8 +3,8 @@ use crate::agents::options::Picks;
 use crate::agents::review::Kept;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
-use crate::debug::Breakpoint;
 use crate::docks::Docks;
+use crate::files;
 use crate::groups::Groups;
 use crate::panes::Tree;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -29,25 +29,82 @@ pub enum ThemeName {
     Graphite,
     #[default]
     SoftGraphite,
+    Black,
     Fog,
     Lamplight,
     Moss,
     Dusk,
     Workbench,
     Patrol,
+    Own,
 }
 
 impl ThemeName {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Graphite,
         Self::SoftGraphite,
+        Self::Black,
         Self::Fog,
         Self::Lamplight,
         Self::Moss,
         Self::Dusk,
         Self::Workbench,
         Self::Patrol,
+        Self::Own,
     ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Colour(pub u32);
+
+impl Colour {
+    pub fn read(hex: &str) -> Option<Self> {
+        let digits = hex.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+        u32::from_str_radix(digits, 16).ok().map(Self)
+    }
+}
+
+impl TryFrom<String> for Colour {
+    type Error = String;
+
+    fn try_from(hex: String) -> Result<Self, String> {
+        Self::read(&hex).ok_or_else(|| format!("{hex} is not a colour such as #48605A"))
+    }
+}
+
+impl From<Colour> for String {
+    fn from(colour: Colour) -> Self {
+        format!("#{:06X}", colour.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSide {
+    pub background: Colour,
+    pub accent: Colour,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnTheme {
+    pub dark: OwnSide,
+    pub light: OwnSide,
+}
+
+impl Default for OwnTheme {
+    fn default() -> Self {
+        Self {
+            dark: OwnSide {
+                background: Colour(0x11_161D),
+                accent: Colour(0x7F_B4D8),
+            },
+            light: OwnSide {
+                background: Colour(0xF2_F5F8),
+                accent: Colour(0x2A_5C80),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +389,35 @@ impl Autosave {
     ];
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SleepAfter {
+    Never,
+    HalfHour,
+    #[default]
+    Hour,
+    ThreeHours,
+}
+
+impl SleepAfter {
+    pub const CHOICES: [(&str, Self); 4] = [
+        ("Never", Self::Never),
+        ("After 30 minutes", Self::HalfHour),
+        ("After 1 hour", Self::Hour),
+        ("After 3 hours", Self::ThreeHours),
+    ];
+
+    pub fn ms(self) -> Option<u64> {
+        let minutes = match self {
+            Self::Never => return None,
+            Self::HalfHour => 30,
+            Self::Hour => 60,
+            Self::ThreeHours => 180,
+        };
+        Some(minutes * 60_000)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscordSettings {
@@ -442,7 +528,10 @@ impl Default for EditorSettings {
 pub struct Settings {
     pub appearance: Appearance,
     pub theme: ThemeName,
+    pub own_theme: OwnTheme,
     pub accent: Accent,
+    pub your_messages: Option<Colour>,
+    pub your_words: Option<Colour>,
     pub corners: Corners,
     pub compact: bool,
     pub code_font: Option<String>,
@@ -464,6 +553,7 @@ pub struct Settings {
     pub status_line: bool,
     pub open_started: bool,
     pub keep_closed: bool,
+    pub sleep_after: SleepAfter,
     pub companions: Companions,
     pub beacon_inside: bool,
     pub notify_needs_you: bool,
@@ -487,7 +577,6 @@ pub struct Settings {
     pub workspaces: WorkspaceSettings,
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
-    pub debug: crate::debug::Config,
     pub discord: DiscordSettings,
 }
 
@@ -525,7 +614,10 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             theme: ThemeName::SoftGraphite,
+            own_theme: OwnTheme::default(),
             accent: Accent::OfTheTheme,
+            your_messages: None,
+            your_words: None,
             corners: Corners::Usual,
             compact: false,
             code_font: None,
@@ -547,6 +639,7 @@ impl Default for Settings {
             status_line: false,
             open_started: false,
             keep_closed: false,
+            sleep_after: SleepAfter::Hour,
             companions: Companions::Nobody,
             beacon_inside: true,
             notify_needs_you: true,
@@ -569,7 +662,6 @@ impl Default for Settings {
             workspaces: WorkspaceSettings::default(),
             editor: EditorSettings::default(),
             language: Default::default(),
-            debug: Default::default(),
             discord: DiscordSettings::default(),
         }
     }
@@ -692,8 +784,6 @@ pub struct State {
     pub kept: BTreeMap<String, Kept>,
     pub split_diffs: bool,
     pub prompt_picks: BTreeMap<String, Picks>,
-    pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
-    pub debugged: BTreeMap<PathBuf, Option<String>>,
     pub drafts: BTreeMap<String, String>,
 }
 
@@ -712,6 +802,7 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
 
 const KEPT: &str = "json.kept";
 const ORIGINAL: &str = "json.original";
+pub const BAD: &str = "json.bad";
 
 pub fn keep(path: &Path, original: bool) -> io::Result<()> {
     if !path.is_file() {
@@ -725,7 +816,7 @@ pub fn keep(path: &Path, original: bool) -> io::Result<()> {
 }
 
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    let aside = path.with_extension("json.bad");
+    let aside = path.with_extension(BAD);
     fs::rename(path, &aside)?;
     Ok(aside)
 }
@@ -759,10 +850,16 @@ pub fn begin(path: &Path, state: &Path, returned: bool) -> io::Result<Settings> 
     Ok(settings)
 }
 
+pub fn begin_without(path: &Path, state: &Path) -> io::Result<(Settings, &'static str)> {
+    if let Ok(settings) = begin(path, state, true) {
+        return Ok((settings, "the last copy it kept of your settings"));
+    }
+    set_aside(path)?;
+    Ok((begin(path, state, false)?, "the usual settings"))
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let next = path.with_extension("json.next");
-    fs::write(&next, serde_json::to_vec_pretty(value)?)?;
-    fs::rename(next, path)
+    files::write(path, &serde_json::to_vec_pretty(value)?)
 }
 
 #[cfg(test)]
@@ -792,6 +889,28 @@ mod tests {
         fs::write(&path, "unreadable").unwrap();
         assert!(read(true).is_err());
         assert!(set_aside(&path).unwrap().is_file() && !path.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_mistake_in_the_settings_is_set_aside_and_lattice_starts_with_others() {
+        let folder = std::env::temp_dir().join(format!("lattice-mistake-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        let mistaken = "{\n  \"zoom\": 110\n  \"pill\": true\n}";
+        for (kept, zoom) in [(None, Settings::default().zoom), (Some(120), 120)] {
+            if let Some(zoom) = kept {
+                let copy = format!(r#"{{"zoom": {zoom}}}"#);
+                fs::write(path.with_extension(KEPT), copy).unwrap();
+            }
+            fs::write(&path, mistaken).unwrap();
+            let error = begin(&path, &state, false).unwrap_err().to_string();
+            assert!(error.contains("settings.json") && error.contains("line 3"));
+            assert_eq!(begin_without(&path, &state).unwrap().0.zoom, zoom);
+            let aside = fs::read_to_string(path.with_extension(BAD)).unwrap();
+            assert_eq!(aside, mistaken);
+            assert_eq!(begin(&path, &state, false).unwrap().zoom, zoom);
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -915,6 +1034,10 @@ mod tests {
             ),
             ("code_font", Vec::new()),
             ("terminal_cursor", names(cursors)),
+            (
+                "sleep_after",
+                names(SleepAfter::CHOICES.map(|(_, after)| after)),
+            ),
         ] {
             documented(key, &usual[key].to_string(), &all);
         }

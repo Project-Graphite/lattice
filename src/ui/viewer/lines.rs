@@ -63,19 +63,27 @@ pub fn patch(name: &str, old: &str, new: &str) -> String {
     )
 }
 
-pub fn apply(old: &str, new: &str, chosen: &Range<usize>) -> String {
-    let (before, after) = (split(old), split(new));
+pub fn apply(base: &str, staged: &str, new: &str, chosen: &Hunk) -> String {
+    let (before, kept, after) = (split(base), split(staged), split(new));
+    let mut parts = hunks(base, staged)
+        .into_iter()
+        .filter(|hunk| {
+            let is_replaced = if hunk.old.is_empty() {
+                chosen.old.start <= hunk.old.start && hunk.old.start <= chosen.old.end
+            } else {
+                hunk.old.start < chosen.old.end && chosen.old.start < hunk.old.end
+            };
+            !is_replaced
+        })
+        .map(|hunk| (hunk.old, &kept[hunk.new]))
+        .collect::<Vec<_>>();
+    parts.push((chosen.old.clone(), &after[chosen.new.clone()]));
+    parts.sort_by_key(|(old, _)| (old.start, old.end));
     let mut result = String::new();
     let mut at = 0;
-    for hunk in hunks(old, new) {
-        let touches = hunk.new.start <= chosen.end && chosen.start <= hunk.new.end;
-        result.extend(before[at..hunk.old.start].iter().copied());
-        if touches {
-            result.extend(after[hunk.new].iter().copied());
-        } else {
-            result.extend(before[hunk.old.clone()].iter().copied());
-        }
-        at = hunk.old.end;
+    for (old, lines) in parts {
+        result.extend(before[at..old.start].iter().chain(lines).copied());
+        at = old.end;
     }
     result.extend(before[at..].iter().copied());
     result
@@ -113,8 +121,31 @@ mod tests {
     #[test]
     fn one_part_can_be_taken_without_the_others() {
         let (old, new) = ("1\n2\n3\n4\n5\n", "one\n2\n3\n4\nfive\n");
-        assert_eq!(apply(old, new, &(0..1)), "one\n2\n3\n4\n5\n");
-        assert_eq!(apply(old, new, &(4..5)), "1\n2\n3\n4\nfive\n");
-        assert_eq!(apply("a\nb\n", "a\n", &(1..1)), "a\n");
+        assert_eq!(apply(old, old, new, &hunk(0..1, 0..1)), "one\n2\n3\n4\n5\n");
+        assert_eq!(
+            apply(old, old, new, &hunk(4..5, 4..5)),
+            "1\n2\n3\n4\nfive\n"
+        );
+        assert_eq!(apply("a\nb\n", "a\nb\n", "a\n", &hunk(1..2, 1..1)), "a\n");
+    }
+
+    #[test]
+    fn what_was_staged_beside_a_part_stays_staged() {
+        let base = "1\n2\n3\n4\n";
+        let taken = |staged: &str, new: &str| apply(base, staged, new, &hunks(base, new)[0]);
+        assert_eq!(
+            taken("1\ntwo\n3\n4\n", "1\n2\nIII\n4\n"),
+            "1\ntwo\nIII\n4\n"
+        );
+        assert_eq!(taken("1\n2\n4\n", "1\nII\n3\n4\n"), "1\nII\n4\n");
+        assert_eq!(
+            taken("1\ntwo\n3\n4\n", "1\n2\nnew\n3\n4\n"),
+            "1\ntwo\nnew\n3\n4\n"
+        );
+        assert_eq!(taken("1\ntwo\n3\n4\n", "1\nII\n3\n4\n"), "1\nII\n3\n4\n");
+        assert_eq!(
+            taken("1\n2\nnew\n3\n4\n", "1\n2\nnew\nIII\n4\n"),
+            "1\n2\nnew\nIII\n4\n"
+        );
     }
 }

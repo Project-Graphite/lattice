@@ -99,7 +99,7 @@ impl Workspace {
             if let View::Session(view) = &tab.view
                 && let view = view.read(cx)
                 && let Some(agent) = view.agent
-                && view.is_running(cx)
+                && (view.is_running(cx) || view.is_asleep(cx))
                 && self.space_of(tab.id).is_some_and(|at| self.is_here(at))
             {
                 let id = view.id.clone().unwrap_or_default();
@@ -129,6 +129,21 @@ impl Workspace {
     pub(super) fn ask_about(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
         let (desk, running) = (self.desk.clone(), self.running(cx));
         let asker = cx.new(|cx| Asker::new(desk, about, running, window, cx));
+        self.raise(asker, false, window, cx);
+    }
+
+    pub(super) fn hand_over(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.hub.read(cx).session(id).cloned() else {
+            return;
+        };
+        let desk = self.desk.clone();
+        let about = About {
+            label: session.title.clone(),
+            text: String::new(),
+            folder: session.cwd.clone(),
+        };
+        let asker = cx.new(|cx| Asker::new(desk, about, Vec::new(), window, cx));
+        asker.update(cx, |asker, cx| asker.continues(session, window, cx));
         self.raise(asker, false, window, cx);
     }
 

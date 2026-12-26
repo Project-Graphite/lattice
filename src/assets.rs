@@ -10,6 +10,7 @@ icon_assets!(
         ArchiveRestore,
         ArrowDownToLine,
         ArrowUpFromLine,
+        ArrowUpToLine,
         BellOff,
         Boxes,
         ChartColumn,
@@ -127,10 +128,6 @@ impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let own: Option<&'static [u8]> = match path {
             "lattice/mark.svg" => Some(include_bytes!("../assets/mark.svg")),
-            "lattice/breakpoint.svg" => Some(include_bytes!("../assets/breakpoint.svg")),
-            "lattice/breakpoint-condition.svg" => {
-                Some(include_bytes!("../assets/breakpoint-condition.svg"))
-            }
             _ => None,
         };
         if let Some(own) = own {

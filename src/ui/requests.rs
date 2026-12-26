@@ -1,7 +1,8 @@
 use super::links::open_link;
 use super::motion::arriving;
-use super::parts::{HubExt, button, spawn_then};
+use super::parts::{HubExt, Pressed, button, spawn_then};
 use super::request_body::{Body, facts, has_secrets, small};
+use super::viewer::media::linked;
 use super::{Hub, icon, now_ms, tool};
 use crate::agents::Agent;
 use crate::beacon::ask;
@@ -404,6 +405,8 @@ impl RequestCard {
                         let on = self.scope == at;
                         div()
                             .id(*label)
+                            .pressable(*label, ink)
+                            .aria_selected(on)
                             .h(px(24.))
                             .px_2()
                             .flex()
@@ -495,6 +498,7 @@ impl RequestCard {
                                 "plan-text",
                                 self.readable(self.request.plan.as_deref().unwrap_or_default()),
                             )
+                            .image_source(|link| linked(link, None))
                             .on_link_click(move |link, _, _, cx| {
                                 hub.open(open_link(link, folder.as_deref()), cx);
                             }),
@@ -532,6 +536,8 @@ impl RequestCard {
                                 let has_key = self.here.is_some() && at == self.asks_now();
                                 h_flex()
                                     .id(at * 100 + index)
+                                    .pressable(label.clone(), ink)
+                                    .aria_selected(chosen)
                                     .items_start()
                                     .gap_2()
                                     .p_2()
@@ -603,6 +609,7 @@ impl Render for RequestCard {
         let why = self.here.as_ref().and_then(|here| here.why.clone());
         let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
         arriving(v_flex(), self.came, window, cx)
+            .min_h_0()
             .gap_3()
             .p_4()
             .child(
@@ -640,8 +647,15 @@ impl Render for RequestCard {
                         )
                     }),
             )
-            .children(why.map(|why| self.quiet(self.readable(&why), cx)))
-            .child(self.body(cx))
+            .child(
+                v_flex()
+                    .id("asked")
+                    .min_h(px(40.))
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .children(why.map(|why| self.quiet(self.readable(&why), cx).flex_shrink_0()))
+                    .child(div().flex_shrink_0().child(self.body(cx))),
+            )
             .children(self.danger.clone().map(|reason| {
                 h_flex()
                     .gap_1p5()
@@ -865,6 +879,9 @@ pub fn press(
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
     use std::prelude::v1::test;
 
     pub fn request(tool: &str, input: Value) -> PendingDecision {
@@ -880,6 +897,61 @@ pub mod tests {
             "tool_use_id": null,
         }))
         .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_allow_only_what_was_there_long_enough_to_read(cx: &mut TestAppContext) {
+        let told = Told::new("allowing", cx);
+        let answers = Rc::<RefCell<Vec<Answer>>>::default();
+        let [plain, risky, plan] = [
+            (PermissionKind::Tool, "echo plum"),
+            (PermissionKind::Tool, "rm -rf plums"),
+            (PermissionKind::Plan, ""),
+        ]
+        .map(|(kind, command)| {
+            let asked = Asked {
+                key: "1".to_owned(),
+                kind,
+                tool: "Bash".to_owned(),
+                input: json!({ "command": command }),
+                why: None,
+                plan: None,
+                lasting: Vec::new(),
+            };
+            let (hub, heard) = (told.hub.clone(), answers.clone());
+            let answer: Answering = Rc::new(move |answer, _| heard.borrow_mut().push(answer));
+            told.cx.update(|window, cx| {
+                let about = (Agent::Claude, "gate".to_owned(), None);
+                [cx.new(|cx| RequestCard::here(hub, asked, about, answer, window, cx))]
+            })
+        });
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse("a").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let mut allows = |card: &[Entity<RequestCard>], plan: Option<&str>| {
+            told.cx.update(|window, cx| {
+                if let Some(plan) = plan {
+                    card[0].update(cx, |card, cx| card.take_plan(Some(plan.to_owned()), cx));
+                    settle(card, cx);
+                }
+                press(card, &event, window, cx);
+            });
+            answers.borrow_mut().pop() == Some(Answer::Allow)
+        };
+        let wait = || std::thread::sleep(SETTLE + Duration::from_millis(50));
+        assert!(!allows(&plain, None) && !allows(&risky, None));
+        wait();
+        assert!(allows(&plain, None) && !allows(&plain, None));
+        assert!(!allows(&risky, None) && !allows(&risky, None));
+        wait();
+        assert!(allows(&risky, None));
+        assert!(!allows(&plan, None) && !allows(&plan, Some("# Paint the gate")));
+        wait();
+        assert!(allows(&plan, None));
+        drop((plain, risky, plan));
+        told.end();
     }
 
     #[test]

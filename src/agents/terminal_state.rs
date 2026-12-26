@@ -40,7 +40,9 @@ pub fn read(file: &Path) -> Option<Told> {
     Some(Told {
         model: text("model"),
         effort: text("effort"),
-        mode: text("mode").unwrap_or_else(|| USUAL.to_owned()),
+        mode: text("mode")
+            .filter(|mode| mode != "skip")
+            .unwrap_or_else(|| USUAL.to_owned()),
         activity: match told["state"].as_str() {
             _ if told["asks"] == true => Some(Activity::NeedsYou),
             Some("working" | "tool_use") => Some(Activity::Working),

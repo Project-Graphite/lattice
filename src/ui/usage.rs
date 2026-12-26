@@ -1,4 +1,5 @@
-use super::parts::{choice_button, headline, quiet};
+use super::controls::columns;
+use super::parts::{Pressed, choice_button, headline, quiet};
 use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
@@ -19,6 +20,7 @@ const RANGES: [(i64, &str); 4] = [
     (365, "Year"),
 ];
 const CHART: f32 = 180.;
+const SCALE: f32 = 58.;
 const FRESH_MS: u64 = 2 * 60_000;
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -152,11 +154,12 @@ impl UsageTab {
                 h_flex()
                     .relative()
                     .h(px(CHART))
+                    .mr(px(SCALE))
                     .items_end()
                     .gap(px(if self.days > 90 { 0. } else { 2. }))
                     .border_b_1()
                     .border_color(ink.outline_strong)
-                    .children([0., 0.5].map(|at| {
+                    .children([(0., highest), (0.5, highest / 2)].map(|(at, count)| {
                         div()
                             .absolute()
                             .left_0()
@@ -164,6 +167,19 @@ impl UsageTab {
                             .top(relative(at))
                             .border_t_1()
                             .border_color(ink.outline)
+                            .when(count > 0, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-8.))
+                                        .right(px(-SCALE))
+                                        .w(px(SCALE - 8.))
+                                        .text_right()
+                                        .text_size(px(11.5))
+                                        .text_color(ink.muted)
+                                        .child(tokens(count)),
+                                )
+                            })
                     }))
                     .children(shown.bars.iter().map(|(day, counts)| {
                         let (day, counts) = (*day, *counts);
@@ -208,14 +224,13 @@ impl UsageTab {
             )
             .child(
                 h_flex()
+                    .mr(px(SCALE))
                     .justify_between()
                     .text_size(px(11.5))
                     .text_color(ink.muted)
                     .children(ends.0.map(|(day, _)| label(*day)))
-                    .child(if highest == 0 {
-                        "Nothing recorded in these days".to_owned()
-                    } else {
-                        format!("Highest day: {}", tokens(highest))
+                    .when(highest == 0, |this| {
+                        this.child("Nothing recorded in these days")
                     })
                     .children(ends.1.map(|_| "Today")),
             )
@@ -387,8 +402,6 @@ impl Render for UsageTab {
             .sum::<u64>();
         div().id("usage").size_full().overflow_y_scroll().child(
             v_flex()
-                .max_w(px(980.))
-                .mx_auto()
                 .p_8()
                 .gap_8()
                 .child(
@@ -433,6 +446,8 @@ impl Render for UsageTab {
                                     let on = self.agent == Some(agent);
                                     v_flex()
                                         .id(agent.key())
+                                        .pressable(agent.name(), ink)
+                                        .aria_toggled(on.into())
                                         .flex_1()
                                         .p_4()
                                         .gap_1()
@@ -480,18 +495,17 @@ impl Render for UsageTab {
                                     .child(heading("Plan limits", cx))
                                     .children(self.refresher(cx)),
                             )
-                            .child(
-                                div()
-                                    .grid()
-                                    .grid_cols(2)
-                                    .gap_x_10()
-                                    .gap_y_6()
-                                    .children(limits),
-                            ),
+                            .child(columns("limits", 400., size(px(48.), px(24.)), limits)),
                     )
                 })
-                .children(work(self.hub.read(cx), self.days, self.agent, cx))
-                .child(self.models(&shown, cx)),
+                .child(columns(
+                    "details",
+                    620.,
+                    size(px(48.), px(32.)),
+                    work(self.hub.read(cx), self.days, self.agent, cx)
+                        .into_iter()
+                        .chain([self.models(&shown, cx)]),
+                )),
         )
     }
 }

@@ -1,14 +1,16 @@
 use super::desk::Desk;
-use super::parts::{HubExt, after, tip};
+use super::handover::hand_over;
+use super::parts::{HubExt, Pressed, after, spawn_then, tip};
 
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
 use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
+use super::saying::as_a_prompt;
 use super::session::PROMPT;
 use super::{Hub, Open, icon};
-use crate::agents::Agent;
 use crate::agents::background::Start;
 use crate::agents::options::{Choice, Picks, What};
+use crate::agents::{Agent, SessionRecord};
 use crate::ask;
 use crate::files;
 
@@ -170,6 +172,8 @@ pub struct Asker {
     list: Option<List<Listing>>,
     files: Entity<Files>,
     picks: HashMap<Agent, Picks>,
+    continues: Option<SessionRecord>,
+    handing: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -246,6 +250,8 @@ impl Asker {
             list: None,
             files,
             picks,
+            continues: None,
+            handing: None,
             _subscriptions: [subscription, naming, finding],
         }
     }
@@ -268,6 +274,22 @@ impl Asker {
             .iter()
             .position(|target| matches!(target.to, To::New(Agent::Claude)))
             .unwrap_or(self.chosen);
+        cx.notify();
+    }
+
+    pub fn continues(
+        &mut self,
+        session: SessionRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |input, cx| {
+            input.replace("Continue this work.", window, cx);
+        });
+        self.targets
+            .sort_by_key(|target| target.agent == session.agent);
+        self.chosen = 0;
+        self.continues = Some(session);
         cx.notify();
     }
 
@@ -455,7 +477,7 @@ impl Asker {
         let Some(target) = self.targets.get(self.chosen).cloned() else {
             return;
         };
-        if request.is_empty() {
+        if request.is_empty() || self.handing.is_some() {
             return;
         }
         let folder = self.folder(cx).filter(|folder| {
@@ -472,7 +494,10 @@ impl Asker {
             .collect::<Vec<_>>()
             .join("\n\n");
         match target.to {
-            To::New(agent) => self.start(agent, &text, cx),
+            To::New(agent) => match self.continues.clone() {
+                Some(session) => self.hand(agent, session, text, cx),
+                None => self.start(agent, text, cx),
+            },
             To::Tab(id) => cx.emit(PaletteEvent::Chosen(Act::Type(id, text))),
             To::Listening(session, path) => {
                 let sending = self.hub.read(cx).message(&session, path, text, cx);
@@ -488,16 +513,29 @@ impl Asker {
         }
     }
 
-    fn start(&mut self, agent: Agent, text: &str, cx: &mut Context<Self>) {
+    fn hand(&mut self, agent: Agent, session: SessionRecord, text: String, cx: &mut Context<Self>) {
+        let data = self.hub.read(cx).paths.data.clone();
+        let handing = async move { hand_over(&session, &data) };
+        self.handing = Some(spawn_then(cx, handing, move |this, told, cx| {
+            this.handing = None;
+            match told {
+                Ok(told) => this.start(agent, format!("{text}\n\n{told}"), cx),
+                Err(problem) => this.hub.fail(problem, cx),
+            }
+        }));
+    }
+
+    fn start(&mut self, agent: Agent, text: String, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let cwd = self.folder(cx).unwrap_or_else(|| hub.paths.home.clone());
         let picks = self.picks.get(&agent).cloned().unwrap_or_default();
         let name = Some(self.name.read(cx).value().trim().to_owned())
             .filter(|name| !name.is_empty() && agent == Agent::Claude);
         let background = self.background && agent == Agent::Claude;
+        let text = as_a_prompt(text);
         let prompt = match wsl::split(&cwd) {
-            Some(_) => Ok(text.to_owned()),
-            None => ask::for_agent(agent, &hub.paths.home, &hub.paths.data, text),
+            Some(_) => Ok(text),
+            None => ask::for_agent(agent, &hub.paths.home, &hub.paths.data, &text),
         };
         match prompt {
             Ok(prompt) => {
@@ -541,6 +579,7 @@ impl Asker {
             .children(READY.into_iter().map(|(label, text)| {
                 div()
                     .id(label)
+                    .pressable(label, ink)
                     .px_2p5()
                     .py_1()
                     .rounded_full()
@@ -567,6 +606,7 @@ impl Asker {
         let open = self.list.as_ref().map(|list| list.of);
         let pick = |id, label, value: String, unchecked: bool, keys, what: What| {
             pill(id, open == Some(Listing::Options(what)), cx)
+                .pressable(format!("{label}: {value}"), ink)
                 .min_w_0()
                 .child(label)
                 .child(
@@ -596,6 +636,8 @@ impl Asker {
     fn claude(&self, cx: &mut Context<Self>) -> Div {
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             pill(id, on, cx)
+                .pressable(label, ink(cx))
+                .aria_selected(on)
                 .child(icon(if on { IconName::Check } else { IconName::Plus }, 12.))
                 .child(label)
         };
@@ -627,6 +669,8 @@ impl Asker {
         let picked = at == self.chosen;
         h_flex()
             .id(("target", at))
+            .named(target.name.clone())
+            .aria_selected(picked)
             .h(px(ROW))
             .px_3()
             .gap_2p5()
@@ -935,6 +979,12 @@ mod tests {
             Some(Open::Ask { prompt, picks: sent, .. })
                 if prompt == "Read @src/forecast.rs in @src/" && sent == picks
         ));
+        cx.update(|_, cx| {
+            asker.update(cx, |asker, cx| {
+                asker.start(Agent::Claude, "--help me".to_owned(), cx)
+            });
+        });
+        assert!(matches!(sent.take(), Some(Open::Ask { prompt, .. }) if prompt == " --help me"));
         hub.read_with(cx, |hub, _| {
             let kept = &hub.state.prompt_picks["claude"];
             assert_eq!((&kept.model, &kept.permissions), (&picks.model, &None));

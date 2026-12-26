@@ -137,11 +137,12 @@ impl NotesPanel {
                     }
                     _ => {}
                 }),
-                cx.subscribe(&hub, |this, _, event, cx| {
-                    if matches!(event, HubEvent::SettingsChanged) && this.hub.read(cx).on("strata")
-                    {
+                cx.subscribe(&hub, |this, _, event, cx| match event {
+                    HubEvent::SettingsChanged if this.hub.read(cx).on("strata") => {
                         this.reconnect(cx);
                     }
+                    HubEvent::PagesKept => this.load_kept(cx),
+                    _ => {}
                 }),
                 cx.subscribe(&desk, |this, _, event, cx| {
                     if matches!(event, DeskEvent::FolderChanged) {
@@ -184,7 +185,7 @@ impl NotesPanel {
         };
         this.folder = this.folder_here(cx);
         this.reconnect(cx);
-        this.load_pins(cx);
+        this.load_kept(cx);
         this
     }
 
@@ -199,7 +200,6 @@ impl NotesPanel {
             .as_ref()
             .is_some_and(|client| !client.is_for(&url))
         {
-            self.close_note(cx);
             self.forget(cx);
         }
         self.problem = None;
@@ -271,9 +271,9 @@ impl NotesPanel {
     }
 
     fn forget(&mut self, cx: &mut Context<Self>) {
+        self.close_note(cx);
         self._loading = None;
         self.client = None;
-        self.editing = None;
         self.notes.clear();
         self.todos.clear();
         self.spaces.clear();

@@ -1,6 +1,6 @@
 use super::browser_links::{Target, labelled, targets};
 use super::controls::{ticks, toggle};
-use super::parts::HubExt;
+use super::parts::{HubExt, Pressed};
 use super::web_state::{Browsing, browsing};
 use super::{Hub, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
@@ -45,6 +45,9 @@ impl Render for BrowserSettings {
             let (hub, links) = (self.hub.clone(), target.links.clone());
             div()
                 .id(("links-in", at))
+                .pressable(target.label.clone(), ink)
+                .role(Role::RadioButton)
+                .aria_selected(settings.links_in == target.links)
                 .h(px(28.))
                 .px_2p5()
                 .flex()

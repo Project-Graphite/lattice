@@ -275,10 +275,12 @@ impl Hub {
     pub fn write_screens(&mut self, cx: &mut Context<Self>) {
         let file = self.screens.file();
         if file != self.screens.written {
-            if let Err(error) = settings::save(&self.spaces_file(), &file) {
-                self.fail(format!("Could not save the workspaces: {error}"), cx);
+            match settings::save(&self.spaces_file(), &file) {
+                Ok(()) => self.screens.written = file,
+                Err(error) => {
+                    self.fail(format!("Could not save the workspaces: {error}"), cx);
+                }
             }
-            self.screens.written = file;
         }
     }
 
@@ -305,6 +307,12 @@ impl Hub {
         if crossing::began_in(closed, cx) {
             first.update(cx, |_, window, cx| crossing::stop(window, cx));
         }
+        let without_tab = self.without_tab.clone();
+        first.update(cx, move |_, window, cx| {
+            for view in without_tab.values() {
+                view.update(cx, |view, cx| view.settle_in(window, cx));
+            }
+        });
         self.gather_scopes(cx);
         self.write_screens(cx);
         if at == 0 {

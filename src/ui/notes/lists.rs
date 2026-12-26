@@ -1,13 +1,20 @@
 use super::{Here, NotesPanel, SEARCH_AFTER};
+use crate::mailbox::locked;
 use crate::settings;
 use crate::strata::{Branch, Leaf, Note, Page, Pins, Written, toggle_pin, tree};
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, chevron, one_line, quiet, spawn_then};
-use crate::ui::{Open, empty, heading, icon, row};
+use crate::ui::parts::{HubExt, Pressed, chevron, one_line, quiet, spawn_then};
+use crate::ui::{HubEvent, Open, empty, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::sync::Mutex;
+
+const PINS: &str = "strata_pins.json";
+const WRITTEN: &str = "strata_written.json";
 
 fn titled(title: &str) -> String {
     if title.is_empty() {
@@ -39,12 +46,12 @@ pub(super) fn as_page(note: &Note, quick: bool) -> Page {
 }
 
 impl NotesPanel {
-    pub(super) fn load_pins(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_kept(&mut self, cx: &mut Context<Self>) {
         let data = self.hub.read(cx).paths.data.clone();
         let loading = async move {
             (
-                settings::load::<Pins>(&data.join("strata_pins.json")),
-                settings::load::<Written>(&data.join("strata_written.json")),
+                settings::load::<Pins>(&data.join(PINS)),
+                settings::load::<Written>(&data.join(WRITTEN)),
             )
         };
         spawn_then(cx, loading, |this, (pins, written), cx| {
@@ -85,32 +92,39 @@ impl NotesPanel {
         let Some(here) = self.kept_with() else {
             return;
         };
-        toggle_pin(&mut self.pins, &here.key, page);
-        self.store("strata_pins.json", self.pins.clone(), cx);
-        cx.notify();
+        let page = page.clone();
+        self.change(PINS, move |pins| toggle_pin(pins, &here.key, &page), cx);
     }
 
     pub(super) fn remember_written(&mut self, note: &Note, cx: &mut Context<Self>) {
-        self.written
-            .insert(note.id.clone(), note.updated_at.clone());
-        self.store("strata_written.json", self.written.clone(), cx);
+        let (id, at) = (note.id.clone(), note.updated_at.clone());
+        self.written.insert(id.clone(), at.clone());
+        let remember = move |written: &mut Written| {
+            written.insert(id, at);
+        };
+        self.change(WRITTEN, remember, cx);
     }
 
-    fn store(
-        &mut self,
+    fn change<T: Default + Serialize + DeserializeOwned>(
+        &self,
         name: &str,
-        value: impl serde::Serialize + Send + 'static,
+        change: impl FnOnce(&mut T) + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        static TURN: Mutex<()> = Mutex::new(());
         let file = self.hub.read(cx).paths.data.join(name);
-        self.hub.update(cx, |hub, cx| {
-            hub.in_background(
-                move || {
-                    settings::save(&file, &value)
-                        .map_err(|error| format!("Could not keep that: {error}"))
-                },
-                cx,
-            )
+        self.hub.update(cx, |_, cx| {
+            let changing = async move {
+                let _turn = locked(&TURN);
+                let mut kept = settings::load(&file)?;
+                change(&mut kept);
+                settings::save(&file, &kept)
+            };
+            spawn_then(cx, changing, |hub, changed, cx| match changed {
+                Ok(()) => cx.emit(HubEvent::PagesKept),
+                Err(error) => hub.fail(format!("Could not keep that: {error}"), cx),
+            })
+            .detach();
         });
     }
 
@@ -132,6 +146,7 @@ impl NotesPanel {
         let ink = ink(cx);
         let opened = page.clone();
         row((group, at), false, cx)
+            .pressable(titled(&page.title), ink)
             .h(px(30.))
             .flex_shrink_0()
             .cursor_pointer()
@@ -241,6 +256,7 @@ impl NotesPanel {
                 let open = self.open.contains(&branch);
                 let arrow = div()
                     .id(("unfold", at))
+                    .named(if open { "Fold" } else { "Unfold" })
                     .size(px(18.))
                     .flex_shrink_0()
                     .flex()
@@ -256,6 +272,13 @@ impl NotesPanel {
                         }
                     }));
                 let line = row(("branch", at), false, cx)
+                    .pressable(
+                        match &leaf {
+                            Leaf::Space(name) => (*name).to_owned(),
+                            Leaf::Page(page) => titled(&page.title),
+                        },
+                        ink,
+                    )
                     .h(px(28.))
                     .flex_shrink_0()
                     .pl(px(8. + 14. * depth as f32))

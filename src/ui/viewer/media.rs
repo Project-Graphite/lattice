@@ -1,14 +1,19 @@
 use crate::base64;
+use crate::files;
+use crate::lsp::text::decoded;
 use crate::office::ending;
 use crate::theme::ink;
 use crate::ui::parts::after;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;
+use roxmltree::{Document, ParsingOptions};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::{fs, io};
 
 const CHECK: f32 = 10.;
 
@@ -35,28 +40,109 @@ fn format(path: &Path) -> ImageFormat {
     }
 }
 
-pub fn inline_picture(link: &SharedUri) -> ImageSource {
-    let bytes = link
-        .split_once("base64,")
-        .and_then(|(_, data)| base64::decode(data))
-        .unwrap_or_default();
-    let format = if link.starts_with("data:image/svg") {
-        ImageFormat::Svg
-    } else if link.starts_with("data:image/jpeg") {
-        ImageFormat::Jpeg
-    } else {
-        ImageFormat::Png
+fn draw(source: &str) -> Option<Arc<Image>> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
     };
-    Arc::new(Image::from_bytes(format, bytes)).into()
+    let document = Document::parse_with_options(source, options).ok()?;
+    if document.root_element().tag_name().name() != "svg" {
+        return None;
+    }
+    let outside = document
+        .descendants()
+        .filter(|node| matches!(node.tag_name().name(), "image" | "feImage"))
+        .flat_map(|node| node.attributes())
+        .filter(|link| link.name() == "href" && !link.value().starts_with("data:"))
+        .map(|link| (link.range_value().start, link.range_value().end))
+        .collect::<BTreeSet<_>>();
+    let mut drawn = source.to_owned();
+    for (start, end) in outside.into_iter().rev() {
+        drawn.replace_range(start..end, "");
+    }
+    let image = Image::from_bytes(ImageFormat::Svg, drawn.into_bytes());
+    Some(Arc::new(image))
+}
+
+pub fn picture(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let format = match bytes.as_slice() {
+        [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
+        [0, 0, 1, 0, ..] => ImageFormat::Ico,
+        [0xff, 0xd8, ..] => ImageFormat::Jpeg,
+        [b'G', b'I', b'F', ..] => ImageFormat::Gif,
+        [b'B', b'M', ..] => ImageFormat::Bmp,
+        [b'R', b'I', b'F', b'F', rest @ ..] if rest.get(4..8) == Some(b"WEBP".as_slice()) => {
+            ImageFormat::Webp
+        }
+        _ => return draw(std::str::from_utf8(&bytes).ok()?),
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+#[derive(Clone, Hash)]
+enum Place {
+    File(PathBuf),
+    Link(SharedUri),
+}
+
+enum Loading {}
+
+impl Asset for Loading {
+    type Source = Place;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(place: Place, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            let bytes = match place {
+                Place::File(path) if fs::metadata(&path)?.is_file() => Some(fs::read(path)?),
+                Place::File(_) => None,
+                Place::Link(link) => link.split_once(',').and_then(|(kind, data)| {
+                    if kind.ends_with(";base64") {
+                        base64::decode(data)
+                    } else {
+                        decoded(data).map(String::into_bytes)
+                    }
+                }),
+            };
+            let unread = || io::Error::other("This is not a picture");
+            let picture = bytes.and_then(picture).ok_or_else(unread)?;
+            Ok(picture.to_image_data(renderer)?)
+        }
+    }
+}
+
+fn within(root: &Path, folder: &Path, link: &str) -> Option<PathBuf> {
+    let path = files::resolved(&folder.join(link));
+    path.starts_with(root).then_some(path)
+}
+
+pub fn linked(link: &SharedUri, near: Option<(&Path, &Path)>) -> ImageSource {
+    let place = if link.starts_with("data:") {
+        Some(Place::Link(link.clone()))
+    } else {
+        near.filter(|_| !link.contains("://"))
+            .and_then(|(root, folder)| within(root, folder, link))
+            .map(Place::File)
+    };
+    match place {
+        Some(place) => ImageSource::from(move |window: &mut Window, cx: &mut App| {
+            window.use_asset::<Loading>(&place, cx)
+        }),
+        None => link.clone().into(),
+    }
 }
 
 impl Picture {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let kind = format(&path);
-        let reading = cx.background_spawn(async move { std::fs::read(path) });
+        let reading = cx.background_spawn(async move { fs::read(path) });
         let task = after(reading, cx, move |this: &mut Self, read, cx| {
             match read {
-                Ok(bytes) => this.take(kind, bytes),
+                Ok(bytes) => {
+                    this.weight = bytes.len();
+                    this.image = Some(Arc::new(Image::from_bytes(kind, bytes)));
+                }
                 Err(_) => this.problem = true,
             }
             cx.notify();
@@ -69,18 +155,18 @@ impl Picture {
 
     pub fn drawing(source: &str) -> Self {
         let mut picture = Self::default();
-        picture.take(ImageFormat::Svg, source.as_bytes().to_vec());
+        picture.take(source);
         picture
     }
 
     pub fn redraw(&mut self, source: &str, cx: &mut Context<Self>) {
-        self.take(ImageFormat::Svg, source.as_bytes().to_vec());
+        self.take(source);
         cx.notify();
     }
 
-    fn take(&mut self, format: ImageFormat, bytes: Vec<u8>) {
-        self.weight = bytes.len();
-        self.image = Some(Arc::new(Image::from_bytes(format, bytes)));
+    fn take(&mut self, source: &str) {
+        self.weight = source.len();
+        self.image = draw(source);
     }
 
     fn zoom_by(&mut self, factor: f32, around: Point<Pixels>, shown: f32) {
@@ -293,7 +379,47 @@ fn weight(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::base64::decode;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_drawing_shows_only_the_pictures_it_holds() {
+        let inside = r#"<image href="data:image/png;base64,AAAA"/>"#;
+        let drawn = |body: &str| {
+            let image = draw(&format!(
+                r#"<!DOCTYPE svg [<!ENTITY far "//gate.test/a.png">]><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{body}</svg>"#
+            ));
+            String::from_utf8(image.unwrap().bytes().to_vec()).unwrap()
+        };
+        assert!(drawn(inside).contains(inside));
+        for (outside, left) in [
+            (
+                r#"<image href="//gate.test/a.png"/>"#,
+                r#"<image href=""/>"#,
+            ),
+            (
+                r#"<image xlink:href='C:\a.png'/>"#,
+                "<image xlink:href=''/>",
+            ),
+            (r#"<feImage href = "&far;"/>"#, r#"<feImage href = ""/>"#),
+        ] {
+            let both = drawn(&format!("{outside}{inside}{outside}"));
+            assert!(both.contains(&format!("{left}{inside}{left}")), "{both}");
+        }
+        assert!(picture(b"<html><body>Not found</body></html>".to_vec()).is_none());
+    }
+
+    #[test]
+    fn a_page_shows_only_pictures_from_the_folder_it_is_in() {
+        let root = std::env::temp_dir().join("garden");
+        let near = |link: &str| within(&root, &root.join("docs"), link);
+        assert_eq!(near("a.png"), Some(root.join("docs").join("a.png")));
+        assert_eq!(near("../b/a.png"), Some(root.join("b").join("a.png")));
+        for link in ["../../a.png", "../../garden2/a.png", "//gate.test/b/a.png"] {
+            assert_eq!(near(link), None, "{link}");
+        }
+    }
 
     #[test]
     fn inline_pictures_are_decoded() {

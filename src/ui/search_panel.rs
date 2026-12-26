@@ -1,8 +1,7 @@
 use super::asker::About;
-use super::debug_panel::follow_width;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::parts::{HubExt, after, chevron, plural};
+use super::parts::{HubExt, Pressed, after, chevron, plural};
 use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
@@ -10,7 +9,7 @@ use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Selectable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ElementExt, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -25,6 +24,7 @@ const ASKED_ABOUT: usize = 40;
 const ROW: Pixels = px(26.);
 const PAGE: isize = 12;
 const PAUSE: Duration = Duration::from_millis(150);
+const WIDE: Pixels = px(600.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -80,6 +80,16 @@ impl Focusable for SearchPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+fn follow_width(panel: Div, wide: &Rc<Cell<bool>>, cx: &Context<SearchPanel>) -> Div {
+    let (wide, owner) = (wide.clone(), cx.entity_id());
+    panel.on_prepaint(move |bounds, _, cx| {
+        let now = bounds.size.width >= WIDE;
+        if wide.replace(now) != now {
+            cx.defer(move |cx| cx.notify(owner));
+        }
+    })
 }
 
 impl SearchPanel {
@@ -353,6 +363,7 @@ impl SearchPanel {
             Ok(with) => with,
             Err(problem) => return self.hub.fail(problem, cx),
         };
+        let data = self.hub.read(cx).paths.data.clone();
         let working = cx.background_spawn(async move {
             let (mut changes, mut problems, mut count) = (Vec::new(), Vec::new(), 0);
             for (at, file) in found.files.iter().enumerate() {
@@ -365,7 +376,7 @@ impl SearchPanel {
                 let written = if unsaved.contains(&file.path) {
                     Err(format!("{} has changes you have not saved", file.name))
                 } else {
-                    search::replace(file, only, &with, found.started)
+                    search::replace(file, only, &with, found.started, &data)
                 };
                 match written {
                     Ok(change) => {
@@ -409,7 +420,7 @@ impl SearchPanel {
         .detach();
     }
 
-    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = &self.found else {
             return;
         };
@@ -426,16 +437,24 @@ impl SearchPanel {
         } else {
             "Undo replace brings the files back."
         };
-        let this = cx.entity();
+        let (this, asked) = (cx.entity(), found.clone());
         window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
+            let (this, asked) = (this.clone(), asked.clone());
             dialog
                 .title(title.clone())
                 .description(detail)
                 .ok_text("Replace all")
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    this.update(cx, |_, cx| cx.emit(SearchEvent::Replace(Target::All)));
+                    this.update(cx, |this, cx| {
+                        let now = this.found.as_ref();
+                        if now.is_some_and(|now| Arc::ptr_eq(now, &asked)) {
+                            cx.emit(SearchEvent::Replace(Target::All));
+                        } else {
+                            let told = "The results changed, so nothing was replaced";
+                            this.hub.fail(told, cx);
+                        }
+                    });
                     true
                 })
         });
@@ -593,7 +612,8 @@ impl SearchPanel {
                     .rsplit_once('/')
                     .map_or("", |(folder, _)| folder)
                     .to_owned();
-                base.pl_2()
+                base.named(name.clone())
+                    .pl_2()
                     .pr_2()
                     .child(
                         chevron(("folded", file), !self.folded.contains(&file), 12.)
@@ -661,7 +681,8 @@ impl SearchPanel {
                     ));
                 }
                 text.push_str(after);
-                base.pl(px(34.))
+                base.named(text.trim().to_owned())
+                    .pl(px(34.))
                     .pr_2()
                     .child(
                         div()

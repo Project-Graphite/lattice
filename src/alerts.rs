@@ -1,7 +1,7 @@
 use crate::agents::limits::Limits;
 use crate::live::{Live, LiveSession};
 use crate::system::folded;
-use crate::{risk, settings};
+use crate::{files, risk, settings};
 use beacon_core::{PendingDecision, PermissionKind, input_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -264,7 +264,7 @@ impl LimitWatch {
     }
 }
 
-fn risky_script(script: &str) -> bool {
+pub fn risky_script(script: &str) -> bool {
     let words = script
         .split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .map(|word| word.to_lowercase().trim_end_matches(".exe").to_owned())
@@ -313,10 +313,13 @@ fn allowable(request: &PendingDecision) -> bool {
             let (Some(path), Some(cwd)) = (path, request.cwd.as_deref()) else {
                 return false;
             };
-            let normal = |text: &str| folded(&text.replace('/', MAIN_SEPARATOR_STR));
+            let real = |text: &str| {
+                let real = files::real(Path::new(text));
+                folded(&real.to_string_lossy().replace('/', MAIN_SEPARATOR_STR))
+            };
             !path.contains("..")
-                && Path::new(&normal(path))
-                    .strip_prefix(normal(cwd))
+                && Path::new(&real(path))
+                    .strip_prefix(real(cwd))
                     .is_ok_and(|inside| {
                         inside
                             .iter()
@@ -367,6 +370,8 @@ pub mod tests {
                 undelivered: None,
                 asks: None,
                 usage: None,
+                took_ms: None,
+                result: None,
             }),
             wsl: None,
         }
@@ -562,5 +567,25 @@ pub mod tests {
             let write = request(1, "a", "Write", json!({ "file_path": path }));
             assert!(!allowable(&write), "{path}");
         }
+        let folder = std::env::temp_dir().join(format!("lattice-notice-{}", std::process::id()));
+        let (hooks, link) = (folder.join(".git"), folder.join("gate"));
+        std::fs::create_dir_all(&hooks).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&hooks, &link).unwrap();
+        #[cfg(windows)]
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &hooks])
+            .output()
+            .unwrap();
+        let write = |path: PathBuf| {
+            let mut write = request(1, "a", "Write", json!({ "file_path": path }));
+            write.cwd = Some(folder.to_string_lossy().into_owned());
+            allowable(&write)
+        };
+        assert!(link.is_dir());
+        assert!(write(folder.join("plum.txt")));
+        assert!(!write(link.join("pre-commit")));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

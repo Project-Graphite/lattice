@@ -5,9 +5,9 @@ use crate::docks::Docks;
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::panes::Tree;
-use crate::scopes::{Scope, holding, homes};
-use crate::settings::{self, State};
-use crate::theme::ink;
+use crate::scopes::{self, Scope, holding, homes};
+use crate::settings::{self, Accent, State};
+use crate::theme::{self, ink};
 use crate::ui::Open;
 use crate::ui::parts::HubExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -65,6 +65,7 @@ impl Layout {
 pub(super) struct Space {
     pub id: u64,
     pub name: Option<String>,
+    colour: Option<Accent>,
     pub folders: Vec<PathBuf>,
     folder: Option<PathBuf>,
     layout: Layout,
@@ -182,6 +183,7 @@ impl Workspace {
         Space {
             id: saved.id,
             name: saved.name,
+            colour: saved.colour,
             folders: saved.folders,
             folder: saved.folder,
             layout,
@@ -283,6 +285,7 @@ impl Workspace {
         SavedSpace {
             id: space.id,
             name: space.name.clone(),
+            colour: space.colour,
             folders: space.folders.clone(),
             folder: folder.clone(),
             focused_pane: panes
@@ -312,6 +315,7 @@ impl Workspace {
                     space: space.id,
                     parent: space.parent,
                     name: space.name(),
+                    colour: space.colour,
                     folders: space.folders.clone(),
                     own: space.own.clone(),
                     open: self
@@ -466,6 +470,7 @@ impl Workspace {
         self.spaces[lead].last = id;
         self.desk
             .update(cx, |desk, cx| desk.enter(id, roots, folder, cx));
+        self.mark_session(cx);
         for key in self.shown_panels(window, cx) {
             self.refresh_panel(&key, cx);
         }
@@ -974,6 +979,18 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn colour_space(&mut self, id: u64, colour: Option<Accent>, cx: &mut Context<Self>) {
+        if let Some(at) = self.space_at(id) {
+            self.spaces[at].colour = colour;
+            self.remember(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn colour_of(&self, space: u64, cx: &App) -> Option<Hsla> {
+        theme::marked(scopes::colour(&self.hub.read(cx).scopes, space)?, cx)
+    }
+
     fn name_space(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
         let Some(at) = self.space_at(id) else {
             return;
@@ -1018,6 +1035,7 @@ pub(super) mod tests {
     use crate::settings::{SavedPane, SavedTab, Settings};
     use crate::terminal::tests::waiting;
     use crate::theme;
+    use crate::ui::workspace::layouts::Shape;
     use crate::ui::{Hub, Paths};
     use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, VisualTestContext};
@@ -1204,6 +1222,68 @@ pub(super) mod tests {
             assert_eq!(names(this), ["one", "two", "three"]);
             assert_eq!(files(this, 0, cx), ["a.md", "b.md"]);
             assert_eq!(files(this, 1, cx), ["a.md"]);
+        });
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn the_session_that_was_open_is_marked_in_the_list_after_a_restart(cx: &mut TestAppContext) {
+        let rig = Rig::new("spaces-marked", cx);
+        let session = SavedTab::Session {
+            id: "kept".to_owned(),
+        };
+        let state = State {
+            folder: Some(rig.at("one")),
+            panes: pane(vec![session, rig.file("one/a.md")], 1),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let marked = |window: &mut VisualTestContext| {
+            workspace.read_with(window, |this, cx| {
+                let title = this.entry(this.active().unwrap()).view.title(cx);
+                (title, this.sessions.read(cx).selected.clone())
+            })
+        };
+        let opened = marked(&mut window);
+        assert_eq!(opened.1.as_deref(), Some("kept"), "{}", opened.0);
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_keeps_its_colour_and_gives_it_to_its_layouts(cx: &mut TestAppContext) {
+        let rig = Rig::new("spaces-colour", cx);
+        let state = State {
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let saved = workspace.update_in(&mut window, |this, window, cx| {
+            let first = this.spaces[0].id;
+            this.colour_space(first, Some(Accent::Iris), cx);
+            let iris = theme::marked(Accent::Iris, cx);
+            assert!(iris.is_some());
+            this.new_layout(Shape::Columns, window, cx);
+            let layout = this.spaces[this.shown].id;
+            assert_ne!(layout, first);
+            assert_eq!(this.colour_of(layout, cx), iris);
+            this.open(Open::Workspace(rig.at("two")), window, cx);
+            assert_eq!(this.colour_of(this.spaces[this.shown].id, cx), None);
+            this.remember(cx);
+            this.hub.read(cx).state.clone()
+        });
+        drop(workspace);
+        shut(&mut window);
+        let (workspace, mut window) = rig.open(saved, cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            let first = this.spaces[0].id;
+            assert_eq!(this.colour_of(first, cx), theme::marked(Accent::Iris, cx));
+            this.close_space(first, window, cx);
+            let closed = scopes::colour(&this.hub.read(cx).scopes, first);
+            assert_eq!(closed, Some(Accent::Iris));
         });
         drop(workspace);
         shut(&mut window);

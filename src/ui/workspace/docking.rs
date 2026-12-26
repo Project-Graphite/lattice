@@ -1,7 +1,7 @@
 use super::layout::Aim;
 use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace, crossing};
 use crate::custom::{self, SHORTCUTS};
-use crate::docks::{Area, BOTH_SIDES_FIT, Docks, RAIL};
+use crate::docks::{Area, BOTH_SIDES_FIT, Docks, End, RAIL};
 use crate::live::Activity;
 use crate::panes::Rect;
 use crate::settings::Shared;
@@ -10,7 +10,7 @@ use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::motion::{fade, rise, slide_in};
-use crate::ui::parts::{dispatches, menu_item};
+use crate::ui::parts::{Pressed, dispatches, menu_item};
 use crate::ui::{empty, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -22,6 +22,7 @@ use gpui_kit::*;
 
 const HEADING: f32 = 36.;
 const CLOSED_EDGE: f32 = 4.;
+const CUSTOMISE: &str = "customise";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Carrying {
@@ -36,6 +37,17 @@ pub(super) struct CarriedPanel {
     pub title: SharedString,
     pub panel: bool,
     pub tool: bool,
+}
+
+impl CarriedPanel {
+    fn goes_beside(&self, area: Area, tool: bool) -> bool {
+        match (tool, area) {
+            (true, _) if self.tool => true,
+            (false, _) if self.panel => true,
+            (_, Area::Left) => self.key != Panel::Notes.key(),
+            _ => false,
+        }
+    }
 }
 
 impl Render for CarriedPanel {
@@ -238,7 +250,6 @@ impl Workspace {
             Panel::Search => self.search.clone().into_any_element(),
             Panel::Git => self.source.clone().into_any_element(),
             Panel::Scripts => self.scripts.clone().into_any_element(),
-            Panel::Debug => self.debugging.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
             Panel::Mods => self.mod_panel(key, cx).into_any_element(),
             Panel::Notes => self.notes.clone().into_any_element(),
@@ -307,9 +318,6 @@ impl Workspace {
             Some(Panel::Files) => self
                 .explorer
                 .update(cx, |explorer, cx| explorer.refresh(cx)),
-            Some(Panel::Debug) => self
-                .debugging
-                .update(cx, |debugging, cx| debugging.refresh(cx)),
             Some(Panel::Groups) => self.hub.update(cx, |hub, cx| hub.look_for_groups(cx)),
             Some(Panel::Notes) => self.notes.update(cx, |notes, cx| notes.refresh(cx)),
             _ => {}
@@ -378,11 +386,23 @@ impl Workspace {
         let from = self.area_of(key, cx);
         self.hub
             .update(cx, |hub, cx| hub.arrange(key, panel, area, onto, cx));
+        self.redock(key, panel, from, area, window, cx);
+    }
+
+    fn redock(
+        &mut self,
+        key: &str,
+        panel: bool,
+        from: Area,
+        area: Area,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if from != area {
             for known in Area::SHOWN {
                 let holds = self.holds_something(known, cx);
                 let dock = self.docks.at_mut(known);
-                if dock.shows.as_deref() == Some(key.as_ref()) {
+                if dock.shows.as_deref() == Some(key) {
                     dock.shows = None;
                 }
                 if known == from && known != Area::Bottom {
@@ -408,19 +428,38 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let landing = self.landing.take();
+        if carried.key == CUSTOMISE && area != Area::Left {
+            return;
+        }
         let from = self.area_of(&carried.key, cx);
-        let panel = carried.panel && !(carried.tool && onto.is_some_and(|(_, tool)| tool));
-        let beside = onto
-            .filter(|&(key, tool)| tool != panel && *key != carried.key)
-            .and_then(|(key, _)| {
+        let mut beside = onto
+            .filter(|&(key, tool)| carried.goes_beside(area, tool) && *key != carried.key)
+            .map(|(key, _)| {
                 let after = landing.is_some_and(|(known, after)| after && known == *key);
-                self.hub.read(cx).landing(&carried.key, key, after, panel)
+                (key.clone(), after)
             });
         if onto.is_some() && beside.is_none() && from == area {
             return;
         }
-        let area = if carried.panel && !panel { from } else { area };
-        self.move_item(&carried.key, panel, area, beside.as_deref(), window, cx);
+        let middle = window.viewport_size().height / 2.;
+        let end = match onto {
+            Some((key, _)) => self.hub.read(cx).end_of(key),
+            None if window.mouse_position().y < middle => End::Top,
+            None => {
+                let [_, below] = self.hub.read(cx).rail();
+                let mut below = below.into_iter().map(|item| item.key);
+                beside = below
+                    .find(|key| area == Area::Left && *key != carried.key)
+                    .map(|first| (first, false));
+                End::Bottom
+            }
+        };
+        let carried_as = (carried.key.as_ref(), carried.tool);
+        let beside = beside.as_ref().map(|(key, after)| (key.as_ref(), *after));
+        let (panel, area) = self
+            .hub
+            .update(cx, |hub, cx| hub.settle(carried_as, area, end, beside, cx));
+        self.redock(&carried.key, panel, from, area, window, cx);
     }
 
     fn is_panel(key: &str) -> bool {
@@ -428,10 +467,7 @@ impl Workspace {
     }
 
     fn every_item(&self, cx: &App) -> Vec<Item> {
-        let hub = self.hub.read(cx);
-        let mut tools = hub.tools();
-        tools.retain(|tool| !Self::is_panel(&tool.key));
-        self.offered(hub.panels().into_iter().chain(tools).collect(), cx)
+        self.offered(self.hub.read(cx).icons(), cx)
     }
 
     fn shown_or_hidden(
@@ -509,7 +545,9 @@ impl Workspace {
     ) {
         let (this, items) = (cx.weak_entity(), self.placed_items(cx));
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            let others = items.into_iter().filter(|(_, from)| *from != area);
+            let others = items
+                .into_iter()
+                .filter(|(item, from)| *from != area && item.key != CUSTOMISE);
             others.fold(menu.min_w(px(200.)), |menu, (item, _)| {
                 menu.item(menu_item(
                     &this,
@@ -557,13 +595,33 @@ impl Workspace {
     fn item_menu(
         &self,
         key: SharedString,
+        on_the_bar: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
         let this = cx.weak_entity();
         let here = self.area_of(&key, cx);
+        let other_end = on_the_bar.then(|| match self.hub.read(cx).end_of(&key) {
+            End::Top => (
+                End::Bottom,
+                "Put with the icons below",
+                IconName::ArrowDownToLine,
+            ),
+            End::Bottom => (
+                End::Top,
+                "Put with the icons at the top",
+                IconName::ArrowUpToLine,
+            ),
+        });
         let items = self.placed_items(cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
+            let mut menu = menu.min_w(px(200.));
+            if let Some((end, label, glyph)) = other_end {
+                let key = key.clone();
+                menu = menu.item(menu_item(&this, label, glyph, move |this, _, cx| {
+                    this.hub.update(cx, |hub, cx| hub.put_at(&key, end, cx));
+                }));
+            }
             let menu = [
                 (Area::Left, "Move to the left", IconName::PanelLeft),
                 (Area::Right, "Move to the right", IconName::PanelRight),
@@ -571,8 +629,8 @@ impl Workspace {
                 (Area::Hidden, "Hide", IconName::EyeOff),
             ]
             .into_iter()
-            .filter(|(area, ..)| *area != here)
-            .fold(menu.min_w(px(200.)), |menu, (area, label, glyph)| {
+            .filter(|(area, ..)| *area != here && (key != CUSTOMISE || *area == Area::Hidden))
+            .fold(menu, |menu, (area, label, glyph)| {
                 let key = key.clone();
                 menu.item(menu_item(&this, label, glyph, move |this, window, cx| {
                     let panel = Self::is_panel(&key);
@@ -631,8 +689,7 @@ impl Workspace {
                 }),
             )
             .drag_over::<CarriedPanel>(move |style, carried, _, _| {
-                let takes = carried.key != over && if tool { carried.tool } else { carried.panel };
-                if !takes {
+                if carried.key == over || !carried.goes_beside(area, tool) {
                     return style;
                 }
                 let style = style.border_color(line);
@@ -652,7 +709,7 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let menu = this.item_menu(menu.clone(), window, cx);
+                    let menu = this.item_menu(menu.clone(), area == Area::Left, window, cx);
                     this.show_menu(event.position, menu, window, cx);
                 }),
             )
@@ -706,11 +763,11 @@ impl Workspace {
                         .rounded_full()
                         .flex()
                         .justify_center()
-                        .min_w(px(13.))
+                        .min_w(px(15.))
                         .px(px(3.))
                         .bg(ink.warning)
-                        .text_size(px(9.))
-                        .line_height(px(13.))
+                        .text_size(px(11.))
+                        .line_height(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink.background)
                         .child(calling.to_string()),
@@ -763,6 +820,8 @@ impl Workspace {
                 let badge = self.badge(&item.key, cx);
                 let button = div()
                     .id(SharedString::from(format!("heading-{}", item.key)))
+                    .pressable(item.title.clone(), ink)
+                    .aria_toggled(on.into())
                     .relative()
                     .size(px(28.))
                     .flex_shrink_0()
@@ -1309,7 +1368,7 @@ mod tests {
         Settings {
             strata_url: "none".to_owned(),
             custom: Custom {
-                off: ["scripts", "debug"].map(str::to_owned).into(),
+                off: ["scripts".to_owned()].into(),
                 ..Custom::before_mods()
             },
             ..Settings::default()
@@ -1512,6 +1571,85 @@ mod tests {
             hide(this, "files", Area::Left, window, cx);
             assert_eq!(keys(this.hub.read(cx).panels_in(Area::Left)), panels);
         });
+        close(workspace, window);
+        remove(folder);
+    }
+
+    #[gpui_kit::test]
+    fn any_icon_sits_at_either_end_of_the_bar_and_customise_can_be_hidden(cx: &mut TestAppContext) {
+        let folder = folder("ends", cx);
+        let state = State {
+            docks: Some(Docks::standard()),
+            ..State::default()
+        };
+        let (workspace, mut window) = open(&folder, quiet(), state, cx);
+        let rail = |window: &mut VisualTestContext| {
+            workspace.read_with(window, |this, cx| this.hub.read(cx).rail().map(keys))
+        };
+        let above = |place: f32, below: f32| (22., 36. + 8. + place * 38. + 17. + below);
+        let usage = (22., 733.);
+        let upward = |steps: f32| (22., 733. - steps * 38.);
+        assert_eq!(
+            rail(&mut window),
+            [
+                vec!["sessions", "files", "search", "git", "groups"],
+                vec!["web", "strata", "notes", "table", "usage", "customise"],
+            ]
+        );
+        drag(&mut window, upward(4.), above(1., -8.));
+        release(&mut window, above(1., -8.));
+        assert_eq!(
+            rail(&mut window)[0],
+            ["sessions", "web", "files", "search", "git", "groups"]
+        );
+        drag(&mut window, above(0., 0.), (22., 500.));
+        release(&mut window, (22., 500.));
+        assert_eq!(
+            rail(&mut window),
+            [
+                vec!["web", "files", "search", "git", "groups"],
+                vec!["sessions", "strata", "notes", "table", "usage", "customise"],
+            ]
+        );
+        drag(&mut window, usage, (22., 300.));
+        release(&mut window, (22., 300.));
+        assert_eq!(
+            rail(&mut window)[0],
+            ["web", "files", "search", "git", "groups", "usage"]
+        );
+        drag(&mut window, above(1., 0.), upward(2.));
+        release(&mut window, (22., 733. - 2. * 38. - 8.));
+        assert_eq!(
+            rail(&mut window)[1],
+            ["sessions", "strata", "files", "notes", "table", "customise"]
+        );
+        workspace.update_in(&mut window, |this, window, cx| {
+            let customise = SharedString::from("customise");
+            this.move_item(
+                &customise,
+                false,
+                Area::Hidden,
+                Some("customise"),
+                window,
+                cx,
+            );
+            let hidden = this.hub.read(cx).rail().map(keys);
+            assert!(!hidden.concat().contains(&"customise".to_owned()));
+            let known = this.placed_items(cx);
+            assert!(
+                known
+                    .iter()
+                    .any(|(item, area)| item.key == "customise" && *area == Area::Hidden)
+            );
+            this.reset_layout(window, cx);
+        });
+        assert_eq!(
+            rail(&mut window),
+            [
+                vec!["sessions", "files", "search", "git", "groups"],
+                vec!["web", "strata", "notes", "table", "usage", "customise"],
+            ]
+        );
         close(workspace, window);
         remove(folder);
     }

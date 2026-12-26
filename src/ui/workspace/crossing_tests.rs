@@ -575,6 +575,33 @@ fn nothing_moves_to_a_window_that_closed_meanwhile(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_agent_without_a_tab_is_still_heard_when_its_window_closes(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-alone", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    knows_a_session(&workspace, rig.at("two"), &mut window);
+    let (tab, agent) = run(&other, &rig.at("two"), &mut beside);
+    other.update_in(&mut beside, |this, window, cx| {
+        agent.update(cx, |agent, _| agent.id = Some("said".to_owned()));
+        this.close_and_keep(tab, "said".to_owned(), window, cx);
+    });
+    drop(other);
+    shut(&mut beside);
+    window.run_until_parked();
+    agent.update(&mut window, |agent, _| agent.agent = None);
+    knows_a_session(&workspace, rig.at("two"), &mut window);
+    window.run_until_parked();
+    agent.read_with(&window, |agent, cx| {
+        assert!(agent.is_running(cx));
+        assert_eq!(agent.agent, Some(Agent::Codex));
+    });
+    workspace.update(&mut window, |this, cx| {
+        this.hub.update(cx, |hub, _| hub.without_tab.clear());
+    });
+    drop(agent);
+    close(rig, vec![(workspace, window)]);
+}
+
+#[gpui_kit::test]
 fn what_is_not_open_yet_leaves_the_window_it_is_dragged_from_alone(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-empty", cx);
     let (workspace, mut window) = rig.open(started(&rig), cx);
@@ -727,6 +754,30 @@ fn a_file_open_in_two_layouts_moves_with_its_unsaved_text(cx: &mut TestAppContex
     beside.run_until_parked();
     assert_eq!(std::fs::read_to_string(path).unwrap(), "mine");
     close(rig, vec![(other, beside)]);
+}
+
+#[gpui_kit::test]
+fn a_file_with_different_unsaved_text_in_two_windows_is_asked_about(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-twice", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let path = rig.at("one/d.txt");
+    types_into(&workspace, path.clone(), "mine", &mut window);
+    types_into(&other, path, "yours", &mut beside);
+    let twice = BTreeSet::from(["d.txt".to_owned()]);
+    for screen in [&workspace, &other] {
+        screen.read_with(cx, |this, cx| {
+            assert_eq!(this.open_twice(true, cx), twice);
+            assert_eq!(this.open_twice(false, cx), twice);
+        });
+    }
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(!this.nothing_is_lost(false, window, cx));
+    });
+    for _ in 0..5 {
+        beside.simulate_keystrokes("backspace");
+    }
+    workspace.read_with(cx, |this, cx| assert!(this.open_twice(true, cx).is_empty()));
+    close(rig, vec![(workspace, window), (other, beside)]);
 }
 
 #[gpui_kit::test]

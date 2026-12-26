@@ -7,9 +7,10 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::links::open_link;
-use crate::ui::parts::{HubExt, chevron, one_line, plural};
+use crate::ui::parts::{HubExt, Pressed, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
+use crate::ui::viewer::media::linked;
 use crate::ui::{Open, icon, motion, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
@@ -29,6 +30,13 @@ const LINES_SHOWN: usize = 24;
 const LINES_RUNNING: usize = 8;
 const WORTH_TELLING: u64 = 2_000;
 pub(super) const ARRIVING: usize = 6;
+
+struct Folded<'a> {
+    glyph: IconName,
+    label: &'static str,
+    first: String,
+    text: &'a str,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
@@ -66,6 +74,16 @@ pub fn rows(entries: &[Entry], opened: &HashSet<usize>, working: bool) -> Vec<Ro
 
 fn is_unfinished(entry: &Entry) -> bool {
     matches!(entry, Entry::Step(step) if step.outcome.is_none())
+}
+
+pub fn image_of(picture: &Picture) -> Image {
+    let format = match picture.as_slice() {
+        [0xFF, 0xD8, ..] => ImageFormat::Jpeg,
+        [b'G', b'I', b'F', ..] => ImageFormat::Gif,
+        [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
+        _ => ImageFormat::Png,
+    };
+    Image::from_bytes(format, picture.to_vec())
 }
 
 fn called(step: &Step) -> String {
@@ -211,13 +229,7 @@ impl Unfolded {
             .borrow_mut()
             .entry(Arc::as_ptr(picture) as usize)
             .or_insert_with(|| {
-                let format = match picture.as_slice() {
-                    [0xFF, 0xD8, ..] => ImageFormat::Jpeg,
-                    [b'G', b'I', b'F', ..] => ImageFormat::Gif,
-                    [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
-                    _ => ImageFormat::Png,
-                };
-                let image = Arc::new(Image::from_bytes(format, picture.to_vec()));
+                let image = Arc::new(image_of(picture));
                 (picture.clone(), image)
             })
             .1
@@ -297,6 +309,7 @@ impl SessionTab {
         let pill = || {
             h_flex()
                 .id("down")
+                .pressable("Go to the latest", ink)
                 .h(px(32.))
                 .px_3()
                 .gap_1p5()
@@ -378,9 +391,15 @@ impl SessionTab {
             removed += less;
         }
         let working = to == self.said().entries.len() && self.is_at_work(from);
+        let steps = match count {
+            0 => "Thinking".to_owned(),
+            _ => plural(count, "step"),
+        };
         self.wide().py_1().child(
             h_flex()
                 .id(("steps", from))
+                .pressable(steps.clone(), ink)
+                .aria_expanded(open)
                 .min_h(px(32.))
                 .px_3()
                 .gap_2()
@@ -391,10 +410,7 @@ impl SessionTab {
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text).bg(ink.raised))
                 .child(chevron("opened", open, 14.))
-                .child(div().flex_shrink_0().child(match count {
-                    0 => "Thinking".to_owned(),
-                    _ => plural(count, "step"),
-                }))
+                .child(div().flex_shrink_0().child(steps))
                 .child(one_line(used(entries)))
                 .children(
                     [(failed, "failed"), (refused, "not allowed")]
@@ -440,6 +456,7 @@ impl SessionTab {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
             let code = StyleRefinement::default().text_size(self.small());
             TextView::markdown(("entry", index), text.clone())
+                .image_source(|link| linked(link, None))
                 .style(TextViewStyle::default().code_block(code))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
@@ -483,7 +500,7 @@ impl SessionTab {
                                     .stream_fade(false)
                                     .text_color(ink.yours_text)
                                     .style(TextViewStyle::default().inline_code(HighlightStyle {
-                                        background_color: Some(black().opacity(0.3)),
+                                        background_color: Some(ink.yours_text.opacity(0.14)),
                                         ..Default::default()
                                     })),
                             )
@@ -513,7 +530,26 @@ impl SessionTab {
                     .text_size(self.small())
                     .child(markdown(text).text_color(ink.muted)),
             ),
-            Some(Entry::Thought(text)) => self.thought(wide, index, at, text, window, cx),
+            Some(Entry::Thought(text)) => {
+                let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
+                let first = text.lines().find(|line| !line.trim().is_empty());
+                let shown = Folded {
+                    glyph: IconName::Brain,
+                    label: if is_new { "Thinking" } else { "Thought" },
+                    first: first.unwrap_or_default().trim_matches('*').to_owned(),
+                    text,
+                };
+                self.folded(wide, index, at, shown, window, cx)
+            }
+            Some(Entry::Summary(text)) => {
+                let shown = Folded {
+                    glyph: IconName::ScrollText,
+                    label: "Summary",
+                    first: "What the agent still knows of what was said before".to_owned(),
+                    text,
+                };
+                self.folded(wide, index, at, shown, window, cx)
+            }
             Some(Entry::Mark(text)) => wide.py_2().child(
                 h_flex()
                     .gap_3()
@@ -531,23 +567,22 @@ impl SessionTab {
         }
     }
 
-    fn thought(
+    fn folded(
         &self,
         wide: Div,
         index: usize,
         at: usize,
-        text: &str,
+        shown: Folded,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = ink(cx);
         let is_open = self.unfolded.turned.get(&self.key(index)) == Some(&true);
-        let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
-        let first = text.lines().find(|line| !line.trim().is_empty());
-        let first = first.unwrap_or_default().trim_matches('*').to_owned();
         wide.child(
             h_flex()
-                .id(("thought", index))
+                .id(("folded", index))
+                .pressable(shown.label, ink)
+                .aria_expanded(is_open)
                 .min_h(px(28.))
                 .pl_5()
                 .gap_2()
@@ -555,18 +590,14 @@ impl SessionTab {
                 .text_size(self.small())
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text))
-                .child(icon(IconName::Brain, 14.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(if is_new { "Thinking" } else { "Thought" }),
-                )
+                .child(icon(shown.glyph, 14.))
+                .child(div().flex_shrink_0().child(shown.label))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .when(!is_open, |this| this.child(first)),
+                        .when(!is_open, |this| this.child(shown.first)),
                 )
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.turn_step(index, at, !is_open, cx)),
@@ -581,7 +612,8 @@ impl SessionTab {
                 .border_color(ink.outline_strong)
                 .text_size(self.small())
                 .child(
-                    TextView::markdown(("thinking", index), text.to_owned())
+                    TextView::markdown(("unfolded", index), shown.text.to_owned())
+                        .image_source(|link| linked(link, None))
                         .selectable(true)
                         .text_color(ink.muted),
                 );
@@ -646,6 +678,8 @@ impl SessionTab {
         wide.child(
             h_flex()
                 .id(("tool", index))
+                .pressable(called(step), ink)
+                .aria_expanded(is_open)
                 .min_h(px(32.))
                 .px_2()
                 .ml_3()
@@ -766,6 +800,7 @@ impl SessionTab {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("open-{key}-{}", change.path)))
+                                    .pressable(format!("Open {}", change.path), ink)
                                     .text_size(small)
                                     .font_family(mono(cx))
                                     .text_color(ink.muted)
@@ -806,6 +841,7 @@ impl SessionTab {
                     this.child(
                         div()
                             .id(("whole", index))
+                            .pressable("Show all of it", ink)
                             .text_size(small)
                             .text_color(ink.muted)
                             .cursor_pointer()

@@ -4,11 +4,12 @@ use super::deleting;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
+use super::handover::continue_elsewhere;
 use super::motion::glide;
-use super::parts::{HubExt, chevron, choice_button, entry, one_line, quiet, tip};
+use super::parts::{HubExt, Pressed, chevron, choice_button, entry, one_line, quiet, tip};
 use super::{
-    Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
-    until,
+    Hub, Open, agent_icon, ago, asleep_mark, context, empty, heading, icon, panel_header, row,
+    state_mark, tool, until,
 };
 use crate::agents::background::{attach, logs};
 use crate::agents::launch::{self, attach_command, can_resume, resume_command, windows_terminal};
@@ -478,7 +479,9 @@ impl SessionsPanel {
                 .child(quiet(11.5, count.to_string(), cx))
                 .when(FOLDED.contains(&name), |this| {
                     let open = self.unfolded.contains(name);
-                    this.cursor_pointer()
+                    this.named(name)
+                        .aria_expanded(open)
+                        .cursor_pointer()
                         .child(chevron("unfolded", open, 12.).text_color(ink(cx).muted))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.unfolded.remove(name) {
@@ -546,7 +549,10 @@ impl SessionsPanel {
                 let detail = detail([place(session.cwd.as_deref()), session.branch.clone()]);
                 self.session_row(
                     session.id.clone(),
-                    div().into_any_element(),
+                    match hub.is_asleep(&session.id) {
+                        true => asleep_mark(cx),
+                        false => div().into_any_element(),
+                    },
                     session.title.clone(),
                     Some(session.agent),
                     detail,
@@ -593,6 +599,7 @@ impl SessionsPanel {
             false,
             cx,
         )
+        .named(session.title.clone())
         .h(SAID_HEIGHT)
         .items_start()
         .pt(px(5.))
@@ -682,6 +689,7 @@ impl SessionsPanel {
         };
         let marks = takes.clone();
         row(SharedString::from(id), selected, cx)
+            .named(title.clone())
             .h(self.row_height)
             .drag_over::<Dragged>(move |style, dragged, _, cx| {
                 let Some(carried) = marks(dragged, &over, cx) else {
@@ -768,6 +776,10 @@ impl SessionsPanel {
         let member = hub.read(cx).session_member(&id);
         let job = hub.read(cx).job(&id).cloned();
         let idle = job.is_none() && live.is_none();
+        let asleep = hub.read(cx).is_asleep(&id);
+        let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
+        let tab = tab.filter(|tab| tab.read(cx).can_sleep(cx));
+        let hands_over = hub.read(cx).can_hand_over(&id);
         let (this, desk) = (cx.entity(), self.desk.clone());
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = menu.min_w(px(190.));
@@ -777,12 +789,22 @@ impl SessionsPanel {
                     &hub,
                     if job.is_some() {
                         "Attach"
+                    } else if asleep {
+                        "Wake"
                     } else {
                         "Continue session"
                     },
                     IconName::Play,
                     move |hub, _, cx| hub.open(Open::Resume(id.clone()), cx),
                 ));
+            }
+            if let Some(tab) = tab {
+                menu = menu.item(entry(&tab, "Put to sleep", IconName::Moon, |tab, _, cx| {
+                    tab.sleep(cx);
+                }));
+            }
+            if hands_over {
+                menu = menu.item(continue_elsewhere(&hub, id.clone()));
             }
             if record.is_some() {
                 let id = id.clone();
@@ -1041,6 +1063,7 @@ impl SessionsPanel {
             .map(|(at, entry)| {
                 let session = entry.session.clone().filter(|id| known(id));
                 row(("alert", at), false, cx)
+                    .named(entry.title.clone())
                     .py_2()
                     .child(
                         v_flex()
