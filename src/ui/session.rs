@@ -1455,6 +1455,7 @@ impl Render for SessionTab {
         let ink = ink(cx);
         let asking = self.asking();
         let is_alone = asking.len() == 1;
+        let is_low = window.viewport_size().height < px(640.);
         let ending = self.ending(cx);
         let talk = self.talk(cx);
         let live = self.live(cx);
@@ -1595,7 +1596,7 @@ impl Render for SessionTab {
                     v_flex()
                         .id("requests")
                         .flex_shrink_0()
-                        .max_h(relative(0.6))
+                        .max_h(relative(if is_low { 0.7 } else { 0.6 }))
                         .overflow_y_scroll()
                         .border_t_1()
                         .border_color(ink.outline_strong)
