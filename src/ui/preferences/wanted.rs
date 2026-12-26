@@ -34,8 +34,11 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Themes",
         &[
             "Appearance: dark light colours colors mode",
-            "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort",
+            "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort black oled",
+            "Your own theme: colours colors background accent custom make",
             "Accent: colour color highlight buttons links tint frost sage steel iris rose clay amber",
+            "Your messages: colour color band background conversation sent chat bubble",
+            "Text of your messages: colour color words conversation sent chat",
         ],
     ),
     (
@@ -224,7 +227,9 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     (
         Page::Customise,
         "Customise",
-        &["Customise Lattice: features integrations shortcuts keys keyboard rail mods"],
+        &[
+            "Customise Lattice: look features integrations shortcuts keys keyboard side bar rail icons hide move mods",
+        ],
     ),
     (
         Page::About,
@@ -291,6 +296,10 @@ pub(super) fn look_for(typed: &str, off: &[&str], cx: &mut App) -> Option<Vec<Pa
         .map(|found| found.iter().map(|known| known.page).collect());
     cx.set_global(Wanted(found));
     pages
+}
+
+pub fn show_everything(cx: &mut App) {
+    cx.set_global(Wanted(None));
 }
 
 fn is_wanted(is_it: impl Fn(&Known) -> bool, cx: &App) -> bool {

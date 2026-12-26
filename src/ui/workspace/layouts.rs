@@ -756,7 +756,7 @@ impl Picker {
                                 .px_1()
                                 .text_center()
                                 .truncate()
-                                .text_size(px(10.))
+                                .text_size(px(11.))
                                 .text_color(ink.muted)
                                 .child(pane.title.clone()),
                         )
@@ -774,8 +774,8 @@ impl Picker {
                                 .absolute()
                                 .bottom(px(1.))
                                 .right(px(4.))
-                                .text_size(px(9.))
-                                .text_color(ink.faint)
+                                .text_size(px(11.))
+                                .text_color(ink.muted)
                                 .child(format!("+{}", pane.more)),
                         )
                     })

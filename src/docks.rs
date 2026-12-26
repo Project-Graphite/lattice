@@ -15,6 +15,13 @@ pub enum Area {
     Hidden,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    Top,
+    Bottom,
+}
+
 impl Area {
     pub const SHOWN: [Self; 3] = [Self::Left, Self::Right, Self::Bottom];
 

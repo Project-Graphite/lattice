@@ -10,6 +10,7 @@ icon_assets!(
         ArchiveRestore,
         ArrowDownToLine,
         ArrowUpFromLine,
+        ArrowUpToLine,
         BellOff,
         Boxes,
         ChartColumn,

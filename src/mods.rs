@@ -1,6 +1,7 @@
 use crate::agents::Agent;
 use crate::custom;
 use crate::files;
+use crate::settings::{Colour, OwnTheme};
 use crate::system::{self, Quietly};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -110,6 +111,7 @@ pub struct Look {
     pub compact: Option<bool>,
     pub radius: Option<u32>,
     pub code_font: Option<String>,
+    pub own: OwnTheme,
     pub hide: Vec<String>,
 }
 
@@ -288,13 +290,9 @@ impl<'a> Reader<'a> {
             .object
             .keys()
             .map(|name| {
-                let hex = colours.text(name)?;
-                let number = hex
-                    .strip_prefix('#')
-                    .filter(|digits| digits.len() == 6)
-                    .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                let colour = Colour::read(&colours.text(name)?)
                     .ok_or_else(|| colours.wrong(name, "needs to look like \"#101418\""))?;
-                Ok((name.clone(), number))
+                Ok((name.clone(), colour.0))
             })
             .collect()
     }
@@ -341,6 +339,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 },
                 radius: look.number("radius", 0, 16)?.map(|radius| radius as u32),
                 code_font: None,
+                own: OwnTheme::default(),
                 hide,
             }
         }

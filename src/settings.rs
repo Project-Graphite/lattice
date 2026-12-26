@@ -28,25 +28,82 @@ pub enum ThemeName {
     Graphite,
     #[default]
     SoftGraphite,
+    Black,
     Fog,
     Lamplight,
     Moss,
     Dusk,
     Workbench,
     Patrol,
+    Own,
 }
 
 impl ThemeName {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Graphite,
         Self::SoftGraphite,
+        Self::Black,
         Self::Fog,
         Self::Lamplight,
         Self::Moss,
         Self::Dusk,
         Self::Workbench,
         Self::Patrol,
+        Self::Own,
     ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Colour(pub u32);
+
+impl Colour {
+    pub fn read(hex: &str) -> Option<Self> {
+        let digits = hex.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+        u32::from_str_radix(digits, 16).ok().map(Self)
+    }
+}
+
+impl TryFrom<String> for Colour {
+    type Error = String;
+
+    fn try_from(hex: String) -> Result<Self, String> {
+        Self::read(&hex).ok_or_else(|| format!("{hex} is not a colour such as #48605A"))
+    }
+}
+
+impl From<Colour> for String {
+    fn from(colour: Colour) -> Self {
+        format!("#{:06X}", colour.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSide {
+    pub background: Colour,
+    pub accent: Colour,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnTheme {
+    pub dark: OwnSide,
+    pub light: OwnSide,
+}
+
+impl Default for OwnTheme {
+    fn default() -> Self {
+        Self {
+            dark: OwnSide {
+                background: Colour(0x11_161D),
+                accent: Colour(0x7F_B4D8),
+            },
+            light: OwnSide {
+                background: Colour(0xF2_F5F8),
+                accent: Colour(0x2A_5C80),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,7 +498,10 @@ impl Default for EditorSettings {
 pub struct Settings {
     pub appearance: Appearance,
     pub theme: ThemeName,
+    pub own_theme: OwnTheme,
     pub accent: Accent,
+    pub your_messages: Option<Colour>,
+    pub your_words: Option<Colour>,
     pub corners: Corners,
     pub compact: bool,
     pub code_font: Option<String>,
@@ -523,7 +583,10 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             theme: ThemeName::SoftGraphite,
+            own_theme: OwnTheme::default(),
             accent: Accent::OfTheTheme,
+            your_messages: None,
+            your_words: None,
             corners: Corners::Usual,
             compact: false,
             code_font: None,

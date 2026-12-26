@@ -4,9 +4,9 @@ use super::layouts::outline;
 use super::tabs::spoken;
 use super::{DeedOn, Dragged, GoToWorkspace, NewWorkspace, Workspace};
 use crate::custom::WORKSPACES;
-use crate::scopes::{Scope, lead};
-use crate::settings::TopStrip;
-use crate::theme::{corner, ink};
+use crate::scopes::{self, Scope, lead};
+use crate::settings::{Accent, TopStrip};
+use crate::theme::{corner, ink, marked};
 use crate::ui::drag::chip;
 use crate::ui::parts::{cross, menu_item, one_line};
 use crate::ui::{icon, state_mark, tool};
@@ -37,6 +37,46 @@ impl Render for DraggedSpace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         chip(self.name.clone(), cx)
     }
+}
+
+fn spot(colour: Option<Hsla>) -> Div {
+    div()
+        .size(px(9.))
+        .flex_shrink_0()
+        .rounded(px(3.))
+        .when_some(colour, |spot, colour| spot.bg(colour))
+}
+
+fn colours(
+    menu: PopupMenu,
+    id: u64,
+    now: Option<Accent>,
+    this: &WeakEntity<Workspace>,
+) -> PopupMenu {
+    let named = Accent::CHOICES
+        .into_iter()
+        .filter(|(_, colour)| *colour != Accent::OfTheTheme)
+        .map(|(name, colour)| (name, Some(colour)));
+    [("None", None)]
+        .into_iter()
+        .chain(named)
+        .fold(menu, |menu, (name, colour)| {
+            let this = this.clone();
+            menu.item(
+                PopupMenuItem::element(move |_, cx| {
+                    h_flex()
+                        .gap_2()
+                        .child(spot(colour.and_then(|colour| marked(colour, cx))))
+                        .child(name)
+                })
+                .accessibility_label(name)
+                .checked(colour == now)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.colour_space(id, colour, cx))
+                        .ok();
+                }),
+            )
+        })
 }
 
 impl Workspace {
@@ -96,11 +136,12 @@ impl Workspace {
         };
         let marked = state.is_some();
         let mark = state.map(|(activity, _)| state_mark(activity, cx));
-        let color = if shown { ink.text } else { ink.faint };
+        let usual = if shown { ink.text } else { ink.faint };
+        let color = self.colour_of(id, cx).unwrap_or(usual);
         let group = space
             .group
             .and_then(|id| hub.state.groups.get(id))
-            .map(|group| icon(group.mark.icon(), 12.));
+            .map(|group| icon(group.mark.icon(), 12.).text_color(color));
         let picture = match group {
             Some(mark) => mark.into_any_element(),
             None => outline(self.panes_of(at), color, ink).into_any_element(),
@@ -169,7 +210,7 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     let items = this.space_items(id, cx);
-                    let menu = PopupMenu::build(window, cx, |menu, _, _| items(menu));
+                    let menu = PopupMenu::build(window, cx, items);
                     this.show_menu(event.position, menu, window, cx);
                 }),
             )
@@ -210,8 +251,10 @@ impl Workspace {
         let neighbours = hub.neighbours(here);
         let numbered = self.leads();
         let this = cx.weak_entity();
+        let has_colours = hub.scopes.iter().any(|scope| scope.colour.is_some());
         let row = |scope: &Scope| {
             let this = this.clone();
+            let colour = scope.colour.and_then(|colour| marked(colour, cx));
             let (space, name) = (scope.space, SharedString::from(scope.name.clone()));
             let state = neighbours
                 .iter()
@@ -244,6 +287,7 @@ impl Workspace {
                             })
                         })
                         .gap_2()
+                        .when(has_colours, |row| row.child(spot(colour)))
                         .child(div().max_w(px(260.)).truncate().child(name.clone()))
                         .children(state.clone().map(|(activity, said)| {
                             h_flex()
@@ -273,7 +317,7 @@ impl Workspace {
         let [open, closed] =
             [open, closed].map(|scopes| scopes.into_iter().map(row).collect::<Vec<_>>());
         let items = self.space_items(self.spaces[self.lead_of(self.shown)].id, cx);
-        PopupMenu::build(window, cx, move |menu, _, _| {
+        PopupMenu::build(window, cx, move |menu, window, cx| {
             let menu = open.into_iter().fold(menu, PopupMenu::item);
             let menu = if closed.is_empty() {
                 menu
@@ -290,6 +334,8 @@ impl Workspace {
                             .action(Box::new(NewWorkspace)),
                     )
                     .separator(),
+                window,
+                cx,
             )
         })
     }
@@ -298,21 +344,23 @@ impl Workspace {
         &self,
         id: u64,
         cx: &mut Context<Self>,
-    ) -> impl FnOnce(PopupMenu) -> PopupMenu + use<> {
+    ) -> impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let this = cx.weak_entity();
         let space = self.spaces.iter().find(|space| space.id == id);
         let folders = space.map_or_else(Vec::new, |space| space.folders.clone());
-        let closing = if space.is_some_and(|space| space.parent.is_some()) {
+        let is_layout = space.is_some_and(|space| space.parent.is_some());
+        let closing = if is_layout {
             "Close layout"
         } else {
             "Close workspace"
         };
         let hub = self.hub.read(cx);
+        let colour = scopes::colour(&hub.scopes, id);
         let windows = self.other_windows(cx);
         let sight = hub.sight(id);
         let (alone, everything) = (sight.is_alone(), sight.everything());
         let apart = self.can_move_out(id);
-        move |menu| {
+        move |menu, window, cx| {
             let item = |label: &'static str, glyph, act: DeedOn| {
                 menu_item(&this, label, glyph, move |this, window, cx| {
                     act(this, id, window, cx);
@@ -338,6 +386,16 @@ impl Workspace {
                         },
                     ));
                 }
+            }
+            if !is_layout {
+                let this = this.clone();
+                menu = menu.submenu_with_icon(
+                    Some(icon(IconName::Palette, 14.)),
+                    "Colour",
+                    window,
+                    cx,
+                    move |menu, _, _| colours(menu, id, colour, &this),
+                );
             }
             menu = menu.separator();
             if apart {

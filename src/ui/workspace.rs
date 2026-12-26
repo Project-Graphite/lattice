@@ -1977,14 +1977,21 @@ impl Workspace {
         }
     }
 
+    fn mark_session(&self, cx: &mut Context<Self>) {
+        if let Some(View::Session(view)) = self.active_view() {
+            let id = view.read(cx).id.clone();
+            self.sessions.update(cx, |sessions, cx| {
+                sessions.selected = id;
+                cx.notify();
+            });
+        }
+    }
+
     fn follow_focus(&mut self, cx: &mut Context<Self>) {
+        self.mark_session(cx);
         match self.active_view() {
             Some(View::Session(view)) => {
-                let (id, cwd) = (view.read(cx).id.clone(), view.read(cx).cwd.clone());
-                self.sessions.update(cx, |sessions, cx| {
-                    sessions.selected = id;
-                    cx.notify();
-                });
+                let cwd = view.read(cx).cwd.clone();
                 if let Some(cwd) = cwd.filter(|cwd| wsl::is_dir(cwd)) {
                     let folder = git::place(&cwd).unwrap_or(cwd);
                     if self.desk.read(cx).sight(self.hub.read(cx)).holds(&folder) {
@@ -3089,7 +3096,7 @@ impl Workspace {
         let ink = ink(cx);
         let undo = self.undo_button(cx);
         let hub = self.hub.read(cx);
-        let item = |id: &'static str| {
+        let place = |id: &'static str| {
             h_flex()
                 .id(id)
                 .h_full()
@@ -3097,8 +3104,9 @@ impl Workspace {
                 .gap_1p5()
                 .flex_shrink_0()
                 .cursor_pointer()
-                .hover(|style| style.bg(ink.overlay).text_color(ink.text))
         };
+        let item =
+            |id: &'static str| place(id).hover(|style| style.bg(ink.overlay).text_color(ink.text));
         let desk = self.desk.read(cx);
         let folder = desk.folder.as_deref().map(files::name);
         let status = self.source.read(cx).own();
@@ -3137,9 +3145,15 @@ impl Workspace {
             .text_size(px(11.5))
             .text_color(ink.muted)
             .when(!hub.hides("workspace-button"), |this| {
+                let colour = self.colour_of(self.spaces[self.shown].id, cx);
+                let words = colour.map_or(ink.text, theme::words_over);
                 this.child(
-                item("status-workspace")
-                    .text_color(ink.text)
+                place("status-workspace")
+                    .text_color(words)
+                    .map(|this| match colour {
+                        Some(colour) => this.bg(colour).hover(|style| style.bg(colour.opacity(0.85))),
+                        None => this.hover(|style| style.bg(ink.overlay)),
+                    })
                     .child(icon(IconName::AppWindow, 12.))
                     .child(
                         div()
@@ -3150,7 +3164,7 @@ impl Workspace {
                     .when(calling, |this| {
                         this.child(state_mark(Activity::NeedsYou, cx))
                     })
-                    .child(icon(IconName::ChevronUp, 11.).text_color(ink.muted))
+                    .child(icon(IconName::ChevronUp, 11.).text_color(words.opacity(0.7)))
                     .tooltip(move |window, cx| {
                         Tooltip::new(if calling {
                             "An agent in another workspace needs you"
@@ -3522,6 +3536,18 @@ impl Render for Workspace {
                 .with_priority(1)
             }))
             .children(self.crossing(cx))
+            .children(
+                self.colour_of(self.spaces[self.shown].id, cx)
+                    .map(|colour| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(colour)
+                    }),
+            )
             .child(self.veil.clone())
     }
 }

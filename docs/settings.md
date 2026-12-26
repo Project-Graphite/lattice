@@ -40,7 +40,10 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | Setting | Usual value | What it does |
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
-| `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"` or `"patrol"`. Each has a dark and a light side |
+| `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"black"` for OLED screens, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"`, `"patrol"` or `"own"` for the one you make. Each has a dark and a light side |
+| `own_theme` | `{ "dark": { "background": "#11161D", "accent": "#7FB4D8" }, "light": { "background": "#F2F5F8", "accent": "#2A5C80" } }` | The background and accent of your own theme. Lattice works out every other colour from them |
+| `your_messages` | `null` | The colour behind the messages you sent, such as `"#50505A"`. `null` is the theme's own |
+| `your_words` | `null` | The colour of their text. `null` is whatever reads best. A colour that can't be read there is made lighter or darker |
 | `accent` | `"of_the_theme"` | The colour of buttons, links, marks and your own messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | How round corners are: `"sharp"`, `"usual"` or `"round"` |
 | `compact` | `false` | Less space in the side rail, the status bar, the start page and the list of sessions |
@@ -114,6 +117,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `custom.mods` | `{}` | Your own mods and what you allowed them |
 | `custom.rail` | `[]` | The order of the icons in the side bar |
 | `custom.areas` | `{}` | Where you moved panels: `"left"`, `"right"`, `"bottom"` or `"hidden"` |
+| `custom.ends` | `{}` | The icons you moved to the other end of the side bar: `"top"` or `"bottom"` |
 | `custom.shortcuts` | `{}` | The shortcuts you changed |
 
 ## Shared with the other Graphite apps

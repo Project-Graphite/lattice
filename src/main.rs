@@ -52,6 +52,7 @@ mod scripts;
 mod search;
 mod seats;
 mod settings;
+mod shades;
 #[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
 mod snippets;

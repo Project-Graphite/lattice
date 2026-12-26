@@ -1082,7 +1082,7 @@ fn names(refs: &[String], cx: &App) -> Vec<Div> {
                     ink.outline_strong
                 })
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(px(11.))
                 .text_color(if current { ink.text } else { ink.muted })
                 .when(tag.is_some(), |this| this.bg(ink.raised))
                 .child(tag.unwrap_or(name).to_owned())
