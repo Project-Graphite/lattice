@@ -1,5 +1,5 @@
 use super::context::{self, Fill};
-use super::parts::{HubExt, spawn_then};
+use super::parts::{HubExt, Pressed, spawn_then};
 use super::{Hub, Open, ago, empty, heading, icon, tokens};
 use crate::agents::{Agent, Tally};
 use crate::beacon;
@@ -190,6 +190,7 @@ impl SessionDetails {
                         .child(
                             div()
                                 .id("pull-request")
+                                .pressable(format!("Pull request {number}"), ink)
                                 .cursor_pointer()
                                 .underline()
                                 .child(format!("#{number}"))

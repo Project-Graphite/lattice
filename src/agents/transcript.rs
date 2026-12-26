@@ -17,6 +17,7 @@ pub enum Entry {
     Note(String),
     Thought(String),
     Mark(String),
+    Summary(String),
     Picture(Picture),
     Step(Box<Step>),
 }
@@ -218,6 +219,9 @@ fn claude(line: &Value, read: &mut Found) {
     let entries = &mut read.entries;
     let content = &line["message"]["content"];
     match (kind, content) {
+        ("user", Value::String(text)) if line["isCompactSummary"] == true => {
+            entries.push(Entry::Summary(text.trim().to_owned()));
+        }
         ("user", Value::String(text)) => user(text, entries),
         ("user", Value::Array(blocks)) => {
             let results = || blocks.iter().filter(|block| block["type"] == "tool_result");
@@ -596,5 +600,13 @@ mod tests {
         assert_eq!(read(stopped), [Entry::Mark(STOPPED.to_owned())]);
         let summarised = json!({"type":"system","subtype":"compact_boundary"});
         assert_eq!(read(summarised), [Entry::Mark(SUMMARISED.to_owned())]);
+        let summary = json!({"type":"user","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation"}});
+        assert_eq!(said_in(Agent::Claude, &summary), None);
+        assert_eq!(
+            read(summary),
+            [Entry::Summary(
+                "This session is being continued from a previous conversation".to_owned()
+            )]
+        );
     }
 }

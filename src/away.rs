@@ -1,5 +1,6 @@
 use crate::alerts::{FINISHED, Raised, is_current};
 use crate::live::Live;
+use crate::strata::keeps_token_private;
 use beacon_core::{idle_for, now_ms, screen_locked, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,9 +71,18 @@ impl Settings {
             Some("Enter an address that starts with https://")
         } else if self.service == Service::Ntfy && self.topic().is_none() {
             Some("Enter the whole topic address, such as https://ntfy.sh/my-topic")
+        } else if !self.token.is_empty() && !keeps_token_private(&self.url) {
+            Some("With an access token, the address must start with https://")
         } else {
             None
         }
+    }
+
+    pub fn point_at(&mut self, url: String) {
+        if !self.url.is_empty() && url.split('/').take(3).ne(self.url.split('/').take(3)) {
+            self.token.clear();
+        }
+        self.url = url;
     }
 
     fn topic(&self) -> Option<(&str, &str)> {
@@ -246,6 +256,28 @@ mod tests {
         assert_eq!(gate.due_at(true, &now, soon), None);
         assert_eq!(gate.due_at(true, &now, soon + GATHER), None);
         assert!(gate.due_at(true, &now, start + GATHER + REST).is_some());
+    }
+
+    #[test]
+    fn a_token_stays_with_its_own_server_and_off_plain_http() {
+        let mut away = Settings {
+            token: "pear".to_owned(),
+            ..Settings::default()
+        };
+        for url in ["https://gate.test/plum", "https://gate.test/apple"] {
+            away.point_at(url.to_owned());
+            assert_eq!(away.token, "pear", "{url}");
+        }
+        for url in ["https://gate.test.b/plum", "http://gate.test/plum", ""] {
+            let mut moved = away.clone();
+            moved.point_at(url.to_owned());
+            assert_eq!(moved.token, "", "{url}");
+        }
+        assert_eq!(away.problem(), None);
+        away.url = "http://gate.test/plum".to_owned();
+        assert!(away.problem().is_some());
+        away.token.clear();
+        assert_eq!(away.problem(), None);
     }
 
     #[test]

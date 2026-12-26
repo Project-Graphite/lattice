@@ -49,7 +49,8 @@ holds a message and types it when the turn ends, one for each turn, and replies 
 drops held messages when the terminal closes.
 
 Lattice refuses `say`, `interrupt` and any request with a message from a program that runs inside an agent session, so
-that an agent cannot prompt itself or another one.
+that an agent cannot prompt itself or another one. It also refuses them when it can't tell what started the program,
+such as when the program that did has ended.
 
 ## What a snapshot holds
 

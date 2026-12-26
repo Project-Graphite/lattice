@@ -235,13 +235,19 @@ impl FileTab {
         let Some(code) = self.code() else {
             return;
         };
+        let Some(base) = code.history.base.clone() else {
+            return;
+        };
         let (text, shape) = (code.editor.read(cx).value(), code.shape);
         let staging = cx.background_spawn(async move {
+            if !lines::hunks(&base, &text).contains(&hunk) {
+                return Err("the text has just changed".to_owned());
+            }
             let staged = git::indexed(&path)
                 .and_then(|bytes| Shape::read(&bytes))
                 .ok_or("Git does not track this file")?
                 .0;
-            let next = lines::apply(&staged, &text, &hunk.new);
+            let next = lines::apply(&base, &staged, &text, &hunk);
             git::stage_content(&path, &shape.write(&next)?)
         });
         after(staging, cx, |this, staged: Result<(), String>, cx| {

@@ -3,7 +3,7 @@ use crate::files;
 use crate::groups::Member;
 use crate::panes::Tree;
 use crate::scopes::Scope;
-use crate::settings::{SavedPane, SavedTab, WindowPlace};
+use crate::settings::{Accent, SavedPane, SavedTab, WindowPlace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub struct SavedSpace {
     pub id: u64,
     pub name: Option<String>,
+    pub colour: Option<Accent>,
     pub folders: Vec<PathBuf>,
     pub folder: Option<PathBuf>,
     pub panes: Option<Tree<SavedPane>>,
@@ -47,6 +48,7 @@ impl SavedSpace {
             space: self.id,
             parent: self.parent,
             name: name(self.name.as_deref(), &self.folders),
+            colour: self.colour,
             folders: self.folders.clone(),
             own: self.own.clone(),
             open: Vec::new(),

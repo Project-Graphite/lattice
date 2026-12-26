@@ -11,9 +11,11 @@ use crate::settings::{SavedPane, SavedTab, WindowPlace};
 use crate::ui::changes::What;
 use crate::ui::parts::plural;
 use crate::ui::session::SessionTab;
+use crate::ui::viewer::FileTab;
 use crate::ui::windows::{self, Contents, Screen, next_to};
 use crate::ui::{Open, web};
 use gpui_kit::*;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -68,6 +70,7 @@ pub(super) struct Risks {
     pub downloading: bool,
     pub note: bool,
     pub unkept: usize,
+    pub twice: BTreeSet<String>,
 }
 
 impl View {
@@ -748,8 +751,35 @@ impl Workspace {
         risks
     }
 
+    fn open_files(&self) -> impl Iterator<Item = Entity<FileTab>> + '_ {
+        self.tabs.iter().filter_map(|tab| match &tab.view {
+            View::File(view) => Some(view.clone()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn open_twice(&self, everywhere: bool, cx: &App) -> BTreeSet<String> {
+        let others = self.hub.read(cx).screens.beside(self.window);
+        let beside = others
+            .filter_map(|other| other.workspace.upgrade())
+            .flat_map(|other| other.read(cx).open_files().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let clash = |file: &Entity<FileTab>| {
+            let file = file.read(cx);
+            self.open_files()
+                .chain(beside.iter().cloned())
+                .any(|twin| file.clashes_with(twin.read(cx), cx))
+                .then(|| files::name(&file.path))
+        };
+        self.open_files()
+            .chain(beside.iter().filter(|_| everywhere).cloned())
+            .filter_map(|file| clash(&file))
+            .collect()
+    }
+
     pub(super) fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let risks = self.risks(cx);
+        let mut risks = self.risks(cx);
+        risks.twice = self.open_twice(false, cx);
         if !self.leaving
             && let Some(reason) = risks.reason()
         {
@@ -811,10 +841,16 @@ impl Risks {
             downloading: self.downloading || other.downloading,
             note: self.note || other.note,
             unkept: self.unkept + other.unkept,
+            twice: &self.twice | &other.twice,
         }
     }
 
     pub fn reason(&self) -> Option<String> {
+        let twice = self.twice.iter().map(|name| {
+            Some(format!(
+                "{name} is open twice with different unsaved text, and only one of them is kept."
+            ))
+        });
         let reason = [
             (self.busy > 0).then(|| {
                 format!(
@@ -834,6 +870,7 @@ impl Risks {
             }),
         ]
         .into_iter()
+        .chain(twice)
         .flatten()
         .collect::<Vec<_>>()
         .join(" ");

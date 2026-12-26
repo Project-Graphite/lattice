@@ -1,4 +1,5 @@
 use super::parts::HubExt;
+use super::viewer::media::picture;
 use super::{Hub, HubEvent};
 use crate::browsers::{self, Installed, Saved};
 use crate::{pictures, settings};
@@ -38,21 +39,6 @@ pub fn browsing(hub: &Entity<Hub>, cx: &mut App) -> Entity<Browsing> {
         cx.set_global(Shared(shared));
     }
     cx.global::<Shared>().0.clone()
-}
-
-fn picture(bytes: Vec<u8>) -> Option<Arc<Image>> {
-    let format = match bytes.as_slice() {
-        [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
-        [0, 0, 1, 0, ..] => ImageFormat::Ico,
-        [0xff, 0xd8, ..] => ImageFormat::Jpeg,
-        [b'G', b'I', b'F', ..] => ImageFormat::Gif,
-        [b'R', b'I', b'F', b'F', rest @ ..] if rest.get(4..8) == Some(b"WEBP".as_slice()) => {
-            ImageFormat::Webp
-        }
-        _ if bytes.trim_ascii_start().starts_with(b"<svg") => ImageFormat::Svg,
-        _ => return None,
-    };
-    Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
 fn download_icon(address: &str) -> Option<Vec<u8>> {

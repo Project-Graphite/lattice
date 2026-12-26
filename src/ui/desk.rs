@@ -1,4 +1,4 @@
-use super::parts::one_line;
+use super::parts::{Pressed, one_line};
 use super::{FOLDERS_KEPT, Hub};
 use crate::groups::Group;
 use crate::scopes::Sight;
@@ -120,6 +120,7 @@ pub fn elsewhere(count: usize, desk: &Entity<Desk>, cx: &App) -> Option<Stateful
     (count > 0).then(|| {
         h_flex()
             .id("elsewhere")
+            .pressable("Show everything, not only this workspace", ink)
             .flex_shrink_0()
             .px_3()
             .py_1p5()

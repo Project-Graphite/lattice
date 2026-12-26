@@ -1,5 +1,5 @@
-use crate::docks::Area;
-use crate::settings::{Appearance, Settings, ThemeName};
+use crate::docks::{Area, End};
+use crate::settings::{Accent, Appearance, Colour, OwnTheme, Settings, ThemeName};
 use crate::{features, files, mods};
 use gpui_kit::{Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ pub struct Custom {
     pub shortcuts: BTreeMap<String, String>,
     pub mods: BTreeMap<String, String>,
     pub areas: BTreeMap<String, Area>,
+    pub ends: BTreeMap<String, End>,
 }
 
 fn mods_that_were_on() -> BTreeSet<String> {
@@ -166,7 +167,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowFiles", "Show files", &["ctrl-shift-e"]),
     shortcut("lattice::ShowGit", "Show Git", &["ctrl-shift-g"]),
     shortcut("lattice::ShowScripts", "Show scripts", &["ctrl-shift-r"]),
-    shortcut("lattice::ShowDebug", "Show debugging", &[]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
         "lattice::SplitRight",
@@ -348,35 +348,6 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         "Go to symbol in project",
         &["ctrl-alt-o"],
     ),
-];
-
-pub const DEBUG_SHORTCUTS: &[Shortcut] = &[
-    shortcut(
-        "editor::ToggleBreakpoint",
-        "Add or remove a breakpoint",
-        &["f9"],
-    ),
-    shortcut(
-        "editor::BreakpointCondition",
-        "Breakpoint with a condition",
-        &["shift-f9"],
-    ),
-    shortcut(
-        "lattice::DebugStart",
-        "Start debugging, or continue",
-        &["f5"],
-    ),
-    shortcut("lattice::DebugFile", "Debug this file", &[]),
-    shortcut("lattice::DebugStop", "Stop debugging", &["shift-f5"]),
-    shortcut(
-        "lattice::DebugRestart",
-        "Restart debugging",
-        &["ctrl-shift-f5"],
-    ),
-    shortcut("lattice::DebugPause", "Pause the program", &["f6"]),
-    shortcut("lattice::StepOver", "Step over", &["f10"]),
-    shortcut("lattice::StepInto", "Step into", &["f11"]),
-    shortcut("lattice::StepOut", "Step out", &["shift-f11"]),
 ];
 
 pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
@@ -613,6 +584,14 @@ pub struct Bundle {
     pub appearance: Appearance,
     #[serde(default)]
     pub theme: ThemeName,
+    #[serde(default)]
+    pub own_theme: OwnTheme,
+    #[serde(default)]
+    pub accent: Accent,
+    #[serde(default)]
+    pub your_messages: Option<Colour>,
+    #[serde(default)]
+    pub your_words: Option<Colour>,
     pub terminal_font_size: f32,
     pub mods: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -642,6 +621,10 @@ pub fn bundle(settings: &Settings, folder: &Path) -> Result<Bundle, String> {
         custom: settings.custom.clone(),
         appearance: settings.appearance,
         theme: settings.theme,
+        own_theme: settings.own_theme,
+        accent: settings.accent,
+        your_messages: settings.your_messages,
+        your_words: settings.your_words,
         terminal_font_size: settings.terminal_font_size,
         mods: found,
     })
@@ -671,6 +654,10 @@ pub fn restore(bundle: &Bundle, settings: &mut Settings, folder: &Path) -> Resul
     };
     settings.appearance = bundle.appearance;
     settings.theme = bundle.theme;
+    settings.own_theme = bundle.own_theme;
+    settings.accent = bundle.accent;
+    settings.your_messages = bundle.your_messages;
+    settings.your_words = bundle.your_words;
     settings.terminal_font_size = bundle.terminal_font_size.clamp(8., 28.);
     Ok(())
 }
@@ -792,6 +779,7 @@ mod tests {
         let mut settings = Settings {
             appearance: Appearance::Light,
             theme: ThemeName::Moss,
+            your_messages: Some(Colour(0x2F_5FA8)),
             ..Settings::default()
         };
         settings.custom.off.insert("git".to_owned());
@@ -812,6 +800,7 @@ mod tests {
         restore(&read_bundle(&text).unwrap(), &mut other, &to).unwrap();
         assert_eq!(other.appearance, Appearance::Light);
         assert_eq!(other.theme, ThemeName::Moss);
+        assert_eq!(other.your_messages, Some(Colour(0x2F_5FA8)));
         assert!(!other.custom.on("git"));
         assert_eq!(
             other.custom.mods,
@@ -832,6 +821,10 @@ mod tests {
                 custom: Custom::default(),
                 appearance: Default::default(),
                 theme: Default::default(),
+                own_theme: Default::default(),
+                accent: Default::default(),
+                your_messages: None,
+                your_words: None,
                 terminal_font_size: 13.,
                 mods: [(name.to_owned(), [(file.to_owned(), String::new())].into())].into(),
             })

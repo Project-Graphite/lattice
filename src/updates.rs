@@ -14,6 +14,7 @@ const LATEST: &str = match option_env!("LATTICE_RELEASES") {
     None => "https://api.github.com/repos/Project-Graphite/lattice/releases/latest",
 };
 const PIECE: usize = 64 * 1024;
+const LONGEST_SETUP: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Release {
@@ -154,7 +155,8 @@ pub fn install(
     let setup = download(release, &folder, received)?;
     let home = install.exe.parent().unwrap_or(data).to_owned();
     let run = |program: &Path, args: Vec<String>| {
-        mods::run_quietly(
+        mods::run_for(
+            LONGEST_SETUP,
             &Run {
                 program: program.display().to_string(),
                 args,
@@ -166,7 +168,12 @@ pub fn install(
     for file in saved {
         settings::keep(file, false).map_err(|error| format!("{}: {error}", file.display()))?;
     }
+    let spare = install
+        .ready(&install.exe)
+        .map_err(|error| format!("{}: {error}", install.exe.display()))?;
     let updated = install.update(|| {
+        fs::rename(&spare, &install.exe)
+            .map_err(|error| format!("{}: {error}", spare.display()))?;
         let set_up = if cfg!(windows) {
             run(
                 &setup,

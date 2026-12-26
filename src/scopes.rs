@@ -1,4 +1,4 @@
-use crate::settings::{Shared, WorkspaceSettings};
+use crate::settings::{Accent, Shared, WorkspaceSettings};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -6,6 +6,7 @@ pub struct Scope {
     pub space: u64,
     pub parent: Option<u64>,
     pub name: String,
+    pub colour: Option<Accent>,
     pub folders: Vec<PathBuf>,
     pub own: Vec<String>,
     pub open: Vec<String>,
@@ -69,6 +70,11 @@ pub fn lead(scopes: &[Scope], space: u64) -> u64 {
         .iter()
         .find(|scope| scope.space == space)
         .map_or(space, |scope| scope.root(scopes))
+}
+
+pub fn colour(scopes: &[Scope], space: u64) -> Option<Accent> {
+    let root = lead(scopes, space);
+    scopes.iter().find(|scope| scope.space == root)?.colour
 }
 
 #[derive(Clone, Copy)]

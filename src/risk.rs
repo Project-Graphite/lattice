@@ -1,3 +1,4 @@
+use crate::files;
 use crate::system::folded;
 use serde_json::Value;
 use std::path::Path;
@@ -399,13 +400,27 @@ fn takes_script(name: &str, arg: &str) -> bool {
     }
 }
 
+fn is_encoded(name: &str, arg: &str) -> bool {
+    let flag = arg.to_lowercase();
+    matches!(name, "pwsh" | "powershell")
+        && flag.strip_prefix(['-', '/']).is_some_and(|flag| {
+            flag == "ec" || !flag.is_empty() && "encodedcommand".starts_with(flag)
+        })
+}
+
 fn command(words: &[String], escape: char) -> Option<String> {
     let (first, args) = words.split_first()?;
     let name = command_name(first);
     if MENTIONS.contains(&name.as_str()) {
         return None;
     }
-    if let Some(at) = args.iter().position(|arg| takes_script(&name, arg)) {
+    if let Some(at) = args
+        .iter()
+        .position(|arg| takes_script(&name, arg) || is_encoded(&name, arg))
+    {
+        if is_encoded(&name, &args[at]) {
+            return Some("encoded PowerShell".to_owned());
+        }
         let inner = if matches!(name.as_str(), "bash" | "sh" | "zsh" | "dash") {
             '\\'
         } else {
@@ -599,18 +614,19 @@ fn segments(path: &str) -> Vec<String> {
 fn is_inside(path: &str, folder: &str) -> bool {
     let absolute = path.starts_with(['\\', '/']) || Path::new(path).is_absolute();
     let target = if absolute {
-        segments(path)
+        path.to_owned()
     } else {
-        segments(&format!("{folder}/{path}"))
+        format!("{folder}/{path}")
     };
-    target.starts_with(&segments(folder))
+    let real = |path: &str| segments(&files::real(Path::new(path)).to_string_lossy());
+    segments(&target).starts_with(&segments(folder)) && real(&target).starts_with(&real(folder))
 }
 
 pub fn reason(tool: &str, input: &Value, folder: Option<&str>) -> Option<String> {
-    if matches!(tool, "Bash" | "PowerShell")
+    if matches!(tool, "Bash" | "PowerShell" | "Monitor")
         && let Some(command) = input["command"].as_str()
     {
-        return scan(command, if tool == "Bash" { '\\' } else { '`' });
+        return scan(command, if tool == "PowerShell" { '`' } else { '\\' });
     }
     if tool.starts_with("mcp__") {
         let texts = |names: &'static [&str]| names.iter().filter_map(|name| input[*name].as_str());
@@ -803,6 +819,14 @@ mod tests {
             ],
         );
         flags("recursive delete", &[r#"cmd /c "rd /s /q C:\temp""#]);
+        flags(
+            "encoded PowerShell",
+            &[
+                "powershell -NoProfile -EncodedCommand cABsAHUAbQA=",
+                "pwsh.exe -e cABsAHUAbQA=",
+                "cmd /c powershell /enc cABsAHUAbQA=",
+            ],
+        );
         passes(&[
             "echo \"rm -rf /\"",
             "grep -r \"rm -rf\" .",
@@ -810,6 +834,8 @@ mod tests {
             "ls # git reset --hard",
             "bash -l script.sh",
             "(ls) && echo $(pwd)",
+            "pwsh -ExecutionPolicy Bypass -File gate.ps1",
+            "pwsh -c grep -e plum",
         ]);
     }
 
@@ -873,6 +899,10 @@ mod tests {
         assert_eq!(
             judge("mcp__ssh__exec", json!({ "cmd": "git push --force" })).as_deref(),
             Some("git push --force")
+        );
+        assert_eq!(
+            judge("Monitor", json!({ "command": "rm -r plums" })).as_deref(),
+            Some("rm with recursive flag")
         );
         assert_eq!(
             judge("mcp__github__get_issue", json!({ "number": 1 })),

@@ -147,16 +147,20 @@ impl ChangesTab {
 
     fn undo_chosen(&mut self, (files, chosen): Chosen, cx: &mut Context<Self>) {
         let data = self.hub.read(cx).paths.data.clone();
-        self.change_files(
-            move || {
-                chosen
-                    .into_iter()
-                    .map(|(file, change)| files[file].undo(change, &data))
-                    .collect()
-            },
-            |session, done| session.undone.push(done),
-            cx,
-        );
+        let undoing = async move {
+            chosen
+                .into_iter()
+                .map(|(file, change)| files[file].undo(change, &data))
+                .partition::<Vec<_>, _>(Result::is_ok)
+        };
+        spawn_then(cx, undoing, |this, (done, failed), cx| {
+            if let Some(session) = this.session.as_mut().filter(|_| !done.is_empty()) {
+                let done = done.into_iter().flatten().collect();
+                session.undone.push(done);
+            }
+            this.changed_files(failed.into_iter().find_map(Result::err), cx);
+        })
+        .detach();
     }
 
     fn put_back(&mut self, cx: &mut Context<Self>) {
@@ -168,36 +172,30 @@ impl ChangesTab {
             return;
         };
         let data = self.hub.read(cx).paths.data.clone();
-        self.change_files(
-            move || {
-                undone
-                    .into_iter()
-                    .map(|undone| undone.put_back(&data).map(|()| undone))
-                    .collect()
-            },
-            |_, _| {},
-            cx,
-        );
-    }
-
-    fn change_files(
-        &mut self,
-        change: impl FnOnce() -> Vec<Result<Undone, String>> + Send + 'static,
-        then: impl FnOnce(&mut Session, Vec<Undone>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        spawn_then(cx, async move { change() }, |this, changed, cx| {
-            let (done, failed) = changed.into_iter().partition::<Vec<_>, _>(Result::is_ok);
-            let done = done.into_iter().flatten().collect::<Vec<_>>();
-            if let Some(session) = this.session.as_mut().filter(|_| !done.is_empty()) {
-                then(session, done);
+        let putting = async move {
+            let mut problem = None;
+            let left = undone.into_iter().filter(|undone| {
+                let failed = undone.put_back(&data).err();
+                let is_left = failed.is_some();
+                problem = problem.take().or(failed);
+                is_left
+            });
+            (left.collect::<Vec<_>>(), problem)
+        };
+        spawn_then(cx, putting, |this, (left, problem), cx| {
+            if let Some(session) = this.session.as_mut().filter(|_| !left.is_empty()) {
+                session.undone.insert(0, left);
             }
-            if let Some(problem) = failed.into_iter().find_map(Result::err) {
-                this.hub.fail(problem, cx);
-            }
-            this.refresh(cx);
+            this.changed_files(problem, cx);
         })
         .detach();
+    }
+
+    fn changed_files(&mut self, problem: Option<String>, cx: &mut Context<Self>) {
+        if let Some(problem) = problem {
+            self.hub.fail(problem, cx);
+        }
+        self.refresh(cx);
     }
 
     fn undo_after_asking(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
@@ -536,6 +534,19 @@ mod tests {
         tab.update(cx, |tab, cx| tab.undo(Which::Change(0, 0), cx));
         until(cx, |cx| files(cx) == 0);
         assert_eq!(text(), "top\nold\nmine\n");
+        tab.update(cx, |tab, cx| tab.put_back(cx));
+        until(cx, |cx| files(cx) == 1);
+        assert_eq!(text(), "top\nnew\nmine\n");
+
+        tab.update(cx, |tab, cx| tab.undo(Which::Change(0, 0), cx));
+        until(cx, |cx| files(cx) == 0);
+        fs::write(&file, "pears\n").unwrap();
+        tab.update(cx, |tab, cx| tab.put_back(cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.session.as_ref().unwrap().undone.len() == 1)
+        });
+        assert_eq!(text(), "pears\n");
+        fs::write(&file, "top\nold\nmine\n").unwrap();
         tab.update(cx, |tab, cx| tab.put_back(cx));
         until(cx, |cx| files(cx) == 1);
         assert_eq!(text(), "top\nnew\nmine\n");

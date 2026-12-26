@@ -1,6 +1,6 @@
 use super::cast::{self, At, Pen, Persona, Tones};
 use super::desk::Desk;
-use super::parts::{HubExt, tip};
+use super::parts::{HubExt, Pressed, tip};
 use super::{Hub, Open};
 use crate::files;
 use crate::live::{Activity, LiveSession};
@@ -228,6 +228,7 @@ impl Company {
         let id = session.id.clone();
         div()
             .id(SharedString::from(format!("companion-{id}")))
+            .named(says.clone())
             .absolute()
             .bottom_0()
             .left(px(x * (self.width - FIGURE)))

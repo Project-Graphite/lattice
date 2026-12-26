@@ -1,60 +1,3 @@
-use std::collections::VecDeque;
-
-const KEPT: usize = 4_000;
-const UNFINISHED: usize = 64 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Level {
-    Plain,
-    Warning,
-    Error,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Line {
-    pub text: String,
-    pub level: Level,
-}
-
-#[derive(Default)]
-pub struct LogText {
-    pub lines: VecDeque<Line>,
-    unfinished: Vec<(String, Vec<u8>)>,
-}
-
-impl LogText {
-    pub fn add(&mut self, source: &str, bytes: &[u8]) {
-        let at = self
-            .unfinished
-            .iter()
-            .position(|(known, _)| known == source)
-            .unwrap_or_else(|| {
-                self.unfinished.push((source.to_owned(), Vec::new()));
-                self.unfinished.len() - 1
-            });
-        let rest = &mut self.unfinished[at].1;
-        rest.extend_from_slice(bytes);
-        let end = match rest.iter().rposition(|&byte| byte == b'\n') {
-            Some(end) => end + 1,
-            None if rest.len() > UNFINISHED => rest.len(),
-            None => return,
-        };
-        let complete = rest.drain(..end).collect::<Vec<_>>();
-        for text in plain(&String::from_utf8_lossy(&complete)).lines() {
-            if text.trim().is_empty() {
-                continue;
-            }
-            self.lines.push_back(Line {
-                level: level(text),
-                text: text.trim_end().to_owned(),
-            });
-        }
-        while self.lines.len() > KEPT {
-            self.lines.pop_front();
-        }
-    }
-}
-
 pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -96,32 +39,6 @@ pub fn plain(text: &str) -> String {
     out
 }
 
-pub fn level(text: &str) -> Level {
-    let mut found = Level::Plain;
-    for word in text.split(|c: char| !c.is_alphanumeric()) {
-        if [
-            "error",
-            "fatal",
-            "critical",
-            "exception",
-            "traceback",
-            "panic",
-            "err",
-        ]
-        .iter()
-        .any(|known| word.eq_ignore_ascii_case(known))
-            || word.ends_with("Error")
-            || word.ends_with("Exception")
-        {
-            return Level::Error;
-        }
-        if word.eq_ignore_ascii_case("warn") || word.eq_ignore_ascii_case("warning") {
-            found = Level::Warning;
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,32 +48,6 @@ mod tests {
         assert_eq!(
             plain("\x1b]0;title\x07\x1b[31mERROR\x1b[0m\x1b[3Cboom\r\n\x1b[2;1Hnext"),
             "ERROR   boom\n\nnext"
-        );
-    }
-
-    #[test]
-    fn lines_are_judged_by_the_words_they_say() {
-        assert_eq!(level("12:00 ERROR could not connect"), Level::Error);
-        assert_eq!(level("TypeError: x is not a function"), Level::Error);
-        assert_eq!(level("[WARN] slow query"), Level::Warning);
-        assert_eq!(
-            level("Found 0 errors. Watching for file changes."),
-            Level::Plain
-        );
-    }
-
-    #[test]
-    fn a_line_split_between_reads_is_kept_whole() {
-        let mut log = LogText::default();
-        log.add("api", b"started\nWARN sl");
-        log.add("web", b"ready\n");
-        log.add("api", b"ow\n");
-        assert_eq!(
-            log.lines
-                .iter()
-                .map(|line| line.text.as_str())
-                .collect::<Vec<_>>(),
-            ["started", "ready", "WARN slow"]
         );
     }
 }

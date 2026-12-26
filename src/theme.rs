@@ -1,7 +1,8 @@
 use crate::mods::Look;
-use crate::settings::{Accent, Appearance, Corners, ThemeName};
+use crate::settings::{Accent, Appearance, Colour, Corners, OwnSide, ThemeName};
+use crate::shades::{contrast, far_from, mix, readable, words_on};
 use gpui_kit::component::{ActiveTheme, Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px};
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb};
 use serde::Deserialize;
 use serde_json::Value;
 use std::cell::Cell;
@@ -45,11 +46,24 @@ pub fn corner_of(corners: Corners, usual: f32) -> Pixels {
 }
 
 pub fn accent_and_yours(theme: ThemeName, accent: Accent, cx: &App) -> [Hsla; 2] {
-    let mut look = Look::default();
+    let mut look = Look {
+        own: cx.global::<Shown>().look.own,
+        ..Look::default()
+    };
     tint(&mut look, accent);
     let Source { dark, light, .. } = Source::of(theme, &look);
     let side = if cx.theme().is_dark() { dark } else { light };
     ["$accent", "$yours"].map(|name| side.colour(name))
+}
+
+pub fn marked(accent: Accent, cx: &App) -> Option<Hsla> {
+    let (dark, light) = accent.shades()?;
+    let [colour, ..] = if cx.theme().is_dark() { dark } else { light };
+    Some(rgb(colour).into())
+}
+
+pub fn words_over(colour: Hsla) -> Hsla {
+    rgb(words_on(u32::from(Rgba::from(colour)) >> 8)).into()
 }
 
 pub fn mono(cx: &App) -> SharedString {
@@ -78,6 +92,17 @@ pub fn tint(look: &mut Look, accent: Accent) {
     look.dark.insert("on_accent".to_owned(), ON_ACCENT);
 }
 
+pub fn colour_yours(look: &mut Look, band: Option<Colour>, words: Option<Colour>) {
+    for colours in [&mut look.dark, &mut look.light] {
+        let chosen = [("yours", band), ("yours_text", words)];
+        colours.extend(
+            chosen
+                .into_iter()
+                .filter_map(|(name, colour)| Some((name.to_owned(), colour?.0))),
+        );
+    }
+}
+
 pub struct Ink {
     pub background: Hsla,
     pub surface: Hsla,
@@ -99,6 +124,10 @@ pub struct Ink {
     pub ansi: [Hsla; 16],
 }
 
+fn number(hex: &str) -> Option<u32> {
+    Colour::read(hex).map(|colour| colour.0)
+}
+
 #[derive(Clone, Deserialize)]
 struct Colours {
     about: String,
@@ -116,7 +145,87 @@ impl Colours {
             }
             self.named.insert(name.clone(), colour);
         }
+        let behind = ["background", "surface"].map(|name| self.number(name));
+        for (name, least) in [("accent", 3.), ("mark", 3.), ("link", 4.5)] {
+            if look.contains_key(name) {
+                self.set(name, readable(self.number(name), &behind, least));
+            }
+        }
+        let [accent, words] = ["accent", "on_accent"].map(|name| self.number(name));
+        if look.contains_key("accent") && contrast(accent, words) < 4.5 {
+            self.set("on_accent", words_on(accent));
+        }
+        let [band, words] = ["yours", "yours_text"].map(|name| self.number(name));
+        if contrast(band, words) < 4.5 {
+            let words = if look.contains_key("yours_text") {
+                readable(words, &[band], 4.5)
+            } else {
+                words_on(band)
+            };
+            self.set("yours_text", words);
+        }
         self
+    }
+
+    fn set(&mut self, name: &str, colour: u32) {
+        self.named.insert(name.to_owned(), format!("#{colour:06X}"));
+    }
+
+    fn number(&self, name: &str) -> u32 {
+        number(&self.hex(&format!("${name}"))).expect("the colours of a theme are valid")
+    }
+
+    fn own(dark: Self, light: Self, OwnSide { background, accent }: OwnSide) -> Self {
+        let far = far_from(background.0);
+        let is_dark = far > 0;
+        let background = readable(background.0, &[far], 12.);
+        let toward = |share| mix(background, far, share);
+        let surface = if is_dark {
+            toward(0.03)
+        } else {
+            mix(background, 0xFF_FFFF, 0.6)
+        };
+        let [raised, overlay, strong] = [0.05, 0.09, 0.15].map(toward);
+        let behind = [background, surface, raised];
+        let mut own = if is_dark { dark } else { light };
+        let base = own.named.clone();
+        for (name, colour) in &base {
+            if let Some(colour) = number(colour) {
+                own.set(name, readable(colour, &behind, 4.5));
+            }
+        }
+        for colour in &mut own.terminal[1..] {
+            let kept = number(colour).expect("the colours of a terminal are valid");
+            *colour = format!("#{:06X}", readable(kept, &[background], 3.));
+        }
+        let accent = readable(accent.0, &behind, 3.);
+        let on_accent = words_on(accent);
+        let yours = readable(mix(accent, background, 0.45), &[background], 2.);
+        for (name, colour) in [
+            ("background", background),
+            ("surface", surface),
+            ("raised", raised),
+            ("overlay", overlay),
+            ("outline", overlay),
+            ("outline_strong", strong),
+            ("text", mix(far, background, 0.08)),
+            ("muted", readable(mix(far, background, 0.42), &behind, 4.5)),
+            ("faint", readable(mix(far, background, 0.48), &behind, 4.5)),
+            ("line_number", readable(strong, &[background], 3.)),
+            ("accent", accent),
+            ("accent_hover", mix(accent, far_from(on_accent), 0.15)),
+            ("accent_pressed", mix(accent, far_from(on_accent), 0.3)),
+            ("on_accent", on_accent),
+            ("link", readable(accent, &behind, 4.5)),
+            ("mark", accent),
+            ("yours", yours),
+            ("yours_text", words_on(yours)),
+            ("on_fill", background),
+        ] {
+            own.set(name, colour);
+        }
+        own.about = "Made from a background and an accent you pick".to_owned();
+        own
     }
 
     fn hex(&self, value: &str) -> String {
@@ -188,8 +297,11 @@ struct Source {
 impl Source {
     fn of(theme: ThemeName, look: &Look) -> Self {
         let source = serde_json::from_str::<Self>(match theme {
-            ThemeName::Graphite => include_str!("../assets/themes/graphite.json"),
+            ThemeName::Graphite | ThemeName::Own => {
+                include_str!("../assets/themes/graphite.json")
+            }
             ThemeName::SoftGraphite => include_str!("../assets/themes/soft_graphite.json"),
+            ThemeName::Black => include_str!("../assets/themes/black.json"),
             ThemeName::Fog => include_str!("../assets/themes/fog.json"),
             ThemeName::Lamplight => include_str!("../assets/themes/lamplight.json"),
             ThemeName::Moss => include_str!("../assets/themes/moss.json"),
@@ -198,9 +310,24 @@ impl Source {
             ThemeName::Patrol => include_str!("../assets/themes/patrol.json"),
         })
         .expect("the bundled themes are valid");
+        let source = if theme == ThemeName::Own {
+            let own = |side| Colours::own(source.dark.clone(), source.light.clone(), side);
+            Self {
+                name: "Your own".to_owned(),
+                dark: own(look.own.dark),
+                light: own(look.own.light),
+            }
+        } else {
+            source
+        };
+        let over = |side: OwnSide, usual| match far_from(side.background.0) {
+            _ if theme != ThemeName::Own => usual,
+            0 => &look.light,
+            _ => &look.dark,
+        };
         Self {
-            dark: source.dark.under(&look.dark),
-            light: source.light.under(&look.light),
+            dark: source.dark.under(over(look.own.dark, &look.dark)),
+            light: source.light.under(over(look.own.light, &look.light)),
             ..source
         }
     }
@@ -306,6 +433,7 @@ fn show(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.dark_theme = dark;
         theme.light_theme = light;
+        theme.focus_ring = false;
     });
     apply(cx.window_appearance(), cx);
 }
@@ -337,9 +465,9 @@ pub fn dark() -> Ink {
 #[cfg(test)]
 mod tests {
     use super::Source;
-    use super::{rounded, tint};
+    use super::{colour_yours, rounded, tint};
     use crate::mods::Look;
-    use crate::settings::{Accent, ThemeName};
+    use crate::settings::{Accent, Colour, OwnSide, OwnTheme, ThemeName};
     use serde_json::Value;
     use std::collections::BTreeSet;
 
@@ -407,6 +535,136 @@ mod tests {
                 assert!(contrast >= 4.5, "{name} {button}: {contrast:.1}");
             }
         }
+    }
+
+    #[test]
+    fn line_numbers_can_be_read() {
+        for theme in themes(Accent::OfTheTheme) {
+            let highlight = &theme["highlight"];
+            let [number, behind] = ["editor.line_number", "editor.background"]
+                .map(|name| highlight[name].as_str().unwrap());
+            assert!(contrast(number, behind) >= 3., "{}", theme["name"]);
+        }
+    }
+
+    #[test]
+    fn your_messages_are_readable_in_any_colour() {
+        let steps = [0, 0x55, 0x80, 0xB0, 0xFF];
+        let colours = steps
+            .into_iter()
+            .flat_map(|red| steps.map(|green| [red, green]))
+            .flat_map(|[red, green]| steps.map(|blue| Colour(red << 16 | green << 8 | blue)));
+        for colour in colours {
+            for (band, words) in [(Some(colour), None), (None, Some(colour))] {
+                let mut look = Look::default();
+                colour_yours(&mut look, band, words);
+                let source = Source::of(ThemeName::Graphite, &look);
+                for side in [&source.dark, &source.light] {
+                    let [band, words] = ["$yours", "$yours_text"].map(|name| side.hex(name));
+                    assert!(contrast(&band, &words) >= 4.5, "{words} on {band}");
+                }
+            }
+        }
+        let mut look = Look::default();
+        colour_yours(&mut look, Some(Colour(0xFF_D000)), Some(Colour(0x10_2030)));
+        let source = Source::of(ThemeName::Moss, &look);
+        assert_eq!(source.dark.hex("$yours"), "#FFD000");
+        assert_eq!(source.dark.hex("$yours_text"), "#102030");
+    }
+
+    #[test]
+    fn an_accent_can_be_read_on_a_theme_of_your_own() {
+        for ((_, accent), background) in Accent::CHOICES
+            .into_iter()
+            .flat_map(|accent| [0, 0x80_8080, 0xFF_FFFF].map(|behind| (accent, Colour(behind))))
+        {
+            let picked = OwnSide {
+                background,
+                accent: Colour(0xFF_FFFF),
+            };
+            let mut look = Look {
+                own: OwnTheme {
+                    dark: picked,
+                    light: picked,
+                },
+                ..Look::default()
+            };
+            tint(&mut look, accent);
+            let source = Source::of(ThemeName::Own, &look);
+            for side in [&source.dark, &source.light] {
+                let of = |name: &str| side.hex(&format!("${name}"));
+                for (words, behind, least) in [
+                    ("on_accent", "accent", 4.5),
+                    ("mark", "surface", 3.),
+                    ("link", "background", 4.5),
+                ] {
+                    let contrast = contrast(&of(words), &of(behind));
+                    assert!(
+                        contrast >= least,
+                        "{words} on {behind} with {background:?} and {accent:?}: {contrast:.1}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_of_your_own_is_readable_whatever_you_pick() {
+        let steps = [0, 0x80, 0xFF];
+        let colours = steps
+            .into_iter()
+            .flat_map(|red| steps.map(|green| [red, green]))
+            .flat_map(|[red, green]| steps.map(|blue| Colour(red << 16 | green << 8 | blue)))
+            .collect::<Vec<_>>();
+        for &background in &colours {
+            for &accent in &colours {
+                let picked = OwnSide { background, accent };
+                let look = Look {
+                    own: OwnTheme {
+                        dark: picked,
+                        light: picked,
+                    },
+                    ..Look::default()
+                };
+                let made = Source::of(ThemeName::Own, &look).dark;
+                let of = |name: &str| made.hex(&format!("${name}"));
+                for (words, behind, least) in [
+                    ("text", "raised", 7.),
+                    ("muted", "raised", 4.5),
+                    ("faint", "surface", 4.5),
+                    ("link", "raised", 4.5),
+                    ("danger", "background", 4.5),
+                    ("string", "surface", 4.5),
+                    ("yours_text", "yours", 4.5),
+                    ("yours", "background", 2.),
+                    ("on_accent", "accent", 4.5),
+                    ("on_accent", "accent_hover", 4.5),
+                    ("mark", "surface", 3.),
+                    ("line_number", "background", 3.),
+                ] {
+                    let contrast = contrast(&of(words), &of(behind));
+                    assert!(
+                        contrast >= least,
+                        "{words} on {behind} with {background:?} and {accent:?}: {contrast:.1}"
+                    );
+                }
+            }
+        }
+        let black = OwnSide {
+            background: Colour(0),
+            accent: Colour(0x7F_B4D8),
+        };
+        let look = Look {
+            own: OwnTheme {
+                dark: black,
+                light: black,
+            },
+            ..Look::default()
+        };
+        assert_eq!(
+            Source::of(ThemeName::Own, &look).dark.hex("$background"),
+            "#000000"
+        );
     }
 
     #[test]

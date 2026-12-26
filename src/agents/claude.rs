@@ -27,6 +27,7 @@ struct Line {
     entrypoint: Option<String>,
     effort: Option<String>,
     is_meta: Option<bool>,
+    is_compact_summary: Option<bool>,
     is_sidechain: Option<bool>,
     compact_metadata: Option<Compacted>,
     total_lines_added: Option<u64>,
@@ -110,7 +111,7 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
     }
     let message = line.message?;
     if line.kind == "user" {
-        if line.is_meta != Some(true) {
+        if line.is_meta != Some(true) && line.is_compact_summary != Some(true) {
             head.prompt = message.content.as_ref().and_then(first_text);
         }
         return None;

@@ -7,6 +7,7 @@ use crate::agents::background::Start;
 use crate::agents::{Agent, launch, limits};
 use crate::files;
 use crate::theme::{DISPLAY_FONT, corner, ink};
+use crate::ui::parts::Pressed;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -280,6 +281,7 @@ impl Launcher {
                 let (_, glyph, name) = what.parts();
                 v_flex()
                     .id(name)
+                    .named(name)
                     .absolute()
                     .left(px(at as f32 * width))
                     .top_0()

@@ -3,6 +3,7 @@ use super::list::Picked;
 use super::{Language, inside};
 use crate::files;
 use crate::theme::{corner, ink};
+use crate::ui::parts::Pressed;
 use crate::ui::viewer::format::language;
 use crate::ui::{Hub, row, tool};
 use gpui_kit::assets::IconName;
@@ -114,6 +115,7 @@ impl Peek {
                     .map(|index| {
                         let Place { spot, preview, .. } = &this.places[index];
                         row(("peeked", index), index == this.selected, cx)
+                            .named(format!("{}:{}", files::name(&spot.path), spot.line))
                             .h(px(ROW))
                             .cursor_pointer()
                             .child(div().flex_shrink_0().child(format!(

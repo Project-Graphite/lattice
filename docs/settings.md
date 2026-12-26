@@ -7,7 +7,9 @@ Open the settings file**.
 Lattice uses the file as soon as you save it in Lattice. If you change it in another program, Lattice
 reads it when you come back to its window. When the file has a mistake, Lattice says where and keeps the
 settings it had. If you then change something on the Settings page, the file with the mistake is renamed
-to `settings.json.bad` and a new one is written.
+to `settings.json.bad` and a new one is written. When the mistake is there as Lattice starts, it says
+where, renames the file in the same way and starts with the copy it kept at the last update, or with the
+usual settings when there is none.
 
 A line you leave out has its usual value, and Lattice adds it again the next time it saves the file.
 
@@ -24,7 +26,6 @@ A line you leave out has its usual value, and Lattice adds it again the next tim
 | `editor.brackets` | `true` | Brackets have a colour for how deep they are |
 | `beacon_inside` | `true` | Runs Beacon inside Lattice when the Beacon app is closed. Without it, running Claude Code sessions show up but can't be answered here |
 | `language.servers` | `{}` | Your own [language servers](#language-servers) |
-| `debug.adapters` | `{}` | Your own [debuggers](../README.md#add-a-debugger) |
 
 The editor's switches are also in the **…** menu of an open file.
 
@@ -41,7 +42,10 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | Setting | Usual value | What it does |
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
-| `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"` or `"patrol"`. Each has a dark and a light side |
+| `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"black"` for OLED screens, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"`, `"patrol"` or `"own"` for the one you make. Each has a dark and a light side |
+| `own_theme` | `{ "dark": { "background": "#11161D", "accent": "#7FB4D8" }, "light": { "background": "#F2F5F8", "accent": "#2A5C80" } }` | The background and accent of your own theme. Lattice works out every other colour from them |
+| `your_messages` | `null` | The colour behind the messages you sent, such as `"#50505A"`. `null` is the theme's own |
+| `your_words` | `null` | The colour of their text. `null` is whatever reads best. A colour that can't be read there is made lighter or darker |
 | `accent` | `"of_the_theme"` | The colour of buttons, links, marks and your own messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | How round corners are: `"sharp"`, `"usual"` or `"round"` |
 | `compact` | `false` | Less space in the side rail, the status bar, the start page and the list of sessions |
@@ -71,6 +75,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `status_line` | `false` | Claude Code sessions you start in Lattice show the model, context and plan limits under the prompt. A status line of your own, in Claude Code's or the project's settings, stays |
 | `open_started` | `false` | A Claude Code or Codex session that starts outside Lattice opens as a tab behind the one you are in |
 | `keep_closed` | `false` | Closing the tab of an agent at work keeps it running without asking, until you close Lattice |
+| `sleep_after` | `"hour"` | How long a Claude Code session is idle before Lattice ends its program and keeps its tab: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. It needs `live_view`, and a session with work or a wake-up of its own ahead stays awake |
 | `companions` | `"nobody"` | Who walks along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the agents of the round table, `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
 | `notify_needs_you` | `true` | A notification when a session needs you |
 | `notify_finished` | `false` | A notification when a session finishes |
@@ -98,7 +103,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | Setting | Usual value | What it does |
 | --- | --- | --- |
 | `fetch_by_itself` | `false` | Fetches from the remote in the background. Switch it in the Git panel |
-| `language.trusted` | `{}` | The folders where you allowed or refused language servers and debuggers |
+| `language.trusted` | `{}` | The folders where you allowed or refused language servers |
 | `discord.agents` | `true` | With the Discord mod on, your profile names the agents that work. Switch this and the nine below under the mod in **Customise** |
 | `discord.models` | `false` | Also names their models |
 | `discord.tokens` | `false` | Also shows how many tokens you used today |
@@ -115,6 +120,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `custom.mods` | `{}` | Your own mods and what you allowed them |
 | `custom.rail` | `[]` | The order of the icons in the side bar |
 | `custom.areas` | `{}` | Where you moved panels: `"left"`, `"right"`, `"bottom"` or `"hidden"` |
+| `custom.ends` | `{}` | The icons you moved to the other end of the side bar: `"top"` or `"bottom"` |
 | `custom.shortcuts` | `{}` | The shortcuts you changed |
 
 ## Shared with the other Graphite apps

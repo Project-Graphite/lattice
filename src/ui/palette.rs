@@ -787,34 +787,56 @@ impl Render for Palette {
                     );
                 };
                 let (_, enter, _) = self.choices[index].kind.about();
+                let room = self.room(window);
+                let more = self.height + f32::from(self.scroll.offset().y) - room > EDGE;
+                let behind = cx.theme().popover;
                 this.child(
                     div()
-                        .id("choices")
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .h(glide("choices-height", self.room(window), true, window, cx))
+                        .relative()
                         .child(
                             div()
-                                .relative()
-                                .h(px(self.height))
+                                .id("choices")
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll)
+                                .h(glide("choices-height", room, true, window, cx))
                                 .child(
                                     div()
-                                        .absolute()
-                                        .left(px(8.))
-                                        .right(px(8.))
-                                        .top(glide("picked", y, true, window, cx))
-                                        .h(px(ROW))
-                                        .rounded(corner(7.))
-                                        .bg(ink.overlay),
-                                )
-                                .children(self.headings.iter().map(|(kind, y)| {
-                                    super::heading(kind.about().0, cx)
-                                        .absolute()
-                                        .top(px(y + 8.))
-                                        .left(px(16.))
-                                }))
-                                .children(rows),
-                        ),
+                                        .relative()
+                                        .h(px(self.height))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(px(8.))
+                                                .right(px(8.))
+                                                .top(glide("picked", y, true, window, cx))
+                                                .h(px(ROW))
+                                                .rounded(corner(7.))
+                                                .bg(ink.overlay),
+                                        )
+                                        .children(self.headings.iter().map(|(kind, y)| {
+                                            super::heading(kind.about().0, cx)
+                                                .absolute()
+                                                .top(px(y + 8.))
+                                                .left(px(16.))
+                                        }))
+                                        .children(rows),
+                                ),
+                        )
+                        .when(more, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .h(px(ROW))
+                                    .bg(linear_gradient(
+                                        0.,
+                                        linear_color_stop(behind, 0.),
+                                        linear_color_stop(behind.opacity(0.), 1.),
+                                    )),
+                            )
+                        }),
                 )
                 .child(
                     h_flex()

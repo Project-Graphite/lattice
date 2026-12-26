@@ -5,7 +5,7 @@ use crate::gh::{self, Board, Check, Listed, Outcome};
 use crate::git::{Repository, brief};
 use crate::theme::ink;
 use crate::ui::asker::About;
-use crate::ui::parts::{HubExt, button, one_line, plural, quiet, spawn_then, tip};
+use crate::ui::parts::{HubExt, Pressed, button, one_line, plural, quiet, spawn_then, tip};
 use crate::ui::{Open, icon, row, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
@@ -222,6 +222,7 @@ impl SourcePanel {
         let mark = |name: IconName| icon(name, 13.).text_color(ink.muted);
         match line {
             Line::NewPull => shown
+                .named("Create a pull request")
                 .child(mark(IconName::Plus))
                 .child(one_line("Create a pull request…")),
             Line::PullNote => {
@@ -233,6 +234,7 @@ impl SourcePanel {
                     .cloned()
                     .unwrap_or_default();
                 shown
+                    .named(told.clone())
                     .child(mark(IconName::TriangleAlert))
                     .child(one_line(told.clone()).text_color(ink.muted))
                     .tooltip(tip(told))
@@ -243,12 +245,13 @@ impl SourcePanel {
                 };
                 if line == Line::Pull {
                     shown
+                        .named(pull.title.clone())
                         .child(mark(IconName::GitPullRequest))
                         .child(one_line(format!("#{} {}", pull.number, pull.title)))
                         .child(aside(pull.state.to_owned()))
                 } else {
                     let comments = plural(pull.comments, "comment");
-                    shown.child(div().w(px(13.))).child(
+                    shown.named(pull.review).child(div().w(px(13.))).child(
                         one_line(format!("{} · {comments}", pull.review))
                             .text_size(px(11.5))
                             .text_color(ink.muted),
@@ -266,6 +269,7 @@ impl SourcePanel {
                     Outcome::Skipped => (IconName::CircleMinus, ink.muted, "skipped"),
                 };
                 shown
+                    .named(format!("{} {word}", check.name))
                     .child(icon(name, 13.).text_color(color))
                     .child(one_line(check.name))
                     .child(aside(word.to_owned()))
@@ -296,6 +300,7 @@ impl SourcePanel {
                 };
                 shown
                     .group("listed")
+                    .named(pull.title.clone())
                     .child(mark(IconName::GitPullRequest))
                     .child(one_line(format!("#{} {}", pull.number, pull.title)))
                     .child(aside(by))

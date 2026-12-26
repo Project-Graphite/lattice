@@ -543,19 +543,26 @@ pub fn commit_diff(root: &Path, hash: &str) -> Result<String, String> {
     )
 }
 
-fn conflict_marked(path: &Path) -> bool {
-    std::fs::read(path).is_ok_and(|text| {
-        text.split(|byte| *byte == b'\n')
-            .any(|line| line.starts_with(b"<<<<<<< "))
-    })
+fn conflict_marked(path: &Path) -> Result<bool, String> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let text = std::fs::read(path).map_err(|error| ops::told(path, error))?;
+    Ok(text
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.starts_with(b"<<<<<<< ")))
 }
 
 pub fn stage_files(root: &Path, files: &[FileChange]) -> Result<(), String> {
-    let marked = files
+    let mut marked = Vec::new();
+    for file in files
         .iter()
-        .filter(|file| file.change == Change::Conflicted && conflict_marked(&file.on_disk(root)))
-        .map(|file| file.path.as_str())
-        .collect::<Vec<_>>();
+        .filter(|file| file.change == Change::Conflicted)
+    {
+        if conflict_marked(&file.on_disk(root))? {
+            marked.push(file.path.as_str());
+        }
+    }
     if marked.is_empty() {
         stage(root, &paths(files))
     } else {
@@ -663,6 +670,20 @@ pub mod tests {
         let told = blame(&path, 2, b"ONE\ntwo\nthree\n").unwrap();
         assert!(told.contains("author Test"));
         fs::remove_dir_all(folder).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_conflicted_file_that_cannot_be_read_does_not_count_as_solved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("lattice-held-{}", std::process::id()));
+        let mut held = fs::File::options();
+        held.write(true).create_new(true).share_mode(0);
+        let held = held.open(&path).unwrap();
+        assert!(conflict_marked(&path).is_err());
+        drop(held);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(conflict_marked(&path), Ok(false));
     }
 
     #[test]

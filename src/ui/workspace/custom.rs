@@ -4,8 +4,7 @@ use super::{
     Workspace,
 };
 use crate::custom::{
-    self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut,
-    TERMINAL_SHORTCUTS,
+    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, SHORTCUTS, Shortcut, TERMINAL_SHORTCUTS,
 };
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
 use crate::features;
@@ -15,6 +14,7 @@ use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::links::runs;
 use crate::ui::motion::{self, fade, glide};
+use crate::ui::parts::Pressed;
 use crate::ui::{Hub, Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
@@ -27,7 +27,6 @@ const ANY: &str = "Workspace";
 const IN_FILE: &str = "FileTab";
 const IN_EDITOR: &str = "FileEditor > Input";
 const IN_TERMINAL: &str = "Terminal";
-const IN_DEBUG: &str = "Debug";
 const IN_CONVERSATION: [&str; 2] = ["Conversation", "Conversation > Input"];
 
 #[derive(Clone, PartialEq, Action)]
@@ -107,11 +106,6 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
             .filter(|shortcut| matches!(shortcut.action, "lattice::FocusUp" | "lattice::FocusDown"))
             .map(|shortcut| (shortcut, IN_EDITOR));
         inside.extend(file.chain(editor).chain(panes));
-    }
-    if custom.on("debug") {
-        inside.extend(DEBUG_SHORTCUTS.iter().flat_map(|shortcut| {
-            [IN_FILE, IN_EDITOR, IN_DEBUG].map(|context| (shortcut, context))
-        }));
     }
     for (shortcut, context) in inside {
         for keys in custom::keys_of(shortcut, custom) {
@@ -350,8 +344,8 @@ impl Workspace {
     pub(super) fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let [top, mut bottom] = hub.rail().map(|items| self.offered(items, cx));
-        let fits = (top.len() + bottom.len() + 2) as f32 * RAIL_STEP
+        let [top, bottom] = hub.rail().map(|items| self.offered(items, cx));
+        let fits = (top.len() + bottom.len() + 1) as f32 * RAIL_STEP
             <= f32::from(window.viewport_size().height) - AROUND_THE_BOTTOM - RAIL_EDGE;
         let compact = hub.look().compact == Some(true) || !fits;
         let step = if compact { RAIL_STEP - 6. } else { RAIL_STEP };
@@ -362,17 +356,15 @@ impl Workspace {
         };
         let gap = step - size;
         let active_page = self.active_page(cx);
-        let fixed = |key: &'static str, glyph, title: &'static str| Item {
-            key: key.into(),
-            icon: glyph,
-            title: title.into(),
+        let settings = Item {
+            key: "settings".into(),
+            icon: IconName::Settings,
+            title: "Settings".into(),
             feature: "",
         };
-        bottom.push(fixed("customise", IconName::Blocks, "Customise"));
-        bottom.push(fixed("settings", IconName::Settings, "Settings"));
         let open_panel = self.shown_in(Area::Left, window, cx);
         let notes = self.notes_shown(window, cx);
-        let button = |item: &Item, tool: bool, cx: &mut Context<Self>| {
+        let button = |item: &Item, cx: &mut Context<Self>| {
             let on = open_panel.as_ref() == Some(&item.key)
                 || active_page.as_ref() == Some(&item.key)
                 || (item.key == "notes" && notes);
@@ -380,6 +372,8 @@ impl Workspace {
             let badge = self.badge(&item.key, cx);
             let button = div()
                 .id(item.key.clone())
+                .pressable(item.title.clone(), ink)
+                .aria_toggled(on.into())
                 .relative()
                 .flex_shrink_0()
                 .size(px(size))
@@ -394,13 +388,14 @@ impl Workspace {
                     if on { style } else { style.bg(ink.raised) }
                 })
                 .child(icon(item.icon, 17.))
-                .children(badge.map(|badge| badge.top(px(6.)).right(px(6.))))
+                .children(badge.map(|badge| badge.top(px(3.)).right(px(3.))))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.pressed(&key, window, cx)));
-            match item.key.as_ref() {
-                "customise" | "settings" => button,
-                _ => self.movable(button, item, Area::Left, tool, cx),
+            if item.key == settings.key {
+                return button;
             }
+            let tool = item.key == "notes" || Panel::of(&item.key).is_none();
+            self.movable(button, item, Area::Left, tool, cx)
         };
         let slot = |place: Div| {
             place
@@ -427,54 +422,50 @@ impl Workspace {
                         .bg(ink.mark),
                 )
         };
-        let place = |items: &[Item], key: Option<&SharedString>| {
-            key.and_then(|key| items.iter().position(|item| item.key == *key))
-        };
-        let panel_mark = place(&top, open_panel.as_ref()).map(|at| {
-            slot(div().top(glide(
-                "rail-panel",
-                RAIL_EDGE + at as f32 * step,
-                true,
-                window,
-                cx,
-            )))
-        });
-        let view_mark = place(&bottom, active_page.as_ref()).map(|at| {
-            slot(div().bottom(glide(
-                "rail-view",
-                RAIL_EDGE + (bottom.len() - 1 - at) as f32 * step,
-                true,
-                window,
-                cx,
-            )))
-        });
-        let notes_mark = place(&bottom, Some(&"notes".into()))
-            .filter(|_| notes)
-            .map(|at| slot(div().bottom(px(RAIL_EDGE + (bottom.len() - 1 - at) as f32 * step))));
-        let top = top
-            .iter()
-            .map(|item| button(item, false, cx))
-            .collect::<Vec<_>>();
+        let mark =
+            |name: &'static str, key: Option<&SharedString>, window: &mut Window, cx: &mut App| {
+                let place = |items: &[Item]| items.iter().position(|item| Some(&item.key) == key);
+                if let Some(at) = place(&top) {
+                    let down = RAIL_EDGE + at as f32 * step;
+                    Some(slot(div().top(glide(
+                        (name, 0_u32),
+                        down,
+                        true,
+                        window,
+                        cx,
+                    ))))
+                } else {
+                    let up = gap + (bottom.len() - 1 - place(&bottom)?) as f32 * step;
+                    Some(slot(div().bottom(glide(
+                        (name, 1_u32),
+                        up,
+                        true,
+                        window,
+                        cx,
+                    ))))
+                }
+            };
+        let marks = [
+            mark("rail-panel", open_panel.as_ref(), window, cx),
+            mark("rail-view", active_page.as_ref(), window, cx),
+            mark("rail-notes", notes.then_some(&"notes".into()), window, cx),
+        ];
+        let on_settings = (active_page.as_ref() == Some(&settings.key))
+            .then(|| fade("settings-mark", slot(div().top_0())));
+        let top = top.iter().map(|item| button(item, cx)).collect::<Vec<_>>();
         let bottom = bottom
             .iter()
-            .map(|item| button(item, true, cx))
+            .map(|item| button(item, cx))
             .collect::<Vec<_>>();
+        let settings = button(&settings, cx);
         v_flex()
             .id("rail")
             .drag_over::<CarriedPanel>({
                 let shade = ink.raised;
-                move |style, carried, _, _| {
-                    if carried.panel && carried.tool {
-                        style
-                    } else {
-                        style.bg(shade)
-                    }
-                }
+                move |style, _, _, _| style.bg(shade)
             })
             .on_drop(cx.listener(|this, carried: &CarriedPanel, window, cx| {
-                if !(carried.panel && carried.tool) {
-                    this.land_item(carried, Area::Left, None, window, cx);
-                }
+                this.land_item(carried, Area::Left, None, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -486,25 +477,44 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .flex_shrink_0()
-            .overflow_y_scroll()
             .bg(ink.surface)
             .border_r_1()
             .border_color(ink.outline)
             .child(
+                div()
+                    .id("rail-icons")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .relative()
+                            .w_full()
+                            .min_h_full()
+                            .flex_shrink_0()
+                            .items_center()
+                            .pt(px(RAIL_EDGE))
+                            .pb(px(gap))
+                            .gap(px(gap))
+                            .children(
+                                marks
+                                    .into_iter()
+                                    .enumerate()
+                                    .filter_map(|(at, mark)| Some(fade(("rail-mark", at), mark?))),
+                            )
+                            .children(top)
+                            .child(div().flex_1())
+                            .children(bottom),
+                    ),
+            )
+            .child(
                 v_flex()
                     .relative()
-                    .w_full()
-                    .min_h_full()
                     .flex_shrink_0()
                     .items_center()
-                    .py_2()
-                    .gap(px(gap))
-                    .children(panel_mark.map(|mark| fade("panel-mark", mark)))
-                    .children(view_mark.map(|mark| fade("view-mark", mark)))
-                    .children(notes_mark.map(|mark| fade("notes-mark", mark)))
-                    .children(top)
-                    .child(div().flex_1())
-                    .children(bottom),
+                    .pb(px(RAIL_EDGE))
+                    .children(on_settings)
+                    .child(settings),
             )
     }
 }

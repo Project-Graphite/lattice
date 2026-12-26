@@ -69,6 +69,14 @@ impl Step {
         }
     }
 
+    pub fn line(&self) -> String {
+        if self.detail.is_empty() || self.detail.starts_with('{') {
+            self.name.clone()
+        } else {
+            format!("{}: {}", self.name, self.detail)
+        }
+    }
+
     pub fn print(&mut self, piece: &str) {
         self.printed.push_str(&plain(piece));
         if self.printed.len() > 2 * PRINTED_BYTES {

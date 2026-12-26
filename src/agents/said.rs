@@ -112,6 +112,7 @@ impl Listener {
                 )?;
                 transaction.execute("DELETE FROM talk WHERE id = ?1", [id])?;
             }
+            transaction.execute("INSERT INTO words (words) VALUES ('optimize')", [])?;
             transaction.commit()?;
             for (path, _) in &gone {
                 self.known.remove(path);

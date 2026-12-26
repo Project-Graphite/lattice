@@ -14,7 +14,6 @@ mod cards;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;
-mod debug;
 mod direct;
 mod discord;
 mod docks;
@@ -53,6 +52,7 @@ mod scripts;
 mod search;
 mod seats;
 mod settings;
+mod shades;
 #[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
 mod snippets;
@@ -314,6 +314,18 @@ fn main() {
     };
     let returned = install.as_ref().is_ok_and(Install::returned);
     let settings = match settings::begin(&paths.settings, &paths.state, returned) {
+        Err(mistake) if !trying && mistake.kind() == ErrorKind::InvalidData => {
+            match settings::begin_without(&paths.settings, &paths.state) {
+                Ok((settings, with)) => {
+                    system::tell(&format!(
+                        "There is a mistake in {mistake}\n\nLattice starts with {with}. Your file is now {}",
+                        paths.settings.with_extension(settings::BAD).display()
+                    ));
+                    settings
+                }
+                Err(error) => return system::tell(&error.to_string()),
+            }
+        }
         Ok(settings) => settings,
         Err(error) => return system::tell(&error.to_string()),
     };

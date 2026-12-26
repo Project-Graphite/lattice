@@ -1,20 +1,22 @@
-use super::controls::{ticks, toggle};
-use super::customised::{ModPart, mod_icon};
+use super::controls::{columns, ticks, toggle};
+use super::customised::{Item, ModPart, mod_icon};
 use super::parts::{
     HubExt, ask_for_folders, button, confirm, headline, one_line, picks, quiet, small_button,
     spawn_then, tinted,
 };
+use super::preferences::look::LookSettings;
+use super::preferences::wanted;
 use super::workspace::ResetLayout;
 use super::{Hub, Open, heading, icon, lasted, now_ms, segments, setting, tool};
 use crate::agents::Agent;
 use crate::agents::options::Picks;
 use crate::ask::{self, Level};
 use crate::custom::{
-    self, Custom, DEBUG_SHORTCUTS, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS,
-    TERMINAL_SHORTCUTS, WORKSPACES,
+    self, Custom, EDITOR_SHORTCUTS, FILE_SHORTCUTS, FIXED, GROUPS, SHORTCUTS, TERMINAL_SHORTCUTS,
+    WORKSPACES,
 };
 use crate::discord::LINK;
-use crate::docks::Area;
+use crate::docks::{Area, End};
 use crate::features::{self, Check, FEATURES, Feature};
 use crate::live::Activity;
 use crate::mods::{self, Mod, Run};
@@ -37,6 +39,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const EVERYDAY: usize = 8;
+const CARDS: Size<Pixels> = size(px(8.), px(8.));
+const PLACES: [(&str, Area, End); 5] = [
+    ("Top of the bar", Area::Left, End::Top),
+    ("Bottom of the bar", Area::Left, End::Bottom),
+    ("Right side", Area::Right, End::Top),
+    ("Below", Area::Bottom, End::Top),
+    ("Hidden", Area::Hidden, End::Top),
+];
 const EXAMPLES: [(&str, &str, &str); 2] = [
     (
         "github-pull-requests",
@@ -52,9 +62,11 @@ const EXAMPLES: [(&str, &str, &str); 2] = [
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
+    Look,
+    SideBar,
     Features,
+    Shortcuts,
     Mods,
-    Layout,
     Ask,
 }
 
@@ -76,7 +88,7 @@ struct Form {
 
 #[derive(Clone)]
 struct Dragged {
-    group: usize,
+    is_icon: bool,
     key: SharedString,
     icon: IconName,
     title: SharedString,
@@ -120,6 +132,8 @@ impl Found {
 pub struct Customise {
     hub: Entity<Hub>,
     section: Section,
+    look: Entity<LookSettings>,
+    landing: Option<(ElementId, bool)>,
     open: HashSet<String>,
     found: Option<Found>,
     form: Option<Form>,
@@ -171,6 +185,10 @@ fn note(text: impl Into<SharedString>, cx: &App) -> Div {
     quiet(12.5, text.into(), cx)
 }
 
+fn place_id(key: &str, area: Area) -> SharedString {
+    format!("{key} in {}", area.name()).into()
+}
+
 fn title_block(title: &'static str, text: &'static str, cx: &App) -> Div {
     v_flex()
         .gap_1()
@@ -199,8 +217,10 @@ impl Customise {
                     }
                 }),
             ],
+            look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             hub,
-            section: Section::Features,
+            section: Section::Look,
+            landing: None,
             open: HashSet::new(),
             found: None,
             form: None,
@@ -364,12 +384,15 @@ impl Customise {
             .map(|feature| self.feature(feature, cx))
             .collect::<Vec<_>>();
         let on_discord = mods && self.hub.read(cx).settings.custom.on("discord");
-        div()
-            .grid()
-            .grid_cols(2)
+        v_flex()
             .gap_2()
-            .children(rows)
-            .children(on_discord.then(|| self.on_discord(cx).col_span_full()))
+            .child(columns(
+                if mods { "built-in-mods" } else { "features" },
+                330.,
+                CARDS,
+                rows,
+            ))
+            .children(on_discord.then(|| self.on_discord(cx)))
     }
 
     fn on_discord(&self, cx: &mut Context<Self>) -> Div {
@@ -493,111 +516,203 @@ impl Customise {
             .child(self.rows(false, cx))
     }
 
-    fn move_on_rail(
+    fn drop_in(
         &mut self,
         dragged: &Dragged,
-        group: usize,
-        onto: &str,
+        area: Area,
+        end: End,
+        onto: Option<&Item>,
         cx: &mut Context<Self>,
     ) {
-        if dragged.group != group {
+        let landing = self.landing.take();
+        if dragged.key == "customise" && !matches!(area, Area::Left | Area::Hidden)
+            || onto.is_some_and(|item| item.key == dragged.key)
+        {
             return;
         }
+        let onto = onto.map(|item| {
+            let id = ElementId::from(place_id(&item.key, area));
+            let after = landing.is_some_and(|(known, after)| after && known == id);
+            (item.key.as_ref(), after)
+        });
         self.hub.update(cx, |hub, cx| {
-            let area = hub.custom().area(&dragged.key);
-            hub.arrange(&dragged.key, group == 0, area, Some(onto), cx);
+            hub.settle((&dragged.key, dragged.is_icon), area, end, onto, cx);
         });
     }
 
-    fn area_picker(&self, key: SharedString, panel: bool, cx: &App) -> impl IntoElement + use<> {
-        let area = self.hub.read(cx).custom().area(&key);
-        let hub = self.hub.clone();
-        small_button(SharedString::from(format!("area-{key}")), area.name())
-            .ghost()
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for known in [Area::Left, Area::Right, Area::Bottom, Area::Hidden] {
+    fn place_menu(&self, item: &Item, now: usize) -> impl IntoElement + use<> {
+        let (hub, key) = (self.hub.clone(), item.key.clone());
+        tool(
+            SharedString::from(format!("place-{now}-{key}")),
+            IconName::Ellipsis,
+            "Choose its place",
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            PLACES
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (_, area, _))| {
+                    key != "customise" || matches!(area, Area::Left | Area::Hidden)
+                })
+                .fold(menu, |menu, (at, (name, area, end))| {
                     let (hub, key) = (hub.clone(), key.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(known.name())
-                            .checked(known == area)
-                            .on_click(move |_, _, cx| {
-                                hub.update(cx, |hub, cx| {
-                                    hub.arrange(&key, panel, known, Some(&key), cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+                    menu.item(PopupMenuItem::new(name).checked(at == now).on_click(
+                        move |_, _, cx| {
+                            hub.update(cx, |hub, cx| {
+                                let is_icon = PLACES[now].1 == Area::Left;
+                                hub.settle((&key, is_icon), area, end, Some((&key, false)), cx);
+                            });
+                        },
+                    ))
+                })
+        })
     }
 
-    fn layout(&self, cx: &mut Context<Self>) -> Div {
+    fn placed(
+        &self,
+        item: Item,
+        at: usize,
+        (area, end): (Area, End),
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ink = ink(cx);
+        let id = ElementId::from(place_id(&item.key, area));
+        let after = self
+            .landing
+            .as_ref()
+            .and_then(|(known, after)| (*known == id).then_some(*after));
+        let (over, passed, menu) = (item.key.clone(), id.clone(), self.place_menu(&item, at));
+        let dragged = Dragged {
+            is_icon: area == Area::Left,
+            key: item.key.clone(),
+            icon: item.icon,
+            title: item.title.clone(),
+        };
+        h_flex()
+            .id(id)
+            .h(px(34.))
+            .pl_2()
+            .pr_1()
+            .gap_2p5()
+            .rounded(corner(7.))
+            .border_y_1()
+            .border_color(transparent_black())
+            .cursor_grab()
+            .text_size(px(13.))
+            .hover(|style| style.bg(ink.raised))
+            .child(icon(item.icon, 15.).text_color(ink.muted))
+            .child(one_line(item.title.clone()))
+            .child(menu)
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+                    if !event.bounds.contains(&event.event.position) {
+                        return;
+                    }
+                    let after = event.event.position.y >= event.bounds.center().y;
+                    let landing = Some((passed.clone(), after));
+                    if this.landing != landing {
+                        this.landing = landing;
+                        cx.notify();
+                    }
+                }),
+            )
+            .drag_over::<Dragged>(move |style, dragged, _, _| {
+                if dragged.key == over {
+                    return style;
+                }
+                let style = style.border_color(ink.text);
+                if after == Some(true) {
+                    style.border_t_0()
+                } else {
+                    style.border_b_0()
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+                this.drop_in(dragged, area, end, Some(&item), cx);
+            }))
+    }
+
+    fn side_bar(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let groups = [hub.panels(), hub.tools()];
-        let rail = groups.into_iter().enumerate().map(|(group, items)| {
-            let name = ["Panels, and where each one sits", "Pages and tools"][group];
-            v_flex()
-                .flex_1()
-                .gap_1()
-                .child(note(name, cx))
-                .child(card(cx).children(items.into_iter().map(|item| {
-                    let dragged = Dragged {
-                        group,
-                        key: item.key.clone(),
-                        icon: item.icon,
-                        title: item.title.clone(),
-                    };
-                    let onto = item.key.clone();
-                    let picker = (group == 0 || item.key != "notes")
-                        .then(|| self.area_picker(item.key.clone(), group == 0, cx));
-                    h_flex()
-                        .id(item.key.clone())
-                        .h(px(34.))
-                        .px_3()
-                        .gap_2p5()
-                        .cursor_grab()
-                        .text_size(px(13.))
-                        .hover(|style| style.bg(ink.raised))
-                        .child(icon(IconName::GripVertical, 13.).text_color(ink.faint))
-                        .child(icon(item.icon, 14.).text_color(ink.muted))
-                        .child(one_line(item.title.clone()))
-                        .children(picker)
-                        .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                        .drag_over::<Dragged>(move |style, dragged, _, _| {
-                            if dragged.group == group {
-                                style.bg(ink.overlay)
-                            } else {
-                                style
-                            }
-                        })
-                        .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
-                            this.move_on_rail(dragged, group, &onto, cx);
-                        }))
-                })))
-        });
-        let rail = rail.collect::<Vec<_>>();
-        v_flex()
-            .gap_6()
-            .child(
+        let [top, bottom] = hub.rail();
+        let away = |area| {
+            let mut items = hub.panels_in(area);
+            items.extend(hub.tools_in(area));
+            items
+        };
+        let mut hidden = hub.icons();
+        hidden.retain(|item| hub.custom().area(&item.key) == Area::Hidden);
+        let places = [top, bottom, away(Area::Right), away(Area::Bottom), hidden];
+        let places = PLACES
+            .into_iter()
+            .zip(places)
+            .enumerate()
+            .map(|(at, ((name, area, end), items))| {
+                let is_empty = items.is_empty();
                 v_flex()
-                    .gap_3()
-                    .child(title_block(
-                        "Side rail",
-                        "Drag to change the order, and choose where each one sits. You can also right-click or drag the icons themselves.",
-                        cx,
-                    ))
+                    .id(name)
+                    .flex_grow(1.)
+                    .flex_basis(px(200.))
+                    .min_h(px(132.))
+                    .p_2()
+                    .gap_0p5()
+                    .rounded(corner(10.))
+                    .border_1()
+                    .border_color(ink.outline_strong)
+                    .drag_over::<Dragged>(move |style, _, _, _| style.border_color(ink.muted))
+                    .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+                        this.drop_in(dragged, area, end, None, cx);
+                    }))
                     .child(
-                        h_flex().child(
-                            button("reset-layout", "Reset the layout")
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(ResetLayout), cx);
-                                }),
-                        ),
+                        div()
+                            .px_2()
+                            .pt_1()
+                            .pb_2()
+                            .text_size(px(12.5))
+                            .text_color(ink.muted)
+                            .child(name),
                     )
-                    .child(h_flex().items_start().gap_3().children(rail)),
+                    .children(
+                        items
+                            .into_iter()
+                            .map(|item| self.placed(item, at, (area, end), cx)),
+                    )
+                    .when(is_empty, |this| {
+                        this.child(note("Drag an icon here", cx).px_2())
+                    })
+                    .when(at == 1, |this| {
+                        this.child(div().flex_1()).child(
+                            h_flex()
+                                .h(px(34.))
+                                .pl_2()
+                                .pr_3()
+                                .gap_2p5()
+                                .text_size(px(13.))
+                                .text_color(ink.muted)
+                                .child(icon(IconName::Settings, 15.))
+                                .child(one_line("Settings"))
+                                .child(icon(IconName::Lock, 12.)),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .gap_3()
+            .child(note(
+                "Drag an icon to where you want it, or hide it. You can also drag and right-click the icons themselves. Settings stays, and opens this page when Customise is hidden.",
+                cx,
+            ))
+            .child(h_flex().flex_wrap().items_stretch().gap_2().children(places))
+            .child(
+                h_flex().child(
+                    button("reset-layout", "Reset the layout")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ResetLayout), cx);
+                        }),
+                ),
             )
-            .child(self.shortcuts(cx))
     }
 
     fn shortcut_rows(&self, cx: &App) -> Vec<(SharedString, SharedString, Vec<String>)> {
@@ -614,7 +729,6 @@ impl Customise {
             })
             .chain(TERMINAL_SHORTCUTS)
             .chain(in_files)
-            .chain(DEBUG_SHORTCUTS.iter().filter(|_| custom.on("debug")))
             .map(|shortcut| {
                 (
                     shortcut.action.into(),
@@ -753,9 +867,9 @@ impl Customise {
                 let altered = changed.contains_key(action.as_ref());
                 let (change, reset) = (action.clone(), action.clone());
                 v_flex()
-                    .px_3()
                     .py_1()
-                    .when(at > 0, |this| this.border_t_1().border_color(ink.outline))
+                    .border_b_1()
+                    .border_color(ink.outline)
                     .child(
                         h_flex()
                             .min_h(px(28.))
@@ -804,13 +918,13 @@ impl Customise {
         let lines = lines.collect::<Vec<_>>();
         v_flex()
             .gap_3()
-            .child(title_block(
-                "Shortcuts",
+            .child(note(
                 "Inside a terminal, a plain Ctrl and letter goes to the program there. Add Shift or Alt to reach Lattice from a terminal.",
                 cx,
             ))
             .child(
                 Input::new(&self.find)
+                    .max_w(px(520.))
                     .cleanable(true)
                     .prefix(icon(IconName::Search, 14.).text_color(ink.muted)),
             )
@@ -818,7 +932,7 @@ impl Customise {
                 if lines.is_empty() {
                     this.child(note("No shortcut matches. Try another word or its keys.", cx))
                 } else {
-                    this.child(card(cx).children(lines))
+                    this.child(columns("shortcuts", 460., size(px(40.), px(0.)), lines))
                 }
             })
             .child(
@@ -1179,8 +1293,10 @@ impl Customise {
                             .on_click(move |_, _, cx| cx.open_with_system(&folder)),
                     ),
             )
-            .children(self.form.as_ref().map(|form| self.form(form, cx)))
-            .children(cards)
+            .children(self.form.as_ref().map(|form| self.form(form, cx).max_w(px(760.))))
+            .when(!cards.is_empty(), |this| {
+                this.child(columns("own-mods", 480., CARDS, cards))
+            })
             .when(!examples.is_empty(), |this| {
                 this.child(
                     h_flex()
@@ -1345,10 +1461,7 @@ impl Customise {
             this.level = level;
             cx.notify();
         });
-        v_flex()
-            .gap_6()
-            .child(
-                v_flex()
+        let request = v_flex()
                     .gap_3()
                     .child(note(
                         "Say what you want in your own words. A session opens in its own tab, where you see what the agent does and answer it.",
@@ -1402,10 +1515,8 @@ impl Customise {
                                 .disabled(self.preparing || agent.is_none())
                                 .on_click(cx.listener(|this, _, window, cx| this.change_it(window, cx))),
                         ),
-                    ),
-            )
-            .child(
-                v_flex()
+                    );
+        let version = v_flex()
                     .gap_3()
                     .child(title_block(
                         "Your version",
@@ -1434,8 +1545,13 @@ impl Customise {
                                     .on_click(cx.listener(|this, _, _, cx| this.look_around(cx))),
                             ),
                     )
-                    .when(!self.ready, |this| this.child(note("No newer build yet", cx))),
-            )
+                    .when(!self.ready, |this| this.child(note("No newer build yet", cx)));
+        div().child(columns(
+            "asking",
+            520.,
+            size(px(48.), px(32.)),
+            [request, version],
+        ))
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -1494,7 +1610,7 @@ impl Customise {
                         &hub,
                         "Import this customisation?",
                         format!(
-                            "It replaces your features, rail, shortcuts and look. Mods with these names are replaced and arrive turned off: {}",
+                            "It replaces your features, side bar, shortcuts and look. Mods with these names are replaced and arrive turned off: {}",
                             if names.is_empty() { "none" } else { &names }
                         ),
                         "Import",
@@ -1528,7 +1644,7 @@ impl Customise {
         confirm(
             &self.hub,
             "Reset to standard?",
-            "Every feature goes back on, the rail and shortcuts go back to standard and every mod is turned off. Mod folders are kept.".to_owned(),
+            "Every feature goes back on, the side bar and shortcuts go back to standard and every mod is turned off. The look and the mod folders are kept.".to_owned(),
             "Reset",
             |hub, _, cx| {
                 hub.change_settings(
@@ -1568,10 +1684,13 @@ impl Render for Customise {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let plain = self.hub.read(cx).plain;
+        wanted::show_everything(cx);
         let body = match self.section {
+            Section::Look => div().child(self.look.clone()),
+            Section::SideBar => self.side_bar(cx),
             Section::Features => self.features(cx),
+            Section::Shortcuts => self.shortcuts(cx),
             Section::Mods => self.mods(cx),
-            Section::Layout => self.layout(cx),
             Section::Ask => self.ask(cx),
         };
         let tool_button = |id: &'static str, label: &'static str, glyph: IconName| {
@@ -1583,8 +1702,6 @@ impl Render for Customise {
             .overflow_y_scroll()
             .child(
                 v_flex()
-                    .max_w(px(760.))
-                    .mx_auto()
                     .p_8()
                     .gap_5()
                     .child(
@@ -1627,9 +1744,11 @@ impl Render for Customise {
                     })
                     .child(h_flex().child(segments(
                         &[
+                            ("Look", Section::Look),
+                            ("Side bar", Section::SideBar),
                             ("Features", Section::Features),
+                            ("Shortcuts", Section::Shortcuts),
                             ("Mods", Section::Mods),
-                            ("Rail and shortcuts", Section::Layout),
                             ("Ask an agent", Section::Ask),
                         ],
                         self.section,

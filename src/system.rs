@@ -232,12 +232,6 @@ pub fn is_running(pid: u32) -> bool {
     })
 }
 
-pub fn end(pid: u32) {
-    if let Some(process) = open(pid, PROCESS_TERMINATE) {
-        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-    }
-}
-
 pub fn end_if_it_stays(pid: u32) {
     if let Some(process) = open(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE) {
         std::thread::spawn(move || unsafe {
@@ -287,8 +281,7 @@ pub fn lineage(pid: u32) -> Vec<(u32, String)> {
         let name = entry.szExeFile.split(|&unit| unit == 0).next();
         lineage.push((child, String::from_utf16_lossy(name.unwrap_or_default())));
         let parent = entry.th32ParentProcessID;
-        if !matches!((created(parent), created(child)), (Some(first), Some(then)) if first <= then)
-        {
+        if created(parent) > created(child) {
             break;
         }
         child = parent;
@@ -369,13 +362,22 @@ fn date(time: &SYSTEMTIME) -> (i64, i64, i64) {
     )
 }
 
-pub fn local_date(ms: u64) -> (i64, i64, i64) {
+fn local(ms: u64) -> SYSTEMTIME {
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {
         FileTimeToSystemTime(&ticks((ms + FILETIME_AT_1970_MS) * 10_000), &mut utc);
         SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local);
     }
-    date(&local)
+    local
+}
+
+pub fn local_date(ms: u64) -> (i64, i64, i64) {
+    date(&local(ms))
+}
+
+pub fn local_time(ms: u64) -> String {
+    let at = local(ms);
+    format!("{:02}:{:02}", at.wHour, at.wMinute)
 }
 
 pub fn date_in(days: u64) -> (i64, i64, i64) {

@@ -1,5 +1,5 @@
 use super::Shown;
-use super::media::Picture;
+use super::media::{Picture, linked};
 use crate::office::ending;
 use crate::ui::Hub;
 use crate::ui::links::open_link;
@@ -61,6 +61,7 @@ pub enum Preview {
     Text {
         state: Entity<TextViewState>,
         hub: Entity<Hub>,
+        root: PathBuf,
         folder: PathBuf,
         notebook: bool,
     },
@@ -73,15 +74,18 @@ impl Preview {
         rich: Rich,
         hub: Entity<Hub>,
         path: &Path,
+        root: Option<PathBuf>,
         editor: &Entity<EditorState>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
         let value = editor.read(cx).value();
+        let folder = path.parent().map(Path::to_owned).unwrap_or_default();
         let text = |notebook: bool, cx: &mut App| Self::Text {
             state: cx.new(|cx| TextViewState::markdown(&shown(&value, notebook), cx)),
             hub: hub.clone(),
-            folder: path.parent().map(Path::to_owned).unwrap_or_default(),
+            root: root.unwrap_or_else(|| folder.clone()),
+            folder,
             notebook,
         };
         match rich {
@@ -129,23 +133,20 @@ impl Preview {
     pub fn element(&self) -> AnyElement {
         match self {
             Self::Text {
-                state, hub, folder, ..
+                state,
+                hub,
+                root,
+                folder,
+                ..
             } => {
-                let (hub, folder, images) = (hub.clone(), folder.clone(), folder.clone());
+                let (root, images) = (root.clone(), folder.clone());
+                let (hub, folder) = (hub.clone(), folder.clone());
                 div()
                     .id("preview")
                     .size_full()
                     .child(
                         TextView::new(state)
-                            .image_source(move |link| {
-                                if link.starts_with("data:") {
-                                    super::media::inline_picture(link)
-                                } else if link.contains("://") {
-                                    link.clone().into()
-                                } else {
-                                    images.join(link.as_ref()).into()
-                                }
-                            })
+                            .image_source(move |link| linked(link, Some((&root, &images))))
                             .selectable(true)
                             .scrollable(true)
                             .on_link_click(move |link, _, _, cx| {

@@ -1,3 +1,4 @@
+use crate::local_history::{self, Why};
 use crate::mailbox::locked;
 use crate::{files, git};
 use regex::{Regex, RegexBuilder};
@@ -453,6 +454,7 @@ pub fn replace(
     only: Option<usize>,
     with: &With,
     searched: SystemTime,
+    data: &Path,
 ) -> Result<Change, String> {
     let name = &file.name;
     let problem = |error: std::io::Error| format!("{name}: {error}");
@@ -472,7 +474,9 @@ pub fn replace(
         None => &file.hits,
     };
     let after = replaced(&before, hits, with).ok_or_else(stale)?;
-    files::write(&file.path, &after).map_err(problem)?;
+    local_history::keep_bytes(data, &file.path, &before, Why::Replaced)
+        .and_then(|()| files::write(&file.path, &after))
+        .map_err(problem)?;
     Ok(Change {
         path: file.path.clone(),
         before,
@@ -598,6 +602,7 @@ mod tests {
                 "lattice-search-{repository}-{}",
                 std::process::id()
             ));
+            let data = root.with_extension("data");
             fs::create_dir_all(root.join("sub")).unwrap();
             if repository {
                 git::run(&root, &["init", "-q"]).unwrap();
@@ -641,12 +646,12 @@ mod tests {
             .unwrap();
             let first = &results.files[0];
             let plus = With::new(&query("-dash"), "+").unwrap();
-            let one = replace(first, Some(1), &plus, results.started).unwrap();
+            let one = replace(first, Some(1), &plus, results.started, &data).unwrap();
             assert_eq!(
                 fs::read_to_string(root.join("a.txt")).unwrap(),
                 "\u{feff}-dash (x) Dash\r\nother\r\n+\r\n"
             );
-            assert!(replace(first, None, &plus, results.started).is_err());
+            assert!(replace(first, None, &plus, results.started, &data).is_err());
             undo(std::slice::from_ref(&one)).unwrap();
             assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), windows);
             let results = run(
@@ -656,7 +661,7 @@ mod tests {
             )
             .unwrap();
             let nothing = With::new(&query("-dash"), "").unwrap();
-            let all = replace(&results.files[0], None, &nothing, results.started).unwrap();
+            let all = replace(&results.files[0], None, &nothing, results.started, &data).unwrap();
             assert_eq!(
                 fs::read_to_string(root.join("a.txt")).unwrap(),
                 "\u{feff} (x) Dash\r\nother\r\n\r\n"
@@ -664,6 +669,13 @@ mod tests {
             fs::write(root.join("a.txt"), "edited").unwrap();
             assert!(undo(std::slice::from_ref(&all)).is_err());
             assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "edited");
+            let kept = local_history::versions(&data, &root.join("a.txt"));
+            assert_eq!(kept[0].why, Why::Replaced);
+            assert_eq!(
+                local_history::contents(&kept[0].file).unwrap(),
+                windows.as_bytes()
+            );
+            fs::remove_dir_all(&data).unwrap();
             fs::remove_dir_all(&root)
                 .or_else(|_| remove_read_only(&root))
                 .unwrap();

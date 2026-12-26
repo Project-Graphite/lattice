@@ -440,6 +440,7 @@ impl NotesPanel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Here;
     use super::*;
     use crate::custom::Custom;
     use crate::settings::{Settings, State};
@@ -691,6 +692,54 @@ mod tests {
             });
         }
         window.run_until_parked();
+        closed(panel, window, folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_still_being_written_is_saved_when_strata_is_disconnected(cx: &mut TestAppContext) {
+        let (address, told) = strata_that_keeps_everything();
+        let (panel, window, folder) = opened("disconnected", &address, cx);
+        panel.update_in(window, |panel, window, cx| {
+            panel.write("first", window, cx);
+            panel.forget(cx);
+            assert!(panel.editing.is_none() && !panel.connected());
+        });
+        window.run_until_parked();
+        let saved = told.try_iter().collect::<Vec<_>>();
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0].1.contains(r#""text":"first""#));
+        closed(panel, window, folder);
+    }
+
+    #[gpui_kit::test]
+    fn what_each_window_keeps_with_a_file_stays_and_shows_in_the_others(cx: &mut TestAppContext) {
+        let (address, _told) = strata_that_keeps_everything();
+        let (panel, window, folder) = opened("windows", &address, cx);
+        let desk = panel.read_with(window, |panel, _| panel.desk.clone());
+        let other = window.update(|window, cx| cx.new(|cx| NotesPanel::new(desk, window, cx)));
+        for (panel, id) in [(&panel, "gate"), (&other, "quince")] {
+            panel.update(window, |panel, cx| {
+                panel.tab = Some(Here {
+                    key: "file:plan.md".to_owned(),
+                    what: "file",
+                    name: "plan.md".to_owned(),
+                });
+                let note = serde_json::from_str::<Note>(&QUICK.replace("n0", id)).unwrap();
+                panel.keep_here(&as_page(&note, true), cx);
+            });
+        }
+        window.run_until_parked();
+        for panel in [&panel, &other] {
+            panel.read_with(window, |panel, _| {
+                let mut kept = panel.pins["file:plan.md"]
+                    .iter()
+                    .map(|page| page.id.as_str())
+                    .collect::<Vec<_>>();
+                kept.sort_unstable();
+                assert_eq!(kept, ["gate", "quince"]);
+            });
+        }
+        drop(other);
         closed(panel, window, folder);
     }
 

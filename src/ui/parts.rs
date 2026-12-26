@@ -267,6 +267,24 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
+pub trait Pressed: StatefulInteractiveElement {
+    fn named(self, name: impl Into<SharedString>) -> Self {
+        self.role(Role::Button).aria_label(name)
+    }
+
+    fn pressable(self, name: impl Into<SharedString>, ink: &Ink) -> Self {
+        let line = BoxShadow::new(px(0.), px(0.), ink.text)
+            .spread_radius(px(1.5))
+            .inset();
+        self.named(name)
+            .tab_index(0)
+            .focus_visible(|style| style.border_color(ink.text).shadow(vec![line]))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    }
+}
+
+impl Pressed for Stateful<Div> {}
+
 pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
     div()
         .id(id)
@@ -283,5 +301,61 @@ pub fn plural(count: usize, one: &str) -> String {
         format!("1 {one}")
     } else {
         format!("{count} {one}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    struct Bench {
+        focus: FocusHandle,
+        pressed: usize,
+    }
+
+    impl Render for Bench {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("gate")
+                        .pressable("Open the gate", ink(cx))
+                        .size(px(40.))
+                        .on_click(cx.listener(|this, _, _, _| this.pressed += 1)),
+                )
+                .child(div().track_focus(&self.focus).size(px(40.)))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_pressable_element_works_by_keyboard_and_a_click_leaves_the_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let (bench, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Bench { focus, pressed: 0 }
+        });
+        cx.run_until_parked();
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+        bench.update_in(cx, |bench, window, cx| {
+            assert_eq!(bench.pressed, 1);
+            assert!(bench.focus.is_focused(window));
+            window.focus_next(cx);
+            assert!(!bench.focus.is_focused(window));
+        });
+        cx.run_until_parked();
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        bench.read_with(cx, |bench, _| assert_eq!(bench.pressed, 2));
     }
 }

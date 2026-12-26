@@ -1,13 +1,13 @@
-mod look;
+pub mod look;
 pub mod wanted;
 
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
-use super::controls::{PICTURE, fold, pictured, small_window, tick, ticks};
+use super::controls::{PICTURE, fold, pictured, sections, small_window, tick, ticks};
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
-use super::parts::{HubExt, ask_for_folders, button, headline, one_line, quiet, tip};
+use super::parts::{HubExt, Pressed, ask_for_folders, button, headline, one_line, quiet, tip};
 use super::viewer::sample::Sample;
 use super::{
     Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_section, tool,
@@ -16,7 +16,10 @@ use super::{
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
 use crate::autostart::Start;
-use crate::settings::{Autosave, EditorSettings, Settings, Shared, TerminalCursor, TopStrip};
+use crate::browsers::is_local;
+use crate::settings::{
+    Autosave, EditorSettings, Settings, Shared, SleepAfter, TerminalCursor, TopStrip,
+};
 use crate::system;
 use crate::theme::{corner, ink, mono};
 use beacon_core::Request;
@@ -27,6 +30,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use look::LookSettings;
 use std::collections::BTreeSet;
 
 const PAGE: f32 = 34.;
@@ -100,7 +104,7 @@ pub struct Preferences {
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
-    fonts: Vec<SharedString>,
+    look: Entity<LookSettings>,
     #[cfg(windows)]
     in_explorer: bool,
     _subscriptions: Vec<Subscription>,
@@ -118,6 +122,13 @@ pub trait SettingsExt {
         field: Field<T>,
         cx: &mut App,
     ) -> Div;
+    fn sizes(
+        &self,
+        name: &'static str,
+        shown: String,
+        change: fn(&mut Settings, i32),
+        cx: &App,
+    ) -> Setting;
 }
 
 impl SettingsExt for Entity<Hub> {
@@ -151,6 +162,70 @@ impl SettingsExt for Entity<Hub> {
         let now = self.update(cx, |hub, _| *field(&mut hub.settings));
         segments(options, now, cx, self.set(field))
     }
+
+    fn sizes(
+        &self,
+        name: &'static str,
+        shown: String,
+        change: fn(&mut Settings, i32),
+        cx: &App,
+    ) -> Setting {
+        let [smaller, larger] = [
+            ("smaller", IconName::Minus, -1),
+            ("larger", IconName::Plus, 1),
+        ]
+        .map(|(side, glyph, by)| {
+            let hub = self.clone();
+            tool(side, glyph, "Change the size").on_click(move |_, _, cx| {
+                hub.change_settings(|now| change(now, by), cx);
+            })
+        });
+        setting(name).child(
+            h_flex()
+                .id(name)
+                .gap_2()
+                .child(smaller)
+                .child(
+                    div()
+                        .w(px(36.))
+                        .text_center()
+                        .font_family(mono(cx))
+                        .child(shown),
+                )
+                .child(larger),
+        )
+    }
+}
+
+fn joined(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.starts_with('"') || arg.contains(char::is_whitespace) {
+                format!("\"{arg}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn split(line: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut left = line.trim_start();
+    while !left.is_empty() {
+        let quoted = left.strip_prefix('"').and_then(|text| {
+            text.match_indices('"')
+                .map(|(at, quote)| (&text[..at], &text[at + quote.len()..]))
+                .find(|(_, after)| after.is_empty() || after.starts_with(char::is_whitespace))
+        });
+        let (arg, after) = quoted
+            .or_else(|| left.split_once(char::is_whitespace))
+            .unwrap_or((left, ""));
+        args.push(arg.to_owned());
+        left = after.trim_start();
+    }
+    args
 }
 
 fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
@@ -158,7 +233,7 @@ fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
         settings
             .agent_args
             .get(agent.key())
-            .map(|args| args.join(" "))
+            .map(|args| joined(args))
             .unwrap_or_default()
     });
     let typed = [
@@ -233,6 +308,7 @@ impl Preferences {
             alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
             browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
             sample: cx.new(|cx| Sample::new(hub.clone(), window, cx)),
+            look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             hub,
             notes,
             shell,
@@ -241,7 +317,6 @@ impl Preferences {
             args,
             found: Agent::ALL
                 .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
-            fonts: look::code_fonts(cx),
             #[cfg(windows)]
             in_explorer: crate::explorer_menu::is_on(),
             _subscriptions: subscriptions,
@@ -260,19 +335,22 @@ impl Preferences {
             hub.reread_settings(cx);
             let mut next = hub.settings.clone();
             if let Some(agent) = agent {
-                let args = typed
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
+                let args = next.agent_args.entry(agent.key().to_owned()).or_default();
+                if typed != joined(args) {
+                    *args = split(&typed);
+                }
                 if args.is_empty() {
                     next.agent_args.remove(agent.key());
-                } else {
-                    next.agent_args.insert(agent.key().to_owned(), args);
                 }
             } else if is_shell {
                 next.shell = Some(typed).filter(|shell| !shell.is_empty());
-            } else if typed.starts_with("https://") || typed.starts_with("http://") {
-                let address = typed.trim_end_matches('/').to_owned();
+            } else if !typed.is_empty() {
+                let scheme = match &typed {
+                    typed if typed.contains("://") => "",
+                    typed if is_local(typed) => "http://",
+                    _ => "https://",
+                };
+                let address = format!("{scheme}{}", typed.trim_end_matches('/'));
                 if is_home_page {
                     next.home_page = address;
                 } else {
@@ -315,38 +393,6 @@ impl Preferences {
             });
         });
     }
-
-    fn sizes(
-        &self,
-        name: &'static str,
-        shown: String,
-        change: fn(&mut Settings, i32),
-        cx: &mut Context<Self>,
-    ) -> Setting {
-        let [smaller, larger] = [
-            ("smaller", IconName::Minus, -1),
-            ("larger", IconName::Plus, 1),
-        ]
-        .map(|(side, glyph, by)| {
-            tool(side, glyph, "Change the size").on_click(cx.listener(move |this, _, _, cx| {
-                this.hub.change_settings(|now| change(now, by), cx);
-            }))
-        });
-        setting(name).child(
-            h_flex()
-                .id(name)
-                .gap_2()
-                .child(smaller)
-                .child(
-                    div()
-                        .w(px(36.))
-                        .text_center()
-                        .font_family(mono(cx))
-                        .child(shown),
-                )
-                .child(larger),
-        )
-    }
 }
 
 impl Preferences {
@@ -373,35 +419,38 @@ impl Preferences {
         cx.stop_propagation();
     }
 
-    fn body(&self, page: Page, cx: &mut Context<Self>) -> Div {
+    fn body(&self, page: Page, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match page {
             Page::General => self.general(cx),
-            Page::Look => self.look(cx),
+            Page::Look => vec![self.look.clone().into_any_element()],
             Page::Editor => self.editor(cx),
             Page::Agents => self.agents(cx),
-            Page::Alerts => div().child(self.alerts.clone()),
-            Page::Workspaces => v_flex()
-                .gap_8()
-                .child(self.workspaces(cx))
-                .child(self.folders(cx)),
+            Page::Alerts => vec![self.alerts.clone().into_any_element()],
+            Page::Workspaces => vec![
+                self.workspaces(cx).into_any_element(),
+                self.folders(cx).into_any_element(),
+            ],
             Page::Web => self.web(cx),
-            Page::About => updater::about(&self.hub, cx),
-            Page::Customise => self.customise(cx),
+            Page::About => vec![updater::about(&self.hub, cx).into_any_element()],
+            Page::Customise => vec![self.customise(cx).into_any_element()],
         }
     }
 
-    fn web(&self, cx: &mut Context<Self>) -> Div {
+    fn web(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hub = self.hub.read(cx);
         let (web, strata) = (hub.on("web"), hub.on("strata"));
         let has_home_page = web && (!hub.settings.start_page || wanted::searching(cx));
-        v_flex()
-            .gap_8()
-            .when(web, |this| this.child(self.browser.clone()))
-            .when(has_home_page, |this| this.child(self.home_page(cx)))
-            .when(strata, |this| this.child(self.strata(cx)))
+        [
+            web.then(|| self.browser.clone().into_any_element()),
+            has_home_page.then(|| self.home_page(cx).into_any_element()),
+            strata.then(|| self.strata(cx).into_any_element()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
-    fn editor(&self, cx: &mut Context<Self>) -> Div {
+    fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut editor = self.hub.read(cx).settings.editor.clone();
         let flags = EditorSettings::FLAGS
             .into_iter()
@@ -422,52 +471,46 @@ impl Preferences {
             self.hub
                 .tick("Code lens", |now| &mut now.language.code_lens, cx),
         ];
-        v_flex()
-            .gap_8()
-            .child(
-                settings_section("Text in files", cx)
-                    .child(self.sample.clone())
-                    .child(ticks(flags.into_iter().chain(help)))
-                    .child(self.sizes(
-                        "Size of the text",
-                        editor.text_size.to_string(),
-                        |now, by| now.editor.text_size_by(by as f32),
-                        cx,
-                    )),
-            )
-            .child(
-                settings_section("Saving", cx)
-                    .child(setting("Save files").child(self.hub.choice(
-                        &Autosave::CHOICES,
-                        |now| &mut now.editor.autosave,
-                        cx,
-                    )))
-                    .child(
-                        ticks([
-                            self.hub.tick(
-                                "Format on save",
-                                |now| &mut now.language.format_on_save,
-                                cx,
-                            ),
-                            self.hub.tick(
-                                "Organise imports on save",
-                                |now| &mut now.language.organise_on_save,
-                                cx,
-                            ),
-                        ])
-                        .pl(px(206.)),
-                    ),
-            )
+        vec![
+            settings_section("Text in files", cx)
+                .child(self.sample.clone())
+                .child(ticks(flags.into_iter().chain(help)))
+                .child(self.hub.sizes(
+                    "Size of the text",
+                    editor.text_size.to_string(),
+                    |now, by| now.editor.text_size_by(by as f32),
+                    cx,
+                ))
+                .into_any_element(),
+            settings_section("Saving", cx)
+                .child(setting("Save files").child(self.hub.choice(
+                    &Autosave::CHOICES,
+                    |now| &mut now.editor.autosave,
+                    cx,
+                )))
+                .child(
+                    ticks([
+                        self.hub
+                            .tick("Format on save", |now| &mut now.language.format_on_save, cx),
+                        self.hub.tick(
+                            "Organise imports on save",
+                            |now| &mut now.language.organise_on_save,
+                            cx,
+                        ),
+                    ])
+                    .pl(px(206.)),
+                )
+                .into_any_element(),
+        ]
     }
 
-    fn general(&self, cx: &mut Context<Self>) -> Div {
+    fn general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = self.hub.read(cx).settings.clone();
-        v_flex()
-            .gap_8()
-            .child(
-                settings_section("Terminal", cx)
-                    .child(
-                        self.sizes(
+        vec![
+            settings_section("Terminal", cx)
+                .child(
+                    self.hub
+                        .sizes(
                             "Text size",
                             settings.terminal_font_size.to_string(),
                             |now, by| {
@@ -482,37 +525,37 @@ impl Preferences {
                                 .text_size(px(settings.terminal_font_size))
                                 .text_color(ink(cx).muted),
                         ),
-                    )
-                    .child(self.sizes(
-                        "Row spacing",
-                        format!("{:.1}", settings.terminal_line_spacing),
-                        Settings::terminal_lines_by,
+                )
+                .child(self.hub.sizes(
+                    "Row spacing",
+                    format!("{:.1}", settings.terminal_line_spacing),
+                    Settings::terminal_lines_by,
+                    cx,
+                ))
+                .child(
+                    setting("Cursor").items_start().child(pictured(
+                        [
+                            ("Block", TerminalCursor::Block, px(8.), px(16.)),
+                            ("Bar", TerminalCursor::Bar, px(2.), px(16.)),
+                            ("Underline", TerminalCursor::Underline, px(8.), px(2.)),
+                        ]
+                        .map(|(name, shape, width, height)| {
+                            (name, shape, prompt(width, height, cx))
+                        }),
+                        size(px(112.), px(44.)),
+                        settings.terminal_cursor,
                         cx,
-                    ))
-                    .child(
-                        setting("Cursor").items_start().child(pictured(
-                            [
-                                ("Block", TerminalCursor::Block, px(8.), px(16.)),
-                                ("Bar", TerminalCursor::Bar, px(2.), px(16.)),
-                                ("Underline", TerminalCursor::Underline, px(8.), px(2.)),
-                            ]
-                            .map(|(name, shape, width, height)| {
-                                (name, shape, prompt(width, height, cx))
-                            }),
-                            size(px(112.), px(44.)),
-                            settings.terminal_cursor,
-                            cx,
-                            self.hub.set(|now| &mut now.terminal_cursor),
-                        )),
-                    )
-                    .child(
-                        setting("Program")
-                            .child(div().flex_1().child(Input::new(&self.shell).small())),
-                    ),
-            )
-            .child(self.conversations(&settings, cx))
-            .child(self.starting(cx))
-            .child(self.file(cx))
+                        self.hub.set(|now| &mut now.terminal_cursor),
+                    )),
+                )
+                .child(
+                    setting("Program").child(div().flex_1().child(Input::new(&self.shell).small())),
+                )
+                .into_any_element(),
+            self.conversations(&settings, cx).into_any_element(),
+            self.starting(cx).into_any_element(),
+            self.file(cx).into_any_element(),
+        ]
     }
 
     fn conversations(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
@@ -531,13 +574,13 @@ impl Preferences {
                     .switch("Live conversations", |now| &mut now.live_view, cx)
                     .child("Connects to the agent: its words as it writes them, and its requests"),
             )
-            .child(self.sizes(
+            .child(self.hub.sizes(
                 "Size of messages",
                 settings.conversation_text_size.to_string(),
                 Settings::conversation_text_by,
                 cx,
             ))
-            .child(self.sizes(
+            .child(self.hub.sizes(
                 "Space between lines",
                 format!("{:.1}", settings.conversation_line_spacing),
                 Settings::conversation_lines_by,
@@ -651,7 +694,7 @@ impl Preferences {
                 )
     }
 
-    fn agents(&self, cx: &mut Context<Self>) -> Div {
+    fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hub = self.hub.read(cx);
         let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
         let (beacon, config) = (hub.on("beacon"), hub.live.config);
@@ -693,13 +736,20 @@ impl Preferences {
                 self.hub
                     .switch("Closing its tab", |now| &mut now.keep_closed, cx)
                     .child("Keep an agent at work running, without asking"),
-            );
+            )
+            .children(claude.then(|| {
+                setting("Put idle sessions to sleep").child(self.hub.choice(
+                    &SleepAfter::CHOICES,
+                    |now| &mut now.sleep_after,
+                    cx,
+                ))
+            }));
         if !beacon {
-            return v_flex().gap_8().child(sessions).child(arguments);
+            return vec![sessions.into_any_element(), arguments.into_any_element()];
         }
-        v_flex().gap_8().child(self.beacon.clone()).child(fold(
+        let more = fold(
             "More for agents",
-            "Status line, sessions started elsewhere, closing tabs, extra arguments, sessions without a window",
+            "Status line, sessions started elsewhere, closing tabs, idle sessions, extra arguments, sessions without a window",
             v_flex()
                 .gap_8()
                 .child(sessions)
@@ -708,7 +758,11 @@ impl Preferences {
                     settings_section("Without a window", cx)
                         .child(self.headless(config.answer_unattended, cx))
                 })),
-        ))
+        );
+        vec![
+            self.beacon.clone().into_any_element(),
+            more.into_any_element(),
+        ]
     }
 
     fn headless(&self, answers: bool, cx: &mut Context<Self>) -> Setting {
@@ -952,7 +1006,7 @@ impl Preferences {
     fn customise(&self, cx: &mut Context<Self>) -> Div {
         settings_section("Customise", cx)
                         .child(
-                            quiet(12.5, "Turn features on and off, change shortcuts and the side rail, add your own, or ask an agent to change Lattice.", cx),
+                            quiet(12.5, "Choose the look, arrange the side bar, turn features on and off, change shortcuts, add your own, or ask an agent to change Lattice.", cx),
                         )
                         .child(
                             h_flex().child(
@@ -981,6 +1035,8 @@ impl Preferences {
             let (name, glyph) = page.shown();
             h_flex()
                 .id(name)
+                .pressable(name, ink)
+                .aria_selected(on)
                 .h(px(PAGE - 2.))
                 .px_2p5()
                 .gap_2p5()
@@ -1099,9 +1155,8 @@ impl Render for Preferences {
                 cx,
             )
         } else {
-            v_flex()
-                .gap_8()
-                .children(shown.into_iter().map(|page| self.body(page, cx)))
+            let parts = shown.into_iter().flat_map(|page| self.body(page, cx));
+            div().child(sections(parts))
         };
         let this = cx.weak_entity();
         let known = self.width;
@@ -1149,10 +1204,7 @@ impl Render for Preferences {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(fade(
-                                ("page-in", at),
-                                div().max_w(px(760.)).px_8().py_6().child(body),
-                            )),
+                            .child(fade(("page-in", at), div().px_8().py_6().child(body))),
                     ),
             )
     }
@@ -1227,9 +1279,39 @@ mod tests {
         assert_eq!(shared(cx), BTreeSet::from([Shared::Folders]));
         view.update(cx, |view, cx| view.share(Shared::Folders, false, cx));
         assert!(shared(cx).is_empty());
+        for (typed, kept) in [
+            ("gardens.example/", "https://gardens.example"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("http://plums.example", "http://plums.example"),
+            ("", "http://plums.example"),
+        ] {
+            view.update_in(cx, |view, window, cx| {
+                let input = view.home_page.clone();
+                input.update(cx, |input, cx| input.set_value(typed, window, cx));
+                view.keep(&input, cx);
+                assert_eq!(view.hub.read(cx).settings.home_page, kept);
+            });
+        }
         drop(view);
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn extra_arguments_keep_their_spaces_and_quotes() {
+        for (typed, args) in [
+            ("", vec![]),
+            ("--verbose  --model x", vec!["--verbose", "--model", "x"]),
+            (
+                r#"--add-dir "C:\My Garden" -c names=["a","b"]"#,
+                vec!["--add-dir", r"C:\My Garden", "-c", r#"names=["a","b"]"#],
+            ),
+            (r#""" "a "b" c="#, vec!["", "a \"b", "c="]),
+            (r#""not closed"#, vec!["\"not", "closed"]),
+        ] {
+            assert_eq!(split(typed), args);
+            assert_eq!(split(&joined(&split(typed))), args);
+        }
     }
 }

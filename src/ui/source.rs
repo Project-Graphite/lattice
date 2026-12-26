@@ -8,7 +8,7 @@ mod writing;
 
 use super::desk::{Desk, DeskEvent};
 use super::parts::{
-    HubExt, chevron, confirm, one_line, quiet, spawn_then, spawn_then_in, tinted, tip,
+    HubExt, Pressed, chevron, confirm, one_line, quiet, spawn_then, spawn_then_in, tinted, tip,
 };
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
@@ -27,7 +27,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use writing::Writer;
@@ -101,6 +101,7 @@ pub struct SourcePanel {
     under_branch: Rc<Cell<Point<Pixels>>>,
     pulls: pulls::Pulls,
     busy: Option<&'static str>,
+    is_hidden: bool,
     again: bool,
     fetched: Option<(PathBuf, Instant)>,
     _reading: Option<Task<()>>,
@@ -118,21 +119,18 @@ fn has_moved(
     folders: &[PathBuf],
     watches: &mut Vec<(PathBuf, Watch)>,
 ) -> bool {
+    let root = root.filter(|root| wsl::split(root).is_none());
+    let git = root.map(git::combine::folders);
+    let folders = folders.iter().chain(git.iter().flatten());
     let mut outer = Vec::<&PathBuf>::new();
-    for folder in folders {
+    for folder in folders.clone() {
         let is_inside = |other: &PathBuf| folder != other && folder.starts_with(other);
-        if !folders.iter().any(is_inside) && !outer.contains(&folder) {
+        if !folders.clone().any(is_inside) && !outer.contains(&folder) {
             outer.push(folder);
         }
     }
     watches.retain(|(folder, _)| outer.contains(&folder));
-    let mut moved = root.is_some_and(|root| {
-        wsl::split(root).is_none()
-            && git::combine::folder(root).is_none_or(|git| {
-                git.components().any(|part| part == Component::ParentDir)
-                    || !outer.iter().any(|folder| git.starts_with(folder))
-            })
-    });
+    let mut moved = git.as_ref().is_some_and(Vec::is_empty);
     for (_, watch) in &*watches {
         moved |= watch.has_changed();
     }
@@ -202,6 +200,7 @@ impl SourcePanel {
             under_branch: Rc::default(),
             pulls: pulls::Pulls::default(),
             busy: None,
+            is_hidden: false,
             again: false,
             fetched: None,
             _reading: None,
@@ -292,6 +291,13 @@ impl SourcePanel {
         });
     }
 
+    pub fn hide(&mut self, is_hidden: bool, cx: &mut Context<Self>) {
+        let was_hidden = std::mem::replace(&mut self.is_hidden, is_hidden);
+        if was_hidden && !is_hidden && self._watching.is_none() {
+            self.refresh(cx);
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             cx.notify();
@@ -304,17 +310,26 @@ impl SourcePanel {
             self.again = true;
             return;
         }
-        let reading = async move { git::repository(&root) };
-        self._reading = Some(spawn_then(cx, reading, |this, found, cx| {
+        let known = self.repository.clone().filter(|_| self.is_hidden);
+        let is_brief = known.is_some();
+        let reading = async move {
+            match known {
+                Some(known) => git::status(&root).map(|status| Repository { status, ..known }),
+                None => git::repository(&root),
+            }
+        };
+        self._reading = Some(spawn_then(cx, reading, move |this, found, cx| {
             this._reading = None;
             match found {
                 Ok(repository) => {
+                    if this.problem.take().is_some() {
+                        cx.notify();
+                    }
                     if this.repository.as_ref() != Some(&repository) {
                         this.arrange(&repository);
                         this.repository = Some(repository);
                         cx.notify();
                     }
-                    this.problem = None;
                     if this._watching.is_some() {
                         this.read_pulls(false, cx);
                     }
@@ -324,7 +339,7 @@ impl SourcePanel {
                     cx.notify();
                 }
             }
-            if std::mem::take(&mut this.again) {
+            if std::mem::take(&mut this.again) || is_brief && !this.is_hidden {
                 this.refresh(cx);
             }
         }));
@@ -761,6 +776,8 @@ impl SourcePanel {
             Line::Header(section, count) => {
                 let folded = self.folded.contains(&section);
                 row(("section", index), selected, cx)
+                    .named(section.name())
+                    .aria_expanded(!folded)
                     .h(ROW)
                     .gap_1p5()
                     .cursor_pointer()
@@ -781,6 +798,7 @@ impl SourcePanel {
                 };
                 let dropped = file.clone();
                 row(("change", index), selected, cx)
+                    .named(file.path.clone())
                     .on_mouse_down(MouseButton::Right, asked)
                     .group("change")
                     .h(ROW)
@@ -829,6 +847,7 @@ impl SourcePanel {
             Line::Stash(at) => {
                 let stash = self.repository.as_ref()?.stashes.get(at)?;
                 row(("stash", index), selected, cx)
+                    .named(stash.message.clone())
                     .h(ROW)
                     .cursor_pointer()
                     .text_size(px(12.5))
@@ -841,6 +860,7 @@ impl SourcePanel {
                 let worktree = self.repository.as_ref()?.worktrees.get(at)?;
                 let here = self.root.as_ref() == Some(&worktree.path);
                 row(("worktree", index), selected, cx)
+                    .named(crate::files::name(&worktree.path))
                     .h(ROW)
                     .cursor_pointer()
                     .text_size(px(12.5))
@@ -872,6 +892,7 @@ impl SourcePanel {
             Line::Commit(at) => {
                 let commit = self.repository.as_ref()?.commits.get(at)?;
                 row(("commit", index), selected, cx)
+                    .named(commit.subject.clone())
                     .h(ROW)
                     .gap_1p5()
                     .cursor_pointer()
@@ -905,6 +926,11 @@ impl SourcePanel {
         Some(shown.on_click(clicked).into_any_element())
     }
 
+    fn trouble(&self, cx: &App) -> Option<Div> {
+        let problem = self.problem.clone()?;
+        Some(div().p_3().child(heading(problem, cx)))
+    }
+
     fn top(&self, repository: &Repository, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let status = &repository.status;
@@ -925,6 +951,7 @@ impl SourcePanel {
                     .child(
                         h_flex()
                             .id("branch")
+                            .pressable(format!("Branch {}", status.branch), ink)
                             .flex_1()
                             .min_w_0()
                             .h(px(26.))
@@ -949,13 +976,10 @@ impl SourcePanel {
                                 status.branch.clone()
                             }))
                             .child(icon(IconName::ChevronDown, 12.).text_color(ink.muted))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    let menu = this.branch_menu(window, cx);
-                                    cx.emit(SourceEvent::Menu(this.under_branch.get(), menu));
-                                }),
-                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let menu = this.branch_menu(window, cx);
+                                cx.emit(SourceEvent::Menu(this.under_branch.get(), menu));
+                            }))
                             .on_prepaint({
                                 let under_branch = self.under_branch.clone();
                                 move |bounds, _, _| {
@@ -1082,7 +1106,7 @@ fn names(refs: &[String], cx: &App) -> Vec<Div> {
                     ink.outline_strong
                 })
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(px(11.))
                 .text_color(if current { ink.text } else { ink.muted })
                 .when(tag.is_some(), |this| this.bg(ink.raised))
                 .child(tag.unwrap_or(name).to_owned())
@@ -1114,7 +1138,7 @@ impl Render for SourcePanel {
                 (_, None) if self.nearby.held_back.is_some() => this.child(empty(
                     IconName::ShieldAlert,
                     "This repository can start programs",
-                    "Its own Git settings name programs to run. Trust the folder only if you know where it comes from: code help and debuggers may then start in it too.",
+                    "Its own Git settings name programs to run. Trust the folder only if you know where it comes from: code help may then start in it too.",
                     Some(
                         small_button("trust-repository", "Trust it")
                             .outline()
@@ -1139,38 +1163,39 @@ impl Render for SourcePanel {
                     None,
                     cx,
                 )),
-                (Some(repository), _) => this.child(self.top(&repository, cx)).child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .key_context("GitList")
-                        .track_focus(&self.focus)
-                        .on_key_down(cx.listener(Self::key))
-                        .on_prepaint({
-                            let list_at = self.list_at.clone();
-                            move |bounds, _, _| list_at.set(bounds.origin)
-                        })
-                        .child(
-                            uniform_list(
-                                "changes",
-                                self.lines.len(),
-                                cx.processor(|this, range: Range<usize>, _, cx| {
-                                    range
-                                        .map(|index| {
-                                            this.line(index, cx)
-                                                .unwrap_or_else(|| div().into_any_element())
-                                        })
-                                        .collect()
-                                }),
-                            )
-                            .track_scroll(&self.scroll)
-                            .size_full()
-                            .py_1(),
-                        ),
-                ),
-                (None, _) => this.when_some(self.problem.clone(), |this, problem| {
-                    this.child(div().p_3().child(heading(problem, cx)))
-                }),
+                (Some(repository), _) => this
+                    .child(self.top(&repository, cx))
+                    .children(self.trouble(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .key_context("GitList")
+                            .track_focus(&self.focus)
+                            .on_key_down(cx.listener(Self::key))
+                            .on_prepaint({
+                                let list_at = self.list_at.clone();
+                                move |bounds, _, _| list_at.set(bounds.origin)
+                            })
+                            .child(
+                                uniform_list(
+                                    "changes",
+                                    self.lines.len(),
+                                    cx.processor(|this, range: Range<usize>, _, cx| {
+                                        range
+                                            .map(|index| {
+                                                this.line(index, cx)
+                                                    .unwrap_or_else(|| div().into_any_element())
+                                            })
+                                            .collect()
+                                    }),
+                                )
+                                .track_scroll(&self.scroll)
+                                .size_full()
+                                .py_1(),
+                            ),
+                    ),
+                (None, _) => this.children(self.trouble(cx)),
             })
     }
 }

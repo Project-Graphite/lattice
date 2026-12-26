@@ -1,4 +1,4 @@
-use super::parts::{HubExt, after, tip};
+use super::parts::{HubExt, Pressed, after, tip};
 use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
 use super::session::PROMPT;
 use super::{Hub, icon, tool};
@@ -22,7 +22,7 @@ use std::time::Duration;
 
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PICTURES_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const THUMBNAIL: f32 = 56.;
 const MOST_COMMANDS: usize = 40;
 
@@ -109,7 +109,7 @@ fn loaded(path: &Path) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, fs::read(path).ok()?)))
 }
 
-fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
+pub fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     let end = match image.format {
         ImageFormat::Jpeg => "jpg",
@@ -640,6 +640,7 @@ impl Composer {
                     keys: &'static str| {
             h_flex()
                 .id(id)
+                .pressable(format!("{id}: {value}"), ink)
                 .h(px(32.))
                 .min_w_0()
                 .px_2()

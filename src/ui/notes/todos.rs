@@ -2,7 +2,7 @@ use super::lists::listed;
 use super::{NotesPanel, View};
 use crate::strata::{Page, Task as Todo, date_in, split_due};
 use crate::theme::{corner, ink};
-use crate::ui::parts::HubExt;
+use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::{Open, empty, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -159,6 +159,7 @@ impl NotesPanel {
             .child(
                 div()
                     .id(("finish", at))
+                    .pressable(format!("Finish {}", todo.title), ink)
                     .size(px(15.))
                     .flex_shrink_0()
                     .rounded(corner(4.))
@@ -174,6 +175,7 @@ impl NotesPanel {
             .child(
                 div()
                     .id(("todo-title", at))
+                    .pressable(todo.title.clone(), ink)
                     .flex_1()
                     .min_w_0()
                     .cursor_pointer()

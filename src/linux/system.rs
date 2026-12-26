@@ -167,10 +167,6 @@ pub fn is_running(pid: u32) -> bool {
     stat(pid).is_some_and(|stat| !stat.ended)
 }
 
-pub fn end(pid: u32) {
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-}
-
 pub fn end_if_it_stays(pid: u32) {
     let Some(stat) = stat(pid) else {
         return;
@@ -240,6 +236,11 @@ fn date(time: &libc::tm) -> (i64, i64, i64) {
 
 pub fn local_date(ms: u64) -> (i64, i64, i64) {
     date(&local((ms / 1_000) as i64))
+}
+
+pub fn local_time(ms: u64) -> String {
+    let at = local((ms / 1_000) as i64);
+    format!("{:02}:{:02}", at.tm_hour, at.tm_min)
 }
 
 pub fn date_in(days: u64) -> (i64, i64, i64) {
@@ -337,7 +338,7 @@ mod tests {
         let mut child = Command::new("sleep").arg("60").spawn().unwrap();
         assert!(has_children(own));
         assert_eq!(stat(child.id()).unwrap().parent, own);
-        end(child.id());
+        child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
         assert!(!is_running(child.id()));
     }

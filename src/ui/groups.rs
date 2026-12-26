@@ -1,6 +1,8 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
-use super::parts::{HubExt, chevron, cross, dispatches, menu_item, one_line, opens, plural};
+use super::parts::{
+    HubExt, Pressed, chevron, cross, dispatches, menu_item, one_line, opens, plural,
+};
 use super::session::SessionTab;
 use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
@@ -417,6 +419,13 @@ impl Hub {
             .collect()
     }
 
+    fn sleepers<'a>(&self, group: &'a Group) -> impl Iterator<Item = &'a String> {
+        group.members.iter().filter_map(|member| match member {
+            Member::Session { id, .. } if self.is_asleep(id) => Some(id),
+            _ => None,
+        })
+    }
+
     pub fn message_group(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
         let Some(group) = self.state.groups.get(id) else {
             return;
@@ -426,9 +435,11 @@ impl Hub {
             .into_iter()
             .map(|(beacon, path)| self.message(&beacon, path, text.clone(), cx))
             .collect::<Vec<_>>();
+        let sleepers = self.sleepers(group).cloned().collect::<Vec<_>>();
+        let woken = sleepers.iter().map(|id| self.say_to(id, text.clone(), cx));
+        let mut problem = woken.filter_map(Result::err).last();
         cx.spawn(async move |this, cx| {
-            let count = sending.len();
-            let mut problem = None;
+            let count = sending.len() + sleepers.len();
             for sent in sending {
                 problem = sent.await.err().or(problem);
             }
@@ -828,7 +839,8 @@ impl GroupsPanel {
         let known = self.hub.read(cx);
         let group = known.state.groups.get(id);
         let (mark, listening) = group.map_or_else(Default::default, |group| {
-            (group.mark, known.listeners(group).len())
+            let listening = known.listeners(group).len() + known.sleepers(group).count();
+            (group.mark, listening)
         });
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let own = |label: &'static str, name, edit: Edit| {
@@ -963,6 +975,7 @@ impl GroupsPanel {
         let key = group * 10_000 + at as u64;
         let line = h_flex()
             .id(("member", key))
+            .pressable(title.clone(), ink)
             .group("member")
             .relative()
             .h(px(40.))
@@ -1104,6 +1117,13 @@ impl GroupsPanel {
             );
         let title = h_flex()
             .id(("group", id))
+            .map(|this| {
+                if naming.is_some() {
+                    this
+                } else {
+                    this.pressable(name.clone(), ink)
+                }
+            })
             .group("group")
             .relative()
             .h(px(46.))
@@ -1203,6 +1223,7 @@ impl GroupsPanel {
                 this.child(takes(
                     div()
                         .id(("bare", id))
+                        .pressable("Add to this group", ink)
                         .ml(px(30.))
                         .mr_2()
                         .mb_1()
@@ -1236,6 +1257,7 @@ impl Render for GroupsPanel {
         let groups = self.desk.read(cx).groups(hub).cloned().collect::<Vec<_>>();
         let new = h_flex()
             .id("new-group-here")
+            .pressable("New group", ink)
             .h(px(40.))
             .flex_shrink_0()
             .mt_1()
@@ -1337,6 +1359,7 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                     }
                     let card = v_flex()
                         .id(("group-card", id))
+                        .pressable(group.name.clone(), ink)
                         .w(px(CARD))
                         .p_3()
                         .gap_2()

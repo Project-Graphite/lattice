@@ -45,6 +45,7 @@ pub enum Event {
     Applied(bool),
     Offers(Offers),
     Over(Ending),
+    Left(Option<u64>),
     Problem(String),
     Gone(Option<String>),
 }

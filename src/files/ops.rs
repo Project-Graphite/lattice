@@ -75,12 +75,20 @@ pub fn create(folder: &Path, typed: &str, as_folder: bool) -> Result<PathBuf, St
 
 pub fn relocate(from: &Path, to: &Path) -> io::Result<()> {
     match shift(from, to) {
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            copy(from, to)?;
-            recycle(&[from.to_owned()]).map_err(io::Error::other)
-        }
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => carry(from, to),
         moved => moved,
     }
+}
+
+fn carry(from: &Path, to: &Path) -> io::Result<()> {
+    copy(from, to)?;
+    recycle(&[from.to_owned()]).map_err(io::Error::other)
+}
+
+pub fn delete(mut paths: Vec<PathBuf>) -> (Done, Option<String>) {
+    let problem = recycle(&paths).err();
+    paths.retain(|path| fs::symlink_metadata(path).is_err());
+    (Done::Deleted(paths), problem)
 }
 
 pub fn rename(path: &Path, typed: &str) -> Result<PathBuf, String> {
@@ -138,10 +146,13 @@ pub fn copy_into(sources: &[PathBuf], folder: &Path) -> (Done, Option<String>) {
             );
         }
         let target = free_name(folder, source);
-        if let Err(error) = copy(source, &target) {
+        let copied = copy(source, &target);
+        if fs::symlink_metadata(&target).is_ok() {
+            made.push(target);
+        }
+        if let Err(error) = copied {
             return (Done::Made(made), Some(told(source, error)));
         }
-        made.push(target);
     }
     (Done::Made(made), None)
 }
@@ -270,6 +281,51 @@ mod tests {
         assert!(
             root.join("from").join("inner").join("a.txt").is_file() && !root.join("inner").exists()
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_goes_to_another_drive_arrives_whole_and_the_old_one_goes_to_the_bin() {
+        let root = scratch("drive");
+        let (from, to) = (root.join("garden"), root.join("moved"));
+        fs::create_dir_all(from.join("beds")).unwrap();
+        fs::write(from.join("beds").join("plums.txt"), "ripe").unwrap();
+        carry(&from, &to).unwrap();
+        let plums = |folder: &Path| fs::read_to_string(folder.join("beds").join("plums.txt"));
+        assert_eq!(plums(&to).unwrap(), "ripe");
+        assert!(!from.exists());
+        restore(&from).unwrap();
+        assert_eq!(plums(&from).unwrap(), "ripe");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_or_delete_that_stops_halfway_can_be_undone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = scratch("halfway");
+        let garden = root.join("garden");
+        fs::create_dir_all(&garden).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            fs::write(garden.join(name), name).unwrap();
+        }
+        fs::write(root.join("loose.txt"), "loose").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(garden.join("b.txt"))
+            .unwrap();
+        let (copied, problem) = copy_into(std::slice::from_ref(&garden), &root);
+        assert!(problem.is_some());
+        assert_eq!(copied, Done::Made(vec![root.join("garden copy")]));
+        undo(&copied).unwrap();
+        assert!(!root.join("garden copy").exists());
+        let (deleted, problem) = delete(vec![root.join("loose.txt"), garden.join("b.txt")]);
+        assert!(problem.is_some());
+        assert_eq!(deleted, Done::Deleted(vec![root.join("loose.txt")]));
+        drop(held);
+        undo(&deleted).unwrap();
+        assert_eq!(fs::read_to_string(root.join("loose.txt")).unwrap(), "loose");
         fs::remove_dir_all(root).unwrap();
     }
 

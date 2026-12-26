@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{SendError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -18,6 +18,7 @@ const HELLO: usize = 68;
 const LONGEST_REQUEST: u64 = 128 * 1024;
 const LONGEST_TEXT: usize = 8000;
 const PATIENCE: Duration = Duration::from_secs(5);
+const STARTS: [&str; 5] = ["explorer", "wininit", "lattice", "slate", "duet"];
 
 #[derive(Debug, PartialEq)]
 pub enum Ask {
@@ -55,7 +56,22 @@ impl Ask {
     }
 }
 
-pub type Asked = (Ask, Sender<Result<(), String>>);
+pub struct Reply {
+    to: Sender<Result<(), String>>,
+    is_settled: Arc<AtomicBool>,
+}
+
+impl Reply {
+    pub fn begin(&self) -> bool {
+        !self.is_settled.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn send(&self, answer: Result<(), String>) -> Result<(), SendError<Result<(), String>>> {
+        self.to.send(answer)
+    }
+}
+
+pub type Asked = (Ask, Reply);
 
 pub struct Remote(Arc<Shared>);
 
@@ -226,11 +242,18 @@ impl Shared {
     }
 
     fn ask(&self, ask: Ask) -> Result<(), String> {
-        let (reply, answer) = channel();
+        let (to, answer) = channel();
+        let is_settled = Arc::<AtomicBool>::default();
+        let reply = Reply {
+            to,
+            is_settled: is_settled.clone(),
+        };
         self.asks.send((ask, reply));
-        answer
-            .recv_timeout(PATIENCE)
-            .unwrap_or_else(|_| Err("Lattice is busy".to_owned()))
+        let answered = answer.recv_timeout(PATIENCE).ok().or_else(|| {
+            let has_begun = is_settled.swap(true, Ordering::SeqCst);
+            has_begun.then(|| answer.recv().ok())?
+        });
+        answered.unwrap_or_else(|| Err("Lattice is busy".to_owned()))
     }
 }
 
@@ -254,13 +277,19 @@ fn from_an_agent(pipe: &Pipe) -> bool {
         .map(|home| live::claude_pids(&home))
         .unwrap_or_default();
     let lineage = system::lineage(client);
-    lineage.is_empty() || holds_an_agent(&lineage, &sessions)
+    holds_an_agent(&lineage, &sessions) || !holds_a_start(&lineage)
 }
 
 fn holds_an_agent(lineage: &[(u32, String)], sessions: &[u32]) -> bool {
     lineage.iter().any(|(pid, name)| {
         sessions.contains(pid) || ["claude", "codex", "agy"].contains(&stem(name).as_str())
     })
+}
+
+fn holds_a_start(lineage: &[(u32, String)]) -> bool {
+    lineage
+        .iter()
+        .any(|(pid, name)| *pid == 1 || STARTS.contains(&stem(name).as_str()))
 }
 
 fn read(request: &Value, held: &Arc<OnceLock<()>>) -> Result<Ask, String> {
@@ -437,6 +466,22 @@ mod tests {
     }
 
     #[test]
+    fn a_request_called_busy_is_not_carried_out_later() {
+        let home = Home::new("busy");
+        let (_remote, asks) = Remote::start(&home.0, Vec::new()).unwrap();
+        let open = |id: &str| home.connect(None, &json!({"op": "open", "id": id}));
+        let mut slow = open("slow");
+        let (_, begun) = next(&asks);
+        assert!(begun.begin());
+        let mut late = open("late");
+        let (_, left) = next(&asks);
+        assert_eq!(line(&mut late)["error"], "Lattice is busy");
+        assert!(!left.begin());
+        begun.send(Ok(())).unwrap();
+        assert_eq!(line(&mut slow), json!({"ok": true}));
+    }
+
+    #[test]
     fn a_message_is_passed_on_and_says_when_it_waits() {
         let home = Home::new("say");
         let (_remote, asks) =
@@ -530,9 +575,23 @@ mod tests {
         assert!(holds_an_agent(&under("codex"), &[]));
         assert!(holds_an_agent(&under("node.exe"), &[2]));
         assert!(!holds_an_agent(&under("explorer.exe"), &[7]));
+        assert!(holds_a_start(&[(4, "Slate.exe".to_owned())]));
+        assert!(!holds_a_start(&[(4, "node.exe".to_owned())]));
+        assert!(!holds_a_start(&[]));
         let lineage = system::lineage(std::process::id());
         assert!(lineage.len() > 1);
         assert_eq!(lineage[0].0, std::process::id());
+    }
+
+    #[test]
+    fn a_program_that_leaves_at_once_does_not_end_the_pipe() {
+        let home = Home::new("left");
+        let name = pipe::name(&home.0, "left");
+        let mut listener = Listener::new(&name).unwrap();
+        for _ in 0..2 {
+            drop(pipe::connect(&name).unwrap());
+            listener.accept().unwrap();
+        }
     }
 
     #[test]

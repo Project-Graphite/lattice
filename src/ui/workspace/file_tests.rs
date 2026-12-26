@@ -379,6 +379,41 @@ fn results_are_stepped_through_replaced_and_put_back(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn only_the_results_that_were_asked_about_are_replaced(cx: &mut TestAppContext) {
+    let root = project("asked");
+    let (workspace, cx) = open(&root, cx);
+    let count = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| this.search.read(cx).count())
+    };
+    let beta = || fs::read_to_string(root.join("beta.txt")).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| {
+            this.search.update(cx, |search, cx| {
+                search.replace_with("thread", window, cx);
+                search.replace_all(window, cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.run_until_parked();
+    cx.simulate_input("need");
+    until(cx, |cx| count(cx) == Some(2));
+    cx.simulate_input("le");
+    assert_eq!(count(cx), None);
+    ask(cx);
+    until(cx, |cx| count(cx) == Some(2));
+    cx.dispatch_action(Confirm { secondary: false });
+    cx.run_until_parked();
+    assert_eq!(beta(), "needle\r\nother\r\n");
+    ask(cx);
+    cx.dispatch_action(Confirm { secondary: false });
+    until(cx, |cx| count(cx) == Some(0));
+    assert_eq!(beta(), "thread\r\nother\r\n");
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
 fn back_and_forward_go_through_every_file_and_place(cx: &mut TestAppContext) {
     let root = project("trail");
     let (alpha, beta) = (root.join("src").join("alpha.rs"), root.join("beta.txt"));

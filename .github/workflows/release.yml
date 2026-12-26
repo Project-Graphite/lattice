@@ -5,12 +5,16 @@ on:
     tags: ['v*']
 
 jobs:
+  quality:
+    uses: ./.github/workflows/quality.yml
+
   release:
+    needs: quality
     permissions:
       contents: write
       id-token: write
       attestations: write
-    uses: Project-Graphite/actions/.github/workflows/reusable-release.yml@main
+    uses: Project-Graphite/actions/.github/workflows/reusable-release.yml@19d33c86f73e72766a2b2094a35ebfb8bac2b1b2 # 2026-12-25
     with:
       artifacts: >-
         [
@@ -18,17 +22,19 @@ jobs:
         "name": "windows",
         "runs-on": "windows-2025",
         "build": "rustup toolchain install 1.100 --profile minimal\n
-        if (-not (Test-Path \"${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe\")) {\n
-        choco install innosetup --no-progress -y\n
+        choco install innosetup --version=6.7.1 --allow-downgrade --no-progress -y\n
         if ($LASTEXITCODE) { throw \"Inno Setup installation failed.\" }\n
-        }\n
-        ./scripts/setup.ps1 -Version $env:VERSION",
+        ./scripts/setup.ps1 -Version $env:VERSION\n
+        & (Get-Item dist/Lattice-Setup-*.exe).FullName /VERYSILENT /SUPPRESSMSGBOXES /NORESTART | Out-Null\n
+        if ($LASTEXITCODE) { throw \"The setup did not install Lattice.\" }\n
+        & \"$env:LOCALAPPDATA\\Programs\\Lattice\\lattice.exe\" --self-check | Out-Null\n
+        if ($LASTEXITCODE) { throw \"The installed Lattice did not start.\" }",
         "path": "dist/Lattice-Setup-*.exe"
         },
         {
         "name": "linux",
         "runs-on": "ubuntu-latest",
-        "build": "docker run --rm -v \"$PWD:/lattice\" -w /lattice -e VERSION rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d sh -ec 'apt-get update; apt-get install -y --no-install-recommends $(cat scripts/linux/packages.txt); sh scripts/linux/package.sh'",
+        "build": "docker run --rm -v \"$PWD:/lattice\" -w /lattice -e VERSION rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d sh -ec 'apt-get update; apt-get install -y --no-install-recommends $(cat scripts/linux/packages.txt); sh scripts/linux/package.sh; sh scripts/linux/check.sh'",
         "path": "dist/lattice-*-linux-*.tar.gz"
         }
         ]

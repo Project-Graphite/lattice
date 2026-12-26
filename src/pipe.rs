@@ -4,7 +4,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -114,9 +116,8 @@ fn opened(pipe: &File) -> io::Result<()> {
         return Ok(());
     }
     let problem = io::Error::last_os_error();
-    if problem.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) {
-        Ok(())
-    } else {
-        Err(problem)
+    match problem.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => Ok(()),
+        _ => Err(problem),
     }
 }
