@@ -16,6 +16,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
@@ -69,6 +72,13 @@ pub trait Quietly {
 impl Quietly for Command {
     fn quietly(&mut self) -> &mut Self {
         self.creation_flags(CREATE_NO_WINDOW)
+    }
+}
+
+pub fn load_only_known_libraries() -> io::Result<()> {
+    match unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
     }
 }
 

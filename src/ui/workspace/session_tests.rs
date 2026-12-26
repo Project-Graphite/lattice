@@ -169,6 +169,43 @@ fn a_session_started_elsewhere_opens_behind_only_when_asked_for(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_session_that_only_draws_itself_again_leaves_the_window_alone(cx: &mut TestAppContext) {
+    let rig = Rig::new("face", cx);
+    let state = State {
+        panes: pane(
+            vec![SavedTab::Session {
+                id: "one".to_owned(),
+            }],
+            1,
+        ),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let (hub, view) = workspace.read_with(&window, |this, _| {
+        let Some(View::Session(view)) = this.active_view() else {
+            panic!("no session is open");
+        };
+        (this.hub.clone(), view.clone())
+    });
+    hub.update(&mut window, |hub, cx| {
+        hub.index.sessions = vec![record("one")];
+        cx.notify();
+    });
+    window.run_until_parked();
+    let shown = workspace.read_with(&window, |this, _| this.tabs[0].face.title.clone());
+    assert_eq!(shown, "Work on one");
+    window.update(|window, _| window.reset_layout_stats());
+    view.update(&mut window, |_, cx| cx.notify());
+    window.run_until_parked();
+    let built = window.update(|window, _| window.layout_stats().views_built);
+    assert_eq!(built, 1);
+    drop((workspace, hub, view));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
 fn the_title_counts_the_sessions_that_need_you(cx: &mut TestAppContext) {
     let rig = Rig::new("title", cx);
     let state = State {

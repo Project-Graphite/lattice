@@ -26,7 +26,7 @@ impl Workspace {
         let hub = self.hub.clone();
         let view = cx.new(|cx| SessionTab::script(hub, script, window, cx));
         let (view, subscription) = self.session_view(view, window, cx);
-        let id = self.insert(BOTTOM, view, subscription, None);
+        let id = self.insert(BOTTOM, view, subscription, None, cx);
         self.activate(Some(id), window, cx);
     }
 }

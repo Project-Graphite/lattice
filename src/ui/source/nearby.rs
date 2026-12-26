@@ -20,6 +20,7 @@ const ROWS: f32 = 8.5;
 #[derive(Default)]
 pub struct Nearby {
     known: Vec<(PathBuf, Option<Status>)>,
+    pub(super) held_back: Option<PathBuf>,
     looked: bool,
     all: bool,
     due: Option<Instant>,
@@ -84,7 +85,7 @@ impl SourcePanel {
         let shown = self.root.clone();
         let looking = cx.background_spawn(async move {
             let began = Instant::now();
-            let own = git::root(&folder);
+            let (own, held_back) = (git::root(&folder), git::held_back(&folder));
             let known = git::repositories(&folders)
                 .into_iter()
                 .map(|root| {
@@ -96,18 +97,23 @@ impl SourcePanel {
                     (root, status)
                 })
                 .collect::<Vec<_>>();
-            (own, known, began.elapsed())
+            (own, held_back, known, began.elapsed())
         });
         let window = self.window;
         self.nearby.reading = Some(cx.spawn(async move |this, cx| {
-            let (own, known, took) = looking.await;
+            let (own, held_back, known, took) = looking.await;
             window
                 .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
                         this.nearby.reading = None;
                         this.nearby.due = Some(Instant::now() + (EVERY * 3).max(took * RESTS));
-                        if this.own != own || this.nearby.known != known || !this.nearby.looked {
+                        if this.own != own
+                            || this.nearby.held_back != held_back
+                            || this.nearby.known != known
+                            || !this.nearby.looked
+                        {
                             this.own = own;
+                            this.nearby.held_back = held_back;
                             this.nearby.known = known;
                             this.nearby.looked = true;
                             cx.notify();

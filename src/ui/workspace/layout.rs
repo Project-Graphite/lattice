@@ -177,7 +177,7 @@ impl Workspace {
                 };
                 let cwd = cwd.or_else(|| self.desk.read(cx).folder.clone());
                 let (view, subscription) = self.make(Open::Shell(cwd), window, cx);
-                self.insert(new, view, subscription, None)
+                self.insert(new, view, subscription, None, cx)
             }
         };
         self.activate(Some(id), window, cx);

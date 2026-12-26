@@ -74,7 +74,7 @@ use crate::autostart::{self, Start};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
 use crate::discord::Discord;
-use crate::git::FileChange;
+use crate::git::{self, FileChange};
 use crate::groups::Member;
 use crate::handed::Handed;
 use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
@@ -320,6 +320,7 @@ impl Hub {
         plain: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        git::guard::trust(&settings.language.trusted);
         state.folder = state.folder.filter(|folder| wsl::is_dir(folder));
         let custom = if plain {
             Custom::default()
@@ -932,6 +933,7 @@ impl Hub {
             theme::set(chosen, cx);
         }
         self.settings = next;
+        git::guard::trust(&self.settings.language.trusted);
         self.gather_scopes(cx);
         self.apply_custom(cx);
         cx.emit(HubEvent::SettingsChanged);

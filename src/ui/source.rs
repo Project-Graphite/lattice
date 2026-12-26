@@ -14,6 +14,7 @@ use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;
 use crate::theme::{MONO_FONT, ink};
+use crate::ui::parts::small_button;
 use crate::watch::{self, Watch};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -600,6 +601,9 @@ impl SourcePanel {
     }
 
     fn confirm_discard(&self, file: FileChange, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         let partly_staged = self.repository.as_ref().is_some_and(|repository| {
             let mut staged = repository.status.staged.iter();
             staged.any(|staged| staged.path == file.path)
@@ -627,7 +631,8 @@ impl SourcePanel {
             "OK",
             move |this, _, cx| {
                 let file = file.clone();
-                this.work(
+                this.work_at(
+                    root.clone(),
                     "Discarding",
                     "Change discarded",
                     move |root| git::discard(&root, &file),
@@ -1106,6 +1111,27 @@ impl Render for SourcePanel {
             .children(self.repositories(cx))
             .map(|this| match (repository, &self.root) {
                 (_, None) if self.folder.is_some() && !self.has_looked() => this,
+                (_, None) if self.nearby.held_back.is_some() => this.child(empty(
+                    IconName::ShieldAlert,
+                    "This repository can start programs",
+                    "Its own Git settings name programs to run. Trust it only if you know where it comes from.",
+                    Some(
+                        small_button("trust-repository", "Trust it")
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(root) = this.nearby.held_back.clone() {
+                                    this.hub.change_settings(
+                                        |settings| {
+                                            settings.language.trusted.insert(root, true);
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .into_any_element(),
+                    ),
+                    cx,
+                )),
                 (_, None) => this.child(empty(
                     IconName::GitBranch,
                     "Not a git repository",

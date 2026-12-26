@@ -151,6 +151,8 @@ pub struct Terminal {
     line_spacing: f32,
     _events: Option<Task<()>>,
     pub typed: bool,
+    pub sent: bool,
+    drafted: bool,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
@@ -182,8 +184,8 @@ impl Terminal {
     }
 
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let mut term = self.term.lock();
         if let Some(replay) = &mut self.replay {
-            let mut term = self.term.lock();
             term.resize(GridSize {
                 columns: replay.columns,
                 lines: replay.lines,
@@ -191,8 +193,10 @@ impl Terminal {
             });
             replay.parser.advance(&mut *term, bytes);
             term.resize(self.size);
-            cx.notify();
+        } else {
+            <Processor>::new().advance(&mut *term, bytes);
         }
+        cx.notify();
     }
 }
 
@@ -356,6 +360,8 @@ impl Terminal {
             line_spacing: settings.terminal_line_spacing,
             _events: None,
             typed: false,
+            sent: false,
+            drafted: false,
             finder: None,
             commands: VecDeque::new(),
             folder: None,
@@ -482,7 +488,13 @@ impl Terminal {
         cx.notify();
     }
 
+    pub fn send(&mut self) {
+        self.sent = true;
+        self.write(b"\r");
+    }
+
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.drafted = true;
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let bytes = if self.takes_a_paste() {
             format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
@@ -617,6 +629,9 @@ impl Terminal {
                 };
                 if keystroke.key == "enter" && !self.in_full_screen() {
                     self.note_command();
+                }
+                if *bytes == *b"\r" {
+                    self.sent |= std::mem::take(&mut self.drafted) || self.unsent().is_some();
                 }
                 self.type_text(bytes, cx);
             }
@@ -957,6 +972,7 @@ impl EntityInputHandler for Terminal {
     ) {
         self.marked = None;
         if !text.is_empty() {
+            self.drafted = true;
             let typed = self.erase_chosen() + text;
             self.type_text(typed.into_bytes(), cx);
         }

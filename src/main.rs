@@ -201,6 +201,10 @@ fn self_check() -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Err(error) = system::load_only_known_libraries() {
+        return system::tell(&format!("Lattice could not start safely: {error}"));
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let first = args.first().and_then(|arg| arg.to_str());
     if first == Some("--check-mod") {
@@ -273,6 +277,9 @@ fn main() {
         _ => handed::leave(&handed, &paths.data),
     }) {
         system::tell(&format!("Lattice could not open what you named: {error}"));
+    }
+    if let Err(error) = std::env::set_current_dir(&paths.home) {
+        return system::tell(&format!("Lattice could not use your folder: {error}"));
     }
     let Some(held) = frame::only_one(&paths.data, background) else {
         return;

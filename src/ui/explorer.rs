@@ -32,6 +32,7 @@ const ROW: Pixels = px(26.);
 const PAGE: isize = 12;
 const TYPING: Duration = Duration::from_secs(1);
 const BETWEEN_REFRESHES: Duration = Duration::from_secs(1);
+const BETWEEN_MARKS: Duration = Duration::from_secs(4);
 const UNFOLDED_KEPT: usize = 400;
 
 struct Line {
@@ -71,6 +72,7 @@ pub struct Explorer {
     typed: Option<(String, Instant)>,
     marks: Marks,
     watching: Option<Vec<Task<()>>>,
+    marks_again: bool,
     _marking: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
 }
@@ -165,6 +167,7 @@ impl Explorer {
             typed: None,
             marks: Marks::default(),
             watching: None,
+            marks_again: false,
             _marking: None,
         };
         this.show_roots(cx);
@@ -288,11 +291,27 @@ impl Explorer {
             self.marks = Marks::default();
             return;
         }
+        if self._marking.is_some() {
+            self.marks_again = true;
+            return;
+        }
         let folders = self.unfolded();
-        let reading = async move { Marks::read(&folders) };
-        self._marking = Some(spawn_then(cx, reading, |this, marks, cx| {
-            this.marks = marks;
-            cx.notify();
+        let reading = cx.background_spawn(async move { Marks::read(&folders) });
+        self._marking = Some(cx.spawn(async move |this, cx| {
+            let marks = reading.await;
+            this.update(cx, |this, cx| {
+                this.marks = marks;
+                cx.notify();
+            })
+            .ok();
+            cx.background_executor().timer(BETWEEN_MARKS).await;
+            this.update(cx, |this, cx| {
+                this._marking = None;
+                if std::mem::take(&mut this.marks_again) {
+                    this.mark(cx);
+                }
+            })
+            .ok();
         }));
     }
 

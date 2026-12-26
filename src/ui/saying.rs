@@ -98,7 +98,7 @@ pub(super) fn type_into(
                 .ok();
             cx.background_executor().timer(lands).await;
         }
-        pasted.update(cx, |terminal, _| terminal.write(b"\r")).ok();
+        pasted.update(cx, |terminal, _| terminal.send()).ok();
     })
     .detach();
     Ok(())
@@ -232,8 +232,11 @@ impl Hub {
                 continue;
             }
             let takes_over = queue.texts.front().is_some_and(|first| first.takes_over);
-            let takes_a_paste = |terminal: &Entity<Terminal>| terminal.read(cx).takes_a_paste();
-            let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(takes_a_paste);
+            let is_free = |terminal: &Entity<Terminal>| {
+                let terminal = terminal.read(cx);
+                terminal.takes_a_paste() && terminal.unsent().is_none()
+            };
+            let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(is_free);
             if is_ready && let Some(message) = queue.due(state) {
                 let wait = if message.text.starts_with(['/', '!']) {
                     COMMAND_ENDS
@@ -261,11 +264,26 @@ impl Hub {
         }
         self.held
             .retain(|_, queue| !queue.texts.is_empty() || queue.typed_at.is_some());
-        let is_guessed = |id: &String| self.state_of(id).is_none();
-        self._looking_again = self.held.keys().any(is_guessed).then(|| {
+        let has_draft = |queue: &Queue| {
+            let terminal = queue.terminal.as_ref().and_then(WeakEntity::upgrade);
+            terminal.is_some_and(|terminal| terminal.read(cx).unsent().is_some())
+        };
+        let mut held = self.held.iter();
+        let looks_again = held.any(|(id, queue)| self.state_of(id).is_none() || has_draft(queue));
+        self._looking_again = looks_again.then(|| {
             let waited = cx.background_executor().timer(LOOKS_AGAIN);
             after(waited, cx, |this, (), cx| this.type_held(cx))
         });
+    }
+
+    pub(super) fn hand_on(&mut self, old: &str, new: &str) {
+        if let Some(queue) = self.held.remove(old) {
+            let queue = Queue {
+                typed_at: None,
+                ..queue
+            };
+            self.held.insert(new.to_owned(), queue);
+        }
     }
 
     pub(super) fn interrupt(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
@@ -464,6 +482,41 @@ pub(super) mod tests {
         now(&mut told, Activity::Finished, 7);
         assert_eq!(waiting(&mut told), 0);
         assert_eq!(say(&mut told, "late"), Err(NOT_HERE.to_owned()));
+    }
+
+    #[gpui_kit::test]
+    fn a_message_waits_for_what_is_being_written_and_follows_the_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("saying-later", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.terminals.insert("a".to_owned(), terminal.downgrade());
+        });
+        told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        now(&mut told, Activity::Working, 1);
+        assert_eq!(say(&mut told, "first"), Ok(true));
+        let write = |told: &mut Told, draft: &str| {
+            let screen = format!("\x1b[2J\x1b[H{}\r\n❯ {draft}", "─".repeat(60));
+            terminal.update(told.cx, |terminal, cx| terminal.feed(screen.as_bytes(), cx));
+        };
+        write(&mut told, "mend the gate");
+        now(&mut told, Activity::Finished, 2);
+        assert_eq!(waiting(&mut told), 1);
+        write(&mut told, "");
+        told.cx.executor().advance_clock(LOOKS_AGAIN);
+        told.cx.run_until_parked();
+        assert_eq!(waiting(&mut told), 0);
+
+        now(&mut told, Activity::Working, 3);
+        assert_eq!(say(&mut told, "second"), Ok(true));
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.hand_on("a", "b");
+            assert_eq!(hub.waiting_for("a").count(), 0);
+            assert_eq!(hub.waiting_for("b").next().unwrap(), "second");
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
     }
 
     #[test]

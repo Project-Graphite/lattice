@@ -406,23 +406,21 @@ impl Workspace {
         let focused = self.focused == pane;
         let active = known.active == Some(id) && (pane != BOTTOM || self.tabs_shown_below(cx));
         let held = self.held == Some(id) && cx.has_active_drag();
-        let title = tab.view.title(cx);
-        let place = tab.view.place(self.hub.read(cx), cx);
-        let mark = match &tab.view {
-            View::Session(view) => view
-                .read(cx)
-                .activity(cx)
-                .filter(|activity| *activity != Activity::Idle)
-                .map(|activity| state_mark(activity, cx)),
-            View::File(view) if view.read(cx).unsaved => Some(
+        let face = &tab.face;
+        let title = face.title.clone();
+        let mark = if face.unsaved {
+            Some(
                 div()
                     .size(px(7.))
                     .m(px(2.5))
                     .rounded_full()
                     .bg(ink.text)
                     .into_any_element(),
-            ),
-            _ => None,
+            )
+        } else {
+            face.activity
+                .filter(|activity| *activity != Activity::Idle)
+                .map(|activity| state_mark(activity, cx))
         };
         let has_mark = mark.is_some();
         let (row, x) = strip.place(at);
@@ -437,14 +435,14 @@ impl Workspace {
                 if pinned || strip.tab < LABELLED {
                     return this
                         .justify_center()
-                        .child(mark.unwrap_or_else(|| tab.view.icon(cx).into_any_element()));
+                        .child(mark.unwrap_or_else(|| tab.icon(cx)));
                 }
                 let tight = strip.tab < ROOMY;
                 this.pl_2p5()
                     .pr_1()
                     .gap_2()
                     .when(tight, |this| this.pl_2().gap_1p5())
-                    .child(tab.view.icon(cx))
+                    .child(tab.icon(cx))
                     .child(
                         div()
                             .flex_1()
@@ -505,7 +503,7 @@ impl Workspace {
                     ink.muted
                 })
                 .child(pill.when(held, |this| this.opacity(0.35)))
-                .tooltip(spoken(title.clone(), vec![place]))
+                .tooltip(spoken(title.clone(), vec![face.place.to_string()]))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.keep(id, cx);

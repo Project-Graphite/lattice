@@ -62,7 +62,7 @@ impl Clone for Act {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Glyph {
     Named(IconName),
     Agent(Agent),

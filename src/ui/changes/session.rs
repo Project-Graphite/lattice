@@ -23,6 +23,8 @@ pub(super) enum Which {
     Change(usize, usize),
 }
 
+type Chosen = (Arc<Vec<Reviewed>>, Vec<(usize, Option<usize>)>);
+
 #[derive(Default)]
 pub(super) struct Session {
     title: String,
@@ -56,12 +58,13 @@ impl Session {
         }
     }
 
-    fn chosen(&self, which: Which) -> Vec<(usize, Option<usize>)> {
-        match which {
+    fn chosen(&self, which: Which) -> Chosen {
+        let changes = match which {
             Which::All => (0..self.files.len()).map(|file| (file, None)).collect(),
             Which::File(file) => vec![(file, None)],
             Which::Change(file, change) => vec![(file, Some(change))],
-        }
+        };
+        (self.files.clone(), changes)
     }
 }
 
@@ -118,7 +121,7 @@ impl ChangesTab {
         let (What::Session(id), Some(session)) = (&self.what, &self.session) else {
             return;
         };
-        let (files, chosen) = (session.files.clone(), session.chosen(which));
+        let (files, chosen) = session.chosen(which);
         self.hub.update(cx, |hub, cx| {
             hub.keep_changes(
                 id,
@@ -137,10 +140,12 @@ impl ChangesTab {
     }
 
     fn undo(&mut self, which: Which, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else {
-            return;
-        };
-        let (files, chosen) = (session.files.clone(), session.chosen(which));
+        if let Some(chosen) = self.session.as_ref().map(|session| session.chosen(which)) {
+            self.undo_chosen(chosen, cx);
+        }
+    }
+
+    fn undo_chosen(&mut self, (files, chosen): Chosen, cx: &mut Context<Self>) {
         let data = self.hub.read(cx).paths.data.clone();
         self.change_files(
             move || {
@@ -203,6 +208,7 @@ impl ChangesTab {
             Which::File(file) => session.files[file].name.clone(),
             _ => plural(session.files.len(), "file"),
         };
+        let chosen = session.chosen(which);
         let this = cx.entity().downgrade();
         dialogs::confirm(
             "Undo these changes?",
@@ -211,7 +217,8 @@ impl ChangesTab {
             ),
             "Undo",
             move |_, cx| {
-                this.update(cx, |this, cx| this.undo(which, cx)).ok();
+                this.update(cx, |this, cx| this.undo_chosen(chosen.clone(), cx))
+                    .ok();
             },
             window,
             cx,
@@ -422,7 +429,7 @@ impl Session {
 pub fn review(hub: &Hub, id: &str) -> Open {
     let folder = hub.cwd_of(id).unwrap_or(&hub.paths.home);
     Open::Review {
-        root: crate::git::root(folder).unwrap_or_else(|| folder.to_owned()),
+        root: crate::git::place(folder).unwrap_or_else(|| folder.to_owned()),
         id: id.to_owned(),
     }
 }

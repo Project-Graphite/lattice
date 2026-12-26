@@ -99,8 +99,8 @@ impl FileTab {
                 && code.history.base != base
             {
                 code.history.base = base;
+                this.paint_changes(Vec::new(), cx);
                 this.mark_changes(cx);
-                cx.notify();
             }
         }));
     }
@@ -111,9 +111,6 @@ impl FileTab {
         };
         let Some(base) = code.history.base.clone() else {
             code.history.marking = None;
-            if !code.history.hunks.is_empty() {
-                self.paint_changes(Vec::new(), cx);
-            }
             return;
         };
         let text = code.editor.read(cx).text().clone();

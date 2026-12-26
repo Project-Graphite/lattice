@@ -21,7 +21,7 @@ impl SourcePanel {
         &mut self,
         title: &'static str,
         remote_too: bool,
-        then: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
+        then: impl Fn(&mut Self, PathBuf, String, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -31,7 +31,7 @@ impl SourcePanel {
         let current = repository.status.branch.clone();
         let mut options = repository.branches.clone();
         self.attempt(
-            root,
+            root.clone(),
             "Reading branches",
             move |root| combine::remote_branches(&root),
             move |_, remote, window, cx| {
@@ -48,7 +48,7 @@ impl SourcePanel {
                         title,
                         options,
                         move |branch, _, cx| {
-                            this.update(cx, |this, cx| then(this, branch, cx));
+                            this.update(cx, |this, cx| then(this, root.clone(), branch, cx));
                         },
                         window,
                         cx,
@@ -61,19 +61,19 @@ impl SourcePanel {
     }
 
     pub(super) fn switch_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let local = self.repository.as_ref();
+        let local = local.map_or_else(Vec::new, |repository| repository.branches.clone());
         self.choose_branch(
             "Switch to a branch",
             false,
-            |this, branch, cx| {
-                let local = this
-                    .repository
-                    .as_ref()
-                    .is_some_and(|repository| repository.branches.contains(&branch));
-                this.work(
+            move |this, root, branch, cx| {
+                let is_local = local.contains(&branch);
+                this.work_at(
+                    root,
                     "Switching branch",
                     "Switched branch",
                     move |root| {
-                        if local {
+                        if is_local {
                             git::switch(&root, &branch)
                         } else {
                             combine::switch_to_remote(&root, &branch)
@@ -91,9 +91,9 @@ impl SourcePanel {
         self.choose_branch(
             "Merge a branch into this one",
             true,
-            |this, branch, cx| {
+            |this, root, branch, cx| {
                 let job = move |root: PathBuf| combine::merge(&root, &branch);
-                this.work("Merging", "Branch merged", job, cx);
+                this.work_at(root, "Merging", "Branch merged", job, cx);
             },
             window,
             cx,
@@ -104,9 +104,9 @@ impl SourcePanel {
         self.choose_branch(
             "Put this branch's commits on top of",
             true,
-            |this, branch, cx| {
+            |this, root, branch, cx| {
                 let job = move |root: PathBuf| combine::rebase(&root, &branch);
-                this.work("Rebasing", "Branch rebased", job, cx);
+                this.work_at(root, "Rebasing", "Branch rebased", job, cx);
             },
             window,
             cx,

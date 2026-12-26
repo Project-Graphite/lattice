@@ -782,11 +782,10 @@ impl SessionTab {
         if self.agent.is_some()
             && self.id.is_none()
             && !self.has_meant()
-            && (self.prompt.is_some()
-                || self
-                    .terminal
-                    .as_ref()
-                    .is_some_and(|terminal| terminal.read(cx).typed))
+            && self.terminal.as_ref().is_some_and(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.exit_code().is_none() && (terminal.sent || self.prompt.is_some())
+            })
         {
             self.adopt(cx);
         }

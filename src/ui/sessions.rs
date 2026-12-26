@@ -837,7 +837,7 @@ impl SessionsPanel {
                         IconName::FolderTree,
                         move |hub, _, cx| {
                             hub.set_folder(
-                                crate::git::root(&cwd).unwrap_or_else(|| cwd.clone()),
+                                crate::git::place(&cwd).unwrap_or_else(|| cwd.clone()),
                                 cx,
                             );
                         },

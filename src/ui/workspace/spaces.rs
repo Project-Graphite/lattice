@@ -713,13 +713,9 @@ impl Workspace {
         let mut open = Vec::new();
         let mut states = Vec::new();
         for tab in &self.tabs {
-            let View::Session(view) = &tab.view else {
-                continue;
-            };
-            let view = view.read(cx);
-            open.extend(view.id.clone());
+            open.extend(tab.face.session.clone());
             if held.contains(&tab.id) {
-                states.extend(view.activity(cx));
+                states.extend(tab.face.activity);
             }
         }
         states.extend(

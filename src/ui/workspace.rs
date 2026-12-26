@@ -88,6 +88,7 @@ use crate::features;
 use crate::files;
 use crate::frame::Frame;
 use crate::git;
+use crate::groups::Member;
 use crate::handed::Handed;
 use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
@@ -633,13 +634,40 @@ impl View {
         })
     }
 
-    fn icon(&self, cx: &App) -> AnyElement {
-        if let Self::Web(view) = self
-            && let Some(picture) = view.read(cx).icon(cx)
-        {
-            return img(picture).size(px(13.)).into_any_element();
+    fn face(&self, hub: &Hub, cx: &App) -> Face {
+        Face {
+            glyph: self.glyph(cx),
+            title: self.title(cx).into(),
+            place: self.place(hub, cx).into(),
+            member: self.member(hub, cx),
+            session: self.session_id(cx).map(str::to_owned),
+            activity: match self {
+                Self::Session(view) => view.read(cx).activity(cx),
+                _ => None,
+            },
+            unsaved: self.file(cx).is_some_and(|file| file.unsaved),
         }
-        self.glyph(cx).icon(13.).into_any_element()
+    }
+
+    fn watch(&self, id: u64, cx: &mut Context<Workspace>) -> Subscription {
+        fn each<T: 'static>(
+            view: &Entity<T>,
+            id: u64,
+            cx: &mut Context<Workspace>,
+        ) -> Subscription {
+            cx.observe(view, move |this, _, cx| this.look_at(id, cx))
+        }
+        match self {
+            Self::Session(view) => each(view, id, cx),
+            Self::File(view) => each(view, id, cx),
+            Self::Web(view) | Self::Strata(view) => each(view, id, cx),
+            Self::Changes(view) => each(view, id, cx),
+            Self::History(view) => each(view, id, cx),
+            Self::Usage(view) => each(view, id, cx),
+            Self::Table(view) => each(view, id, cx),
+            Self::Preferences(view) => each(view, id, cx),
+            Self::Customise(view) => each(view, id, cx),
+        }
     }
 
     fn session_id<'a>(&self, cx: &'a App) -> Option<&'a str> {
@@ -851,9 +879,32 @@ impl View {
 struct Tab {
     id: u64,
     view: View,
+    face: Face,
     preview: bool,
     pinned: bool,
-    _subscription: Option<Subscription>,
+    _subscriptions: (Option<Subscription>, Subscription),
+}
+
+impl Tab {
+    fn icon(&self, cx: &App) -> AnyElement {
+        if let View::Web(view) = &self.view
+            && let Some(picture) = view.read(cx).icon(cx)
+        {
+            return img(picture).size(px(13.)).into_any_element();
+        }
+        self.face.glyph.icon(13.).into_any_element()
+    }
+}
+
+#[derive(PartialEq)]
+struct Face {
+    glyph: Glyph,
+    title: SharedString,
+    place: SharedString,
+    member: Option<Member>,
+    session: Option<String>,
+    activity: Option<Activity>,
+    unsaved: bool,
 }
 
 #[derive(Clone, Default)]
@@ -1245,7 +1296,7 @@ impl Workspace {
                     self.session_view(view, window, cx)
                 }
             };
-            let id = self.insert(pane, view, subscription, Some(first + at));
+            let id = self.insert(pane, view, subscription, Some(first + at), cx);
             if let Some(known) = known {
                 self.hub.update(cx, |hub, _| hub.tab_moved(known, id));
             }
@@ -1651,7 +1702,7 @@ impl Workspace {
                     self.pane(pane).tabs.iter().position(|&id| id == replaced)
                 });
                 let (view, subscription) = self.make(open.clone(), window, cx);
-                let id = self.insert(target.unwrap_or(pane), view, subscription, at);
+                let id = self.insert(target.unwrap_or(pane), view, subscription, at, cx);
                 self.entry_mut(id).preview = preview;
                 if let Some(replaced) = replace {
                     self.retire(replaced, window, cx);
@@ -1844,14 +1895,16 @@ impl Workspace {
         view: View,
         subscription: Option<Subscription>,
         at: Option<usize>,
+        cx: &mut Context<Self>,
     ) -> u64 {
         let id = fresh();
         self.tabs.push(Tab {
             id,
-            view,
+            face: view.face(self.hub.read(cx), cx),
             preview: false,
             pinned: false,
-            _subscription: subscription,
+            _subscriptions: (subscription, view.watch(id, cx)),
+            view,
         });
         let pane = self.pane_mut(pane);
         let after_active = pane
@@ -1861,6 +1914,16 @@ impl Workspace {
         let at = at.unwrap_or(after_active).min(pane.tabs.len());
         pane.tabs.insert(at, id);
         id
+    }
+
+    fn look_at(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            let face = tab.view.face(self.hub.read(cx), cx);
+            if tab.face != face {
+                tab.face = face;
+                cx.notify();
+            }
+        }
     }
 
     fn detach(&mut self, id: u64) -> Option<u64> {
@@ -1963,7 +2026,7 @@ impl Workspace {
                     cx.notify();
                 });
                 if let Some(cwd) = cwd.filter(|cwd| wsl::is_dir(cwd)) {
-                    let folder = git::root(&cwd).unwrap_or(cwd);
+                    let folder = git::place(&cwd).unwrap_or(cwd);
                     if self.desk.read(cx).sight(self.hub.read(cx)).holds(&folder) {
                         self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
                     }
@@ -2502,6 +2565,9 @@ impl Workspace {
     }
 
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for id in self.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>() {
+            self.look_at(id, cx);
+        }
         let live = &self.hub.read(cx).live;
         let asked = live.requests.len();
         let working = live
@@ -3012,7 +3078,7 @@ impl Workspace {
             settings.home_page.clone()
         };
         let (view, subscription) = self.web_view(url, false, false, window, cx);
-        let id = self.insert(self.editor_pane(), view, subscription, None);
+        let id = self.insert(self.editor_pane(), view, subscription, None, cx);
         self.activate(Some(id), window, cx);
         if let Some(View::Web(view)) = self.view(id) {
             view.update(cx, |view, cx| view.ask(window, cx));
@@ -3399,11 +3465,13 @@ impl Render for Workspace {
                 cx.defer_in(window, Self::rearranged);
             }
         }
-        let title = self.window_title(cx);
-        if self.titled != title {
-            window.set_window_title(&title);
-            self.titled = title;
-        }
+        cx.defer_in(window, |this, window, cx| {
+            let title = this.window_title(cx);
+            if this.titled != title {
+                window.set_window_title(&title);
+                this.titled = title;
+            }
+        });
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
         Self::side_buttons(Self::actions(cx), cx)

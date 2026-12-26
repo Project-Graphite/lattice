@@ -550,7 +550,7 @@ impl Workspace {
     pub(super) fn new_bottom_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.desk.read(cx).folder.clone();
         let (view, subscription) = self.make(Open::Shell(folder), window, cx);
-        let id = self.insert(BOTTOM, view, subscription, None);
+        let id = self.insert(BOTTOM, view, subscription, None, cx);
         self.activate(Some(id), window, cx);
     }
 

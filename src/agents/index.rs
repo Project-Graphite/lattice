@@ -619,7 +619,7 @@ fn folders(sessions: &[SessionRecord], home: &Path) -> Vec<PathBuf> {
     {
         let folder = Some(cwd)
             .filter(|cwd| wsl::split(cwd).is_none())
-            .and_then(|cwd| crate::git::root(cwd))
+            .and_then(|cwd| crate::git::place(cwd))
             .unwrap_or_else(|| cwd.clone());
         if !folders.contains(&folder)
             && folder.parent().is_some()

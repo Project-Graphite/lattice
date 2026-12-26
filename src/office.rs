@@ -83,7 +83,8 @@ impl Kind {
 impl Office {
     pub fn open(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-        Self::read(bytes, &ending(path))
+        std::panic::catch_unwind(|| Self::read(bytes, &ending(path)))
+            .unwrap_or_else(|_| Err("Lattice could not make sense of it.".to_owned()))
     }
 
     fn read(bytes: Vec<u8>, ending: &str) -> Result<Self, String> {
