@@ -33,6 +33,7 @@ mod links;
 mod mod_panel;
 mod motion;
 mod naming;
+mod near_limit;
 mod notes;
 mod notifier;
 mod palette;
@@ -48,6 +49,7 @@ mod search_panel;
 mod session;
 mod session_details;
 mod sessions;
+mod setup;
 mod snapshot;
 mod source;
 mod table;
@@ -61,6 +63,7 @@ mod work;
 mod workspace;
 
 use crate::wsl;
+pub use preferences::split as arguments;
 pub use scripts::lasted;
 pub use viewer::language::list;
 pub use windows::options as window_options;
@@ -85,6 +88,7 @@ use crate::remote::{Ask, Remote};
 use crate::scopes::{Scope, Sight};
 use crate::scripts::Script;
 use crate::settings::{self, Settings, Shared, State};
+use crate::setup::{Kind, Place};
 use crate::system;
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, corner, ink};
@@ -155,6 +159,11 @@ pub enum Open {
     Usage,
     Table,
     Preferences,
+    Setup {
+        place: Place,
+        kind: Kind,
+        session: Option<String>,
+    },
     Customise,
     Folder,
     Page(String),

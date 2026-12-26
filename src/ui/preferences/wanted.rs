@@ -172,6 +172,21 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         &["Headless sessions: beacon hold requests answer unattended"],
     ),
     (
+        Page::Setup,
+        "Agent setup",
+        &[
+            "MCP servers: tools connect sign in claude codex antigravity",
+            "Plugins: extensions marketplace install claude codex antigravity",
+            "Skills: commands claude codex antigravity",
+            "Hooks: run scripts by itself trust claude codex antigravity",
+            "Permissions: rules allow ask deny approval claude codex antigravity",
+            "Instructions: memory claude.md agents.md gemini.md rules",
+            "Output style: answers tone claude codex",
+            "Sandbox: commands isolated network claude codex antigravity",
+            "Account: sign in sign out login logout claude codex antigravity",
+        ],
+    ),
+    (
         Page::Alerts,
         ALERTS,
         &[
@@ -343,10 +358,15 @@ pub fn setting(name: &str, cx: &App) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::agents::Agent;
     use crate::settings::{EditorSettings, Settings};
+    use crate::setup::Kind;
+
+    pub fn search(typed: &str, cx: &mut App) {
+        look_for(typed, &[], cx);
+    }
 
     const PAGES: [&str; 6] = [
         include_str!("../preferences.rs"),
@@ -372,6 +392,7 @@ mod tests {
             .chain(named_after("(setting(\""))
             .chain(EditorSettings::FLAGS.map(|(name, _)| name))
             .chain(Agent::ALL.map(Agent::name))
+            .chain(Kind::ALL.map(Kind::name))
         {
             assert!(
                 KNOWN.iter().any(|known| known.name == name),

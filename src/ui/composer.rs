@@ -3,12 +3,13 @@ use super::drag::Dragged;
 use super::parts::{HubExt, Pressed, after, tip};
 use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
 use super::saying::{Message, Piece};
-use super::session::PROMPT;
+use super::session::{PROMPT, with_own};
 use super::{Hub, icon, tool};
 use crate::agents::Agent;
 use crate::agents::options::{Choice, What};
-use crate::direct::Offers;
+use crate::direct::{Model, Offers};
 use crate::files::forget_older;
+use crate::setup::Place;
 use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -27,7 +28,8 @@ use std::time::Duration;
 
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PICTURES_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub const ULTRACODE: &str = "ultracode";
+const SPEED: &str = "speed ";
 const THUMBNAIL: f32 = 56.;
 const MOST_COMMANDS: usize = 40;
 const LONG_PASTE: usize = 3_000;
@@ -40,6 +42,7 @@ pub enum ComposerEvent {
     Recall(isize),
     Model(String),
     Effort(String),
+    Speed(String),
     Mode(String),
     NextMode,
 }
@@ -48,6 +51,7 @@ pub enum ComposerEvent {
 pub struct Situation {
     pub agent: Option<Agent>,
     pub folder: Option<PathBuf>,
+    pub account: Option<PathBuf>,
     pub label: &'static str,
     pub hint: Option<&'static str>,
     pub is_sending: bool,
@@ -59,6 +63,8 @@ pub struct Situation {
     pub model: Option<String>,
     pub model_name: Option<String>,
     pub effort: Option<String>,
+    pub ultracode: bool,
+    pub speed: Option<String>,
     pub mode: Option<String>,
     pub size: f32,
 }
@@ -219,6 +225,10 @@ fn spoken(effort: &str) -> String {
             first.unwrap_or_default() + letters.as_str()
         }
     }
+}
+
+fn is_on(on: bool) -> String {
+    if on { "On" } else { "" }.to_owned()
 }
 
 pub fn place(agent: Option<Agent>, path: &Path, lines: Option<(usize, usize)>) -> String {
@@ -438,8 +448,64 @@ impl Composer {
     }
 
     pub fn know(&mut self, offers: Offers, cx: &mut Context<Self>) {
-        self.offers = offers;
+        self.offers.take(offers);
         cx.notify();
+    }
+
+    pub fn open_list(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let of = match command {
+            "model" => Listing::Models,
+            "effort" => Listing::Efforts,
+            _ => return false,
+        };
+        if self.situation.has_settings {
+            cx.defer_in(window, move |this, _, cx| this.offer(of, cx));
+        }
+        self.situation.has_settings
+    }
+
+    pub fn is_choosing(&self) -> bool {
+        self.list.is_some()
+    }
+
+    pub fn picked(&self) -> Vec<(&'static str, String)> {
+        let picked = [
+            ("Model", self.model_words()),
+            ("Effort", self.effort_words()),
+            ("Permissions", self.mode_name()),
+        ];
+        let picked = picked.into_iter();
+        picked
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect()
+    }
+
+    fn model_words(&self) -> Option<String> {
+        let model = self.situation.model_name.clone()?;
+        let speeds = self.speeds();
+        let speed = speeds
+            .filter(|(key, _)| self.situation.speed.as_ref() == Some(key))
+            .map(|(_, name)| name.clone());
+        Some(
+            [model]
+                .into_iter()
+                .chain(speed)
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
+    fn effort_words(&self) -> Option<String> {
+        let effort = self.situation.effort.as_deref();
+        let effort = effort.filter(|effort| !effort.is_empty()).map(spoken);
+        let ultracode = self.situation.ultracode.then(|| spoken(ULTRACODE));
+        let words = effort.into_iter().chain(ultracode).collect::<Vec<_>>();
+        Some(words.join(" · ")).filter(|words| !words.is_empty())
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -457,10 +523,18 @@ impl Composer {
         if let Some(range) = mention(&text, cursor) {
             self.find(text[range.start + 1..range.end].to_owned(), cx);
         } else if let Some(name) = command(&text, cursor)
-            && self.offers.commands.is_some()
+            && let Some(known) = with_own(
+                self.situation.agent,
+                self.offers.commands.as_ref(),
+                self.situation.has_settings,
+            )
         {
             let mut list = List::new(Listing::Commands, String::new());
-            let found = commands(&self.offers, name);
+            let offers = Offers {
+                commands: Some(known),
+                ..Offers::default()
+            };
+            let found = commands(&offers, name);
             list.fill(found, "No command has that name", 0);
             self.list = Some(list);
         } else {
@@ -497,15 +571,12 @@ impl Composer {
             return;
         };
         self.list = Some(List::new(of, format!("Asking {}", agent.name())));
-        let (models, modes) = (&self.offers.models, &self.offers.modes);
+        if of != Listing::Modes && self.can_ask_for_models() {
+            return self.ask_for_models(agent, of, cx);
+        }
         let known = match of {
-            Listing::Models => models.as_ref().map(|models| {
-                let models = models.iter();
-                models
-                    .map(|model| offered(of, agent, [&model.key, &model.name, &model.about]))
-                    .collect()
-            }),
-            Listing::Modes => modes.as_ref().map(|modes| {
+            Listing::Models => self.offers.models.is_some().then(|| self.models(agent)),
+            Listing::Modes => self.offers.modes.as_ref().map(|modes| {
                 let modes = modes.iter();
                 modes
                     .map(|mode| offered(of, agent, [&mode.key, &mode.name, &mode.about]))
@@ -541,6 +612,77 @@ impl Composer {
         }
     }
 
+    fn can_ask_for_models(&self) -> bool {
+        let says_them = [Some(Agent::Claude), Some(Agent::Codex)].contains(&self.situation.agent);
+        says_them && self.offers.models.is_none()
+    }
+
+    fn ask_for_models(&mut self, agent: Agent, of: Listing, cx: &mut Context<Self>) {
+        let home = self.hub.read(cx).paths.home.clone();
+        let place = Place {
+            agent,
+            folder: self.situation.folder.clone().unwrap_or(home.clone()),
+            account: self.situation.account.clone(),
+            home,
+        };
+        let asking = match picker::models(place, cx) {
+            Ok(models) => return self.show_models(agent, of, models),
+            Err(asking) => asking,
+        };
+        let finding = after(asking, cx, move |this, models, cx| {
+            match (models, &mut this.list) {
+                (Ok(models), _) => this.show_models(agent, of, models),
+                (Err(problem), Some(list)) => list.fill(Vec::new(), &problem, 0),
+                _ => {}
+            }
+            cx.notify();
+        });
+        if let Some(list) = &mut self.list {
+            list.finding = Some(finding);
+        }
+    }
+
+    fn show_models(&mut self, agent: Agent, of: Listing, models: Vec<Model>) {
+        self.offers.models = Some(models);
+        let items = match of {
+            Listing::Models => self.models(agent),
+            _ => self.efforts(),
+        };
+        self.show(items);
+    }
+
+    fn speeds(&self) -> impl Iterator<Item = &(String, String)> {
+        let running = self.running().filter(|_| self.situation.has_modes);
+        running.into_iter().flat_map(|model| &model.speeds)
+    }
+
+    fn running(&self) -> Option<&Model> {
+        let models = self.offers.models.as_ref()?;
+        let now = self.situation.model.as_deref()?;
+        let now = now.split('[').next().unwrap_or(now);
+        let mut known = models.iter();
+        known.find(|known| [&known.key, &known.id, &known.name].contains(&&now.to_owned()))
+    }
+
+    fn models(&self, agent: Agent) -> Vec<Item> {
+        let models = self.offers.models.iter().flatten();
+        let models = models.map(|model| {
+            offered(
+                Listing::Models,
+                agent,
+                [&model.key, &model.name, &model.about],
+            )
+        });
+        let speeds = self.speeds().map(|(key, name)| Item {
+            glyph: IconName::Zap,
+            text: name.clone(),
+            detail: is_on(self.situation.speed.as_ref() == Some(key)),
+            unchecked: false,
+            value: format!("{SPEED}{key}"),
+        });
+        models.chain(speeds).collect()
+    }
+
     fn show_choices(&mut self, agent: Agent, of: Listing, choices: &[Choice]) {
         let running = self.situation.mode.as_deref() == Some("skip");
         let choices = choices
@@ -551,12 +693,14 @@ impl Composer {
     }
 
     fn show(&mut self, items: Vec<Item>) {
+        let known = self.running().map(|known| known.key.clone());
         let Some(list) = &mut self.list else {
             return;
         };
         let now = &self.situation;
         let (running, none) = match list.of {
             Listing::Models => (&now.model, "No model was offered"),
+            Listing::Efforts if known.is_none() => (&now.effort, "Pick its model first"),
             Listing::Efforts => (&now.effort, "This model has one effort"),
             _ => (&now.mode, "No mode was offered"),
         };
@@ -564,32 +708,34 @@ impl Composer {
         let is_model = list.of == Listing::Models;
         let is_named = |item: &Item| item.value == running || is_model && item.text == running;
         let is_kin = |item: &Item| is_model && running.split('-').any(|part| part == item.value);
-        let at = items.iter().position(is_named);
+        let known = known.filter(|_| is_model);
+        let at = known.and_then(|known| items.iter().position(|item| item.value == known));
+        let at = at.or_else(|| items.iter().position(is_named));
         let at = at.or_else(|| items.iter().position(is_kin));
         list.fill(items, none, at.unwrap_or(0));
     }
 
     fn efforts(&self) -> Vec<Item> {
-        let models = self.offers.models.iter().flatten();
-        let model = self.situation.model.as_ref();
-        let known = models
-            .filter(|known| Some(&known.key) == model || Some(&known.name) == model)
-            .find(|known| !known.efforts.is_empty());
-        let efforts = match known {
-            Some(known) => known.efforts.clone(),
-            None if self.situation.agent == Some(Agent::Claude) => {
-                EFFORTS.map(str::to_owned).to_vec()
-            }
-            None => Vec::new(),
-        };
-        let items = efforts.into_iter().map(|effort| Item {
-            glyph: IconName::Gauge,
-            text: spoken(&effort),
-            detail: String::new(),
+        let first = || self.offers.models.as_ref()?.first();
+        let is_claude = self.situation.agent == Some(Agent::Claude);
+        let known = self.running().or_else(|| first().filter(|_| is_claude));
+        let item = |glyph, text: String, detail: String, value: &str| Item {
+            glyph,
+            text,
+            detail,
             unchecked: false,
-            value: effort,
+            value: value.to_owned(),
+        };
+        let efforts = known.into_iter().flat_map(|known| &known.efforts);
+        let efforts =
+            efforts.map(|effort| item(IconName::Gauge, spoken(effort), String::new(), effort));
+        let can_tell = self.situation.has_modes;
+        let ultracode = known.filter(|known| known.has_ultracode && can_tell);
+        let ultracode = ultracode.map(|_| {
+            let state = is_on(self.situation.ultracode);
+            item(IconName::Zap, spoken(ULTRACODE), state, ULTRACODE)
         });
-        items.collect()
+        efforts.chain(ultracode).collect()
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
@@ -621,7 +767,13 @@ impl Composer {
                 input.set_selected_range(0..input.cursor(), cx);
                 input.replace(value, window, cx);
             }),
-            Listing::Models => cx.emit(ComposerEvent::Model(value)),
+            Listing::Models => cx.emit(match value.strip_prefix(SPEED) {
+                Some(speed) if self.situation.speed.as_deref() == Some(speed) => {
+                    ComposerEvent::Speed(String::new())
+                }
+                Some(speed) => ComposerEvent::Speed(speed.to_owned()),
+                None => ComposerEvent::Model(value),
+            }),
             Listing::Efforts => cx.emit(ComposerEvent::Effort(value)),
             Listing::Modes => cx.emit(ComposerEvent::Mode(value)),
         }
@@ -800,9 +952,9 @@ impl Composer {
                 }))
         };
         let skips = self.situation.mode.as_deref() == Some("skip");
-        let effort = self.situation.effort.as_deref();
-        let effort = effort.filter(|effort| !effort.is_empty());
-        let has_efforts = effort.is_some() || !self.efforts().is_empty();
+        let effort = self.effort_words();
+        let has_efforts =
+            effort.is_some() || self.can_ask_for_models() || !self.efforts().is_empty();
         h_flex()
             .min_w_0()
             .gap_0p5()
@@ -824,10 +976,7 @@ impl Composer {
                 "model",
                 Listing::Models,
                 None,
-                self.situation
-                    .model_name
-                    .clone()
-                    .unwrap_or_else(|| "Model".to_owned()),
+                self.model_words().unwrap_or_else(|| "Model".to_owned()),
                 false,
                 "Its model. Alt+M",
             ))
@@ -836,7 +985,7 @@ impl Composer {
                     "effort",
                     Listing::Efforts,
                     None,
-                    effort.map_or_else(|| "Effort".to_owned(), spoken),
+                    effort.unwrap_or_else(|| "Effort".to_owned()),
                     false,
                     "How long it thinks. Alt+E",
                 ))
@@ -1179,7 +1328,11 @@ impl Render for Composer {
 mod tests {
     use super::*;
     use crate::direct::Offer;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
     use std::prelude::v1::test;
+    use std::rc::Rc;
 
     #[test]
     fn a_slash_at_the_start_looks_for_a_command() {
@@ -1216,6 +1369,119 @@ mod tests {
         assert_eq!(command("see /co", 7), None);
         assert_eq!(spoken("xhigh"), "Extra high");
         assert_eq!(spoken("low"), "Low");
+    }
+
+    #[gpui_kit::test]
+    fn the_lists_offer_what_the_running_model_has_and_nothing_else(cx: &mut TestAppContext) {
+        let told = Told::new("composer", cx);
+        let hub = told.hub.clone();
+        let composer = told
+            .cx
+            .update(|window, cx| cx.new(|cx| Composer::new(hub, window, cx)));
+        let picked = Rc::<RefCell<Vec<_>>>::default();
+        let heard = picked.clone();
+        let _hearing = told.cx.update(|_, cx| {
+            cx.subscribe(&composer, move |_, event, _| match event {
+                ComposerEvent::Speed(speed) => heard.borrow_mut().push(format!("speed {speed}")),
+                ComposerEvent::Effort(effort) => heard.borrow_mut().push(effort.clone()),
+                _ => {}
+            })
+        });
+        let model = |key: &str| Model {
+            key: key.to_owned(),
+            id: format!("claude-{key}-9"),
+            name: format!("{} 9", spoken(key)),
+            ..Model::default()
+        };
+        let opus = Model {
+            efforts: vec!["low".to_owned(), "high".to_owned()],
+            has_ultracode: true,
+            speeds: vec![("on".to_owned(), "Fast".to_owned())],
+            ..model("opus")
+        };
+        let running = |model: &str, speed: &str, ultracode: bool| Situation {
+            agent: Some(Agent::Claude),
+            has_settings: true,
+            has_modes: true,
+            model: Some(model.to_owned()),
+            model_name: Some("Opus 9".to_owned()),
+            effort: Some("high".to_owned()),
+            speed: Some(speed.to_owned()),
+            ultracode,
+            ..Situation::default()
+        };
+        told.cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                let models = Some(vec![opus, model("haiku")]);
+                let offers = Offers {
+                    models,
+                    ..Offers::default()
+                };
+                composer.know(offers, cx);
+                composer.meet(running("claude-opus-9[1m]", "", false), cx);
+                let shown = |composer: &mut Composer, of, cx: &mut Context<Composer>| {
+                    composer.offer(of, cx);
+                    let items = &composer.list.as_ref().unwrap().items;
+                    let items = items.iter().map(|item| match item.detail.as_str() {
+                        "" => item.text.clone(),
+                        detail => format!("{}: {detail}", item.text),
+                    });
+                    items.collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    shown(composer, Listing::Models, cx),
+                    ["Opus 9", "Haiku 9", "Fast"]
+                );
+                composer.list.as_mut().unwrap().at = 2;
+                composer.choose(window, cx);
+                assert_eq!(
+                    shown(composer, Listing::Efforts, cx),
+                    ["Low", "High", "Ultracode"]
+                );
+                composer.list.as_mut().unwrap().at = 2;
+                composer.choose(window, cx);
+                assert_eq!(composer.model_words().unwrap(), "Opus 9");
+                assert_eq!(composer.effort_words().unwrap(), "High");
+
+                composer.meet(running("opus", "on", true), cx);
+                assert_eq!(
+                    shown(composer, Listing::Models, cx),
+                    ["Opus 9", "Haiku 9", "Fast: On"]
+                );
+                composer.list.as_mut().unwrap().at = 2;
+                composer.choose(window, cx);
+                assert_eq!(composer.model_words().unwrap(), "Opus 9 · Fast");
+                assert_eq!(composer.effort_words().unwrap(), "High · Ultracode");
+                let unheard = Situation {
+                    has_modes: false,
+                    ..running("opus", "on", true)
+                };
+                composer.meet(unheard, cx);
+                assert_eq!(shown(composer, Listing::Models, cx), ["Opus 9", "Haiku 9"]);
+                assert_eq!(shown(composer, Listing::Efforts, cx), ["Low", "High"]);
+
+                composer.meet(running("haiku", "", false), cx);
+                assert_eq!(shown(composer, Listing::Models, cx), ["Opus 9", "Haiku 9"]);
+                assert!(shown(composer, Listing::Efforts, cx).is_empty());
+
+                composer.offers = Offers::default();
+                composer.write("/st", window, cx);
+                composer.typed(cx);
+                assert!(composer.list.is_none());
+                let codex = Situation {
+                    agent: Some(Agent::Codex),
+                    ..Situation::default()
+                };
+                composer.meet(codex, cx);
+                composer.typed(cx);
+                let items = &composer.list.as_ref().unwrap().items;
+                assert_eq!((items.len(), &*items[0].text), (1, "/status"));
+            });
+        });
+        told.cx.run_until_parked();
+        assert_eq!(*picked.borrow(), ["speed on", ULTRACODE, "speed "]);
+        drop(composer);
+        told.end();
     }
 
     #[test]

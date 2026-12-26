@@ -41,6 +41,7 @@ struct Session {
     in_front: bool,
     stops: bool,
     name: Option<String>,
+    looks: bool,
 }
 
 struct Shared {
@@ -107,6 +108,9 @@ impl Session {
             if let Some(name) = self.name.take() {
                 told["name"] = name.into();
             }
+            if std::mem::take(&mut self.looks) {
+                told["look"] = true.into();
+            }
             call.answer(&told)
         })
     }
@@ -168,7 +172,8 @@ impl Shared {
         {
             let mut session = locked(&self.session);
             session.hears = Some(call.clone());
-            if session.stops || session.name.is_some() || session.in_front != known {
+            let waits = session.stops || session.looks || session.name.is_some();
+            if waits || session.in_front != known {
                 return session.say();
             }
         }
@@ -204,6 +209,7 @@ impl Shared {
         session.told = Told::default();
         session.stops = false;
         session.name = None;
+        session.looks = false;
         if let Some(call) = session.hears.take() {
             let _ = call.stream.shutdown(Shutdown::Both);
         }
@@ -262,6 +268,11 @@ impl Shared {
             Command::Name(name) => {
                 let mut session = locked(&self.session);
                 session.name = Some(name);
+                let _ = session.say();
+            }
+            Command::Look => {
+                let mut session = locked(&self.session);
+                session.looks = true;
                 let _ = session.say();
             }
             Command::Answer { key, answer } => {
@@ -405,6 +416,9 @@ mod tests {
             said(hears(true)),
             json!({"front": true, "stop": false, "name": "The garden gate"})
         );
+        connection.tell(Command::Look);
+        let looks = json!({"front": true, "stop": false, "look": true});
+        assert_eq!(said(hears(true)), looks);
         let ask = |heard: &mut Heard| {
             let asks = say(question.clone());
             let Event::Asks(asked) = heard.next() else {

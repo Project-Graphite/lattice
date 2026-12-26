@@ -3,8 +3,10 @@ use super::kinds::file_icon;
 use super::parts::{Pressed, spawn_then, tinted};
 use crate::agents::Agent;
 use crate::agents::options::{self, Choice, What};
+use crate::direct::Model;
 use crate::files;
 use crate::finder;
+use crate::setup::{self, Place};
 use crate::theme::{corner, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -237,6 +239,28 @@ fn found(trees: &[Tree], query: &str, recent: &[PathBuf]) -> Vec<Item> {
             }
         })
         .collect()
+}
+
+#[derive(Default)]
+struct Models(HashMap<(Agent, Option<PathBuf>, Option<String>), Vec<Model>>);
+
+impl Global for Models {}
+
+pub fn models(place: Place, cx: &mut App) -> Result<Vec<Model>, Task<Result<Vec<Model>, String>>> {
+    let distro = wsl::split(&place.folder).map(|(distro, _)| distro);
+    let key = (place.agent, place.account.clone(), distro);
+    if let Some(known) = cx.default_global::<Models>().0.get(&key) {
+        return Ok(known.clone());
+    }
+    let asking = cx.background_spawn(async move { setup::models(&place) });
+    Err(cx.spawn(async move |cx| {
+        let models = asking.await?;
+        cx.update(|cx| {
+            let known = &mut cx.default_global::<Models>().0;
+            known.insert(key, models.clone());
+        });
+        Ok(models)
+    }))
 }
 
 #[derive(Default)]

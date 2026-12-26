@@ -8,6 +8,7 @@ use super::controls::{PICTURE, fold, pictured, sections, small_window, tick, tic
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
 use super::parts::{HubExt, Pressed, ask_for_folders, button, headline, one_line, quiet, tip};
+use super::setup::SetupPage;
 use super::viewer::sample::Sample;
 use super::{
     Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_section, tool,
@@ -20,6 +21,7 @@ use crate::browsers::is_local;
 use crate::settings::{
     Autosave, EditorSettings, Settings, Shared, SleepAfter, TerminalCursor, TopStrip,
 };
+use crate::setup::{Kind, Place};
 use crate::system;
 use crate::theme::{corner, ink, mono};
 use beacon_core::Request;
@@ -42,6 +44,7 @@ enum Page {
     Look,
     Editor,
     Agents,
+    Setup,
     Alerts,
     Workspaces,
     Web,
@@ -50,11 +53,12 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::General,
         Self::Look,
         Self::Editor,
         Self::Agents,
+        Self::Setup,
         Self::Alerts,
         Self::Workspaces,
         Self::Web,
@@ -68,6 +72,7 @@ impl Page {
             Self::Look => ("Look", IconName::Palette),
             Self::Editor => ("Editor", IconName::TextCursor),
             Self::Agents => ("Agents", IconName::Bot),
+            Self::Setup => ("Agent setup", IconName::Plug),
             Self::Alerts => ("Alerts", IconName::Bell),
             Self::Workspaces => ("Workspaces", IconName::AppWindow),
             Self::Web => ("Web", IconName::Globe),
@@ -105,6 +110,7 @@ pub struct Preferences {
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
     look: Entity<LookSettings>,
+    setup: Entity<SetupPage>,
     #[cfg(windows)]
     in_explorer: bool,
     _subscriptions: Vec<Subscription>,
@@ -210,7 +216,7 @@ fn joined(args: &[String]) -> String {
         .join(" ")
 }
 
-fn split(line: &str) -> Vec<String> {
+pub fn split(line: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut left = line.trim_start();
     while !left.is_empty() {
@@ -309,6 +315,7 @@ impl Preferences {
             browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
             sample: cx.new(|cx| Sample::new(hub.clone(), window, cx)),
             look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
+            setup: cx.new(|cx| SetupPage::new(hub.clone(), window, cx)),
             hub,
             notes,
             shell,
@@ -399,6 +406,22 @@ impl Preferences {
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.stop_searching(window, cx);
+        if page == Page::Setup {
+            self.setup.update(cx, |setup, cx| setup.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    pub fn set_up(
+        &mut self,
+        wanted: (Place, Kind, Option<String>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.page = Page::Setup;
+        self.stop_searching(window, cx);
+        self.setup
+            .update(cx, |setup, cx| setup.show(wanted, window, cx));
         cx.notify();
     }
 
@@ -425,6 +448,7 @@ impl Preferences {
             Page::Look => vec![self.look.clone().into_any_element()],
             Page::Editor => self.editor(cx),
             Page::Agents => self.agents(cx),
+            Page::Setup => vec![self.setup.clone().into_any_element()],
             Page::Alerts => vec![self.alerts.clone().into_any_element()],
             Page::Workspaces => vec![
                 self.workspaces(cx).into_any_element(),
@@ -1155,6 +1179,9 @@ impl Render for Preferences {
             ),
             None => (vec![self.page], self.page as usize),
         };
+        if !shown.contains(&Page::Setup) {
+            self.setup.update(cx, |setup, _| setup.leave());
+        }
         let body = if shown.is_empty() {
             empty(
                 IconName::Search,
@@ -1225,6 +1252,7 @@ mod tests {
     use crate::theme;
     use crate::ui::Paths;
     use crate::ui::desk::Desk;
+    use crate::ui::setup::tests::fill_in;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
     use std::fs;
@@ -1264,7 +1292,26 @@ mod tests {
             view.update_in(cx, |view, window, cx| view.go(page, window, cx));
             cx.run_until_parked();
         }
+        let leaves: [fn(&mut Preferences, &mut Window, &mut Context<Preferences>); 2] = [
+            |view, window, cx| view.go(Page::General, window, cx),
+            |view, window, cx| {
+                view.search
+                    .update(cx, |search, cx| search.set_value("wrap", window, cx));
+            },
+        ];
+        for leave in leaves {
+            let secret = view.update_in(cx, |view, window, cx| {
+                view.go(Page::Setup, window, cx);
+                view.setup.update(cx, |page, cx| fill_in(page, window, cx))
+            });
+            cx.run_until_parked();
+            assert!(secret.upgrade().is_some());
+            view.update_in(cx, leave);
+            cx.run_until_parked();
+            assert!(secret.upgrade().is_none(), "a key goes with its page");
+        }
         view.update_in(cx, |view, window, cx| {
+            view.stop_searching(window, cx);
             window.focus(&view.focus_handle(cx), cx);
         });
         cx.simulate_input("wrap");

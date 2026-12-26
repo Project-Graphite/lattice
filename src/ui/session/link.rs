@@ -1,3 +1,4 @@
+use super::glance::Glance;
 use super::{SessionEvent, SessionTab};
 use crate::ui::parts::HubExt;
 
@@ -14,7 +15,7 @@ use crate::live::{Activity, first_line};
 use crate::settings::Settings;
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
-use crate::ui::composer::EFFORTS;
+use crate::ui::composer::ULTRACODE;
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
@@ -80,6 +81,9 @@ pub struct Direct {
     pub is_stale: bool,
     pub returns_with: Option<Status>,
     pub picked: Vec<(u64, Status)>,
+    pub glance: Option<Glance>,
+    pub fills: Vec<(String, u64)>,
+    pub servers: Vec<(String, String)>,
     taking: Option<Message>,
     outgoing: Vec<(String, Message)>,
     had_terminal: bool,
@@ -144,19 +148,22 @@ impl Direct {
             permissions: status.mode.clone(),
         };
         let mut settings = picks.settings(agent, settings);
+        let speed = status.speed.filter(|speed| !speed.is_empty());
+        let speed = speed.filter(|_| agent == Agent::Codex);
+        let speed = speed.map(|speed| ["-c".to_owned(), format!("service_tier=\"{speed}\"")]);
         let effort = effort.and_then(|effort| match agent {
             Agent::Codex => Some([
                 "-c".to_owned(),
                 format!("model_reasoning_effort=\"{effort}\""),
             ]),
-            Agent::Claude if EFFORTS.contains(&effort.as_str()) => {
+            Agent::Claude if effort.parse::<f64>().is_err() => {
                 Some(["--effort".to_owned(), effort.clone()])
             }
             _ => None,
         });
-        if let Some(effort) = effort {
+        for args in [effort, speed].into_iter().flatten() {
             let own = settings.agent_args.entry(agent.key().to_owned());
-            own.or_default().extend(effort);
+            own.or_default().extend(args);
         }
         settings
     }
@@ -463,6 +470,16 @@ impl SessionTab {
         });
     }
 
+    pub fn look(&mut self) {
+        if self.is_linked() && !self.has_taken_over() {
+            self.tell_agent(Command::Look);
+        }
+    }
+
+    pub fn servers(&self) -> &[(String, String)] {
+        &self.direct.servers
+    }
+
     fn tell_agent(&mut self, command: Command) {
         if let Some(link) = &self.direct.link {
             link.connection.tell(command);
@@ -487,6 +504,8 @@ impl SessionTab {
                 }
                 Event::Saved => is_saved = true,
                 Event::Left(left) => self.direct.left = *left,
+                Event::Fills(fills) => self.direct.fills.clone_from(fills),
+                Event::Servers(servers) => self.direct.servers.clone_from(servers),
                 Event::Taken(id) => self.direct.outgoing.retain(|(sent, _)| sent != id),
                 Event::Refused(id) => refused.push(id.clone()),
                 Event::Began => {
@@ -517,6 +536,7 @@ impl SessionTab {
                         ending: *ending,
                         took_ms: began.map_or(0, |began| now_ms().saturating_sub(began)),
                     });
+                    self.look_for_glance();
                 }
                 Event::Status(status) => {
                     self.direct.status.take(status.clone());
@@ -782,6 +802,7 @@ impl SessionTab {
             link.asks.clear();
             link.is_ready = false;
             self.direct.status = Status::default();
+            (self.direct.fills, self.direct.servers) = Default::default();
             self.direct.left = self.direct.left.filter(|_| self.is_asleep(cx));
             self.direct.told = None;
             self.direct.asks_in_terminal = false;
@@ -1273,28 +1294,19 @@ impl SessionTab {
     ) {
         cx.notify();
         if self.agent == Some(Agent::Claude) {
-            for (command, value) in [("model", model), ("effort", effort)] {
-                let Some(value) = value else {
-                    continue;
-                };
-                let message = Message::new(format!("/{command} {value}"), Vec::new());
-                if !self.look_before(false, window, cx) {
-                    return;
+            if let Some(model) = model {
+                self.type_command(format!("/model {model}"), window, cx);
+            }
+            match effort {
+                Some(effort) if effort == ULTRACODE => {
+                    let is_on = self.direct.status.ultracode == Some(true);
+                    let word = if is_on { "off" } else { "on" };
+                    self.type_command(format!("/effort {effort} {word}"), window, cx);
                 }
-                let told = match (&self.id, &self.terminal) {
-                    (Some(id), _) => {
-                        let hub = self.hub.clone();
-                        hub.update(cx, |hub, cx| hub.send_to(id, message, cx))
-                            .map(drop)
-                    }
-                    (None, Some(terminal)) => type_into(terminal, &message, cx),
-                    _ => return,
-                };
-                match told {
-                    Ok(()) if command == "effort" => self.direct.status.effort = Some(value),
-                    Ok(()) => {}
-                    Err(problem) => self.hub.fail(problem, cx),
+                Some(effort) if self.type_command(format!("/effort {effort}"), window, cx) => {
+                    self.direct.status.effort = Some(effort);
                 }
+                _ => {}
             }
         } else {
             self.pick(Status {
@@ -1303,6 +1315,49 @@ impl SessionTab {
                 ..Status::default()
             });
         }
+    }
+
+    pub(super) fn pick_speed(
+        &mut self,
+        speed: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if self.agent == Some(Agent::Claude) {
+            let word = if speed.is_empty() { "off" } else { "on" };
+            self.type_command(format!("/fast {word}"), window, cx);
+        } else {
+            self.pick(Status {
+                speed: Some(speed),
+                ..Status::default()
+            });
+        }
+    }
+
+    pub(super) fn type_command(
+        &mut self,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let message = Message::new(command, Vec::new());
+        if !self.look_before(false, window, cx) {
+            return false;
+        }
+        let told = match (&self.id, &self.terminal) {
+            (Some(id), _) => {
+                let hub = self.hub.clone();
+                hub.update(cx, |hub, cx| hub.send_to(id, message, cx))
+                    .map(drop)
+            }
+            (None, Some(terminal)) => type_into(terminal, &message, cx),
+            _ => return false,
+        };
+        if let Err(problem) = &told {
+            self.hub.fail(problem.clone(), cx);
+        }
+        told.is_ok()
     }
 
     pub(super) fn look_before(
@@ -1421,7 +1476,7 @@ pub(super) mod tests {
             told.cx.run_until_parked();
         }
 
-        fn send(&self, told: &mut Told, text: &str) {
+        pub fn send(&self, told: &mut Told, text: &str) {
             told.cx.update(|window, cx| {
                 self.tab.update(cx, |tab, cx| {
                     tab.composer
@@ -1441,9 +1496,15 @@ pub(super) mod tests {
             sent.collect()
         }
 
-        fn written(&self, told: &mut Told) -> String {
+        pub fn written(&self, told: &mut Told) -> String {
             self.tab
                 .read_with(told.cx, |tab, cx| tab.composer.read(cx).text(cx))
+        }
+
+        pub fn looked(&self) -> usize {
+            let commands = locked(&self.commands);
+            let looks = commands.iter();
+            looks.filter(|command| **command == Command::Look).count()
         }
 
         fn activity(&self, told: &mut Told) -> Option<Activity> {

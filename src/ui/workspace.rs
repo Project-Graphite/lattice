@@ -461,7 +461,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         Open::Strata(_) | Open::StrataPage(_) => (Subject::Strata, Sort::Strata),
         Open::Usage => (Subject::Usage, Sort::Usage),
         Open::Table => (Subject::Table, Sort::Table),
-        Open::Preferences => (Subject::Settings, Sort::Settings),
+        Open::Preferences | Open::Setup { .. } => (Subject::Settings, Sort::Settings),
         Open::Customise => (Subject::Customise, Sort::Settings),
         Open::Diff { root, file, staged } => diff(
             root,
@@ -1345,7 +1345,7 @@ impl Workspace {
                 let view = cx.new(|cx| TableTab::new(desk, window, cx));
                 (View::Table(view), None)
             }
-            Open::Preferences => {
+            Open::Preferences | Open::Setup { .. } => {
                 let notes = self.notes.clone();
                 let view = cx.new(|cx| Preferences::new(hub, notes, window, cx));
                 (View::Preferences(view), None)
@@ -1716,6 +1716,17 @@ impl Workspace {
         match (self.entry(id).view.clone(), open) {
             (View::Session(view), Open::Resume(_)) => {
                 view.update(cx, |view, cx| view.resume(window, cx));
+            }
+            (
+                View::Preferences(view),
+                Open::Setup {
+                    place,
+                    kind,
+                    session,
+                },
+            ) => {
+                let wanted = (place, kind, session);
+                view.update(cx, |view, cx| view.set_up(wanted, window, cx));
             }
             (View::Session(view), Open::Message { query, place, .. }) => {
                 view.update(cx, |view, cx| view.look_for(query, place, window, cx));
