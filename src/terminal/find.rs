@@ -184,7 +184,7 @@ impl Terminal {
         drop(term);
         let folder = self.folder();
         let folder = folder.map(|folder| format!("Folder: {}\n", self.seen(&folder)));
-        let printed = self.last_lines(usize::MAX);
+        let printed = self.printed(usize::MAX);
         let from = printed.ceil_char_boundary(printed.len().saturating_sub(8_000));
         [folder, command].into_iter().flatten().collect::<String>() + "\n" + &printed[from..]
     }

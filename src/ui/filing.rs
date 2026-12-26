@@ -64,6 +64,11 @@ impl Hub {
             .or_else(|| self.job(id).map(|job| self.job_activity(job)))
     }
 
+    pub(super) fn kept_running(&self, id: &str) -> Option<String> {
+        let is_kept = self.without_tab.contains_key(id);
+        is_kept.then(|| "Runs without a tab".to_owned())
+    }
+
     pub(super) fn is_unread(&self, id: &str, activity: Option<Activity>) -> bool {
         activity == Some(Activity::Finished) || self.state.unread.contains(id)
     }
@@ -127,6 +132,10 @@ mod tests {
                 since_ms: 0,
                 has_taken_over: true,
                 takes_words: true,
+                needs: None,
+                doing: None,
+                tasks: (0, 0),
+                still_runs: false,
             };
             hub.link("gate", open, cx);
             hub.set_archived(&gate, true, cx);

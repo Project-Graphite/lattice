@@ -254,13 +254,16 @@ fn main() {
     }
     if first == Some(direct::bridge::ARG) {
         let address = args.get(1).map(|arg| arg.to_string_lossy());
-        std::process::exit(match direct::bridge::help(&address.unwrap_or_default()) {
-            Ok(()) => 0,
-            Err(problem) => {
-                eprintln!("{problem}");
-                1
-            }
-        });
+        let is_once = args.get(2).is_some();
+        std::process::exit(
+            match direct::bridge::help(&address.unwrap_or_default(), is_once) {
+                Ok(()) => 0,
+                Err(problem) => {
+                    eprintln!("{problem}");
+                    1
+                }
+            },
+        );
     }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()

@@ -737,7 +737,9 @@ impl Workspace {
         };
         for tab in &self.tabs {
             match &tab.view {
-                View::Session(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
+                View::Session(view) => {
+                    risks.busy += usize::from(view.read(cx).closing_stops(cx).is_some());
+                }
                 View::File(view) => {
                     let is_kept = view.update(cx, |view, cx| view.keep_draft_now(cx));
                     risks.unkept += usize::from(!is_kept);

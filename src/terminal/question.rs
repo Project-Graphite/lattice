@@ -23,6 +23,16 @@ pub struct Question {
     pub marked: usize,
 }
 
+impl Question {
+    pub fn is_about(&self, command: &str) -> bool {
+        let bare = |text: &str| text.split_whitespace().collect::<String>();
+        let blocks = self.text.split("\n\n").map(bare).collect::<Vec<_>>();
+        let command = bare(command);
+        (0..blocks.len())
+            .any(|from| (from..blocks.len()).any(|to| blocks[from..=to].concat() == command))
+    }
+}
+
 const RULES: [char; 3] = ['─', '━', '▔'];
 
 fn question(lines: &[String], has_gaps: bool, is_whole: bool) -> Option<Question> {
@@ -151,6 +161,30 @@ mod tests {
                 marked: 0,
             })
         );
+    }
+
+    #[test]
+    fn a_question_is_about_the_command_it_shows_whole() {
+        let screen = "
+──────────────────────
+  Bash command
+  Oil the hinge
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  cat hinge &&
+
+  git push
+  --force
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+  Do you want to proceed?
+  ❯ 1. Yes
+    2. No";
+        let question = asked(screen).unwrap();
+        assert!(question.is_about("cat hinge &&\n\ngit push --force"));
+        for other in ["git push", "cat hinge", "hinge && git push --force"] {
+            assert!(!question.is_about(other), "{other}");
+        }
     }
 
     #[test]

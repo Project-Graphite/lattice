@@ -84,6 +84,12 @@ impl Tags {
         self.ended.get(&number)
     }
 
+    pub fn recent(&self, most: usize) -> Vec<u32> {
+        let mut known = self.ended.keys().copied().collect::<Vec<_>>();
+        known.sort_unstable();
+        known.split_off(known.len().saturating_sub(most))
+    }
+
     pub fn last(&self) -> Option<u32> {
         self.ended.keys().max().copied()
     }
@@ -199,23 +205,39 @@ impl Tags {
     }
 
     pub fn output<T>(&self, term: &Term<T>, number: u32) -> Option<String> {
+        self.output_end(term, number, i32::MAX)
+    }
+
+    pub fn output_end<T>(&self, term: &Term<T>, number: u32, rows: i32) -> Option<String> {
         let (_, typed, next) = self.lines(term, number)?;
-        let text = (typed + 1 < next).then(|| text_of(term, Line(typed + 1), Line(next - 1)));
+        let from = (typed + 1).max(next.saturating_sub(rows));
+        let text = (typed + 1 < next).then(|| text_of(term, Line(from), Line(next - 1)));
         Some(text.unwrap_or_default().trim_end().to_owned())
     }
 
-    fn typed<T>(&self, term: &Term<T>, from: Line, until: Point) -> Option<String> {
-        let tag = self.tag.as_deref()?;
+    fn cells<T>(&self, term: &Term<T>, from: Line, until: Point) -> impl Iterator<Item = Point> {
         let last = term.columns() - 1;
-        let is_typed = |at: &Point| {
-            *at < until
-                && term.grid()[*at]
-                    .hyperlink()
-                    .is_some_and(|link| link.uri() == tag)
-        };
-        let mut cells = (from.0..=until.line.0)
-            .flat_map(|line| (0..=last).map(move |column| Point::new(Line(line), Column(column))))
-            .filter(is_typed);
+        (from.0..=until.line.0)
+            .flat_map(move |line| {
+                (0..=last).map(move |column| Point::new(Line(line), Column(column)))
+            })
+            .filter(move |at| {
+                let link = (*at < until).then(|| term.grid()[*at].hyperlink());
+                link.flatten()
+                    .is_some_and(|link| Some(link.uri()) == self.tag.as_deref())
+            })
+    }
+
+    pub fn draft<T>(&self, term: &Term<T>) -> Option<Point> {
+        let (prompt, ..) = self
+            .lines(term, self.newest)
+            .filter(|_| self.is_tagged(term, term.grid().cursor.point.line))?;
+        let end = Point::new(term.bottommost_line() + 1_i32, Column(0));
+        self.cells(term, Line(prompt), end).next()
+    }
+
+    fn typed<T>(&self, term: &Term<T>, from: Line, until: Point) -> Option<String> {
+        let mut cells = self.cells(term, from, until);
         let first = cells.next()?;
         let text = term.bounds_to_string(first, cells.last().unwrap_or(first));
         Some(text.trim().to_owned()).filter(|text| !text.is_empty())
@@ -230,8 +252,9 @@ impl Tags {
     }
 
     pub fn command<T>(&self, term: &Term<T>, number: u32) -> Option<String> {
-        let ended = self.ended.get(&number)?;
-        if !ended.command.is_empty() {
+        if let Some(ended) = self.ended.get(&number)
+            && !ended.command.is_empty()
+        {
             return Some(ended.command.clone());
         }
         let (_, typed, _) = self.lines(term, number)?;
@@ -333,6 +356,59 @@ mod tests {
             so_far.len() < 9_000 && so_far.ends_with("line"),
             "{}",
             so_far.len()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_but_not_sent_is_not_told(cx: &mut TestAppContext) {
+        let printed = [
+            prompt(1, "/one", ";;"),
+            ran("ls", "gate\r\n"),
+            prompt(2, "/one", "0;5;ls"),
+        ];
+        let terminal = shown(&printed, cx);
+        let told = |cx: &mut TestAppContext| {
+            terminal.read_with(cx, |terminal, _| {
+                [Some(terminal.so_far()), terminal.what_ran(9, 80)]
+            })
+        };
+        let before = told(cx);
+        feed(&terminal, &format!("rm {}", "gate ".repeat(20)), cx);
+        assert_eq!(told(cx), before);
+        feed(&terminal, &ran("", "gone"), cx);
+        let after = told(cx).map(Option::unwrap);
+        assert!(
+            after
+                .iter()
+                .all(|told| told.contains("rm gate") && told.ends_with("gone"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn what_ran_is_told_with_how_it_went(cx: &mut TestAppContext) {
+        let terminal = shown(
+            &[
+                prompt(1, "/one", ";;"),
+                ran("ls", ""),
+                prompt(2, "/one", "0;5;ls"),
+                ran("cargo test", "first\r\nsecond\r\n"),
+                prompt(3, "/one", "101;2300;cargo%20test"),
+            ],
+            cx,
+        );
+        let told = |most, lines, cx: &TestAppContext| {
+            terminal.read_with(cx, |terminal, _| terminal.what_ran(most, lines).unwrap())
+        };
+        let failed = "$ cargo test\nFailed with code 101 after 2s\n";
+        assert_eq!(told(1, 1, cx), format!("{failed}second"));
+        assert_eq!(
+            told(9, 80, cx),
+            format!("$ ls\nFinished\n\n\n{failed}first\nsecond")
+        );
+        feed(&terminal, &ran("npm start", "ready"), cx);
+        assert_eq!(
+            told(1, 80, cx),
+            format!("{failed}first\nsecond\n\n$ npm start\nStill running\nready")
         );
     }
 

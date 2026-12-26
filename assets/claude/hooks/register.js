@@ -4,11 +4,38 @@ const GATHERED_IN_FRONT = 33
 const GATHERED_BEHIND = 250
 const SHORTEST_PAUSE = 1000
 const LONGEST_PAUSE = 60000
+const SIGHTS = {
+  terminals: {
+    why: 'It reads the last commands of the terminals that are open in this workspace, and what they printed',
+    description: 'Reads the terminals that are open beside this conversation in Lattice, the program the person works in: for each its name, its folder, and its last commands with how they ended and the end of what they printed. Terminals of other workspaces are never shown.',
+    inputSchema: { type: 'object', properties: { commands: { type: 'integer', minimum: 1, maximum: 10, description: 'How many of the last commands of each terminal to read. 3 when left out.' } } },
+    whenToUse: 'When the person speaks of what a terminal of theirs shows, or of a command they ran themselves.',
+    searchHint: 'terminal output commands Lattice editor',
+  },
+  open_tabs: {
+    why: 'It reads which files and other tabs are open in this workspace',
+    description: 'Lists the tabs that are open beside this conversation in Lattice, the program the person works in: files with their paths, which are in front and which are not saved, and the names of the others. Tabs of other workspaces are never shown.',
+    whenToUse: 'When the person speaks of the file they are looking at or of what they have open.',
+    searchHint: 'open files tabs Lattice editor',
+  },
+  problems: {
+    why: 'It reads the errors and warnings that Lattice shows for the projects of this workspace',
+    description: 'Lists the errors, warnings and notes that the language servers of Lattice, the editor the person works in, report for the projects of this workspace, each with its file, line and column. After an edit they need a few seconds to be new.',
+    inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'Only the problems of this file: its path, or the end of it. All files when left out.' } } },
+    whenToUse: 'To check for errors and warnings after an edit, or when the person speaks of problems the editor shows.',
+    searchHint: 'diagnostics errors warnings lint Lattice editor',
+  },
+}
 
 const key = crypto.randomUUID() + crypto.randomUUID()
 const allowed = new Set()
+const retried = new Map()
+const blocked = new Map()
+const asking = new Map()
+const questions = new Map()
 const answers = new Map()
 let address = ''
+let program = ''
 let helper = ''
 let posts = 0
 let isMet = false
@@ -25,7 +52,23 @@ let running = ''
 let status = ''
 let mode = ''
 
-const exactly = ({ tool, input }) => JSON.stringify([tool, { ...input, description: undefined }])
+const exactly = (tool, input) => JSON.stringify([tool, ...Object.entries(tool.startsWith('mcp__') ? input : { ...input, description: undefined }).sort()])
+
+function forget() {
+  for (const known of [allowed, retried, blocked]) known.clear()
+}
+
+function release(text, isLast) {
+  const own = text.replace(/<(open_file|pasted_content)\b.*<\/\1>/gs, '')
+  const meant = [...retried].filter(([words, { entered }]) => own.includes(words) || text === entered?.text).map(([, retry]) => retry)
+  for (const retry of meant) Object.assign(retry, { isGranted: true, isLast })
+  return meant
+}
+
+function decided(id) {
+  asking.get(id)?.stop?.abort()
+  asking.delete(id)
+}
 
 function tell(said, agent) {
   if (!line || agent !== undefined) return
@@ -65,6 +108,7 @@ async function introduce($) {
   if (status) tell({ k: 'state', status })
   tell({ k: 'commands', list: (await $.command.list()).map(({ name, description, source }) => ({ name, description, source })) })
   await measure($)
+  for (const [name, { why, ...sight }] of Object.entries(SIGHTS)) await $.tool.register({ name, ...sight, isReadOnly: true, isConcurrencySafe: true })
 }
 
 async function proof(...said) {
@@ -72,10 +116,12 @@ async function proof(...said) {
   return btoa(String.fromCharCode(...new Uint8Array(hash)))
 }
 
-async function carry($, number, body) {
-  if (!helper) return (await $.http.fetch('http://lattice/', { socketPath: address, method: 'POST', body, timeoutMs: LONGEST_WAIT })).text
+async function carry($, number, body, waits) {
+  if (!program) return (await $.http.fetch('http://lattice/', { socketPath: address, method: 'POST', body, timeoutMs: LONGEST_WAIT })).text
+  const text = `${number} ${body}\n`
+  if (waits) return (await $.process.run([program, '--bridge', address, 'once'], { stdin: text, timeoutMs: LONGEST_WAIT })).stdout.slice(number.length)
   const answer = new Promise((resolve) => answers.set(number, resolve))
-  await $.process.send({ token: helper, text: `${number} ${body}\n` })
+  await $.process.send({ token: helper, text })
   return answer
 }
 
@@ -83,7 +129,7 @@ async function post($, what) {
   const number = String(++posts)
   const said = JSON.stringify({ number, ...what })
   const body = JSON.stringify({ said, proof: await proof(said), key: isMet ? undefined : key })
-  const answer = JSON.parse(await carry($, number, body))
+  const answer = JSON.parse(await carry($, number, body, what.role === 'ask' || what.role === 'hold'))
   if (answer.proof !== (await proof(said, answer.said))) throw new Error('This answer is not from Lattice')
   isMet = true
   pause = SHORTEST_PAUSE
@@ -122,14 +168,25 @@ async function write($, mine) {
   }
 }
 
+async function halt($, id) {
+  const { deny, isError } = await $.tool.call({ tool: 'TaskStop', task_id: id }).catch((error) => ({ deny: error.message }))
+  tell(deny || isError ? { k: 'kept', why: deny } : { k: 'ended', id })
+}
+
 async function listen($, mine) {
   while (line === mine) {
-    const { front, stop, unsaved, name, look: looks, beside: open } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved, beside })
+    const { front, stop, end = [], again = [], unsaved, name, look: looks, beside: open } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved, beside })
     isInFront = front
     isUnsaved = unsaved === true
     beside = open
     if (name) void $.command.run({ command: 'rename', args: name }).catch(() => {})
     if (looks) void look($).catch(() => {})
+    for (const { id, words } of again) {
+      const { call, folder } = blocked.get(id) ?? {}
+      if (call) retried.set(words, { call, folder })
+      tell({ k: 'again', id, why: call ? undefined : 'Claude Code no longer knows this step' })
+    }
+    for (const id of end) void halt($, id)
     if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
   }
 }
@@ -137,7 +194,7 @@ async function listen($, mine) {
 async function connect($) {
   address = (await $.env.get('LATTICE_BRIDGE')) ?? ''
   if (!address || (await $.env.get('CLAUDECODE'))) return
-  const program = await $.env.get('LATTICE_PROGRAM')
+  program = (await $.env.get('LATTICE_PROGRAM')) ?? ''
   isKept = true
   while (true) {
     try {
@@ -166,7 +223,7 @@ async function connect($) {
 
 async function ask($, asked, signal) {
   await send($)
-  if (signal.aborted) return
+  if (signal.aborted) return {}
   const at = crypto.randomUUID()
   let isOpen = true
   const withdraw = async () => {
@@ -177,16 +234,30 @@ async function ask($, asked, signal) {
   }
   signal.addEventListener('abort', () => void withdraw().catch(() => {}))
   try {
-    return await post($, { role: 'ask', at, ...asked })
+    return await post($, { at, ...asked })
   } finally {
     isOpen = false
   }
 }
 
+async function consult($, asked, signal) {
+  const front = mode !== 'plan' || asked.tool === 'AskUserQuestion'
+  while (!signal.aborted) {
+    const answer = front ? await ask($, { role: 'ask', ...asked }, signal) : {}
+    if (answer.decision || answer.answers) return answer
+    await ask($, { role: 'hold', front, agent: asked.agent }, signal)
+  }
+  return {}
+}
+
+async function save($, e) {
+  if (isUnsaved) await post($, { role: 'save', path: e.file_path ?? e.notebook_path }).catch(() => {})
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    allowed.clear()
+    forget()
     void (isKept ? introduce($) : connect($)).catch(() => {})
     return started
   })
@@ -194,15 +265,18 @@ export function register(on) {
   on('session.load', async ($, e, next) => {
     const loaded = await next(e)
     if (loaded.id) {
-      allowed.clear()
+      forget()
       void introduce($).catch(() => {})
     }
     return loaded
   })
 
-  on('prompt.submit', ($, e, next) => {
+  on('prompt.submit', async ($, e, next) => {
     const isTold = beside && !e.command && e.origin.kind === 'composer' && !e.text.includes('<open_file>')
-    return next(isTold ? { ...e, context: [...(e.context ?? []), beside] } : e)
+    const released = release(e.text, !e.turnId)
+    const entered = await next(isTold ? { ...e, context: [...(e.context ?? []), beside] } : e)
+    for (const retry of released) Object.assign(retry, entered?.drop ? { isGranted: false, isLast: false } : { entered })
+    return entered
   })
 
   on('prompt.suggest', async ($, e, next) => {
@@ -214,6 +288,7 @@ export function register(on) {
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       running = e.turnId
+      release(e.text, true)
       tell({ k: 'turn' })
     }
     return next(e)
@@ -234,6 +309,10 @@ export function register(on) {
     const completed = await next(e)
     if (e.agentId === undefined) {
       running = ''
+      for (const [words, retry] of retried) {
+        if (retry.isLast && e.reason !== 'error') retried.delete(words)
+        else if (retry.isGranted) Object.assign(retry, { isGranted: false, isLast: true })
+      }
       tell({ k: 'done', reason: e.reason, why: e.refusal?.explanation })
       void measure($).catch(() => {})
     }
@@ -242,7 +321,7 @@ export function register(on) {
 
   on('classic.Stop', async ($, e, next) => {
     const stopped = await next(e)
-    if (e.background_tasks && e.session_crons) tell({ k: 'left', count: e.background_tasks.length + e.session_crons.length })
+    if (e.background_tasks && e.session_crons) tell({ k: 'left', count: e.background_tasks.length + e.session_crons.length, running: e.background_tasks.length })
     return stopped
   })
 
@@ -284,36 +363,100 @@ export function register(on) {
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
     if (e.tool === 'ExitPlanMode') tell({ k: 'plan', text: e.input.plan }, e.agentId)
-    const isAsked = ['default', 'acceptEdits'].includes(mode) && e.tool !== 'ExitPlanMode'
-    if (!isAsked || verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
-    if (allowed.has(e.tool) || allowed.has(exactly(e))) return { decision: 'allow' }
-    if (!isInFront) return verdict
-    const asked = { tool: e.tool, input: e.input, why: verdict.reason, agent: e.agentId }
-    const answer = await ask($, asked, next.signal).catch(() => undefined)
-    if (answer?.lasting === 'tool') allowed.add(e.tool)
-    if (answer?.lasting === 'same') allowed.add(exactly(e))
-    if (answer?.stop && running) void $.turn.abort({ turnId: running }).catch(() => {})
-    return answer?.decision ? { decision: answer.decision, reason: answer.reason } : verdict
+    if (verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
+    const call = exactly(e.tool, e.input)
+    if (allowed.has(e.tool) || allowed.has(call)) return { decision: 'allow' }
+    const folder = await $.session.cwd()
+    const granted = [...retried].find(([, retry]) => retry.isGranted && retry.call === call && retry.folder === folder)
+    if (granted && e.agentId === undefined) {
+      retried.delete(granted[0])
+      return { decision: 'allow' }
+    }
+    if (e.tool_use_id) asking.set(e.tool_use_id, { id: e.tool_use_id, call, agent: e.agentId, why: verdict.reason })
+    return verdict
   })
 
-  on('tool.call', { tool: ['Read', 'Edit', 'Write', 'NotebookEdit', 'Grep', 'Glob', 'Bash', 'PowerShell'] }, async ($, e, next) => {
-    if (isUnsaved) await post($, { role: 'save', path: e.file_path ?? e.notebook_path }).catch(() => {})
+  on('classic.PermissionDenied', async ($, e, next) => {
+    blocked.set(e.tool_use_id, { call: exactly(e.tool_name, e.tool_input), folder: await $.session.cwd() })
+    tell({ k: 'blocked', id: e.tool_use_id, why: e.reason }, e.agent_id)
+    return next(e)
+  })
+
+  const onFiles = { tool: ['Read', 'Edit', 'Write', 'NotebookEdit', 'Grep', 'Glob', 'Bash', 'PowerShell'] }
+
+  on('tool.call', onFiles, async ($, e, next) => {
+    await save($, e)
+    return next(e)
+  })
+
+  on('tool.run', onFiles, async ($, e, next) => {
+    await save($, e)
     return next(e)
   })
 
   on('classic.Elicitation', async ($, e, next) => {
     if (!line || e.mode === 'url') return next(e)
     const form = { mode: 'form', serverName: e.mcp_server_name, message: e.message, requestedSchema: e.requested_schema }
-    const answer = await ask($, { form }, next.signal).catch(() => undefined)
+    const answer = await ask($, { role: 'ask', form }, next.signal).catch(() => undefined)
     if (!answer?.action) return next(e)
     return next({ ...e, requested_schema: { ...e.requested_schema, 'x-lattice-answer': { ...answer, from: address } } })
   })
 
+  on('classic.PermissionRequest', async ($, e, next) => {
+    const [tool, input, at] = [e.tool_name, e.tool_input, crypto.randomUUID()]
+    if (tool === 'ExitPlanMode') return next(e)
+    const call = exactly(tool, input)
+    const stop = new AbortController()
+    const check = [...asking.values()].find((one) => one.call === call && one.agent === e.agent_id && !one.stop) ?? {}
+    check.stop = stop
+    next.signal.addEventListener('abort', () => stop.abort())
+    const asked = { tool, input, offers: e.permission_suggestions, why: SIGHTS[tool.replace('mcp__lattice__', '')]?.why ?? check.why }
+    tell({ k: 'asks', at, ...asked })
+    try {
+      const beneath = await next(e)
+      if (beneath.decision || !line) return beneath
+      const answer = await consult($, { ...asked, agent: e.agent_id }, stop.signal).catch(() => ({}))
+      const settle = questions.get(check.id)
+      if (settle) {
+        if (answer.answers) settle({ result: { questions: input.questions, answers: answer.answers } })
+        if (answer.decision) settle({ deny: answer.reason })
+        return beneath
+      }
+      if (answer.lasting) allowed.add(answer.lasting === 'tool' ? tool : call)
+      if (answer.decision === 'allow') return { decision: { behavior: 'allow', updatedPermissions: answer.rules } }
+      if (answer.decision === 'deny') return { decision: { behavior: 'deny', message: answer.reason, interrupt: answer.stop || undefined } }
+      return beneath
+    } finally {
+      tell({ k: 'answered', at })
+    }
+  })
+
+  on('tool.run', ($, e, next) => {
+    decided(e.tool_use_id)
+    return next(e)
+  })
+
+  on('tool.call', async ($, e, next) => {
+    try {
+      return await next(e)
+    } finally {
+      decided(e.tool_use_id)
+    }
+  })
+
+  for (const what of Object.keys(SIGHTS)) {
+    on('tool.run', { tool: `mcp__lattice__${what}` }, async ($, e) => {
+      const { seen } = await post($, { role: 'see', at: crypto.randomUUID(), what, commands: e.commands, file: e.file }).catch(() => ({}))
+      return seen ? { result: seen } : { deny: 'Lattice did not answer' }
+    })
+  }
+
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    if (!isInFront) return next(e)
-    const asked = { tool: 'AskUserQuestion', input: { questions: e.questions }, agent: e.agentId }
-    const answer = await ask($, asked, next.signal).catch(() => undefined)
-    if (answer?.answers) return { result: { questions: e.questions, answers: answer.answers } }
-    return answer?.decision === 'deny' ? { deny: answer.reason } : next(e)
+    const here = new Promise((resolve) => questions.set(e.tool_use_id, resolve))
+    try {
+      return await Promise.race([next(e), here])
+    } finally {
+      questions.delete(e.tool_use_id)
+    }
   })
 }

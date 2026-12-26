@@ -96,6 +96,7 @@ impl SessionTab {
             return;
         }
         cx.notify();
+        self.leave_helper();
         if !self.reading {
             self.turn(window, cx);
         }
@@ -209,7 +210,8 @@ impl SessionTab {
     }
 
     pub(super) fn aside_card(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let aside = self.aside.as_ref().filter(|_| self.reading)?;
+        let is_shown = self.reading && self.helper_said().is_none();
+        let aside = self.aside.as_ref().filter(|_| is_shown)?;
         let ink = ink(cx);
         let is_asking = aside.link.is_some();
         let answer = Some(&aside.answer).filter(|answer| !answer.is_empty());

@@ -100,7 +100,7 @@ pub fn image_of(picture: &Picture) -> Image {
     Image::from_bytes(format, picture.to_vec())
 }
 
-fn called(step: &Step) -> String {
+pub(super) fn called(step: &Step) -> String {
     if step.name.contains([':', ' ']) || step.name.contains(char::is_uppercase) {
         return step.name.clone();
     }
@@ -148,7 +148,7 @@ fn worth_telling(took: Option<u64>) -> Option<String> {
         .map(|took| lasted(Duration::from_millis(took)))
 }
 
-fn glyph(step: &Step) -> IconName {
+pub(super) fn glyph(step: &Step) -> IconName {
     let name = step.name.to_lowercase();
     if !step.changes.is_empty() || name == "write" {
         return IconName::FilePen;
@@ -207,7 +207,7 @@ fn patch(change: &Change) -> (String, usize) {
     (text, lines)
 }
 
-fn last_lines(text: &str, most: usize) -> String {
+pub(super) fn last_lines(text: &str, most: usize) -> String {
     let lines = text.lines().collect::<Vec<_>>();
     lines[lines.len().saturating_sub(most)..].join("\n")
 }
@@ -280,7 +280,9 @@ impl Unfolded {
 
 impl SessionTab {
     pub(super) fn said(&self) -> &Conversation {
-        self.part.as_ref().unwrap_or(&self.conversation)
+        self.helper_said()
+            .or(self.part.as_ref())
+            .unwrap_or(&self.conversation)
     }
 
     fn key(&self, index: usize) -> String {
@@ -290,10 +292,12 @@ impl SessionTab {
         }
     }
 
-    fn is_at_work(&self, index: usize) -> bool {
-        self.is_working
-            && self.part.is_none()
-            && self.said().entries[index..].iter().all(Entry::is_work)
+    pub(super) fn is_at_work(&self, index: usize) -> bool {
+        self.is_going_on() && self.said().entries[index..].iter().all(Entry::is_work)
+    }
+
+    pub(super) fn is_unfolded(&self, key: &str) -> bool {
+        self.unfolded.turned.get(key) == Some(&true)
     }
 
     fn is_open(&self, index: usize, step: &Step) -> bool {
@@ -314,18 +318,16 @@ impl SessionTab {
     pub(super) fn notice_arrivals(&mut self, cx: &App) {
         let entries = self.conversation.entries.len();
         let known = self.seen.replace(entries).unwrap_or(entries);
-        if self.part.is_none() && entries.saturating_sub(known) <= ARRIVING {
+        let is_shown = self.part.is_none() && self.helper_said().is_none();
+        if is_shown && entries.saturating_sub(known) <= ARRIVING {
             let now = cx.background_executor().now();
             self.arrived.add(known..entries, now);
         }
     }
 
     pub(super) fn arrange(&mut self) {
-        let rows = rows(
-            &self.said().entries,
-            &self.opened,
-            self.is_working && self.part.is_none(),
-        );
+        let mut rows = rows(&self.said().entries, &self.opened, self.is_going_on());
+        self.keep_blocked_in_view(&mut rows);
         let before = self
             .rows
             .iter()
@@ -366,7 +368,7 @@ impl SessionTab {
                 .text_color(ink.text)
                 .hover(|style| style.bg(ink.raised))
                 .child(icon(IconName::ArrowDown, 13.))
-                .child(if self.is_working {
+                .child(if self.is_going_on() {
                     "Follow along"
                 } else {
                     "Latest"
@@ -427,8 +429,8 @@ impl SessionTab {
         for step in steps_of(entries) {
             let (more, less) = step.lines();
             count += 1;
-            failed += usize::from(step.ending() == Some(Ending::Failed));
-            refused += usize::from(step.ending() == Some(Ending::Refused));
+            failed += usize::from(self.ending_of(step) == Some(Ending::Failed));
+            refused += usize::from(self.ending_of(step) == Some(Ending::Refused));
             added += more;
             removed += less;
         }
@@ -502,7 +504,7 @@ impl SessionTab {
                 .image_source(|link| linked(link, None))
                 .style(TextViewStyle::default().code_block(self.code_style(&key)))
                 .selectable(true)
-                .stream_fade(state == Some(State::Open) && self.is_working)
+                .stream_fade(state == Some(State::Open) && self.is_going_on())
                 .code_block_actions(self.code_tools(key, at, cx))
                 .on_link_click(move |link, _, _, cx| {
                     let open = open_link(link, folder.as_deref());
@@ -687,7 +689,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = ink(cx);
-        let is_open = self.unfolded.turned.get(&self.key(index)) == Some(&true);
+        let is_open = self.is_unfolded(&self.key(index));
         wide.child(
             h_flex()
                 .id(("folded", index))
@@ -739,9 +741,18 @@ impl SessionTab {
                 this.child("running").child(motion::working(ink.muted, cx))
             });
         };
+        if step.is_in_background() {
+            return this.child(match (step.is_helper(), self.goes_on_behind(step, cx)) {
+                (true, true) => "works in the background",
+                (true, false) => "worked in the background",
+                (false, true) => "runs in the background",
+                (false, false) => "ran in the background",
+            });
+        }
         let (added, removed) = step.lines();
         let bad = |text: String| div().text_color(ink.danger).child(text);
-        this.map(|this| match (outcome.ending, outcome.code) {
+        let ending = self.ending_of(step).unwrap_or(outcome.ending);
+        this.map(|this| match (ending, outcome.code) {
             (Ending::Failed, Some(code)) => this.child(bad(format!("exit {code}"))),
             (Ending::Failed, None) => this.child(bad("failed".to_owned())),
             (Ending::Refused, _) => this.child(bad("not allowed".to_owned())),
@@ -781,6 +792,7 @@ impl SessionTab {
             paths.join(", ")
         };
         let result = self.result(index, step, cx);
+        let blocked = self.blocked(at, step, cx);
         let body = is_open.then(|| {
             let body = self.body(index, at, step, cx);
             self.unfolding.show(index, body, window, cx)
@@ -788,6 +800,7 @@ impl SessionTab {
         wide.child(
             h_flex()
                 .id(("tool", index))
+                .group("step")
                 .pressable(called(step), ink)
                 .aria_expanded(is_open)
                 .min_h(px(32.))
@@ -814,12 +827,14 @@ impl SessionTab {
                         .font_family(mono(cx))
                         .child(detail),
                 )
+                .children(self.to_the_background(index, step, cx))
                 .child(result)
                 .child(chevron("opened", is_open, 13.))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.turn_step(index, at, !is_open, cx)),
                 ),
         )
+        .children(blocked)
         .children(body)
     }
 
@@ -834,6 +849,7 @@ impl SessionTab {
     fn turn_step(&mut self, index: usize, at: usize, open: bool, cx: &mut Context<Self>) {
         self.unfolded.turned.insert(self.key(index), open);
         if open {
+            self.look_at_work(cx);
             let now = cx.background_executor().now();
             self.unfolding.add([index], now);
         }
@@ -870,6 +886,9 @@ impl SessionTab {
         let is_long = step.detail.lines().nth(1).is_some() || step.detail.chars().count() > 90;
         let (output, left_out) = match &step.outcome {
             None => (last_lines(&step.printed, LINES_RUNNING), 0),
+            Some(outcome) if outcome.background.is_some() && !step.is_helper() => {
+                (step.printed.clone(), 0)
+            }
             Some(outcome) => (outcome.output.clone(), outcome.left_out),
         };
         let lines = output.lines().count();
@@ -997,12 +1016,8 @@ impl SessionTab {
                     && step.changes.is_empty()
                     && pictures.is_empty(),
                 |this| {
-                    this.child(
-                        div()
-                            .text_size(small)
-                            .text_color(ink.muted)
-                            .child("It printed nothing"),
-                    )
+                    let silence = self.silence_of(step, cx);
+                    this.children(silence.map(|silence| small_note(silence, small, ink)))
                 },
             )
             .children(pictures)
@@ -1051,7 +1066,11 @@ impl SessionTab {
     }
 }
 
-fn written(id: impl Into<ElementId>, text: &str, size: Pixels) -> Div {
+pub(super) fn small_note(text: &'static str, size: Pixels, ink: &Ink) -> Div {
+    div().text_size(size).text_color(ink.muted).child(text)
+}
+
+pub(super) fn written(id: impl Into<ElementId>, text: &str, size: Pixels) -> Div {
     let longest = text
         .split(|letter| letter != '`')
         .map(str::len)

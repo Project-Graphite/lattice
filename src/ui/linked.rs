@@ -1,13 +1,28 @@
 use super::Hub;
-use crate::live::{Activity, Live, LiveSession};
+use crate::live::{Activity, InLattice, Live, LiveSession};
 use gpui_kit::*;
+use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Linked {
     pub activity: Activity,
     pub since_ms: u64,
     pub has_taken_over: bool,
     pub takes_words: bool,
+    pub needs: Option<&'static str>,
+    pub doing: Option<String>,
+    pub tasks: (u32, u32),
+    pub still_runs: bool,
+}
+
+impl Linked {
+    fn told(&self, quiet_until_ms: Option<u64>, is_alone: bool) -> InLattice {
+        InLattice {
+            needs: self.needs.filter(|_| quiet_until_ms.is_none()),
+            about: self.doing.clone(),
+            is_alone,
+        }
+    }
 }
 
 impl Hub {
@@ -20,12 +35,10 @@ impl Hub {
     }
 
     pub(super) fn link(&mut self, id: &str, link: Linked, cx: &mut Context<Self>) {
+        let activity = link.activity;
         let before = self.links.insert(id.to_owned(), link);
-        if before == Some(link) {
-            return;
-        }
         if before.is_some_and(|before| before.activity == Activity::NeedsYou) {
-            self.stop_asking(id, link.activity);
+            self.stop_asking(id, activity);
         }
         self.hear_again(cx);
     }
@@ -43,6 +56,15 @@ impl Hub {
         cx.defer(move |cx| hub.update(cx, |hub, cx| hub.hear(hub.live.clone(), cx)));
     }
 
+    pub(super) fn meet_linked(&self, cx: &mut Context<Self>) {
+        let listed = self.live.sessions.iter().chain(&self.live.hidden);
+        let listed = listed.map(|session| &session.id).collect::<HashSet<_>>();
+        let mut links = self.links.keys();
+        if links.any(|id| !listed.contains(id) && self.session(id).is_some()) {
+            self.hear_again(cx);
+        }
+    }
+
     pub(super) fn unlink(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(link) = self.links.remove(id) else {
             return;
@@ -50,15 +72,26 @@ impl Hub {
         if link.activity == Activity::NeedsYou {
             self.stop_asking(id, Activity::Idle);
         }
-        if link.has_taken_over {
-            self.live
-                .sessions
-                .retain(|session| session.id != id || session.beacon.is_some());
-        }
+        self.live.sessions.retain(|session| {
+            session.id != id || session.lattice.as_ref().is_none_or(|told| !told.is_alone)
+        });
         self.hear_again(cx);
     }
 
+    pub(super) fn saw_link(&mut self, id: &str) {
+        let link = self.links.get_mut(id);
+        if let Some(link) = link.filter(|link| link.activity == Activity::Finished) {
+            (link.activity, link.needs) = (Activity::Idle, None);
+        }
+    }
+
     pub(super) fn show_links(&self, live: &mut Live) {
+        for session in live.sessions.iter_mut().chain(&mut live.hidden) {
+            session
+                .lattice
+                .take_if(|_| !self.links.contains_key(&session.id));
+        }
+        let quiet = live.quiet_until_ms;
         for (id, link) in &self.links {
             let known = live
                 .sessions
@@ -66,16 +99,32 @@ impl Hub {
                 .chain(&mut live.hidden)
                 .find(|session| session.id == *id);
             match known {
-                Some(session) if link.has_taken_over || link.activity == Activity::NeedsYou => {
-                    (session.activity, session.since_ms) = (link.activity, link.since_ms);
+                Some(session) => {
+                    let told = session.lattice.take();
+                    let beacon = session.beacon.as_ref();
+                    let is_told_here = link.has_taken_over || beacon.is_none();
+                    if is_told_here || link.activity == Activity::NeedsYou {
+                        (session.activity, session.since_ms) = (link.activity, link.since_ms);
+                    }
+                    if is_told_here {
+                        let snoozed = beacon.and_then(|beacon| beacon.snoozed_until_ms);
+                        session.lattice = Some(
+                            link.told(quiet.or(snoozed), told.is_some_and(|told| told.is_alone)),
+                        );
+                    }
+                    if session.beacon.is_none() {
+                        session.doing.clone_from(&link.doing);
+                    }
+                    if link.tasks.1 > 0 {
+                        session.tasks = link.tasks;
+                    }
                 }
-                None if link.has_taken_over => live.sessions.extend(self.linked_session(id, link)),
-                _ => {}
+                None => live.sessions.extend(self.linked_session(id, link, quiet)),
             }
         }
     }
 
-    fn linked_session(&self, id: &str, link: &Linked) -> Option<LiveSession> {
+    fn linked_session(&self, id: &str, link: &Linked, quiet: Option<u64>) -> Option<LiveSession> {
         let record = self.session(id)?;
         Some(LiveSession {
             id: id.to_owned(),
@@ -84,15 +133,16 @@ impl Hub {
             title: record.title.clone(),
             cwd: record.cwd.clone(),
             branch: record.branch.clone(),
-            doing: None,
+            doing: link.doing.clone(),
             model: record.model.clone(),
             account: None,
             since_ms: link.since_ms,
             context_tokens: None,
-            tasks: (0, 0),
+            tasks: link.tasks,
             headless: false,
             beacon: None,
             wsl: None,
+            lattice: Some(link.told(quiet, true)),
         })
     }
 }

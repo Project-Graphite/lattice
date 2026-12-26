@@ -1,4 +1,4 @@
-use super::claude::{Told, asked, fill, reply};
+use super::claude::{Told, asked, fill, reply, surrounding};
 use super::{Answer, Command, Connection, Event, Until, text};
 use crate::base64;
 use crate::files;
@@ -20,11 +20,13 @@ use std::time::Duration;
 pub const ARG: &str = "--bridge";
 const ANSWERED_WITHIN: Duration = Duration::from_secs(590);
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
+const SEEN_WITHIN: Duration = Duration::from_secs(10);
 
 struct Asking {
     at: Value,
     is_of_turn: bool,
     is_form: bool,
+    waits_for_front: bool,
     answers: Sender<Answer>,
 }
 
@@ -47,6 +49,8 @@ struct Session {
     stops: bool,
     name: Option<String>,
     looks: bool,
+    ends: Vec<Value>,
+    retries: Vec<Value>,
 }
 
 struct Shared {
@@ -55,6 +59,7 @@ struct Shared {
     is_closed: AtomicBool,
     session: Mutex<Session>,
     asked: Mutex<HashMap<String, Asking>>,
+    sights: Mutex<HashMap<String, Sender<String>>>,
 }
 
 pub fn open(data: &Path) -> io::Result<(String, Connection)> {
@@ -76,6 +81,7 @@ pub fn open(data: &Path) -> io::Result<(String, Connection)> {
         is_closed: AtomicBool::new(false),
         session: Mutex::default(),
         asked: Mutex::default(),
+        sights: Mutex::default(),
     });
     let serving = shared.clone();
     thread::Builder::new()
@@ -112,6 +118,11 @@ impl Session {
             let mut told = json!({"front": self.in_front, "stop": stops});
             if let Some(beside) = &self.beside {
                 told["beside"] = json!(beside);
+            }
+            for (name, ids) in [("end", &mut self.ends), ("again", &mut self.retries)] {
+                if !ids.is_empty() {
+                    told[name] = std::mem::take(ids).into();
+                }
             }
             if self.is_unsaved {
                 told["unsaved"] = true.into();
@@ -165,6 +176,11 @@ impl Shared {
                 *locked(&is_over) = true;
                 call.answer(&json!({}))
             }
+            Some("see") => call.answer(&self.see(&said)),
+            Some("hold") => {
+                self.stand_by(&said);
+                call.answer(&json!({}))
+            }
             Some("unask") => {
                 locked(&self.asked).retain(|_, asking| asking.at != said["at"]);
                 call.answer(&json!({}))
@@ -194,8 +210,10 @@ impl Shared {
         {
             let mut session = locked(&self.session);
             session.hears = Some(call.clone());
+            let has_ids = !session.ends.is_empty() || !session.retries.is_empty();
             let waits = session.stops || session.looks || session.name.is_some();
-            if waits
+            if has_ids
+                || waits
                 || session.in_front != (known["front"] == true)
                 || session.is_unsaved != (known["unsaved"] == true)
                 || session.beside.as_deref() != known["beside"].as_str()
@@ -237,6 +255,8 @@ impl Shared {
         session.name = None;
         session.looks = false;
         (session.in_front, session.takes_forms, session.is_unsaved) = (false, false, false);
+        session.ends.clear();
+        session.retries.clear();
         if let Some(call) = session.hears.take() {
             let _ = call.stream.shutdown(Shutdown::Both);
         }
@@ -264,6 +284,7 @@ impl Shared {
                     at: first["at"].clone(),
                     is_of_turn: first["agent"].is_null(),
                     is_form,
+                    waits_for_front: false,
                     answers,
                 },
             );
@@ -281,6 +302,42 @@ impl Shared {
         answer
     }
 
+    fn see(&self, said: &Value) -> Value {
+        let (sees, seen) = channel();
+        let key = text(&said["at"]);
+        locked(&self.sights).insert(key.clone(), sees);
+        self.told.send(Event::Sees {
+            key: key.clone(),
+            surrounding: surrounding(said),
+        });
+        let seen = seen.recv_timeout(SEEN_WITHIN);
+        locked(&self.sights).remove(&key);
+        json!({"seen": seen.ok()})
+    }
+
+    fn stand_by(&self, said: &Value) {
+        let (answers, over) = channel();
+        let (at, waits_for_front) = (said["at"].to_string(), said["front"] == true);
+        {
+            let mut waiting = locked(&self.asked);
+            if waits_for_front && locked(&self.session).in_front {
+                return;
+            }
+            waiting.insert(
+                at.clone(),
+                Asking {
+                    at: said["at"].clone(),
+                    is_of_turn: said["agent"].is_null(),
+                    is_form: false,
+                    waits_for_front,
+                    answers,
+                },
+            );
+        }
+        let _ = over.recv_timeout(ANSWERED_WITHIN);
+        locked(&self.asked).remove(&at);
+    }
+
     fn obey(&self, command: Command) {
         match command {
             Command::Front(on) => {
@@ -290,16 +347,16 @@ impl Shared {
                     session.in_front = on;
                     let _ = session.say();
                 }
-                if !on {
-                    waiting.retain(|_, asking| asking.is_form && session.takes_forms);
-                }
+                waiting.retain(|_, asking| {
+                    !asking.waits_for_front && (on || asking.is_form && session.takes_forms)
+                });
             }
             Command::FrontForForms(on) => {
                 let mut waiting = locked(&self.asked);
                 let mut session = locked(&self.session);
                 session.takes_forms = on;
                 if !on && !session.in_front {
-                    waiting.clear();
+                    waiting.retain(|_, asking| !asking.is_form);
                 }
             }
             Command::Unsaved(is_unsaved) => {
@@ -328,6 +385,21 @@ impl Shared {
                 let mut session = locked(&self.session);
                 session.looks = true;
                 let _ = session.say();
+            }
+            Command::StopTask(id) => {
+                let mut session = locked(&self.session);
+                session.ends.push(id.into());
+                let _ = session.say();
+            }
+            Command::Retry { id, words } => {
+                let mut session = locked(&self.session);
+                session.retries.push(json!({"id": id, "words": words}));
+                let _ = session.say();
+            }
+            Command::Seen { key, seen } => {
+                if let Some(sees) = locked(&self.sights).remove(&key) {
+                    let _ = sees.send(seen);
+                }
             }
             Command::Answer { key, answer } => {
                 if let Some(asking) = locked(&self.asked).remove(&key) {
@@ -384,14 +456,17 @@ fn post(address: &str, said: &str) -> io::Result<String> {
     body(&lattice)
 }
 
-pub fn help(address: &str) -> io::Result<()> {
+pub fn help(address: &str, is_once: bool) -> io::Result<()> {
     for line in io::stdin().lines() {
         let (line, address) = (line?, address.to_owned());
-        thread::spawn(move || {
+        let answering = thread::spawn(move || {
             let (number, said) = line.split_once(' ')?;
             let answer = post(&address, said).unwrap_or_default();
             writeln!(io::stdout(), "{number} {answer}").ok()
         });
+        if is_once {
+            answering.join().ok();
+        }
     }
     Ok(())
 }
@@ -399,6 +474,7 @@ pub fn help(address: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direct::Surrounding;
     use std::collections::VecDeque;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
@@ -505,6 +581,19 @@ mod tests {
         let hearing = say(knows);
         open(None);
         assert_eq!(said(hearing), json!({"front": true, "stop": false}));
+        connection.tell(Command::StopTask("b1".to_owned()));
+        assert_eq!(
+            said(hears(true)),
+            json!({"front": true, "stop": false, "end": ["b1"]})
+        );
+        connection.tell(Command::Retry {
+            id: "c1".to_owned(),
+            words: "Once more".to_owned(),
+        });
+        assert_eq!(
+            said(hears(true)),
+            json!({"front": true, "stop": false, "again": [{"id": "c1", "words": "Once more"}]})
+        );
         let ask = |heard: &mut Heard| {
             let asks = say(question.clone());
             let Event::Asks(asked) = heard.next() else {
@@ -532,6 +621,33 @@ mod tests {
         assert_eq!(said(say(json!({"role": "unask", "at": "7"}))), json!({}));
         assert_eq!(said(asks), json!({}));
         assert_eq!(heard.next(), Event::Settled(asked.key));
+        let looks = say(json!({"role": "see", "at": "5", "what": "terminals", "commands": 2}));
+        assert_eq!(
+            heard.next(),
+            Event::Sees {
+                key: "5".to_owned(),
+                surrounding: Surrounding::Terminals(2)
+            }
+        );
+        connection.tell(Command::Seen {
+            key: "5".to_owned(),
+            seen: "$ npm test".to_owned(),
+        });
+        assert_eq!(said(looks), json!({"seen": "$ npm test"}));
+        connection.tell(Command::Front(false));
+        let hold = |front: bool| say(json!({"role": "hold", "at": front, "front": front}));
+        let (here, elsewhere) = (hold(true), hold(false));
+        thread::sleep(Duration::from_millis(50));
+        assert!(!here.is_finished() && !elsewhere.is_finished());
+        for (at, held) in [(true, here), (false, elsewhere)] {
+            assert_eq!(said(say(json!({"role": "unask", "at": at}))), json!({}));
+            assert_eq!(said(held), json!({}));
+        }
+        let here = hold(true);
+        thread::sleep(Duration::from_millis(50));
+        connection.tell(Command::Front(true));
+        assert_eq!(said(here), json!({}));
+        assert_eq!(said(hold(true)), json!({}));
         connection.tell(Command::Front(false));
         let form = json!({"role": "ask", "form": {"mode": "form", "serverName": "orchard",
             "message": "Which tree?", "requestedSchema": {"properties": {"tree": {}}}}});

@@ -804,6 +804,7 @@ impl Antigravity {
                     json!({"outcome": {"outcome": "selected", "optionId": option}}),
                 );
             }
+            Answer::Rules(_) => return,
             Answer::Answers(given) => return out.answer(&request.id, request.reply(&given)),
             Answer::Deny { message, stop } => (message, stop),
         };
@@ -921,7 +922,10 @@ impl Protocol for Antigravity {
             }
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.answer(&key, answer, out),
-            Command::SetUpSandbox { .. }
+            Command::StopTask(_)
+            | Command::Retry { .. }
+            | Command::Seen { .. }
+            | Command::SetUpSandbox { .. }
             | Command::Look
             | Command::Front(_)
             | Command::FrontForForms(_)
@@ -1474,6 +1478,8 @@ mod tests {
                 why: None,
                 plan: None,
                 lasting: Vec::new(),
+                offers: Value::Null,
+                kept: None,
             }
         );
         assert_eq!(talk.obey(answer("\"1\"", Answer::Allow)), []);

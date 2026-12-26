@@ -70,6 +70,7 @@ fn look(
 impl SessionTab {
     fn can_branch(&self, index: usize, cx: &App) -> bool {
         self.said().place(index).is_some()
+            && self.helper_said().is_none()
             && !self.back.is_busy()
             && !self.direct.is_moving()
             && self
@@ -171,7 +172,7 @@ impl SessionTab {
         let tab = cx.weak_entity();
         self.is_clear(true, cx);
         let is_lost = self.direct.notice == Some(Notice::Lost);
-        let works_on = self.direct.status.background > Some(0) && self.is_running(cx);
+        let works_on = self.still_runs(cx) && self.is_running(cx);
         let stops = works_on || self.direct.notice == Some(Notice::Background);
         self.direct.notice = None;
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -532,6 +533,7 @@ pub(super) mod tests {
     use crate::alerts::tests::session;
     use crate::live::{Activity, LiveSession};
     use crate::ui::HubEvent;
+    use crate::ui::saying::tests::live;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
     use serde_json::{Value, json};
@@ -804,6 +806,66 @@ pub(super) mod tests {
         });
         assert_eq!(tab.read_with(told.cx, |tab, cx| tab.read_out(cx)), "");
         assert_eq!(after_tab(&mut told), "");
+        drop(tab);
+        yard.end(told);
+    }
+
+    #[gpui_kit::test]
+    fn what_runs_beside_stays_with_the_session_it_began_in(cx: &mut TestAppContext) {
+        let mut told = Told::new("left-behind", cx);
+        let yard = Yard::new("left-behind", &mut told);
+        let step = |id: &str, name: &str, answer: Value| {
+            let at = "2026-12-22T10:00:01Z";
+            [
+                json!({"type":"assistant","timestamp":at,"message":{"content":[
+                    {"type":"tool_use","id":id,"name":name,"input":{"command":"npm run dev"}}]}}),
+                json!({"type":"user","timestamp":at,"toolUseResult":answer,"message":{"content":[
+                    {"type":"tool_result","tool_use_id":id,"content":"Started"}]}}),
+            ]
+        };
+        let command = step("t1", "Bash", json!({"backgroundTaskId":"b1"}));
+        let helper = step("t2", "Agent", json!({"isAsync":true,"agentId":"h1"}));
+        let kept = [&yard.lines[..1], &command, &helper, &yard.lines[1..2]].concat();
+        yard.keeps("copy", &kept, &mut told);
+        yard.keeps("fence", &[&kept, &yard.lines[2..]].concat(), &mut told);
+        let helpers = yard.talks.join("fence").join("subagents");
+        fs::create_dir_all(&helpers).unwrap();
+        let about = json!({"agentType":"Explore","description":"Find the posts"}).to_string();
+        fs::write(helpers.join("agent-h1.meta.json"), about).unwrap();
+        fs::write(helpers.join("agent-h1.jsonl"), "").unwrap();
+        told.hub.update(told.cx, |hub, _| {
+            hub.live.sessions = ["fence", "copy"]
+                .map(|id| live(id, Activity::Idle, 1))
+                .into();
+        });
+
+        let tab = yard.opens(&mut told);
+        told.until(|cx| tab.update(cx, |tab, cx| tab.what_runs(cx).len() == 2));
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.was_blocked("t1", "By force");
+                assert!(tab.still_runs(cx));
+                let at = place_of(tab, "Now paint it").unwrap();
+                assert!(!tab.branches(at, cx).is_empty());
+                tab.open_helper("h1".to_owned(), window, cx);
+                assert!(!tab.can_branch(0, cx));
+                tab.begin_aside(window, cx);
+                assert!(tab.helper_said().is_none() && tab.aside.is_some());
+            });
+        });
+        let asked = yard.asked("Now paint it", &tab, &mut told);
+        tab.update(told.cx, |tab, cx| {
+            tab.go_with(copied(Ok("copy")), asked, false, cx);
+        });
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                tab.id.as_deref() == Some("copy") && place_of(tab, "Oak, waist high").is_some()
+            })
+        });
+        tab.update(told.cx, |tab, cx| {
+            assert!(tab.what_runs(cx).is_empty() && !tab.still_runs(cx));
+            assert!(tab.work.blocked.is_empty());
+        });
         drop(tab);
         yard.end(told);
     }

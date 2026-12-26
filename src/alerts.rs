@@ -71,13 +71,13 @@ pub struct Alerts {
 }
 
 pub fn alerting(session: &LiveSession) -> Option<(&str, &'static str)> {
-    match &session.beacon {
-        Some(beacon) => Some((&beacon.key, beacon.needs.filter(|_| beacon.alerting)?)),
-        None => {
-            let inside = session.wsl.as_ref()?;
-            Some((&session.id, inside.needs.filter(|_| !inside.quiet)?))
-        }
-    }
+    let (beacon, wsl) = (session.beacon.as_ref(), session.wsl.as_ref());
+    let needs = match (&session.lattice, beacon) {
+        (Some(lattice), _) => lattice.needs,
+        (None, Some(beacon)) => beacon.needs.filter(|_| beacon.alerting),
+        (None, None) => wsl.and_then(|inside| inside.needs.filter(|_| !inside.quiet)),
+    };
+    Some((beacon.map_or(&session.id, |beacon| &beacon.key), needs?))
 }
 
 pub fn is_current(raised: &Raised, live: &Live) -> bool {
@@ -89,7 +89,7 @@ pub fn is_current(raised: &Raised, live: &Live) -> bool {
 pub fn is_ours(raised: &Raised, live: &Live) -> bool {
     let from_beacon = |session: &LiveSession| {
         let beacon = session.beacon.as_ref();
-        beacon.is_some_and(|beacon| beacon.key == raised.key)
+        beacon.is_some_and(|beacon| beacon.key == raised.key && beacon.needs == Some(raised.needs))
     };
     !live.app_open || !live.sessions.iter().any(from_beacon)
 }
@@ -99,8 +99,7 @@ impl Alerts {
         let current = live
             .sessions
             .iter()
-            .filter_map(alerting)
-            .map(|(key, needs)| (key.to_owned(), needs))
+            .filter_map(|session| Some((session.id.clone(), alerting(session)?.1)))
             .collect();
         let seen = std::mem::replace(&mut self.seen, current);
         let connected = std::mem::replace(&mut self.connected, live.config.is_some());
@@ -109,7 +108,7 @@ impl Alerts {
             .iter()
             .filter(|session| connected || session.beacon.is_none())
             .filter(|session| {
-                alerting(session).is_some_and(|(key, needs)| seen.get(key) != Some(&needs))
+                alerting(session).is_some_and(|(_, needs)| seen.get(&session.id) != Some(&needs))
             })
             .filter_map(|session| raise(session, live))
             .collect::<Vec<_>>();
@@ -164,7 +163,8 @@ fn raise(session: &LiveSession, live: &Live) -> Option<Raised> {
         .filter(|request| request.session_id == key && request.kind == PermissionKind::Tool);
     let sole = requests.next().filter(|_| requests.next().is_none());
     let detail = sole
-        .map(|request| format!("{}: {}", request.tool_name, shown(request)))
+        .map(|request| asks(&request.tool_name, &request.tool_input))
+        .or_else(|| session.lattice.as_ref()?.about.clone())
         .or_else(|| session.doing.clone())
         .unwrap_or_default();
     Some(Raised {
@@ -277,15 +277,16 @@ pub fn risky_script(script: &str) -> bool {
         || (mentions(&["git"]) && mentions(RISKY_GIT))
 }
 
+pub fn asks(tool: &str, input: &Value) -> String {
+    format!("{tool}: {}", preview(tool, input))
+}
+
 fn shown(request: &PendingDecision) -> String {
-    input_preview(
-        if request.tool_name.starts_with("mcp__") {
-            ""
-        } else {
-            &request.tool_name
-        },
-        &request.tool_input,
-    )
+    preview(&request.tool_name, &request.tool_input)
+}
+
+fn preview(tool: &str, input: &Value) -> String {
+    input_preview(if tool.starts_with("mcp__") { "" } else { tool }, input)
 }
 
 fn allowable(request: &PendingDecision) -> bool {
@@ -340,7 +341,7 @@ fn allowable(request: &PendingDecision) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::live::{Activity, InBeacon, InWsl};
+    use crate::live::{Activity, InBeacon, InLattice, InWsl};
     use beacon_core::LiveConfig;
     use serde_json::{Value, json};
 
@@ -374,6 +375,7 @@ pub mod tests {
                 result: None,
             }),
             wsl: None,
+            lattice: None,
         }
     }
 
@@ -457,6 +459,51 @@ pub mod tests {
         assert_eq!(alerts.observe(&both).len(), 2);
         let notice = alerts.flush(&both, true, true).unwrap();
         assert_eq!(notice.session.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_session_in_a_conversation_alerts_once_with_or_without_beacon() {
+        let here = |mut session: LiveSession, needs: Option<&'static str>| {
+            session.lattice = Some(InLattice {
+                needs,
+                about: Some("Bash: cargo test".to_owned()),
+                is_alone: false,
+            });
+            session
+        };
+        let alone = LiveSession {
+            beacon: None,
+            ..session("a", None)
+        };
+        for followed in [alone, session("a", None)] {
+            let mut alerts = Alerts::default();
+            alerts.observe(&live(vec![here(followed.clone(), None)]));
+            let mut waiting = live(vec![here(followed.clone(), Some("needs permission"))]);
+            waiting.app_open = true;
+            assert_eq!(alerts.observe(&waiting).len(), 1);
+            assert!(alerts.observe(&waiting).is_empty());
+            let notice = alerts.flush(&waiting, true, true).unwrap();
+            assert_eq!(notice.title, "Work on a needs permission");
+            assert_eq!(notice.body, "Bash: cargo test");
+            assert_eq!(notice.session.as_deref(), Some("a"));
+        }
+        let mut alerts = Alerts::default();
+        alerts.observe(&live(vec![session("a", None)]));
+        let known = session("a", Some(FINISHED));
+        assert!(
+            alerts
+                .observe(&live(vec![here(known.clone(), None)]))
+                .is_empty()
+        );
+        let mut both = live(vec![here(known, Some(FINISHED))]);
+        both.app_open = true;
+        assert_eq!(alerts.observe(&both).len(), 1);
+        assert_eq!(alerts.flush(&both, true, true), None);
+        let mut keyed = both.clone();
+        keyed.sessions[0].beacon.as_mut().unwrap().key = "codex:a".to_owned();
+        assert!(alerts.observe(&keyed).is_empty());
+        both.sessions[0].beacon = None;
+        assert!(alerts.observe(&both).is_empty());
     }
 
     #[test]

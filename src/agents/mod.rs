@@ -7,6 +7,7 @@ pub mod conversation;
 pub mod deleting;
 pub mod documents;
 pub mod edits;
+pub mod helpers;
 mod index;
 pub mod launch;
 pub mod limits;
@@ -20,6 +21,7 @@ pub mod terminal_state;
 pub mod text;
 pub mod transcript;
 pub mod words;
+pub mod work;
 
 pub use index::{FOLDERS_KEPT, Index, Indexer, Usage, UsageRow};
 

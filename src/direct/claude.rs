@@ -1,4 +1,4 @@
-use super::{Answer, Asked, Event, Offer, Offers, Status, codex, list, offer, text};
+use super::{Answer, Asked, Event, Offer, Offers, Status, Surrounding, codex, list, offer, text};
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
 use crate::ui::now_ms;
@@ -192,7 +192,21 @@ impl Told {
                 refusal.into_iter().chain([over]).collect()
             }
             Some("suggest") => vec![Event::Suggested(text("text"))],
-            Some("left") => vec![Event::Left(said["count"].as_u64())],
+            Some("left") => {
+                let running = said["running"].as_u64();
+                let running = running.map(|count| Event::StillRuns(count as usize));
+                let left = Event::Left(said["count"].as_u64());
+                std::iter::once(left).chain(running).collect()
+            }
+            Some("ended") => vec![Event::Ended(text("id"))],
+            Some("kept") => vec![Event::Problem(match said["why"].as_str() {
+                Some(why) => format!("It could not be stopped: {why}"),
+                None => "It could not be stopped".to_owned(),
+            })],
+            Some("again") => vec![match said["why"].as_str() {
+                Some(why) => Event::Problem(format!("It could not be allowed: {why}")),
+                None => Event::Allowed(text("id")),
+            }],
             Some("fills") => {
                 let fills = pairs(said).map(|(name, tokens)| Some((name, tokens.as_u64()?)));
                 vec![Event::Fills(fills.flatten().collect())]
@@ -219,6 +233,22 @@ impl Told {
             }
             Some("saved") => vec![Event::Saved],
             Some("plan") => vec![Event::Plan(text("text"))],
+            Some("asks") => vec![Event::Shown(Asked {
+                key: text("at"),
+                ..asked(said)
+            })],
+            Some("answered") => vec![Event::Settled(text("at"))],
+            Some("blocked") => {
+                let why = text("why");
+                let category = why
+                    .strip_prefix('[')
+                    .and_then(|why| why.strip_suffix(']'))
+                    .map(str::to_owned);
+                vec![Event::Blocked {
+                    id: text("id"),
+                    why: category.unwrap_or(why),
+                }]
+            }
             Some("state") => vec![Event::AsksInTerminal(said["status"] == "waiting")],
             Some("session") => vec![
                 Event::Session(text("id")),
@@ -298,21 +328,40 @@ pub fn asked(said: &Value) -> Asked {
         PermissionKind::Tool
     };
     Asked {
-        why: said["why"].as_str().map(str::to_owned),
+        why: said["why"]
+            .as_str()
+            .filter(|_| kind == PermissionKind::Tool)
+            .map(str::to_owned),
         lasting: match tool {
             "AskUserQuestion" => Vec::new(),
             "Edit" | "Write" | "NotebookEdit" => lasting(ACCEPT_EDITS, "Accept all edits"),
             tool if tool.starts_with("mcp__") => lasting("tool", "Always allow this tool"),
             _ => lasting("same", "Always allow exactly this"),
         },
+        offers: said["offers"].clone(),
         ..Asked::new(&key, kind, tool, said["input"].clone())
+    }
+}
+
+pub fn surrounding(said: &Value) -> Surrounding {
+    match said["what"].as_str() {
+        Some("terminals") => {
+            Surrounding::Terminals(said["commands"].as_u64().unwrap_or(3) as usize)
+        }
+        Some("open_tabs") => Surrounding::Tabs,
+        _ => Surrounding::Problems(said["file"].as_str().map(str::to_owned)),
     }
 }
 
 pub fn reply(answer: Answer) -> Value {
     match answer {
         Answer::Allow => json!({"decision": "allow"}),
+        Answer::Lasting(lasting) if lasting == ACCEPT_EDITS => {
+            let mode = json!({"type": "setMode", "mode": lasting, "destination": "session"});
+            reply(Answer::Rules(vec![mode]))
+        }
         Answer::Lasting(lasting) => json!({"decision": "allow", "lasting": lasting}),
+        Answer::Rules(rules) => json!({"decision": "allow", "rules": rules}),
         Answer::Answers(answers) => json!({"answers": answers}),
         Answer::Deny { message, stop } => {
             let reason = message.map_or_else(
@@ -331,7 +380,7 @@ pub fn fill(form: &Value, answer: Answer) -> Value {
             let fields = form["requestedSchema"]["properties"].as_object();
             accepted(codex::filled_in(fields.into_iter().flatten(), &given))
         }
-        Answer::Allow | Answer::Lasting(_) => accepted(json!({})),
+        Answer::Allow | Answer::Lasting(_) | Answer::Rules(_) => accepted(json!({})),
         Answer::Deny { stop: true, .. } => json!({"action": "cancel"}),
         Answer::Deny { .. } => json!({"action": "decline"}),
     }
@@ -424,6 +473,46 @@ mod tests {
         let hear = |said: Value| Told::default().hear(&said);
         assert_eq!(hear(json!({"k":"left","count":2})), [Event::Left(Some(2))]);
         assert_eq!(hear(json!({"k":"left"})), [Event::Left(None)]);
+        assert_eq!(
+            hear(json!({"k":"left","count":2,"running":1})),
+            [Event::Left(Some(2)), Event::StillRuns(1)]
+        );
+        let ended = Event::Ended("b1".to_owned());
+        assert_eq!(hear(json!({"k":"ended","id":"b1"})), [ended]);
+        assert_eq!(
+            hear(json!({"k":"kept","why":"A rule forbids it"})),
+            [Event::Problem(
+                "It could not be stopped: A rule forbids it".to_owned()
+            )]
+        );
+        let allowed = Event::Allowed("c1".to_owned());
+        assert_eq!(hear(json!({"k":"again","id":"c1"})), [allowed]);
+        assert_eq!(
+            hear(json!({"k":"again","id":"c1","why":"It is gone"})),
+            [Event::Problem(
+                "It could not be allowed: It is gone".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn the_module_in_claude_code_keeps_its_calls_apart() {
+        let node = || std::process::Command::new("node");
+        if node().arg("--version").output().is_err() {
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("lattice-module-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let module = folder.join("register.mjs");
+        fs::write(&module, FILES[2].1).unwrap();
+        let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/src/direct/claude_tests.mjs");
+        let ran = node().arg(tests).arg(module).output().unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
     }
 
     #[test]
@@ -561,6 +650,65 @@ mod tests {
         };
         assert_eq!(refuse(false), json!({"action": "decline"}));
         assert_eq!(refuse(true), json!({"action": "cancel"}));
+    }
+
+    #[test]
+    fn what_claude_wants_to_see_is_known_by_its_name() {
+        assert_eq!(
+            surrounding(&json!({"what": "terminals"})),
+            Surrounding::Terminals(3)
+        );
+        assert_eq!(
+            surrounding(&json!({"what": "terminals", "commands": 7})),
+            Surrounding::Terminals(7)
+        );
+        assert_eq!(
+            surrounding(&json!({"what": "open_tabs"})),
+            Surrounding::Tabs
+        );
+        assert_eq!(
+            surrounding(&json!({"what": "problems"})),
+            Surrounding::Problems(None)
+        );
+        assert_eq!(
+            surrounding(&json!({"what": "problems", "file": "gate.rs"})),
+            Surrounding::Problems(Some("gate.rs".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_request_carries_what_claude_offers_to_keep_and_the_rules_go_back() {
+        let offers = json!([{"type": "addDirectories", "directories": ["C:\\shed"],
+            "destination": "session"}]);
+        let said = json!({"k": "asks", "at": "7", "tool": "Bash", "input": {"command": "ls"},
+            "offers": offers, "why": "It reads outside the project"});
+        let [Event::Shown(shown)] = &Told::default().hear(&said)[..] else {
+            panic!("it is not shown");
+        };
+        assert_eq!((shown.key.as_str(), shown.tool.as_str()), ("7", "Bash"));
+        assert_eq!(shown.offers, offers);
+        assert_eq!(shown.why.as_deref(), Some("It reads outside the project"));
+        assert_eq!(
+            Told::default().hear(&json!({"k": "answered", "at": "7"})),
+            [Event::Settled("7".to_owned())]
+        );
+        let rules = offers.as_array().unwrap().clone();
+        assert_eq!(
+            reply(Answer::Rules(rules)),
+            json!({"decision": "allow", "rules": offers})
+        );
+        assert_eq!(
+            reply(Answer::Lasting(ACCEPT_EDITS.to_owned())),
+            json!({"decision": "allow", "rules": [
+                {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]})
+        );
+        assert_eq!(
+            Told::default().hear(&json!({"k": "blocked", "id": "c1", "why": "[Git Destructive]"})),
+            [Event::Blocked {
+                id: "c1".to_owned(),
+                why: "Git Destructive".to_owned()
+            }]
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod file_tests;
 mod grouped;
 mod layout;
 mod layouts;
+mod looking;
 pub mod packing;
 mod rules;
 mod running;
@@ -2223,20 +2224,21 @@ impl Workspace {
         }
     }
 
-    fn at_risk(&self, id: u64, cx: &App) -> Option<&'static str> {
+    fn at_risk(&self, id: u64, cx: &App) -> Option<String> {
         match &self.entry(id).view {
-            View::Session(view) if view.read(cx).is_busy(cx) => {
-                Some(if view.read(cx).agent.is_some() {
-                    "The agent is still working. Closing stops it, and you can continue the session later."
-                } else {
-                    "Something is still running in this terminal. Closing stops it."
-                })
+            View::Session(view) => {
+                let stops = view.read(cx).closing_stops(cx)?;
+                let later = match view.read(cx).agent {
+                    Some(_) => ", and you can continue the session later",
+                    None => "",
+                };
+                Some(format!("{stops} Closing stops it{later}."))
             }
             View::Web(view) | View::Strata(view) if view.read(cx).is_downloading() => {
-                Some("A download is still running here. Closing stops it.")
+                Some("A download is still running here. Closing stops it.".to_owned())
             }
             View::File(view) if view.read(cx).loses_text(cx) => {
-                Some("This file has changes you have not saved. Closing loses them.")
+                Some("This file has changes you have not saved. Closing loses them.".to_owned())
             }
             _ => None,
         }
@@ -2254,7 +2256,7 @@ impl Workspace {
             (Some(_), Some(session)) => self.ask_to_keep(id, session, window, cx),
             (Some(reason), None) => self.confirm(
                 ("Close this tab?", "Close it"),
-                reason.to_owned(),
+                reason,
                 move |this, window, cx| this.drop_tab(id, window, cx),
                 window,
                 cx,
@@ -2592,7 +2594,9 @@ impl Workspace {
         let updating = hub.update.is_installing();
         let others = hub.screens.beside(self.window).cloned().collect::<Vec<_>>();
         let alone = hub.without_tab.values();
-        let alone = alone.filter(|view| view.read(cx).is_busy(cx)).count();
+        let alone = alone
+            .filter(|view| view.read(cx).closing_stops(cx).is_some())
+            .count();
         let mut risks = self.risks(cx);
         risks.busy += alone;
         risks.twice = self.open_twice(true, cx);

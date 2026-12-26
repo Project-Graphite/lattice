@@ -12,6 +12,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
 };
+use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -60,6 +61,7 @@ pub const DISPLAY_FONT: &str = "Segoe UI Variable Display";
 pub const MONO_FONT: &str = "Cascadia Mono";
 pub const WINDOW_BUTTONS: f32 = 102.;
 
+const DRIVE_REMOTE: u32 = 4;
 const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 const DAY: u64 = 864_000_000_000;
 const TIME_TO_END: u32 = 5_000;
@@ -94,6 +96,11 @@ pub fn shell() -> String {
         || "powershell.exe".to_owned(),
         |path| path.to_string_lossy().into_owned(),
     )
+}
+
+pub fn is_remote(path: &Path) -> bool {
+    let drive = path.ancestors().last().unwrap_or(path);
+    unsafe { GetDriveTypeW(wide(&drive.to_string_lossy()).as_ptr()) == DRIVE_REMOTE }
 }
 
 pub fn beacon_is_open() -> bool {

@@ -51,7 +51,7 @@ impl Render for CarriedMessage {
     }
 }
 
-fn so_far(began: u64) -> Option<String> {
+pub(super) fn so_far(began: u64) -> Option<String> {
     let minutes = now_ms().saturating_sub(began) / 60_000;
     (minutes > 0).then(|| match minutes {
         ..60 => format!("{minutes}m"),
@@ -296,6 +296,7 @@ impl SessionTab {
         let over = self.direct.over.as_ref();
         over.is_some_and(|over| over.ending == Ending::Failed)
             && self.direct.failed_with.is_some()
+            && !self.was_turn_blocked()
             && !self.is_working
             && self.takes_messages(cx)
             && self.composer.read(cx).is_empty(cx)
@@ -460,7 +461,7 @@ impl SessionTab {
         let here = self.takes_messages(cx);
         let goes_on = !here && self.can_go_on(cx);
         let path = self.in_beacon(cx).and_then(|beacon| beacon.path);
-        if !here && !goes_on && path.is_none() {
+        if self.helper_said().is_some() || !here && !goes_on && path.is_none() {
             return None;
         }
         let (known, now) = (self.known(cx), self.direct.now());
@@ -535,6 +536,7 @@ impl SessionTab {
             .label("Show the terminal")
             .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx)));
         let takes_words = self.takes_words();
+        let shown = self.shown_from_terminal();
         let choices = question.filter(|_| !takes_words).into_iter();
         let choices = choices.flat_map(|question| &question.choices);
         let choices = choices.enumerate().map(|(at, choice)| {
@@ -560,13 +562,15 @@ impl SessionTab {
             .border_t_1()
             .border_color(ink.outline_strong)
             .bg(ink.surface)
+            .children(shown.cloned())
             .child(
                 v_flex()
                     .w_full()
                     .px_4()
-                    .py_3()
+                    .pb_3()
+                    .when(shown.is_none(), |this| this.pt_3())
                     .gap_3()
-                    .child(
+                    .children(shown.is_none().then(|| {
                         h_flex()
                             .gap_2()
                             .child(state_mark(Activity::NeedsYou, cx))
@@ -581,8 +585,8 @@ impl SessionTab {
                                     } else {
                                         format!("{agent} asks you something in its terminal")
                                     }),
-                            ),
-                    )
+                            )
+                    }))
                     .children(self.direct.plan.clone().map(|plan| {
                         div()
                             .id("plan")
@@ -594,7 +598,7 @@ impl SessionTab {
                                     .image_source(|link| linked(link, None)),
                             )
                     }))
-                    .children(question.map(|question| {
+                    .children(question.filter(|_| shown.is_none()).map(|question| {
                         div()
                             .id("question")
                             .max_h(px(280.))
@@ -840,7 +844,10 @@ impl SessionTab {
 
     pub(super) fn tasks(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let ink = ink(cx);
-        let (done, all) = self.live(cx)?.tasks;
+        let (done, all) = match self.conversation.tasks() {
+            (_, 0) => self.live(cx)?.tasks,
+            known => known,
+        };
         (all > 0).then(|| {
             h_flex()
                 .id("tasks")
@@ -918,7 +925,6 @@ impl SessionTab {
 
     fn status_line(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let background = self.direct.status.background.filter(|count| *count > 0);
         let model = self.known(cx).model.unwrap_or_default();
         let plan = self
             .plan(cx)
@@ -944,13 +950,7 @@ impl SessionTab {
                             .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
                     }),
             )
-            .children(background.map(|count| {
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .child(icon(IconName::Layers, 13.))
-                    .child(format!("{count} in the background"))
-            }))
+            .children(self.what_runs(cx))
             .children(self.tasks(cx))
             .children(
                 self.cost(cx)
@@ -972,11 +972,15 @@ impl SessionTab {
     pub(super) fn turn_details(&mut self, cx: &mut Context<Self>) {
         self.details = match (self.details.take(), &self.id) {
             (None, Some(id)) => {
-                let (hub, id) = (self.hub.clone(), id.clone());
-                Some(cx.new(|cx| SessionDetails::new(hub, id, cx)))
+                let (hub, id, tab) = (self.hub.clone(), id.clone(), cx.weak_entity());
+                Some(cx.new(|cx| SessionDetails::new(hub, id, tab, cx)))
             }
             _ => None,
         };
+        if self.details.is_some() {
+            self.work.is_stale = true;
+            self.look_again(cx);
+        }
         cx.notify();
     }
 
@@ -1011,12 +1015,14 @@ impl SessionTab {
 mod tests {
     use super::*;
     use crate::agents::conversation::Conversation;
+    use crate::agents::steps::Step;
     use crate::agents::transcript::{Entry, Transcript};
     use crate::direct::Event;
     use crate::ui::saying::Piece;
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
+    use serde_json::json;
     use std::prelude::v1::test;
 
     #[gpui_kit::test]
@@ -1153,6 +1159,40 @@ mod tests {
         wire.say(&mut told, fails("said-2"));
         wire.say(&mut told, [Event::Began, Event::Over(Ending::Failed)]);
         assert!(!wire.tab.read_with(told.cx, |tab, cx| tab.sends_again(cx)));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_turn_with_a_blocked_step_offers_one_more_try_alone(cx: &mut TestAppContext) {
+        let mut told = Told::new("blocked-and-failed", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        wire.send(&mut told, "Oil the hinge");
+        let fails = |said: &str, ran: Vec<Event>, told: &mut Told| {
+            wire.say(told, [Event::Began, Event::Taken(said.to_owned())]);
+            wire.say(told, ran);
+            wire.say(told, [Event::Over(Ending::Failed)]);
+            wire.tab.read_with(told.cx, |tab, cx| {
+                (tab.direct.failed.is_some(), tab.sends_again(cx))
+            })
+        };
+        let id = "c1".to_owned();
+        let step = Event::Step(Step::new(&id, "Bash", &json!({"command": "oil"})));
+        let blocked = Event::Blocked {
+            id: id.clone(),
+            why: String::new(),
+        };
+        assert_eq!(
+            fails("said-1", vec![step, blocked], &mut told),
+            (true, false)
+        );
+        wire.say(&mut told, [Event::Allowed(id)]);
+        assert!(
+            wire.tab
+                .read_with(told.cx, |tab, _| tab.direct.failed.is_none())
+        );
+        assert_eq!(fails("said-2", Vec::new(), &mut told), (true, true));
         drop(wire);
         told.end();
     }

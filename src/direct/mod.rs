@@ -8,6 +8,7 @@ pub mod order;
 pub mod rpc;
 
 use crate::agents::steps::{Ending, Step};
+use crate::agents::work::Todo;
 use crate::mailbox::Mailbox;
 use beacon_core::PermissionKind;
 use serde_json::{Map, Value, json};
@@ -42,8 +43,21 @@ pub enum Event {
         id: String,
         piece: String,
     },
+    Todos(Vec<Todo>),
+    Background(Vec<(String, String)>),
+    Ended(String),
+    Sees {
+        key: String,
+        surrounding: Surrounding,
+    },
     Asks(Asked),
+    Shown(Asked),
     Settled(String),
+    Blocked {
+        id: String,
+        why: String,
+    },
+    Allowed(String),
     Plan(String),
     AsksInTerminal(bool),
     Status(Status),
@@ -52,6 +66,7 @@ pub enum Event {
     Over(Ending),
     Suggested(String),
     Left(Option<u64>),
+    StillRuns(usize),
     Fills(Vec<(String, u64)>),
     Servers(Vec<(String, String)>),
     Saves {
@@ -93,6 +108,13 @@ impl PartialEq for Until {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Surrounding {
+    Terminals(usize),
+    Tabs,
+    Problems(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
     pub key: String,
     pub kind: PermissionKind,
@@ -101,6 +123,8 @@ pub struct Asked {
     pub why: Option<String>,
     pub plan: Option<String>,
     pub lasting: Vec<(String, String)>,
+    pub offers: Value,
+    pub kept: Option<&'static str>,
 }
 
 impl Asked {
@@ -113,6 +137,8 @@ impl Asked {
             why: None,
             plan: None,
             lasting: Vec::new(),
+            offers: Value::Null,
+            kept: None,
         }
     }
 }
@@ -121,6 +147,7 @@ impl Asked {
 pub enum Answer {
     Allow,
     Lasting(String),
+    Rules(Vec<Value>),
     Deny { message: Option<String>, stop: bool },
     Answers(Map<String, Value>),
 }
@@ -199,6 +226,15 @@ pub enum Command {
         answer: Answer,
     },
     Set(Status),
+    StopTask(String),
+    Retry {
+        id: String,
+        words: String,
+    },
+    Seen {
+        key: String,
+        seen: String,
+    },
     SetUpSandbox {
         as_admin: bool,
     },
