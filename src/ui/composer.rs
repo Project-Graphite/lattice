@@ -509,10 +509,9 @@ impl Composer {
     }
 
     fn send(&mut self, now: bool, cx: &mut Context<Self>) {
-        if !self.is_empty(cx) && !self.situation.is_sending {
-            cx.emit(ComposerEvent::Send {
-                now: now && self.situation.can_send_now,
-            });
+        let now = now && self.situation.can_send_now;
+        if (now || !self.is_empty(cx)) && !self.situation.is_sending {
+            cx.emit(ComposerEvent::Send { now });
         }
     }
 

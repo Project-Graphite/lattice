@@ -233,8 +233,28 @@ impl SessionTab {
         cx.notify();
     }
 
+    fn can_send_now(&self, cx: &App) -> bool {
+        self.takes_messages(cx)
+            && self.is_working
+            && self.activity(cx) != Some(Activity::NeedsYou)
+            && (self.agent == Some(Agent::Claude) || self.has_taken_over())
+    }
+
+    fn send_waiting(&self, at: usize, cx: &mut Context<Self>) {
+        if let Some(id) = &self.id {
+            self.hub.update(cx, |hub, cx| {
+                if let Err(problem) = hub.say_now(id, at, cx) {
+                    hub.fail(problem, cx);
+                }
+            });
+        }
+    }
+
     pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self.written(cx) else {
+            if now && self.can_send_now(cx) && self.composer.read(cx).is_empty(cx) {
+                self.send_waiting(0, cx);
+            }
             return;
         };
         if self.takes_words() {
@@ -294,10 +314,10 @@ impl SessionTab {
         let is_asking = self.activity(cx) == Some(Activity::NeedsYou);
         let is_claude = self.agent == Some(Agent::Claude);
         let is_owned = self.has_taken_over();
+        let can_send_now = self.can_send_now(cx);
         let moves = self.can_take_over(cx);
         let is_steered =
             here && (is_claude || moves || is_owned) || goes_on && (moves || self.is_asleep(cx));
-        let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
         Some(Situation {
             agent: self.agent,
             folder: self.cwd.clone(),
@@ -487,19 +507,32 @@ impl SessionTab {
                 .child(icon(IconName::Clock, 13.).text_color(ink.muted))
                 .child(note(text, ink))
         };
+        let has_failed = self.activity(cx) == Some(Activity::Failed);
+        let can_send = self.can_send_now(cx) || has_failed && self.takes_messages(cx);
         let mut rows = held
             .into_iter()
             .enumerate()
             .map(|(at, text)| {
-                waiting(text).child(
-                    tool(("unsay", at), IconName::Close, "Do not send it").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(id) = &this.id {
-                                this.hub.update(cx, |hub, cx| hub.unsay(id, at, cx));
-                            }
-                        },
-                    )),
-                )
+                waiting(text)
+                    .when(can_send, |this| {
+                        this.child(
+                            Button::new(("say-now", at))
+                                .ghost()
+                                .label("Send now")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send_waiting(at, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        tool(("unsay", at), IconName::Close, "Do not send it").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(id) = &this.id {
+                                    this.hub.update(cx, |hub, cx| hub.unsay(id, at, cx));
+                                }
+                            }),
+                        ),
+                    )
             })
             .collect::<Vec<_>>();
         let beacon = self.in_beacon(cx).cloned();

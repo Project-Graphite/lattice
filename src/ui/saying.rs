@@ -17,6 +17,8 @@ const TURN_STARTS: Duration = Duration::from_secs(10);
 const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "This session does not run in Lattice";
 const NOT_READY: &str = "This agent is not ready for a message yet";
+const HAS_DRAFT: &str =
+    "You are writing in the terminal of this session. Send or clear that text first";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
@@ -222,6 +224,47 @@ impl Hub {
             queue.texts.remove(at);
             cx.notify();
         }
+    }
+
+    pub(super) fn say_now(
+        &mut self,
+        id: &str,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let is_resting = self
+            .turn_of(id, cx)
+            .is_some_and(|(activity, _)| rests(activity));
+        let terminal = self
+            .terminal_of(id, cx)
+            .filter(|_| !self.has_taken_over(id));
+        let has_draft = |terminal: &Entity<Terminal>| terminal.read(cx).unsent().is_some();
+        if terminal.as_ref().is_some_and(has_draft) {
+            return Err(HAS_DRAFT.to_owned());
+        }
+        let Some(queue) = self.held.get_mut(id) else {
+            return Ok(());
+        };
+        let Some(mut message) = queue.texts.get(at).cloned() else {
+            return Ok(());
+        };
+        if is_resting {
+            queue.texts.remove(at);
+            message.at_ms = now_ms();
+            queue.texts.push_front(message);
+            self.type_held(cx);
+        } else {
+            if let Some(terminal) = &terminal {
+                type_into(terminal, &message, cx)?;
+            }
+            queue.texts.remove(at);
+            cx.emit(match terminal {
+                Some(_) => HubEvent::Typed(id.to_owned(), message.text),
+                None => HubEvent::Deliver(id.to_owned(), message),
+            });
+        }
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
@@ -484,6 +527,25 @@ pub(super) mod tests {
         assert_eq!(say(&mut told, "after it"), Ok(true));
         told.cx.executor().advance_clock(COMMAND_ENDS);
         told.cx.run_until_parked();
+        assert_eq!(waiting(&mut told), 0);
+
+        let say_now = |told: &mut Told, at: usize| {
+            told.hub
+                .clone()
+                .update(told.cx, |hub, cx| hub.say_now("a", at, cx))
+        };
+        now(&mut told, Activity::Working, 12);
+        assert_eq!(say(&mut told, "third"), Ok(true));
+        assert_eq!(say(&mut told, "fourth"), Ok(true));
+        assert_eq!(say_now(&mut told, 1), Ok(()));
+        assert_eq!(waiting(&mut told), 1);
+        told.until(|cx| {
+            terminal.read_with(cx, |terminal, _| terminal.last_lines(20).contains("fourth"))
+        });
+        std::thread::sleep(Duration::from_millis(5));
+        now(&mut told, Activity::Failed, now_ms());
+        assert_eq!(waiting(&mut told), 1);
+        assert_eq!(say_now(&mut told, 0), Ok(()));
         assert_eq!(waiting(&mut told), 0);
 
         now(&mut told, Activity::Working, 6);
