@@ -20,7 +20,7 @@ use crate::wsl;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
-    IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, Textarea,
+    Enter, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, Textarea,
     TextareaState,
 };
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -47,6 +47,7 @@ const READY: [(&str, &str); 4] = [
 pub struct About {
     pub label: String,
     pub text: String,
+    pub request: String,
     pub folder: Option<PathBuf>,
 }
 
@@ -55,7 +56,7 @@ impl About {
         Self {
             label: format!("Text from {from}"),
             text: format!("This is about this text from {from}:\n\n{}", text.trim()),
-            folder: None,
+            ..Self::default()
         }
     }
 
@@ -68,7 +69,7 @@ impl About {
         Self {
             label: format!("{}{place}", files::name(path)),
             text: format!("{ABOUT} {}{place}.", wsl::shown(path)),
-            folder: None,
+            ..Self::default()
         }
     }
 
@@ -88,7 +89,7 @@ impl About {
         Self {
             label,
             text: format!("{about}\n\n{}", items.join("\n")),
-            folder: None,
+            ..Self::default()
         }
     }
 
@@ -117,6 +118,26 @@ impl About {
                 "This is about a command that failed with code {code}: {command}\n\nThe end of what it printed:\n\n{printed}"
             ),
             folder,
+            ..Self::default()
+        }
+    }
+
+    pub fn conflicts(path: &Path, root: &Path) -> Self {
+        let about = Self::file(path, None);
+        Self {
+            text: format!("{} Git left conflicts in it.", about.text),
+            request: "Solve the conflicts in this file. Keep what both sides wanted, and ask me where that is not possible.".to_owned(),
+            folder: Some(root.to_owned()),
+            ..about
+        }
+    }
+
+    pub fn review(label: String, what: &str, root: &Path) -> Self {
+        Self {
+            label,
+            text: format!("{what} The repository is {}.", wsl::shown(root)),
+            request: "Review this. Look for bugs, for cases it misses and for code that is hard to follow. Name the file and line of each finding, the worst first, and change nothing.".to_owned(),
+            folder: Some(root.to_owned()),
         }
     }
 
@@ -197,23 +218,34 @@ impl Asker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let needs_ctrl = desk.read(cx).hub.read(cx).settings.ctrl_enter_sends;
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
-                .submit_on_enter(true)
+                .submit_on_enter(!needs_ctrl)
                 .placeholder("What should the agent do?")
         });
-        input.update(cx, |state, cx| state.focus(window, cx));
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.replace(about.request.clone(), window, cx);
+        });
         let subscription =
-            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.enter(window, cx),
-                InputEvent::Blur => this.left(window, cx),
-                InputEvent::Change => this.typed(cx),
-                _ => {}
-            });
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary,
+                        shift: false,
+                    } if *secondary || !needs_ctrl => this.enter(cx),
+                    InputEvent::Blur => this.left(window, cx),
+                    InputEvent::Change => this.typed(cx),
+                    _ => {}
+                },
+            );
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name it (optional)"));
         let naming = cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.enter(window, cx),
+            InputEvent::PressEnter { .. } => this.enter(cx),
             InputEvent::Blur => this.left(window, cx),
             _ => {}
         });
@@ -465,11 +497,13 @@ impl Asker {
         cx.notify();
     }
 
-    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.list {
-            Some(list) if !list.items.is_empty() => self.choose(window, cx),
-            Some(list) if list.of != Listing::Files => {}
-            _ => self.send(cx),
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        if self
+            .list
+            .as_ref()
+            .is_none_or(|list| list.of == Listing::Files)
+        {
+            self.send(cx);
         }
     }
 
@@ -525,7 +559,8 @@ impl Asker {
 
     fn hand(&mut self, agent: Agent, session: SessionRecord, text: String, cx: &mut Context<Self>) {
         let data = self.hub.read(cx).paths.data.clone();
-        let handing = async move { hand_over(&session, &data) };
+        let reader = self.folder(cx);
+        let handing = async move { hand_over(&session, &data, reader.as_deref()) };
         self.handing = Some(spawn_then(cx, handing, move |this, told, cx| {
             this.handing = None;
             match told {
@@ -752,6 +787,13 @@ impl Render for Asker {
                 this.turn(-1, cx);
                 cx.stop_propagation();
             }))
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                let list = this.list.as_ref().filter(|_| !enter.shift);
+                if list.is_some_and(|list| !list.items.is_empty()) {
+                    this.choose(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 if this.step(-1, cx) {
                     cx.stop_propagation();
@@ -803,9 +845,10 @@ impl Render for Asker {
                     }),
             )
             .child(Textarea::new(&self.input))
-            .when(!self.about.text.is_empty(), |this| {
-                this.child(self.ready(cx))
-            })
+            .when(
+                !self.about.text.is_empty() && self.about.request.is_empty(),
+                |this| this.child(self.ready(cx)),
+            )
             .map(|this| match &self.list {
                 Some(list) => {
                     let asker = cx.weak_entity();
@@ -847,6 +890,9 @@ impl Render for Asker {
                         Some(list) if !list.items.is_empty() || list.of != Listing::Files => {
                             "Up and Down move    Enter picks    Esc goes back"
                         }
+                        _ if self.desk.read(cx).hub.read(cx).settings.ctrl_enter_sends => {
+                            "Tab changes who    @ names a file    Ctrl+Enter sends    Enter adds a line"
+                        }
                         _ => "Tab changes who    @ names a file    Enter sends    Shift+Enter adds a line",
                     }),
             )
@@ -859,6 +905,7 @@ mod tests {
     use crate::settings::{Settings, State};
     use crate::theme;
     use crate::ui::picker::Offered;
+    use crate::ui::session::tests::Told;
     use crate::ui::{Paths, bind_keys};
     use gpui_kit::component::Root;
     use gpui_kit::component::input::Enter;
@@ -1023,6 +1070,51 @@ mod tests {
             About::files(&[PathBuf::from("a.rs"), PathBuf::from("b")]).text,
             "This is about these files and folders:\n\n- a.rs\n- b"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_request_that_is_ready_stands_in_the_box_to_be_changed_and_sent(cx: &mut TestAppContext) {
+        let told = Told::new("ready", cx);
+        let hub = told.hub.clone();
+        let sent = Rc::new(RefCell::new(None));
+        let (asker, heard) = told.cx.update(|window, cx| {
+            hub.update(cx, |hub, _| hub.installed = vec![Agent::Codex]);
+            let desk = cx.new(|_| Desk::new(hub.clone()));
+            let about = About::conflicts(
+                Path::new("C:/work/orchard/gate.md"),
+                Path::new("C:/work/orchard"),
+            );
+            let asker = cx.new(|cx| Asker::new(desk, about, Vec::new(), window, cx));
+            let sent = sent.clone();
+            let heard = cx.subscribe(&asker, move |_, event: &PaletteEvent, _| {
+                if let PaletteEvent::Chosen(Act::Open(open)) = event {
+                    *sent.borrow_mut() = Some(open.clone());
+                }
+            });
+            asker.update(cx, |asker, cx| {
+                assert!(
+                    asker
+                        .input
+                        .read(cx)
+                        .value()
+                        .starts_with("Solve the conflicts")
+                );
+                asker
+                    .input
+                    .update(cx, |input, cx| input.insert(" Go on.", window, cx));
+                asker.send(cx);
+            });
+            (asker, heard)
+        });
+        assert!(matches!(
+            sent.take(),
+            Some(Open::Ask { agent: Agent::Codex, prompt, cwd, .. })
+                if prompt.starts_with("Solve the conflicts")
+                    && prompt.ends_with("possible. Go on.\n\nThis is about C:/work/orchard/gate.md. Git left conflicts in it.")
+                    && cwd == Path::new("C:/work/orchard")
+        ));
+        drop((asker, heard, hub));
+        told.end();
     }
 
     #[test]

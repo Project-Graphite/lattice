@@ -1423,6 +1423,14 @@ impl Workspace {
                         this.mark_session(cx);
                     }
                 }
+                SessionEvent::Insert(code) => {
+                    let folder = view.read(cx).cwd.clone();
+                    this.insert_code(code, folder, window, cx);
+                }
+                SessionEvent::LooksAround => {
+                    let around = this.around(view, cx);
+                    view.update(cx, |view, cx| view.look_around(around, cx));
+                }
                 SessionEvent::Finished => {
                     let shows =
                         |tab: &Tab| matches!(&tab.view, View::Session(known) if known == view);

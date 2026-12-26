@@ -180,12 +180,18 @@ impl Told {
             Some("done") => {
                 self.texts.clear();
                 self.calls.clear();
-                vec![Event::Over(match said["reason"].as_str() {
+                let refusal = (said["reason"] == "refusal").then(|| {
+                    let why = format!("The model refused to go on. {}", text("why"));
+                    Event::Problem(why.trim_end().to_owned())
+                });
+                let over = Event::Over(match said["reason"].as_str() {
                     Some("aborted") => Ending::Stopped,
                     Some("error" | "refusal") => Ending::Failed,
                     _ => Ending::Done,
-                })]
+                });
+                refusal.into_iter().chain([over]).collect()
             }
+            Some("suggest") => vec![Event::Suggested(text("text"))],
             Some("left") => vec![Event::Left(said["count"].as_u64())],
             Some("fills") => {
                 let fills = pairs(said).map(|(name, tokens)| Some((name, tokens.as_u64()?)));
@@ -391,6 +397,26 @@ mod tests {
         let over = |reason: &str| Told::default().hear(&json!({"k":"done","reason":reason}));
         assert_eq!(over("aborted"), [Event::Over(Ending::Stopped)]);
         assert_eq!(over("answer"), [Event::Over(Ending::Done)]);
+        assert_eq!(over("error"), [Event::Over(Ending::Failed)]);
+        let refused = |why: Value| {
+            let told = Told::default().hear(&json!({"k":"done","reason":"refusal","why":why}));
+            assert_eq!(told[1], Event::Over(Ending::Failed));
+            told.into_iter().next()
+        };
+        let problem = |words: &str| Some(Event::Problem(words.to_owned()));
+        assert_eq!(
+            refused(json!("It is about locks.")),
+            problem("The model refused to go on. It is about locks.")
+        );
+        assert_eq!(refused(json!(null)), problem("The model refused to go on."));
+    }
+
+    #[test]
+    fn a_next_message_the_agent_proposes_is_told() {
+        assert_eq!(
+            Told::default().hear(&json!({"k":"suggest","text":"Paint the gate too"})),
+            [Event::Suggested("Paint the gate too".to_owned())]
+        );
     }
 
     #[test]

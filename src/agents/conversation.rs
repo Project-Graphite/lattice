@@ -26,6 +26,7 @@ pub struct Conversation {
     pub entries: Vec<Entry>,
     pub truncated: bool,
     places: Vec<u64>,
+    times: HashMap<u64, u64>,
     live: Vec<Live>,
     gone: HashSet<String>,
     numbers: HashMap<String, String>,
@@ -114,6 +115,10 @@ impl Conversation {
         place.filter(|&place| place != NOT_SAVED)
     }
 
+    pub fn at_ms(&self, index: usize) -> Option<u64> {
+        self.times.get(&self.place(index)?).copied()
+    }
+
     pub fn state(&self, index: usize) -> Option<State> {
         let live = self.live.get(index.checked_sub(self.saved())?)?;
         Some(live.state)
@@ -127,6 +132,7 @@ impl Conversation {
         let Transcript {
             entries,
             places,
+            times,
             outcomes,
             from_the_start,
             truncated,
@@ -136,6 +142,7 @@ impl Conversation {
             self.truncated = truncated;
             self.start_over();
         }
+        self.times.extend(times);
         let first = if from_the_start {
             entries
                 .iter()
@@ -167,6 +174,15 @@ impl Conversation {
         said.collect()
     }
 
+    pub fn answer(&self) -> Option<&str> {
+        let since = self.entries.iter().rev();
+        let mut since = since.take_while(|entry| !matches!(entry, Entry::User(_)));
+        since.find_map(|entry| match entry {
+            Entry::Reply(text) => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
     pub fn last_reply(&self) -> Option<&str> {
         self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Reply(text) => Some(text.as_str()),
@@ -194,6 +210,7 @@ impl Conversation {
         self.live.splice(..0, unsaved.iter().map(over));
         self.entries.splice(..saved, unsaved);
         self.places.clear();
+        self.times.clear();
     }
 
     fn keep(&mut self, entry: Entry, place: u64) {

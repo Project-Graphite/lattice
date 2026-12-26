@@ -1,5 +1,5 @@
 use super::format::Encoding;
-use super::{Drafts, FileTab, commands, text};
+use super::{Drafts, FileEvent, FileTab, commands, text};
 use crate::direct::Until;
 use crate::features::FEATURES;
 use crate::git::{self, tests::repository_with};
@@ -9,11 +9,13 @@ use crate::ui::desk::Desk;
 use crate::ui::{Hub, HubEvent, Paths};
 use gpui_kit::component::input::Position;
 use gpui_kit::{
-    AppContext as _, Context, Entity, KeyBinding, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, point, px,
+    AppContext as _, ClipboardItem, Context, Entity, KeyBinding, Modifiers, MouseButton,
+    TestAppContext, VisualTestContext, point, px,
 };
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
@@ -179,6 +181,58 @@ fn the_minimap_scrolls_the_text_once_it_is_turned_on(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(below, left, none);
     cx.simulate_mouse_move(at, None, none);
     assert_eq!(scrolled(cx), dragged);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_dragged_selection_is_told_once_it_is_let_go(cx: &mut TestAppContext) {
+    let opened = open(cx, "dragged.txt", &"one two three\n".repeat(40));
+    let (file, cx) = (opened.file.clone(), &mut *opened.cx);
+    let moves = Rc::new(Cell::new(0));
+    let count = moves.clone();
+    let hearing = cx.update(|window, cx| {
+        window.activate_window();
+        cx.subscribe(&file, move |_, event, _| {
+            count.set(count.get() + i32::from(matches!(event, FileEvent::Moved)));
+        })
+    });
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let view = cx.update(|window, _| window.viewport_size());
+    let at = |part: f32| point(view.width / 2., view.height * part);
+    cx.simulate_mouse_down(at(0.3), left, none);
+    for part in [0.4, 0.5, 0.6] {
+        cx.simulate_mouse_move(at(part), left, none);
+    }
+    assert!(file.read_with(cx, |file, cx| file.lines(cx).is_some()));
+    assert_eq!(moves.get(), 0);
+    cx.simulate_mouse_up(at(0.6), left, none);
+    assert_eq!(moves.get(), 1);
+    cx.simulate_mouse_down(at(0.3), left, none);
+    assert_eq!(moves.get(), 1);
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert_eq!(moves.get(), 2);
+    drop(hearing);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_long_unsaved_selection_is_told_in_part(cx: &mut TestAppContext) {
+    let opened = open(cx, "long-choice.txt", "");
+    let told = |text: &str, cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        cx.simulate_keystrokes("ctrl-a ctrl-v ctrl-a");
+        cx.run_until_parked();
+        opened.file.read_with(cx, |file, cx| {
+            assert!(file.unsaved);
+            file.beside(cx).about.text
+        })
+    };
+    assert!(told("é", opened.cx).ends_with("The lines read:\n\né"));
+    let long = told(&"é".repeat(9_000), opened.cx);
+    assert!(long.contains(&"é".repeat(4_000)) && !long.contains(&"é".repeat(4_001)));
+    assert!(long.ends_with("\n\n[The rest is left out]"));
     opened.done();
 }
 

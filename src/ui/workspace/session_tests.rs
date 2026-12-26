@@ -1,6 +1,6 @@
 use super::file_tests::until;
 use super::saved::SavedSpace;
-use super::spaces::tests::{Rig, files, pane, shut};
+use super::spaces::tests::{Rig, files, pane, run, shut};
 use super::*;
 use crate::agents::background::{self, Job};
 use crate::agents::{Origin, SessionRecord};
@@ -282,6 +282,158 @@ fn the_file_beside_a_conversation_goes_along_and_can_be_added(cx: &mut TestAppCo
     window.run_until_parked();
     assert_eq!(message(&window).beside, None);
     drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_message_can_name_the_terminals_and_sessions_that_are_here(cx: &mut TestAppContext) {
+    let rig = Rig::new("around-here", cx);
+    let state = State {
+        panes: pane(
+            vec![SavedTab::Session {
+                id: "one".to_owned(),
+            }],
+            0,
+        ),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    until(&mut window, |cx| {
+        hub.read_with(cx, |hub, _| {
+            hub.index.today > 0 && hub.index.reading.is_none()
+        })
+    });
+    let own = workspace.read_with(&window, |this, _| {
+        let sessions = this.tabs.iter().find_map(|tab| match &tab.view {
+            View::Session(view) => Some(view.clone()),
+            _ => None,
+        });
+        sessions.unwrap()
+    });
+    hub.update(&mut window, |hub, cx| {
+        let session = |id: &str, folder: &str, updated_ms: u64| SessionRecord {
+            cwd: Some(rig.at(folder)),
+            updated_ms,
+            ..record(id)
+        };
+        hub.index.sessions = vec![
+            session("one", "one", 4),
+            session("older", "one", 2),
+            session("newer", "one", 3),
+            SessionRecord {
+                archived: true,
+                ..session("away", "one", 6)
+            },
+        ];
+        cx.notify();
+    });
+    let (tab, program) = run(&workspace, &rig.at("one"), &mut window);
+    let named = workspace.read_with(&window, |this, cx| {
+        let around = this.around(&own, cx).into_iter();
+        around.map(|near| near.title).collect::<Vec<_>>()
+    });
+    assert_eq!(named, ["Program", "Work on newer", "Work on older"]);
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.drop_tab(tab, window, cx);
+    });
+    drop((own, program, workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_message_names_a_session_as_you_do_and_none_you_archived(cx: &mut TestAppContext) {
+    let rig = Rig::new("around-named", cx);
+    let state = State {
+        panes: pane(
+            vec![SavedTab::Session {
+                id: "one".to_owned(),
+            }],
+            0,
+        ),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    until(&mut window, |cx| {
+        hub.read_with(cx, |hub, _| {
+            hub.index.today > 0 && hub.index.reading.is_none()
+        })
+    });
+    hub.update(&mut window, |hub, cx| {
+        hub.index.sessions = ["one", "gate", "fence"]
+            .map(|id| SessionRecord {
+                cwd: Some(rig.at("one")),
+                ..record(id)
+            })
+            .into();
+        hub.rename("gate", "The garden gate", cx);
+        hub.set_archived(&["fence".to_owned()].into(), true, cx);
+    });
+    let named = workspace.read_with(&window, |this, cx| {
+        let own = this.tabs.iter().find_map(|tab| match &tab.view {
+            View::Session(view) => Some(view),
+            _ => None,
+        });
+        let around = this.around(own.unwrap(), cx).into_iter();
+        around.map(|near| near.title).collect::<Vec<_>>()
+    });
+    assert_eq!(named, ["The garden gate"]);
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn code_is_not_put_in_a_new_terminal_that_you_already_use(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let rig = Rig::new("already-used", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let (tab, terminal) = workspace.update_in(&mut window, |this, window, cx| {
+        this.hub.update(cx, |hub, _| {
+            hub.settings.shell = Some(crate::system::SHELL_RUN[0].to_owned());
+        });
+        this.insert_code("cd one\ncd two\n", None, window, cx);
+        let tab = this.active().unwrap();
+        let Some(View::Session(view)) = this.view(tab) else {
+            panic!("code goes into a terminal");
+        };
+        (tab, view.read(cx).terminal.clone().unwrap())
+    });
+    window.run_until_parked();
+    let takes_pastes = match cfg!(windows) {
+        true => "prompt $e[?2004hready$g\n",
+        false => "printf '\\033[?2004h'\n",
+    };
+    terminal.update(&mut window, |terminal, cx| {
+        assert!(!terminal.typed);
+        terminal.paste_text(takes_pastes, cx);
+    });
+    until(&mut window, |cx| {
+        terminal.read_with(cx, |terminal, _| terminal.takes_a_paste())
+    });
+    window
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    window.run_until_parked();
+    terminal.update(&mut window, |terminal, cx| terminal.paste_text("mine", cx));
+    let shows = |words: &'static str| {
+        move |terminal: &crate::terminal::Terminal, _: &App| terminal.last_lines(20).contains(words)
+    };
+    until(&mut window, |cx| terminal.read_with(cx, shows("mine")));
+    assert!(!terminal.read_with(&window, shows("cd two")));
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.drop_tab(tab, window, cx);
+    });
+    drop((terminal, workspace));
     shut(&mut window);
     rig.remove();
 }

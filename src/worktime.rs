@@ -97,7 +97,7 @@ pub fn dollars(usd: f64) -> String {
     }
 }
 
-fn local_day(ms: u64) -> i64 {
+pub fn local_day(ms: u64) -> i64 {
     let (year, month, day) = local_date(ms);
     day_of(year, month, day)
 }

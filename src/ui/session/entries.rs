@@ -1,17 +1,21 @@
 use super::SessionTab;
+use super::code::Shape;
 use super::finding::Search;
 use crate::agents::conversation::{Conversation, State};
 use crate::agents::edits::Kind;
 use crate::agents::steps::{Change, Ending, Picture, Step};
 use crate::agents::transcript::Entry;
 use crate::files;
+use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::links::open_link;
-use crate::ui::parts::{HubExt, Pressed, chevron, one_line, plural};
+use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
+use crate::ui::usage::date;
 use crate::ui::viewer::media::linked;
-use crate::ui::{Open, icon, motion, tool};
+use crate::ui::{Open, icon, motion, now_ms, tool};
+use crate::worktime::local_day;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
@@ -24,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fs, io};
 
 const TALLEST: Pixels = px(420.);
 const TALLEST_PICTURE: f32 = 360.;
@@ -37,6 +42,14 @@ struct Folded<'a> {
     label: &'static str,
     first: String,
     text: &'a str,
+}
+
+fn printed_in(data: &Path) -> PathBuf {
+    data.join("printed")
+}
+
+pub fn forget_printed(data: &Path) {
+    files::forget_older(&printed_in(data), Duration::from_secs(7 * 24 * 60 * 60));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,6 +218,12 @@ pub(super) fn copies_code(code: String) -> Button {
     })
 }
 
+fn lines_around(text: &str, line: usize) -> String {
+    let first = line.saturating_sub(LINES_SHOWN / 2);
+    let lines = text.lines().skip(first).take(LINES_SHOWN);
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 pub(super) fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
     h_flex()
         .gap_1()
@@ -216,11 +235,21 @@ pub(super) fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
         })
 }
 
+fn said_at(at_ms: u64, now: u64) -> String {
+    let (time, day) = (local_time(at_ms), local_day(at_ms));
+    match day == local_day(now) {
+        true => time,
+        false => format!("{}, {time}", date(day)),
+    }
+}
+
 type Shown = Vec<(Entity<DiffState>, usize)>;
 
 #[derive(Default)]
 pub struct Unfolded {
-    turned: HashMap<String, bool>,
+    pub(super) turned: HashMap<String, bool>,
+    pub(super) shapes: HashMap<String, HashSet<Shape>>,
+    pub(super) names: RefCell<HashMap<String, (String, Option<String>)>>,
     whole: HashSet<String>,
     diffs: RefCell<HashMap<String, Shown>>,
     pictures: RefCell<HashMap<usize, (Picture, Arc<Image>)>>,
@@ -229,6 +258,11 @@ pub struct Unfolded {
 impl Unfolded {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    pub(super) fn known_pictures(&self) -> HashSet<u64> {
+        let pictures = self.pictures.borrow();
+        pictures.values().map(|(_, image)| image.id()).collect()
     }
 
     fn picture(&self, picture: &Picture) -> Arc<Image> {
@@ -265,13 +299,15 @@ impl SessionTab {
     fn is_open(&self, index: usize, step: &Step) -> bool {
         let turned = self.unfolded.turned.get(&self.key(index));
         turned.copied().unwrap_or_else(|| {
-            self.is_at_work(index)
-                && match &step.outcome {
-                    None => !step.printed.is_empty(),
-                    Some(outcome) => {
-                        outcome.ending == Ending::Failed && index + 1 == self.said().entries.len()
+            step.stands_alone()
+                || self.is_at_work(index)
+                    && match &step.outcome {
+                        None => !step.printed.is_empty(),
+                        Some(outcome) => {
+                            outcome.ending == Ending::Failed
+                                && index + 1 == self.said().entries.len()
+                        }
                     }
-                }
         })
     }
 
@@ -357,9 +393,8 @@ impl SessionTab {
         self.list.remeasure_items(from..self.rows.len());
     }
 
-    pub(super) fn is_at(&self, index: usize, place: u64) -> bool {
-        self.said().place(index) == Some(place)
-            && !matches!(self.said().entries[index], Entry::Step(_))
+    pub(super) fn unfold(&mut self, index: usize) {
+        self.unfolded.turned.insert(self.key(index), true);
     }
 
     pub(super) fn row(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -450,38 +485,44 @@ impl SessionTab {
 
     fn entry(&self, index: usize, at: usize, window: &Window, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
+        let branches = self.branches(index, cx);
         let sought = self
             .search
             .as_ref()
-            .and_then(Search::place)
-            .is_some_and(|place| self.is_at(index, place));
+            .and_then(Search::spot)
+            .is_some_and(|spot| self.is_at(index, spot));
         let state = self.said().state(index);
         let wide = self.wide().when(sought, |this| {
             this.rounded(corner(8.)).bg(ink.selection.opacity(0.6))
         });
         let markdown = |text: &String| {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
-            let code = StyleRefinement::default().text_size(self.small());
+            let key = self.key(index);
             TextView::markdown(("entry", index), text.clone())
                 .image_source(|link| linked(link, None))
-                .style(TextViewStyle::default().code_block(code))
+                .style(TextViewStyle::default().code_block(self.code_style(&key)))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
-                .code_block_actions(|block, _, _| copies_code(block.code().to_string()))
+                .code_block_actions(self.code_tools(key, at, cx))
                 .on_link_click(move |link, _, _, cx| {
                     let open = open_link(link, folder.as_deref());
                     hub.open(open, cx);
                 })
         };
-        let branches = self.branches(index, cx);
         let is_reached = self.reached == Some(index);
+        let time = self.said().at_ms(index);
+        let settled = |text: &String| match state {
+            Some(State::Open) => text.clone(),
+            _ => self.with_links(self.key(index), text, cx),
+        };
         let this = cx.weak_entity();
         let copy = |text: &String, saves: bool| {
             let (text, saved, this) = (text.clone(), text.clone(), this.clone());
             h_flex()
                 .absolute()
-                .top_1()
-                .right_1()
+                .right_4()
+                .text_size(px(12.))
+                .text_color(ink.muted)
                 .map(|this| {
                     if is_reached {
                         return this.track_focus(&self.tools);
@@ -489,8 +530,7 @@ impl SessionTab {
                     this.invisible()
                         .group_hover("said", |style| style.visible())
                 })
-                .rounded(corner(6.))
-                .bg(ink.raised)
+                .children(time.map(|at_ms| div().pr_2().child(said_at(at_ms, now_ms()))))
                 .children(branches)
                 .child(
                     tool(("copy", index), IconName::Copy, "Copy this message").on_click(
@@ -521,12 +561,12 @@ impl SessionTab {
         match self.said().entries.get(index) {
             Some(Entry::User(text)) => {
                 let is_sending = state == Some(State::Sending);
-                wide.pt_6()
+                wide.group("said")
+                    .relative()
+                    .pt_6()
                     .pb_2()
                     .child(
                         div()
-                            .group("said")
-                            .relative()
                             .px_4()
                             .py_3()
                             .rounded(corner(10.))
@@ -536,13 +576,19 @@ impl SessionTab {
                                 markdown(text)
                                     .stream_fade(false)
                                     .text_color(ink.yours_text)
-                                    .style(TextViewStyle::default().inline_code(HighlightStyle {
-                                        background_color: Some(ink.yours_text.opacity(0.14)),
-                                        ..Default::default()
-                                    })),
-                            )
-                            .child(copy(text, false)),
+                                    .style(
+                                        TextViewStyle::default()
+                                            .inline_code(HighlightStyle {
+                                                background_color: Some(
+                                                    ink.yours_text.opacity(0.14),
+                                                ),
+                                                ..Default::default()
+                                            })
+                                            .code_block(self.code_style(&self.key(index))),
+                                    ),
+                            ),
                     )
+                    .child(copy(text, false).top_0())
                     .when(is_sending, |this| {
                         this.child(
                             div()
@@ -554,20 +600,41 @@ impl SessionTab {
                         )
                     })
             }
-            Some(Entry::Reply(text)) => wide.py_3().child(
-                div()
-                    .group("said")
-                    .relative()
-                    .child(markdown(text).text_color(ink.text))
-                    .when(state != Some(State::Open), |this| {
-                        this.child(copy(text, true))
-                    }),
-            ),
+            Some(Entry::Reply(text)) => wide
+                .group("said")
+                .relative()
+                .py_3()
+                .child(markdown(&settled(text)).text_color(ink.text))
+                .when(state != Some(State::Open), |this| {
+                    this.child(copy(text, true).top(px(-4.)))
+                }),
             Some(Entry::Note(text)) => wide.py_1().child(
                 div()
+                    .group("said")
                     .pl_5()
                     .text_size(self.small())
-                    .child(markdown(text).text_color(ink.muted)),
+                    .child(markdown(&settled(text)).text_color(ink.muted)),
+            ),
+            Some(Entry::Heard { from, text }) => wide.py_2().child(
+                v_flex()
+                    .group("said")
+                    .relative()
+                    .px_4()
+                    .py_3()
+                    .gap_1()
+                    .rounded(corner(10.))
+                    .border_1()
+                    .border_color(ink.outline_strong)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_size(self.small())
+                            .text_color(ink.muted)
+                            .child(icon(IconName::Bot, 14.))
+                            .child(one_line(format!("From {from}"))),
+                    )
+                    .child(markdown(&settled(text)).text_color(ink.text))
+                    .child(copy(text, false).top_2()),
             ),
             Some(Entry::Thought(text)) => {
                 let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
@@ -598,10 +665,14 @@ impl SessionTab {
                     .child(text.clone())
                     .child(div().flex_1().h(px(1.)).bg(ink.outline)),
             ),
-            Some(Entry::Picture(picture)) => {
-                wide.py_1().child(shown(self.unfolded.picture(picture)))
-            }
-            Some(Entry::Step(step)) => self.step_row(wide, index, at, step, window, cx),
+            Some(Entry::Picture(picture)) => wide.py_1().child(self.shown(picture, cx)),
+            Some(Entry::Step(step)) => match &step.findings {
+                Some(findings) => {
+                    let card = self.findings(&self.key(index), at, findings, cx);
+                    wide.py_2().child(card)
+                }
+                None => self.step_row(wide, index, at, step, window, cx),
+            },
             None => div(),
         }
     }
@@ -752,7 +823,7 @@ impl SessionTab {
         .children(body)
     }
 
-    fn beside(&self, path: &str) -> String {
+    pub(super) fn beside(&self, path: &str) -> String {
         self.cwd
             .as_deref()
             .and_then(|folder| Path::new(path).strip_prefix(folder).ok())
@@ -808,16 +879,54 @@ impl SessionTab {
         } else {
             lines.saturating_sub(LINES_SHOWN)
         };
-        let printed = if hidden > 0 {
-            last_lines(&output, LINES_SHOWN)
-        } else {
-            output
+        let found = self.line_found(index, &output).filter(|_| hidden > 0);
+        let printed = match found {
+            Some(line) => lines_around(&output, line),
+            None if hidden > 0 => last_lines(&output, LINES_SHOWN),
+            None => output,
         };
+        let more = |id: &'static str, name: &'static str, words: String| {
+            div()
+                .id((id, index))
+                .pressable(name, ink)
+                .text_size(small)
+                .text_color(ink.muted)
+                .cursor_pointer()
+                .hover(|style| style.text_color(ink.text).underline())
+                .child(words)
+        };
+        let show_all = (hidden > 0).then(|| {
+            let key = key.clone();
+            let words = match found {
+                Some(_) => format!("Show all {}", plural(lines, "line")),
+                None => format!("Show the {} above", plural(hidden, "line")),
+            };
+            more("whole", "Show all of it", words).on_click(cx.listener(move |this, _, _, cx| {
+                this.unfolded.whole.insert(key.clone());
+                this.list.pause_following_tail();
+                this.list.remeasure_items(at..at + 1);
+                cx.notify();
+            }))
+        });
+        let whole = step.outcome.as_ref();
+        let whole = whole.and_then(|outcome| outcome.whole.clone());
+        let in_a_tab = whole.map(|whole| {
+            let name = called(step).replace(|letter: char| !letter.is_alphanumeric(), "-");
+            more(
+                "tab",
+                "Open all of it in a tab",
+                "Open all of it in a tab".to_owned(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_printed(name.clone(), whole.clone(), cx);
+            }))
+        });
+        let has_more = show_all.is_some() || in_a_tab.is_some();
         let pictures = step
             .outcome
             .iter()
             .flat_map(|outcome| &outcome.pictures)
-            .map(|picture| self.unfolded.picture(picture))
+            .map(|picture| self.shown(picture, cx))
             .collect::<Vec<_>>();
         v_flex()
             .ml_3()
@@ -875,24 +984,8 @@ impl SessionTab {
                     }),
             )
             .when(!printed.is_empty(), |this| {
-                this.when(hidden > 0, |this| {
-                    let key = key.clone();
-                    this.child(
-                        div()
-                            .id(("whole", index))
-                            .pressable("Show all of it", ink)
-                            .text_size(small)
-                            .text_color(ink.muted)
-                            .cursor_pointer()
-                            .hover(|style| style.text_color(ink.text).underline())
-                            .child(format!("Show the {} above", plural(hidden, "line")))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.unfolded.whole.insert(key.clone());
-                                this.list.pause_following_tail();
-                                this.list.remeasure_items(at..at + 1);
-                                cx.notify();
-                            })),
-                    )
+                this.when(has_more, |this| {
+                    this.child(h_flex().gap_4().children(show_all).children(in_a_tab))
                 })
                 .child(written(("printed", index), &printed, small))
             })
@@ -912,10 +1005,46 @@ impl SessionTab {
                     )
                 },
             )
-            .children(pictures.into_iter().map(shown))
+            .children(pictures)
     }
 
-    fn place_of(&self, path: &str) -> PathBuf {
+    fn shown(&self, picture: &Picture, cx: &Context<Self>) -> Div {
+        let (image, picture) = (self.unfolded.picture(picture), picture.clone());
+        h_flex().child(
+            div()
+                .id(("picture", Arc::as_ptr(&picture) as usize))
+                .pressable("Open this picture", ink(cx))
+                .max_w_full()
+                .cursor_pointer()
+                .child(
+                    img(image)
+                        .max_w_full()
+                        .max_h(px(TALLEST_PICTURE))
+                        .object_fit(ObjectFit::ScaleDown)
+                        .rounded(corner(8.)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.enlarge(&picture, window, cx);
+                })),
+        )
+    }
+
+    fn open_printed(&self, name: String, whole: Arc<str>, cx: &mut Context<Self>) {
+        let folder = printed_in(&self.hub.read(cx).paths.data);
+        let writing = cx.background_spawn(async move {
+            fs::create_dir_all(&folder)?;
+            let path = folder.join(format!("{name}-{:x}.txt", files::hashed(&whole)));
+            fs::write(&path, whole.as_bytes())?;
+            io::Result::Ok(path)
+        });
+        after(writing, cx, |this, written, cx| match written {
+            Ok(path) => this.hub.open(Open::File(path), cx),
+            Err(problem) => this.hub.fail(problem.to_string(), cx),
+        })
+        .detach();
+    }
+
+    pub(super) fn place_of(&self, path: &str) -> PathBuf {
         self.cwd
             .as_deref()
             .map_or_else(|| PathBuf::from(path), |folder| folder.join(path))
@@ -934,14 +1063,6 @@ fn written(id: impl Into<ElementId>, text: &str, size: Pixels) -> Div {
             .style(TextViewStyle::default().code_block(StyleRefinement::default().text_size(size)))
             .selectable(true),
     )
-}
-
-fn shown(picture: Arc<Image>) -> Img {
-    img(picture)
-        .max_w_full()
-        .max_h(px(TALLEST_PICTURE))
-        .object_fit(ObjectFit::ScaleDown)
-        .rounded(corner(8.))
 }
 
 #[cfg(test)]
@@ -981,6 +1102,50 @@ mod tests {
         );
         assert_eq!(took(&entries), Some(4_000));
         assert_eq!(worth_telling(Some(1_999)), None);
+    }
+
+    #[test]
+    fn a_long_output_shows_the_lines_around_what_was_found() {
+        let text = (0..100).map(|line| format!("{line}\n")).collect::<String>();
+        let shown = |line| {
+            let shown = lines_around(&text, line);
+            let mut lines = shown.lines().map(|line| line.parse::<usize>().unwrap());
+            (lines.next().unwrap(), lines.next_back().unwrap())
+        };
+        assert_eq!((shown(3), shown(50)), ((0, 23), (38, 61)));
+        assert_eq!(shown(99), (87, 99));
+    }
+
+    #[test]
+    fn a_message_tells_its_time_and_on_another_day_its_date() {
+        let (now, day) = (now_ms(), 24 * 60 * 60 * 1_000);
+        assert_eq!(said_at(now, now), local_time(now));
+        let before = said_at(now - 3 * day, now);
+        assert!(before.ends_with(&format!(", {}", local_time(now - 3 * day))));
+        assert!(before.starts_with(&date(local_day(now - 3 * day))));
+    }
+
+    #[test]
+    fn a_review_and_a_picture_the_agent_made_stand_outside_the_steps() {
+        let findings = json!({"findings":[{"file":"gate.rs","line":4,"summary":"It sticks","failure_scenario":"When it rains","outcome":"fixed"}]});
+        let review = Step::new("r", "ReportFindings", &findings);
+        assert_eq!(review.findings.as_ref().unwrap()[0].outcome, Some("Fixed"));
+        let mut told = Step::new("r", "ReportFindings", &json!(null));
+        assert!(told.findings.is_none());
+        told.learn(review.clone());
+        assert_eq!(told.findings, review.findings);
+        let made = json!({"type":"imageGeneration","id":"i","status":"completed","result":"aGk="});
+        let made = crate::agents::steps::codex_item(&made).unwrap();
+        let entries = [
+            step("Read", None),
+            step("Grep", None),
+            Entry::Step(Box::new(review)),
+            Entry::Step(Box::new(made)),
+        ];
+        assert_eq!(
+            rows(&entries, &HashSet::new(), false),
+            [Row::Steps(0, 2), Row::Entry(2), Row::Entry(3)]
+        );
     }
 
     #[test]

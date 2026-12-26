@@ -5,10 +5,11 @@ use super::{
 };
 use crate::agents::steps::{self, Ending, Outcome, Step};
 use crate::base64;
+use crate::lsp::text::uri;
 use beacon_core::PermissionKind;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, mem};
 
 const OLDEST: [u32; 3] = [1, 6, 2];
@@ -60,6 +61,35 @@ pub struct Antigravity {
     refused: HashSet<String>,
     plan: Option<(String, String)>,
     stops: usize,
+}
+
+fn media_type(path: &Path) -> String {
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    let ending = ending.to_lowercase();
+    match ending.as_str() {
+        "pdf" => "application/pdf".to_owned(),
+        "mp3" => "audio/mpeg".to_owned(),
+        "m4a" => "audio/mp4".to_owned(),
+        "aac" | "flac" | "ogg" | "wav" => format!("audio/{ending}"),
+        "mov" => "video/quicktime".to_owned(),
+        "mpg" => "video/mpeg".to_owned(),
+        "mp4" | "mpeg" | "webm" => format!("video/{ending}"),
+        "jpg" => "image/jpeg".to_owned(),
+        _ => format!("image/{ending}"),
+    }
+}
+
+fn attached(path: &Path, data: String) -> Value {
+    let kind = media_type(path);
+    match kind.split_once('/') {
+        Some((block @ ("image" | "audio"), _)) => {
+            json!({"type": block, "mimeType": kind, "data": data})
+        }
+        _ => json!({
+            "type": "resource",
+            "resource": {"uri": uri(path), "mimeType": kind, "blob": data}
+        }),
+    }
 }
 
 pub(super) fn hello() -> Value {
@@ -491,17 +521,11 @@ impl Antigravity {
             }
         }
         let mut blocks = Vec::new();
-        for picture in pictures {
-            let kind = picture.extension().unwrap_or_default().to_string_lossy();
-            let kind = kind.to_lowercase().replace("jpg", "jpeg");
-            match fs::read(picture) {
-                Ok(bytes) => blocks.push(json!({
-                    "type": "image",
-                    "mimeType": format!("image/{kind}"),
-                    "data": base64::encode(&bytes)
-                })),
+        for path in pictures {
+            match fs::read(path) {
+                Ok(bytes) => blocks.push(attached(path, base64::encode(&bytes))),
                 Err(error) => {
-                    let problem = format!("{} could not be read: {error}", picture.display());
+                    let problem = format!("{} could not be read: {error}", path.display());
                     return self.refuse(id, problem, out);
                 }
             }
@@ -902,6 +926,7 @@ impl Protocol for Antigravity {
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)
+            | Command::Beside(_)
             | Command::Name(_)
             | Command::End => {}
         }
@@ -1770,6 +1795,26 @@ mod tests {
             json!([{"type": "image", "mimeType": "image/jpeg", "data": "aGk="},
                 {"type": "text", "text": "What is it?"}])
         );
+    }
+
+    #[test]
+    fn recordings_and_papers_go_along_as_what_they_are() {
+        let data = || "aGk=".to_owned();
+        assert_eq!(
+            attached(Path::new("creak.MP3"), data()),
+            json!({"type": "audio", "mimeType": "audio/mpeg", "data": "aGk="})
+        );
+        for (name, kind) in [
+            ("plan.pdf", "application/pdf"),
+            ("walk.mov", "video/quicktime"),
+        ] {
+            let path = std::env::temp_dir().join(name);
+            assert_eq!(
+                attached(&path, data()),
+                json!({"type": "resource", "resource": {"uri": uri(&path), "mimeType": kind, "blob": "aGk="}})
+            );
+        }
+        assert_eq!(media_type(Path::new("gate.webp")), "image/webp");
     }
 
     #[test]

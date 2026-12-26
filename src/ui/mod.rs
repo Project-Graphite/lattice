@@ -36,6 +36,7 @@ mod mod_panel;
 mod motion;
 mod naming;
 mod near_limit;
+mod nearby;
 mod notes;
 mod notifier;
 mod palette;
@@ -254,7 +255,7 @@ pub enum HubEvent {
     Started(String),
     Raise,
     Said(SharedString, bool),
-    Typed(String, String),
+    Typed(String, saying::Message),
     Deliver(String, saying::Message),
     Interrupt(String),
     Named(String, String),
@@ -469,6 +470,7 @@ impl Hub {
         let data = this.paths.data.clone();
         cx.background_spawn(async move {
             composer::forget_pictures(&data);
+            session::forget_printed(&data);
             crate::ask::forget_briefs(&data);
         })
         .detach();

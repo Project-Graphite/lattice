@@ -314,7 +314,7 @@ impl SessionTab {
         self.direct.move_on();
         (self.problem, self.details, self.aside) = (None, None, None);
         (self.prompt, self.name) = (None, None);
-        self.start_over();
+        self.start_over(cx);
         self.is_working = false;
         let is_new = copy.is_none();
         self.id = copy;
@@ -538,6 +538,7 @@ pub(super) mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::prelude::v1::test;
+    use std::time::Instant;
 
     pub struct Yard {
         root: PathBuf,
@@ -761,6 +762,48 @@ pub(super) mod tests {
         bring(&mut told, 0);
         tab.update(told.cx, |tab, cx| assert!(tab.back_rows(cx).is_empty()));
         assert_eq!(yard.files(), before);
+        drop(tab);
+        yard.end(told);
+    }
+
+    #[gpui_kit::test]
+    fn going_back_leaves_what_the_agent_proposed_behind(cx: &mut TestAppContext) {
+        let mut told = Told::new("back-proposed", cx);
+        let yard = Yard::new("back-proposed", &mut told);
+        let tab = yard.opens(&mut told);
+        let asked = yard.asked("Now paint it", &tab, &mut told);
+        let after_tab = |told: &mut Told| {
+            told.cx.update(|window, cx| {
+                tab.read(cx).composer.clone().update(cx, |composer, cx| {
+                    composer.clear(window, cx);
+                    composer.focus(window, cx);
+                });
+            });
+            told.cx.simulate_keystrokes("tab");
+            written(&tab, told)
+        };
+        let propose = |told: &mut Told| {
+            tab.update(told.cx, |tab, cx| {
+                tab.composer.update(cx, |composer, cx| {
+                    composer.propose(Some("Paint the gate too"), cx)
+                });
+            });
+        };
+        propose(&mut told);
+        assert_eq!(after_tab(&mut told), "Paint the gate too");
+        propose(&mut told);
+        tab.update(told.cx, |tab, cx| {
+            tab.rested = Some(Instant::now());
+            assert_eq!(tab.read_out(cx), "Painted");
+            tab.go_with(copied(Ok("copy")), asked, false, cx);
+        });
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                tab.id.as_deref() == Some("copy") && place_of(tab, "Oak, waist high").is_some()
+            })
+        });
+        assert_eq!(tab.read_with(told.cx, |tab, cx| tab.read_out(cx)), "");
+        assert_eq!(after_tab(&mut told), "");
         drop(tab);
         yard.end(told);
     }

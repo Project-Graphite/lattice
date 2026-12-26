@@ -43,6 +43,7 @@ struct Session {
     in_front: bool,
     takes_forms: bool,
     is_unsaved: bool,
+    beside: Option<String>,
     stops: bool,
     name: Option<String>,
     looks: bool,
@@ -109,6 +110,9 @@ impl Session {
         self.hears.take().map_or(Ok(()), |call| {
             let stops = std::mem::take(&mut self.stops);
             let mut told = json!({"front": self.in_front, "stop": stops});
+            if let Some(beside) = &self.beside {
+                told["beside"] = json!(beside);
+            }
             if self.is_unsaved {
                 told["unsaved"] = true.into();
             }
@@ -194,6 +198,7 @@ impl Shared {
             if waits
                 || session.in_front != (known["front"] == true)
                 || session.is_unsaved != (known["unsaved"] == true)
+                || session.beside.as_deref() != known["beside"].as_str()
             {
                 return session.say();
             }
@@ -303,6 +308,11 @@ impl Shared {
                     session.is_unsaved = is_unsaved;
                     let _ = session.say();
                 }
+            }
+            Command::Beside(beside) => {
+                let mut session = locked(&self.session);
+                session.beside = beside;
+                let _ = session.say();
             }
             Command::Stop => {
                 let mut session = locked(&self.session);
@@ -483,6 +493,18 @@ mod tests {
         let unsaved = json!({"front": true, "stop": false, "unsaved": true});
         assert_eq!(said(hearing), unsaved);
         connection.tell(Command::Unsaved(false));
+        let open = |beside: Option<&str>| {
+            connection.tell(Command::Beside(beside.map(str::to_owned)));
+        };
+        let told = json!({"front": true, "stop": false, "beside": "gate.rs"});
+        let hearing = hears(true);
+        open(Some("gate.rs"));
+        assert_eq!(said(hearing), told);
+        assert_eq!(said(hears(true)), told);
+        let knows = json!({"role": "hear", "front": true, "beside": "gate.rs"});
+        let hearing = say(knows);
+        open(None);
+        assert_eq!(said(hearing), json!({"front": true, "stop": false}));
         let ask = |heard: &mut Heard| {
             let asks = say(question.clone());
             let Event::Asks(asked) = heard.next() else {

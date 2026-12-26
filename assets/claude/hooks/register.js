@@ -20,6 +20,7 @@ let sent = Promise.resolve()
 let wake = () => {}
 let isInFront = false
 let isUnsaved = false
+let beside
 let running = ''
 let status = ''
 let mode = ''
@@ -123,9 +124,10 @@ async function write($, mine) {
 
 async function listen($, mine) {
   while (line === mine) {
-    const { front, stop, unsaved, name, look: looks } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved })
+    const { front, stop, unsaved, name, look: looks, beside: open } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved, beside })
     isInFront = front
     isUnsaved = unsaved === true
+    beside = open
     if (name) void $.command.run({ command: 'rename', args: name }).catch(() => {})
     if (looks) void look($).catch(() => {})
     if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
@@ -148,6 +150,7 @@ async function connect($) {
       line = undefined
       isInFront = false
       isUnsaved = false
+      beside = undefined
       waiting = []
       sent = Promise.resolve()
       wake()
@@ -197,6 +200,17 @@ export function register(on) {
     return loaded
   })
 
+  on('prompt.submit', ($, e, next) => {
+    const isTold = beside && !e.command && e.origin.kind === 'composer' && !e.text.includes('<open_file>')
+    return next(isTold ? { ...e, context: [...(e.context ?? []), beside] } : e)
+  })
+
+  on('prompt.suggest', async ($, e, next) => {
+    const suggested = await next(e)
+    if (suggested.isShown && e.origin.kind === 'suggestion') tell({ k: 'suggest', text: e.text })
+    return suggested
+  })
+
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       running = e.turnId
@@ -220,7 +234,7 @@ export function register(on) {
     const completed = await next(e)
     if (e.agentId === undefined) {
       running = ''
-      tell({ k: 'done', reason: e.reason })
+      tell({ k: 'done', reason: e.reason, why: e.refusal?.explanation })
       void measure($).catch(() => {})
     }
     return completed

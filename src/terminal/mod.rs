@@ -519,6 +519,25 @@ impl Terminal {
         self.type_text(bytes, cx);
     }
 
+    pub fn insert(&mut self, code: &str, cx: &mut Context<Self>) -> bool {
+        let code = code.trim_end().replace("\r\n", "\n");
+        if self.takes_a_paste() {
+            let is_kept = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\t');
+            self.paste_text(&code.chars().filter(is_kept).collect::<String>(), cx);
+            return true;
+        }
+        if code.contains('\n') && !(self.tags.adds_lines && self.can_run()) {
+            return false;
+        }
+        let lines = code.lines().map(|line| line.replace(char::is_control, " "));
+        let typed = lines
+            .collect::<Vec<_>>()
+            .join("\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
+        self.drafted = true;
+        self.type_text(typed.into_bytes(), cx);
+        true
+    }
+
     fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -1200,6 +1219,75 @@ pub mod tests {
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains("42")
         });
+    }
+
+    #[gpui_kit::test]
+    fn code_is_put_in_a_terminal_without_running_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (args, sum, more): (&[&str], _, _) = if cfg!(windows) {
+            (&["/q"], "set /a 40+2", "+100\r")
+        } else {
+            (&["-c", "echo '>'; exec sh"], "echo $((40+2", "+100))\r")
+        };
+        let terminal = cx
+            .update(|cx| Terminal::open(command(args, None), &Settings::default(), cx))
+            .unwrap();
+        let shows = |text: &str, terminal: &Terminal| terminal.screen_text().contains(text);
+        wait_for(&terminal, cx, |terminal| shows(">", terminal));
+        terminal.update(cx, |terminal, cx| {
+            assert!(!terminal.insert("cd one\ncd two\n", cx));
+            assert!(terminal.insert(&format!("{sum}\n"), cx));
+        });
+        wait_for(&terminal, cx, |terminal| shows(sum, terminal));
+        terminal.update(cx, |terminal, cx| terminal.paste_text(more, cx));
+        wait_for(&terminal, cx, |terminal| shows("142", terminal));
+        terminal.update(cx, |terminal, cx| terminal.stop(cx));
+    }
+
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    fn several_lines_wait_in_powershell_until_they_are_run(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runs_at_once = "Set-PSReadLineKeyHandler -Chord Shift+Enter -Function AcceptLine";
+        for (first, adds_lines) in [
+            ("", true),
+            ("Remove-Module PSReadLine", false),
+            (runs_at_once, false),
+        ] {
+            let shell = Launch {
+                program: "powershell.exe".to_owned(),
+                ..command(&["-NoLogo", "-NoProfile"], None)
+            };
+            let mut shell = tagged(shell, Path::new(""));
+            let script = shell.args.last_mut().unwrap();
+            script.insert_str(0, &format!("{first}\n"));
+            let terminal = cx
+                .update(|cx| Terminal::open(shell, &Settings::default(), cx))
+                .unwrap();
+            let shows = |text: &str, terminal: &Terminal| terminal.screen_text().contains(text);
+            wait_for(&terminal, cx, |terminal| terminal.can_run());
+            let is_in = terminal.update(cx, |terminal, cx| terminal.insert("40+2\n500+55\n", cx));
+            assert_eq!(is_in, adds_lines);
+            if adds_lines {
+                wait_for(&terminal, cx, |terminal| shows(">> 500+55", terminal));
+                terminal.update(cx, |terminal, cx| {
+                    assert!(!terminal.can_run());
+                    terminal.type_text(b"\r".to_vec(), cx);
+                });
+                wait_for(&terminal, cx, |terminal| {
+                    shows("42", terminal) && shows("555", terminal)
+                });
+                wait_for(&terminal, cx, |terminal| terminal.can_run());
+                terminal.update(cx, |terminal, cx| {
+                    terminal.type_text(format!("{runs_at_once}\r").into_bytes(), cx);
+                });
+                wait_for(&terminal, cx, |terminal| {
+                    terminal.can_run() && terminal.tags.ended(2).is_some()
+                });
+                assert!(!terminal.update(cx, |terminal, cx| terminal.insert("40+2\n500+55\n", cx)));
+            }
+            terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        }
     }
 
     #[gpui_kit::test]

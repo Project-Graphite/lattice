@@ -1070,7 +1070,7 @@ impl SourcePanel {
                         tool(
                             "more-git",
                             IconName::Ellipsis,
-                            "Amend, undo, stash, merge and rebase",
+                            "Amend, undo, stash, review, merge and rebase",
                         )
                         .on_click(cx.listener(
                             |this, event: &ClickEvent, window, cx| {
