@@ -71,8 +71,14 @@ pub struct Index {
     pub problem: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Look {
+    agents: Vec<Agent>,
+    open: Option<PathBuf>,
+}
+
 pub struct Indexer {
-    requests: Sender<Option<PathBuf>>,
+    requests: Sender<Look>,
 }
 
 impl Indexer {
@@ -87,22 +93,29 @@ impl Indexer {
         (Self { requests }, updates)
     }
 
+    fn look(&self, agents: &[Agent], open: Option<PathBuf>) {
+        let agents = agents.to_vec();
+        let _ = self.requests.send(Look { agents, open });
+    }
+
     pub fn refresh(&self) {
-        let _ = self.requests.send(None);
+        self.look(&Agent::ALL, None);
     }
 
     pub fn refresh_open(&self, transcript: PathBuf) {
-        let _ = self.requests.send(Some(transcript));
+        self.look(&Agent::ALL, Some(transcript));
+    }
+
+    pub fn refresh_only(&self, agent: Agent) {
+        self.look(&[agent], None);
+    }
+
+    pub fn refresh_in_wsl(&self) {
+        self.look(&[], None);
     }
 }
 
-fn run(
-    home: &Path,
-    database: &Path,
-    left: Left,
-    inbox: &Receiver<Option<PathBuf>>,
-    outbox: &Mailbox<Index>,
-) {
+fn run(home: &Path, database: &Path, left: Left, inbox: &Receiver<Look>, outbox: &Mailbox<Index>) {
     let mut library = match Library::open(home.to_owned(), database, left) {
         Ok(library) => library,
         Err(error) => {
@@ -124,17 +137,18 @@ fn run(
             break;
         }
         let more = std::iter::from_fn(|| inbox.try_recv().ok());
-        asked
-            .iter()
-            .cloned()
-            .chain(more)
-            .flatten()
-            .for_each(bring_up_to_date);
+        let mut agents = Vec::new();
+        for look in asked.iter().cloned().chain(more) {
+            agents.extend(look.agents);
+            look.open.into_iter().for_each(bring_up_to_date);
+        }
         let mut next = if asked.is_ok() {
-            library.refresh(outbox).unwrap_or_else(|error| Index {
-                problem: Some(error.to_string()),
-                ..last.clone()
-            })
+            library
+                .refresh(&agents, outbox)
+                .unwrap_or_else(|error| Index {
+                    problem: Some(error.to_string()),
+                    ..last.clone()
+                })
         } else {
             last.clone()
         };
@@ -282,7 +296,7 @@ impl Library {
         }
     }
 
-    fn refresh(&mut self, outbox: &Mailbox<Index>) -> rusqlite::Result<Index> {
+    fn refresh(&mut self, agents: &[Agent], outbox: &Mailbox<Index>) -> rusqlite::Result<Index> {
         let due = wsl::distros()
             .into_iter()
             .filter(|distro| {
@@ -294,13 +308,20 @@ impl Library {
                 Some((distro.name, home, distro.generation))
             })
             .collect::<Vec<_>>();
-        let found = self.find(&due);
+        let mut found = HashMap::new();
+        self.find(&self.home, agents, &mut found);
+        for (_, home, _) in &due {
+            self.find(home, &Agent::ALL, &mut found);
+        }
         self.files.retain(|path, file| {
             self.left.out(file.agent)
                 || found.contains_key(path)
-                || wsl::split(path).is_some_and(|(name, _)| {
-                    !wsl::gone(&name) && !due.iter().any(|(read, ..)| *read == name)
-                })
+                || match wsl::split(path) {
+                    Some((name, _)) => {
+                        !wsl::gone(&name) && !due.iter().any(|(read, ..)| *read == name)
+                    }
+                    None => !agents.contains(&file.agent),
+                }
         });
         for (name, home, generation) in due {
             let share = Share {
@@ -392,29 +413,22 @@ impl Library {
         sessions
     }
 
-    fn find(&self, due: &[(String, PathBuf, u64)]) -> HashMap<PathBuf, Found> {
-        let mut found = HashMap::new();
-        for home in std::iter::once(&self.home).chain(due.iter().map(|(_, home, _)| home)) {
-            self.find_in(home, &mut found);
-        }
-        found
-    }
-
-    fn find_in(&self, home: &Path, found: &mut HashMap<PathBuf, Found>) {
+    fn find(&self, home: &Path, agents: &[Agent], found: &mut HashMap<PathBuf, Found>) {
+        let is_wanted = |agent| agents.contains(&agent) && !self.left.out(agent);
         let gemini = home.join(".gemini");
         for (agent, root) in [
             (Agent::Claude, home.join(".claude").join("projects")),
             (Agent::Codex, home.join(".codex").join("sessions")),
             (Agent::Codex, home.join(".codex").join("archived_sessions")),
         ] {
-            if !self.left.out(agent) {
+            if is_wanted(agent) {
                 walk(&root, agent, found);
             }
         }
-        let brains: &[&str] = if self.left.out(Agent::Antigravity) {
-            &[]
-        } else {
+        let brains: &[&str] = if is_wanted(Agent::Antigravity) {
             &["antigravity", "antigravity-cli"]
+        } else {
+            &[]
         };
         for &folder in brains {
             for entry in files::entries(&gemini.join(folder).join("brain")) {
@@ -759,7 +773,7 @@ mod tests {
         let outbox = Mailbox::new();
         let database = home.join("index.db");
         let mut library = Library::open(home.clone(), &database, Left::default()).unwrap();
-        let index = library.refresh(&outbox).unwrap();
+        let index = library.refresh(&Agent::ALL, &outbox).unwrap();
         assert_eq!(index.sessions.len(), 2);
         assert_eq!(index.usage.len(), 1);
         assert_eq!(
@@ -775,13 +789,18 @@ mod tests {
         drop((file, library));
         let left = Left::default();
         let mut library = Library::open(home.clone(), &database, left.clone()).unwrap();
-        let index = library.refresh(&outbox).unwrap();
+        let index = library.refresh(&Agent::ALL, &outbox).unwrap();
         assert_eq!(index.usage[0].usage.output, 55);
         assert!(left.set(|agent| agent == Agent::Claude));
-        let index = library.refresh(&outbox).unwrap();
+        let index = library.refresh(&Agent::ALL, &outbox).unwrap();
         assert!(index.sessions.is_empty() && index.usage.is_empty());
         assert!(left.set(|_| false));
-        assert_eq!(library.refresh(&outbox).unwrap().usage[0].usage.output, 55);
+        assert_eq!(
+            library.refresh(&Agent::ALL, &outbox).unwrap().usage[0]
+                .usage
+                .output,
+            55
+        );
 
         let mut held = File::options().append(true).open(&session).unwrap();
         let frozen = held.metadata().unwrap().modified().unwrap();
@@ -789,8 +808,35 @@ mod tests {
         writeln!(held, "{}", reply("d", 3)).unwrap();
         held.set_modified(frozen).unwrap();
         bring_up_to_date(session);
-        assert_eq!(library.refresh(&outbox).unwrap().usage[0].usage.output, 58);
+        assert_eq!(
+            library.refresh(&Agent::ALL, &outbox).unwrap().usage[0]
+                .usage
+                .output,
+            58
+        );
         drop((held, library));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_look_at_one_agent_or_at_wsl_leaves_the_other_sessions_alone() {
+        let home = std::env::temp_dir().join(format!("lattice-looks-{}", std::process::id()));
+        let project = home.join(".claude").join("projects").join("C--work");
+        fs::create_dir_all(&project).unwrap();
+        let write = |name: &str| fs::write(project.join(name), reply(name, 1) + "\n").unwrap();
+        write("one.jsonl");
+        let database = home.join("index.db");
+        let mut library = Library::open(home.clone(), &database, Left::default()).unwrap();
+        let mut known = |agents: &[Agent]| {
+            let index = library.refresh(agents, &Mailbox::new()).unwrap();
+            index.sessions.len()
+        };
+        assert_eq!(known(&Agent::ALL), 1);
+        write("two.jsonl");
+        assert_eq!(known(&[]), 1);
+        assert_eq!(known(&[Agent::Codex, Agent::Antigravity]), 1);
+        assert_eq!(known(&[Agent::Claude]), 2);
+        drop(library);
         fs::remove_dir_all(home).unwrap();
     }
 }

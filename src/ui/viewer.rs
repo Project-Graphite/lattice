@@ -623,9 +623,12 @@ impl FileTab {
             code.stamp = stamp;
             self.conflict = None;
         } else if !unsaved || mine.as_ref() == theirs {
+            let is_committed = code.history.base.is_some();
             self.conflict = None;
             self.adopt(&theirs, shape, stamp, window, cx);
-            self.load_history(cx);
+            if is_committed {
+                self.load_history(cx);
+            }
         } else {
             self.conflict = Some(Conflict {
                 compare: self.compared(&theirs, &mine, cx),

@@ -528,7 +528,7 @@ impl Hub {
         })
         .detach();
         on_mail(changes, cx, |this, _, cx| {
-            this.indexer.refresh();
+            this.indexer.refresh_in_wsl();
             cx.notify();
         })
         .detach();

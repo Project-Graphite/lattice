@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const PER_FILE: usize = 50;
 pub const DAYS: u64 = 30;
@@ -18,6 +19,8 @@ pub const LARGEST: u64 = 1024 * 1024;
 const IN_ALL: u64 = 100 * 1024 * 1024;
 const SWEEP_AFTER: u64 = 10 * 1024 * 1024;
 const KEPT_FOR_MS: u64 = DAYS * 24 * 60 * 60 * 1000;
+const GROWS_WITHIN_MS: u64 = 10_000;
+const ASKED_AGAIN: Duration = Duration::from_secs(60);
 const SECRET_NAMES: [&str; 8] = [
     ".env",
     ".envrc",
@@ -96,15 +99,26 @@ fn holds_a_key(bytes: &[u8]) -> bool {
     text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
 }
 
-fn ignored(path: &Path) -> bool {
+fn ignored(path: &Path, why: Why) -> bool {
+    static ASKED: Mutex<Vec<(PathBuf, Instant, bool)>> = Mutex::new(Vec::new());
     let Some(parent) = path.parent().filter(|parent| git::place(parent).is_some()) else {
         return false;
     };
-    git::command(parent)
+    let mut asked = locked(&ASKED);
+    asked.retain(|(known, at, _)| {
+        at.elapsed() < ASKED_AGAIN && (known != path || why == Why::Outside)
+    });
+    if let Some((.., is_ignored)) = asked.iter().find(|(known, ..)| known == path) {
+        return *is_ignored;
+    }
+    drop(asked);
+    let is_ignored = git::command(parent)
         .args(["check-ignore", "-q", "--"])
         .arg(files::name(path))
         .status()
-        .map_or(true, |status| status.code() != Some(1))
+        .map_or(true, |status| status.code() != Some(1));
+    locked(&ASKED).push((path.to_owned(), Instant::now(), is_ignored));
+    is_ignored
 }
 
 pub fn keep(data: &Path, path: &Path, why: Why) -> io::Result<()> {
@@ -121,7 +135,7 @@ pub fn keep_bytes(data: &Path, path: &Path, bytes: &[u8], why: Why) -> io::Resul
         || holds_a_key(bytes)
         || path.starts_with(store(data))
         || path.starts_with(data.join("drafts"))
-        || ignored(path)
+        || ignored(path, why)
     {
         return Ok(());
     }
@@ -133,17 +147,25 @@ fn add(data: &Path, path: &Path, bytes: &[u8], why: Why, now: u64) -> io::Result
     let mut added = locked(&ADDED);
     let folder = folder(data, path);
     let newest = read(&folder).into_iter().next();
-    if let Some(newest) = &newest
-        && contents(&newest.file)? == bytes
-    {
+    let before = newest.as_ref().map(|newest| contents(&newest.file));
+    let before = before.transpose()?;
+    if before.as_deref() == Some(bytes) {
         return Ok(());
     }
+    let grown = newest.clone().filter(|newest| {
+        [newest.why, why] == [Why::Outside; 2]
+            && now < newest.at_ms + GROWS_WITHIN_MS
+            && before.is_some_and(|before| bytes.starts_with(&before))
+    });
     fs::create_dir_all(&folder)?;
     let at = newest.map_or(now, |newest| now.max(newest.at_ms + 1));
     let mut packed = GzEncoder::new(Vec::new(), Compression::default());
     packed.write_all(bytes)?;
     let packed = packed.finish()?;
     files::write(&folder.join(format!("{at}.{}", why.name())), &packed)?;
+    if let Some(grown) = grown {
+        fs::remove_file(grown.file)?;
+    }
     prune(&folder, now);
     let grown = added.map_or(SWEEP_AFTER, |added| added + packed.len() as u64);
     *added = Some(if grown >= SWEEP_AFTER {
@@ -249,6 +271,44 @@ mod tests {
         assert_eq!(kept.len(), PER_FILE);
         assert_eq!(contents(&kept[0].file).unwrap(), b"59");
         assert_eq!(kept[0].why, Why::Saved);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_grows_steadily_has_one_copy_until_it_is_rewritten() {
+        let root = scratch("grows");
+        let (data, log) = (root.join("data"), root.join("plums.log"));
+        let now = now_ms() - 100_000;
+        add(&data, &log, b"", Why::Opened, now - 1).unwrap();
+        let plums = "plum\n".repeat(60);
+        for at in 1..=60 {
+            let bytes = &plums.as_bytes()[..at * 5];
+            add(&data, &log, bytes, Why::Outside, now + at as u64 * 1_000).unwrap();
+        }
+        add(&data, &log, b"pear\n", Why::Outside, now + 61_000).unwrap();
+        add(&data, &log, b"pear\npear\n", Why::Outside, now + 90_000).unwrap();
+        let kept = versions(&data, &log);
+        let kept = kept.iter().map(|version| contents(&version.file).unwrap());
+        assert_eq!(
+            kept.collect::<Vec<_>>(),
+            [&b"pear\npear\n"[..], b"pear\n", plums.as_bytes(), b""]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn git_is_asked_once_a_minute_about_a_file_that_keeps_changing() {
+        let root = scratch("asked");
+        let (data, log) = (root.join("data"), root.join("gate.log"));
+        git::run(&root, &["init", "-q"]).unwrap();
+        keep_bytes(&data, &log, b"open", Why::Outside).unwrap();
+        fs::write(root.join(".gitignore"), "gate.log\n").unwrap();
+        keep_bytes(&data, &log, b"shut", Why::Outside).unwrap();
+        assert_eq!(versions(&data, &log).len(), 2);
+        for why in [Why::Saved, Why::Outside] {
+            keep_bytes(&data, &log, b"ajar", why).unwrap();
+            assert_eq!(versions(&data, &log).len(), 2);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

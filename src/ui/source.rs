@@ -27,7 +27,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use writing::Writer;
@@ -101,6 +101,7 @@ pub struct SourcePanel {
     under_branch: Rc<Cell<Point<Pixels>>>,
     pulls: pulls::Pulls,
     busy: Option<&'static str>,
+    is_hidden: bool,
     again: bool,
     fetched: Option<(PathBuf, Instant)>,
     _reading: Option<Task<()>>,
@@ -118,21 +119,18 @@ fn has_moved(
     folders: &[PathBuf],
     watches: &mut Vec<(PathBuf, Watch)>,
 ) -> bool {
+    let root = root.filter(|root| wsl::split(root).is_none());
+    let git = root.map(git::combine::folders);
+    let folders = folders.iter().chain(git.iter().flatten());
     let mut outer = Vec::<&PathBuf>::new();
-    for folder in folders {
+    for folder in folders.clone() {
         let is_inside = |other: &PathBuf| folder != other && folder.starts_with(other);
-        if !folders.iter().any(is_inside) && !outer.contains(&folder) {
+        if !folders.clone().any(is_inside) && !outer.contains(&folder) {
             outer.push(folder);
         }
     }
     watches.retain(|(folder, _)| outer.contains(&folder));
-    let mut moved = root.is_some_and(|root| {
-        wsl::split(root).is_none()
-            && git::combine::folder(root).is_none_or(|git| {
-                git.components().any(|part| part == Component::ParentDir)
-                    || !outer.iter().any(|folder| git.starts_with(folder))
-            })
-    });
+    let mut moved = git.as_ref().is_some_and(Vec::is_empty);
     for (_, watch) in &*watches {
         moved |= watch.has_changed();
     }
@@ -202,6 +200,7 @@ impl SourcePanel {
             under_branch: Rc::default(),
             pulls: pulls::Pulls::default(),
             busy: None,
+            is_hidden: false,
             again: false,
             fetched: None,
             _reading: None,
@@ -292,6 +291,13 @@ impl SourcePanel {
         });
     }
 
+    pub fn hide(&mut self, is_hidden: bool, cx: &mut Context<Self>) {
+        let was_hidden = std::mem::replace(&mut self.is_hidden, is_hidden);
+        if was_hidden && !is_hidden && self._watching.is_none() {
+            self.refresh(cx);
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             cx.notify();
@@ -304,8 +310,15 @@ impl SourcePanel {
             self.again = true;
             return;
         }
-        let reading = async move { git::repository(&root) };
-        self._reading = Some(spawn_then(cx, reading, |this, found, cx| {
+        let known = self.repository.clone().filter(|_| self.is_hidden);
+        let is_brief = known.is_some();
+        let reading = async move {
+            match known {
+                Some(known) => git::status(&root).map(|status| Repository { status, ..known }),
+                None => git::repository(&root),
+            }
+        };
+        self._reading = Some(spawn_then(cx, reading, move |this, found, cx| {
             this._reading = None;
             match found {
                 Ok(repository) => {
@@ -324,7 +337,7 @@ impl SourcePanel {
                     cx.notify();
                 }
             }
-            if std::mem::take(&mut this.again) {
+            if std::mem::take(&mut this.again) || is_brief && !this.is_hidden {
                 this.refresh(cx);
             }
         }));
