@@ -193,6 +193,7 @@ pub enum Open {
     },
     Workspace(PathBuf),
     About(asker::About),
+    AddToMessage(Vec<PathBuf>),
     HandOver(String),
     Script(Box<Script>),
     Place(PathBuf),

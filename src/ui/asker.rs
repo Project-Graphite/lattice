@@ -34,6 +34,7 @@ const WIDTH: f32 = 620.;
 
 pub const LINES_SENT: usize = 120;
 const PROBLEMS_SENT: usize = 40;
+const ABOUT: &str = "This is about";
 
 const READY: [(&str, &str); 4] = [
     ("Explain", "Explain this."),
@@ -66,7 +67,7 @@ impl About {
         };
         Self {
             label: format!("{}{place}", files::name(path)),
-            text: format!("This is about {}{place}.", wsl::shown(path)),
+            text: format!("{ABOUT} {}{place}.", wsl::shown(path)),
             folder: None,
         }
     }
@@ -128,11 +129,20 @@ impl About {
         };
         let first = text[..range.start].matches('\n').count() + 1;
         let last = first + chosen.trim_end_matches('\n').matches('\n').count();
-        let mut about = Self::file(path, Some((first, last)));
-        if unsaved {
+        Self::lines(path, (first, last), unsaved.then_some(chosen))
+    }
+
+    pub fn lines(path: &Path, lines: (usize, usize), unsaved: Option<&str>) -> Self {
+        let mut about = Self::file(path, Some(lines));
+        if let Some(chosen) = unsaved {
             about.text += &format!(" The file on disk is older. The lines read:\n\n{chosen}");
         }
         about
+    }
+
+    pub fn beside(&self) -> String {
+        let what = self.text.strip_prefix(ABOUT).unwrap_or(&self.text);
+        format!("<open_file>\nOpen beside this conversation:{what}\n</open_file>")
     }
 }
 

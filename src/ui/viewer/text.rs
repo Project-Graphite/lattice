@@ -12,7 +12,7 @@ use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::parts::Pressed;
-use crate::ui::workspace::AskAgent;
+use crate::ui::workspace::{AddToMessage, AskAgent};
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, Position, RangeDecoration, RangeDecorationCollection,
@@ -247,6 +247,7 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
         .menu("Ask an agent", Box::new(AskAgent))
+        .menu("Add to the message", Box::new(AddToMessage))
         .separator()
         .menu("Cut", Box::new(Cut))
         .menu("Copy", Box::new(Copy))

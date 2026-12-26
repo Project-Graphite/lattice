@@ -1,10 +1,15 @@
-use super::{View, Workspace};
+use super::{BOTTOM, View, Workspace};
 use crate::agents::background::Start;
 use crate::files;
 use crate::ui::asker::{About, Asker, Target, To};
 use crate::ui::changes::What;
+use crate::ui::composer::{Adding, Beside};
+use crate::ui::saying::Piece;
+use crate::ui::web;
 use beacon_core::prompts::PromptPath;
+use gpui_kit::base::TextSelection;
 use gpui_kit::*;
+use std::path::PathBuf;
 
 impl View {
     fn about(&self, cx: &App) -> About {
@@ -64,7 +69,126 @@ impl View {
     }
 }
 
+impl View {
+    fn adding(&self, window: &mut Window, cx: &mut App) -> Option<Adding> {
+        match self {
+            Self::Session(view) if view.read(cx).is_read() => {
+                let words = TextSelection::selected_text(window, cx);
+                (!words.trim().is_empty()).then_some(Adding::Quote(words))
+            }
+            Self::Session(_) => Some(Adding::Piece(Piece {
+                text: self.selection(cx)?,
+                label: format!("From {}", self.title(cx)),
+            })),
+            Self::File(view) => Some(view.read(cx).adding(cx)),
+            Self::Web(view) => {
+                let url = &view.read(cx).url;
+                (url != web::START).then(|| Adding::Words(url.clone()))
+            }
+            Self::Changes(view) => {
+                let view = view.read(cx);
+                match &view.what {
+                    What::File { file, .. } => {
+                        Some(Adding::Place(view.root.join(&file.path), None))
+                    }
+                    What::Compare { right, .. } => Some(Adding::Place(right.clone(), None)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Workspace {
+    fn panes_by_use(&self) -> impl Iterator<Item = u64> {
+        self.visited.iter().rev().copied().chain(self.order())
+    }
+
+    fn open_beside(&self, shown: &[u64], cx: &App) -> Option<Beside> {
+        self.panes_by_use()
+            .filter_map(|pane| self.pane(pane).active)
+            .filter(|tab| shown.contains(tab))
+            .find_map(|tab| match self.view(tab)? {
+                View::File(view) => Some(view.read(cx).beside(cx)),
+                _ => None,
+            })
+    }
+
+    pub(super) fn tell_beside(&self, cx: &mut Context<Self>) {
+        let shown = self.shown_tabs(cx);
+        let talks = shown
+            .iter()
+            .filter_map(|&tab| match self.view(tab)? {
+                View::Session(view) => Some(view).filter(|view| view.read(cx).agent.is_some()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if talks.is_empty() {
+            return;
+        }
+        let tells = self.hub.read(cx).settings.tell_open_file;
+        let beside = tells.then(|| self.open_beside(&shown, cx)).flatten();
+        for view in talks {
+            view.update(cx, |view, cx| view.sit_beside(beside.clone(), cx));
+        }
+    }
+
+    fn talk_to_add_to(&self, cx: &App) -> Option<u64> {
+        let shown = self.shown_tabs(cx);
+        let used = |pane| self.pane(pane).used.iter().rev().flatten().copied();
+        self.active()
+            .into_iter()
+            .chain(self.panes_by_use().filter_map(|pane| self.pane(pane).active))
+            .chain(shown)
+            .chain(self.panes_by_use().chain([BOTTOM]).flat_map(used))
+            .find(|&tab| {
+                matches!(self.view(tab), Some(View::Session(view)) if view.read(cx).can_add(cx))
+            })
+    }
+
+    pub(super) fn add_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_view().and_then(|view| view.adding(window, cx)) {
+            Some(adding) => self.add_to_message(vec![adding], self.about(cx), window, cx),
+            None => self.say(
+                "Select some words, or open a file or a page, to add it to a message".into(),
+                false,
+                cx,
+            ),
+        }
+    }
+
+    pub(super) fn add_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let about = About::files(&paths);
+        let adding = paths.into_iter().map(|path| Adding::Place(path, None));
+        self.add_to_message(adding.collect(), about, window, cx);
+    }
+
+    fn add_to_message(
+        &mut self,
+        adding: Vec<Adding>,
+        about: About,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.talk_to_add_to(cx) else {
+            return self.ask_about(about, window, cx);
+        };
+        self.activate(Some(tab), window, cx);
+        if let Some(View::Session(view)) = self.view(tab) {
+            view.update(cx, |view, cx| {
+                for adding in adding {
+                    view.add(adding, window, cx);
+                }
+            });
+        }
+    }
+
     pub(super) fn about(&self, cx: &App) -> About {
         self.active_view()
             .map(|view| view.about(cx))

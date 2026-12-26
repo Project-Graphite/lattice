@@ -103,6 +103,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["ctrl-i", "ctrl-alt-i"],
     ),
     shortcut(
+        "lattice::AddToMessage",
+        "Add what is open or selected to your message",
+        &["alt-k"],
+    ),
+    shortcut(
         "lattice::TurnSession",
         "Switch between the conversation and its terminal",
         &["ctrl-shift-i"],
@@ -419,12 +424,12 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut(
         "terminal::PreviousCommand",
-        "Go to the command above",
+        "Go to the command above, or to your message above",
         &["ctrl-up"],
     ),
     shortcut(
         "terminal::NextCommand",
-        "Go to the command below",
+        "Go to the command below, or to your message below",
         &["ctrl-down"],
     ),
     shortcut(

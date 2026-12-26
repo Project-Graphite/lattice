@@ -1,7 +1,7 @@
 mod draft;
 mod element;
 mod find;
-pub use find::Find;
+pub use find::{Find, NextCommand, PreviousCommand};
 mod held;
 mod keys;
 mod links;

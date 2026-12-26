@@ -5,7 +5,7 @@ use crate::agents::{Agent, launch};
 use crate::live::Activity;
 use crate::theme::{Ink, ink, mono};
 use crate::ui::cast::model_name;
-use crate::ui::composer::{Composer, ComposerEvent, Situation};
+use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::saying::{Message, as_a_prompt, type_into};
@@ -22,6 +22,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::path::PathBuf;
 use std::time::Duration;
 
 fn note(text: impl Into<SharedString>, ink: &Ink) -> Div {
@@ -96,8 +97,8 @@ impl SessionTab {
 
     fn keep_draft(&self, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
-            let text = self.composer.read(cx).text(cx);
-            self.hub.update(cx, |hub, cx| hub.keep_draft(id, text, cx));
+            let draft = self.composer.read(cx).draft(cx);
+            self.hub.update(cx, |hub, cx| hub.keep_draft(id, draft, cx));
         }
     }
 
@@ -142,13 +143,13 @@ impl SessionTab {
         let Some(id) = self.id.clone() else {
             return;
         };
-        let words = as_a_prompt(message.text.clone());
+        let words = as_a_prompt(message.whole());
         self.hub
             .update(cx, |hub, _| hub.first_words.insert(id, words));
         self.launch(window, cx);
         if self.terminal.is_some() {
             self.clear_box(window, cx);
-            self.show_said(&message.text);
+            self.show_said(&message.shown());
             (self.reading, self.awaits) = (true, None);
             cx.emit(SessionEvent::Changed);
         }
@@ -175,7 +176,7 @@ impl SessionTab {
             }
             (None, Some(terminal)) | (Some(_), Some(terminal)) if now || self.id.is_none() => {
                 type_into(&terminal, &message, cx).map(|()| {
-                    self.show_said(&message.text);
+                    self.show_said(&message.shown());
                     false
                 })
             }
@@ -215,11 +216,9 @@ impl SessionTab {
     }
 
     fn written(&self, cx: &App) -> Option<Message> {
-        let composer = self.composer.read(cx);
-        let text = composer.text(cx).trim().to_owned();
         let message = Message {
             takes_over: self.reading && self.can_take_over(cx),
-            ..Message::new(text, composer.pictures())
+            ..self.composer.read(cx).message(cx)
         };
         Some(message).filter(|message| !message.is_empty() && !self.direct.is_moving())
     }
@@ -294,12 +293,15 @@ impl SessionTab {
         let Some((beacon, path)) = self
             .in_beacon(cx)
             .and_then(|beacon| Some((beacon.clone(), beacon.path?)))
-            .filter(|_| !message.text.is_empty() && !self.sending)
+            .filter(|_| !message.shown().is_empty() && !self.sending)
         else {
             return;
         };
         self.sending = true;
-        let sending = self.hub.read(cx).message(&beacon, path, message.text, cx);
+        let sending = self
+            .hub
+            .read(cx)
+            .message(&beacon, path, message.shown(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let sent = sending.await;
             this.update_in(cx, |this, window, cx| {
@@ -318,6 +320,63 @@ impl SessionTab {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn sit_beside(&self, beside: Option<Beside>, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.sit_beside(beside, cx));
+    }
+
+    #[cfg(test)]
+    pub fn message(&self, cx: &App) -> Message {
+        self.composer.read(cx).message(cx)
+    }
+
+    pub fn is_read(&self) -> bool {
+        self.reading
+    }
+
+    pub fn has_box_at(&self, at: Point<Pixels>, cx: &App) -> bool {
+        self.reading && self.situation(cx).is_some() && self.composer.read(cx).is_at(at)
+    }
+
+    pub fn can_add(&self, cx: &App) -> bool {
+        self.agent.is_some()
+            && if self.reading {
+                self.situation(cx).is_some()
+            } else {
+                self.terminal.is_some() && self.is_running(cx)
+            }
+    }
+
+    pub fn add(&self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading {
+            self.composer.update(cx, |composer, cx| {
+                composer.add(adding, window, cx);
+                composer.focus(window, cx);
+            });
+            return;
+        }
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
+        let text = match adding {
+            Adding::Place(path, lines) => {
+                let path = match self
+                    .cwd
+                    .as_deref()
+                    .and_then(|cwd| path.strip_prefix(cwd).ok())
+                {
+                    Some(path) => path.to_owned(),
+                    None => PathBuf::from(terminal.read(cx).seen(&path)),
+                };
+                place(self.agent, &path, lines)
+            }
+            Adding::Piece(piece) => piece.text,
+            Adding::Quote(words) => quoted(&words),
+            Adding::Words(words) => words + " ",
+        };
+        terminal.update(cx, |terminal, cx| terminal.paste_text(&text, cx));
     }
 
     pub(super) fn situation(&self, cx: &App) -> Option<Situation> {
@@ -361,6 +420,7 @@ impl SessionTab {
             is_sending: self.sending || self.direct.is_moving(),
             can_stop: here && is_working,
             takes_pictures: is_steered,
+            hears_what_is_open: here || goes_on,
             has_settings: is_steered,
             has_modes: !is_claude || self.is_linked(),
             model_name: known.model.as_deref().map(model_name),
@@ -514,7 +574,7 @@ impl SessionTab {
             .id
             .iter()
             .flat_map(|id| self.hub.read(cx).held_for(id))
-            .map(|message| (message.number, message.text.clone(), message.is_command()))
+            .map(|message| (message.number, message.shown(), message.is_command()))
             .collect::<Vec<_>>();
         let waiting = |text: String| {
             h_flex()

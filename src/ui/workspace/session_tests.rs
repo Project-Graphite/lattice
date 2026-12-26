@@ -214,6 +214,73 @@ fn a_session_that_only_draws_itself_again_leaves_the_window_alone(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn the_file_beside_a_conversation_goes_along_and_can_be_added(cx: &mut TestAppContext) {
+    let rig = Rig::new("beside", cx);
+    let gate = "fn one() {}\nfn two() {}\nfn three() {}\n";
+    std::fs::write(rig.at("one/gate.rs"), gate).unwrap();
+    std::fs::write(rig.at("one/said.jsonl"), "").unwrap();
+    let session = SavedTab::Session {
+        id: "one".to_owned(),
+    };
+    let state = State {
+        panes: pane(vec![session, rig.file("one/gate.rs")], 2),
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    until(&mut window, |cx| {
+        hub.read_with(cx, |hub, _| {
+            hub.index.today > 0 && hub.index.reading.is_none()
+        })
+    });
+    hub.update(&mut window, |hub, cx| {
+        hub.installed = vec![Agent::Claude];
+        hub.index.sessions = vec![SessionRecord {
+            agent: Agent::Claude,
+            cwd: Some(rig.at("one")),
+            transcript: rig.at("one/said.jsonl"),
+            ..record("one")
+        }];
+        cx.notify();
+    });
+    window.run_until_parked();
+    let message = |window: &VisualTestContext| {
+        workspace.read_with(window, |this, cx| {
+            let sessions = this.tabs.iter().find_map(|tab| match &tab.view {
+                View::Session(view) => Some(view.read(cx).message(cx)),
+                _ => None,
+            });
+            sessions.unwrap()
+        })
+    };
+    assert_eq!(message(&window).beside, None);
+    workspace.update_in(&mut window, |this, window, cx| {
+        let file = this.active().unwrap();
+        this.split_tab(file, Side::Right, window, cx);
+    });
+    window.run_until_parked();
+    let beside = message(&window).beside.unwrap();
+    assert!(beside.contains("gate.rs."), "{beside}");
+    window.simulate_keystrokes("shift-down shift-down");
+    window.run_until_parked();
+    let beside = message(&window).beside.unwrap();
+    assert!(beside.contains("gate.rs, lines 1 to 2."), "{beside}");
+    window.dispatch_action(AddToMessage);
+    window.run_until_parked();
+    assert_eq!(message(&window).text, "@gate.rs#1-2");
+    hub.update(&mut window, |hub, cx| {
+        hub.settings.tell_open_file = false;
+        cx.emit(HubEvent::SettingsChanged);
+    });
+    window.run_until_parked();
+    assert_eq!(message(&window).beside, None);
+    drop((workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
 fn a_window_opened_from_a_menu_takes_the_keys(cx: &mut TestAppContext) {
     let rig = Rig::new("menu", cx);
     let (workspace, mut window) = rig.open(State::default(), cx);

@@ -1,5 +1,8 @@
+use super::asker::About;
+use super::drag::Dragged;
 use super::parts::{HubExt, Pressed, after, tip};
 use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
+use super::saying::{Message, Piece};
 use super::session::PROMPT;
 use super::{Hub, icon, tool};
 use crate::agents::Agent;
@@ -15,8 +18,10 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +30,8 @@ const PICTURES_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const THUMBNAIL: f32 = 56.;
 const MOST_COMMANDS: usize = 40;
+const LONG_PASTE: usize = 3_000;
+const LONG_PASTE_LINES: usize = 30;
 
 pub enum ComposerEvent {
     Changed,
@@ -46,6 +53,7 @@ pub struct Situation {
     pub is_sending: bool,
     pub can_stop: bool,
     pub takes_pictures: bool,
+    pub hears_what_is_open: bool,
     pub has_settings: bool,
     pub has_modes: bool,
     pub model: Option<String>,
@@ -69,10 +77,27 @@ struct Attached {
     image: Option<Arc<Image>>,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Beside {
+    pub path: PathBuf,
+    pub about: About,
+}
+
+pub enum Adding {
+    Place(PathBuf, Option<(usize, usize)>),
+    Piece(Piece),
+    Quote(String),
+    Words(String),
+}
+
 pub struct Composer {
     hub: Entity<Hub>,
     input: Entity<TextareaState>,
     pictures: Vec<Attached>,
+    pieces: Vec<Piece>,
+    beside: Option<Beside>,
+    left_out: Option<PathBuf>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
     list: Option<List<Listing>>,
     files: Entity<Files>,
     situation: Situation,
@@ -196,6 +221,25 @@ fn spoken(effort: &str) -> String {
     }
 }
 
+pub fn place(agent: Option<Agent>, path: &Path, lines: Option<(usize, usize)>) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let lines = lines.map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    match lines {
+        None => picker::named(&path),
+        Some(lines) if agent == Some(Agent::Claude) => picker::named(&format!("{path}#{lines}")),
+        Some(lines) => format!("{path}:{lines} "),
+    }
+}
+
+pub fn quoted(words: &str) -> String {
+    let lines = words.trim().lines();
+    let lines = lines.map(|line| format!("> {line}").trim_end().to_owned());
+    lines.collect::<Vec<_>>().join("\n") + "\n\n"
+}
+
 impl Composer {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
@@ -223,6 +267,10 @@ impl Composer {
             hub,
             input,
             pictures: Vec::new(),
+            pieces: Vec::new(),
+            beside: None,
+            left_out: None,
+            bounds: Rc::default(),
             list: None,
             files,
             situation: Situation::default(),
@@ -237,12 +285,89 @@ impl Composer {
     }
 
     pub fn is_empty(&self, cx: &App) -> bool {
-        self.pictures.is_empty() && self.input.read(cx).value().trim().is_empty()
+        self.pictures.is_empty()
+            && self.pieces.is_empty()
+            && self.input.read(cx).value().trim().is_empty()
     }
 
     pub fn pictures(&self) -> Vec<PathBuf> {
         let paths = self.pictures.iter().map(|picture| picture.path.clone());
         paths.collect()
+    }
+
+    pub fn message(&self, cx: &App) -> Message {
+        let mut message = Message::new(self.text(cx).trim().to_owned(), self.pictures());
+        message.pieces.clone_from(&self.pieces);
+        if !message.is_command() {
+            let beside = self.heard_beside().filter(|_| !self.is_left_out());
+            message.beside = beside.map(|beside| beside.about.beside());
+        }
+        message
+    }
+
+    pub fn draft(&self, cx: &App) -> String {
+        if self.pieces.is_empty() {
+            self.text(cx)
+        } else {
+            self.message(cx).shown()
+        }
+    }
+
+    pub fn sit_beside(&mut self, beside: Option<Beside>, cx: &mut Context<Self>) {
+        if self.beside != beside {
+            self.beside = beside;
+            cx.notify();
+        }
+    }
+
+    pub fn is_at(&self, at: Point<Pixels>) -> bool {
+        self.bounds.get().contains(&at)
+    }
+
+    fn heard_beside(&self) -> Option<&Beside> {
+        self.beside
+            .as_ref()
+            .filter(|_| self.situation.hears_what_is_open)
+    }
+
+    fn is_left_out(&self) -> bool {
+        self.left_out.is_some() && self.left_out.as_ref() == self.beside.as_ref().map(|at| &at.path)
+    }
+
+    pub fn add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
+        match adding {
+            Adding::Place(path, lines) => {
+                let place = place(self.situation.agent, self.short(&path), lines);
+                self.put_in(&place, window, cx);
+            }
+            Adding::Words(words) => self.put_in(&(words + " "), window, cx),
+            Adding::Piece(piece) => self.pieces.push(piece),
+            Adding::Quote(words) => {
+                let written = self.text(cx);
+                let written = written.trim_end();
+                let between = if written.is_empty() { "" } else { "\n\n" };
+                let text = format!("{written}{between}{}", quoted(&words));
+                self.write(&text, window, cx);
+            }
+        }
+        cx.emit(ComposerEvent::Changed);
+        cx.notify();
+    }
+
+    fn put_in(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            let before = input.value()[..input.cursor()].chars().next_back();
+            let space = before.is_some_and(|letter| !letter.is_whitespace());
+            let space = if space { " " } else { "" };
+            input.insert(format!("{space}{words}"), window, cx);
+        });
+    }
+
+    fn short<'a>(&self, path: &'a Path) -> &'a Path {
+        let folder = self.situation.folder.as_deref();
+        folder
+            .and_then(|folder| path.strip_prefix(folder).ok())
+            .unwrap_or(path)
     }
 
     pub fn write(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,25 +382,29 @@ impl Composer {
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pictures.clear();
+        self.pieces.clear();
         self.recalled = None;
         self.write("", window, cx);
     }
 
     pub fn give_back(
         &mut self,
-        texts: Vec<String>,
-        pictures: Vec<PathBuf>,
+        messages: Vec<Message>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let written = self.text(cx);
-        let texts = texts
-            .into_iter()
+        let texts = messages
+            .iter()
+            .map(|message| message.text.clone())
             .chain([written])
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>();
         self.write(&texts.join("\n\n"), window, cx);
-        self.attach(&pictures, cx);
+        for message in messages {
+            self.pieces.extend(message.pieces);
+            self.attach(&message.pictures, cx);
+        }
     }
 
     pub fn recall(
@@ -555,13 +684,9 @@ impl Composer {
             .cloned()
             .partition::<Vec<_>, _>(|path| self.situation.takes_pictures && is_picture(path));
         self.attach(&pictures, cx);
-        let named = others.iter().map(|path| {
-            let folder = self.situation.folder.as_deref();
-            let path = folder
-                .and_then(|folder| path.strip_prefix(folder).ok())
-                .unwrap_or(path);
-            picker::named(&path.to_string_lossy().replace('\\', "/"))
-        });
+        let named = others
+            .iter()
+            .map(|path| place(self.situation.agent, self.short(path), None));
         let named = named.collect::<String>();
         if !named.is_empty() {
             self.input
@@ -569,7 +694,12 @@ impl Composer {
         }
     }
 
-    fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn paste(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let entries = item.entries();
         for entry in entries {
             match entry {
@@ -593,7 +723,14 @@ impl Composer {
                 _ => {}
             }
         }
-        false
+        let is_long =
+            |text: &String| text.len() > LONG_PASTE || text.lines().nth(LONG_PASTE_LINES).is_some();
+        let Some(text) = item.text().filter(is_long) else {
+            return false;
+        };
+        let label = format!("Pasted text, {} lines", text.lines().count());
+        self.add(Adding::Piece(Piece { label, text }), window, cx);
+        true
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -701,6 +838,93 @@ impl Composer {
             })
     }
 
+    fn put_in_text(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let piece = self.pieces.remove(at);
+        self.input
+            .update(cx, |input, cx| input.insert(piece.text, window, cx));
+        cx.emit(ComposerEvent::Changed);
+        cx.notify();
+    }
+
+    fn piece(&self, at: usize, piece: &Piece, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        h_flex()
+            .h(px(32.))
+            .pl_2p5()
+            .pr_1()
+            .gap_1p5()
+            .rounded(corner(8.))
+            .bg(ink.raised)
+            .text_size(px(13.))
+            .child(
+                h_flex()
+                    .id(("piece", at))
+                    .pressable(piece.label.clone(), ink)
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(ink.text))
+                    .child(icon(IconName::ScrollText, 14.))
+                    .child(piece.label.clone())
+                    .tooltip(tip("Put it in the box as text"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.put_in_text(at, window, cx);
+                    })),
+            )
+            .child(
+                tool(("drop-piece", at), IconName::Close, "Leave this out").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.pieces.remove(at);
+                        cx.emit(ComposerEvent::Changed);
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+
+    fn goes_along(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let ink = ink(cx);
+        let beside = self.heard_beside()?;
+        let is_left_out = self.is_left_out();
+        let (glyph, words) = match is_left_out {
+            true => (IconName::EyeOff, "Left out. Click to send it along"),
+            false => (
+                IconName::Eye,
+                "The agent is told that this is open. Click to leave it out",
+            ),
+        };
+        Some(
+            h_flex()
+                .id("beside")
+                .pressable(format!("Open beside: {}", beside.about.label), ink)
+                .h(px(32.))
+                .min_w_0()
+                .px_2()
+                .gap_1p5()
+                .rounded(corner(7.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(if is_left_out { ink.faint } else { ink.muted })
+                .hover(|style| style.bg(ink.raised).text_color(ink.text))
+                .child(icon(glyph, 14.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(is_left_out, |this| this.line_through())
+                        .child(beside.about.label.clone()),
+                )
+                .tooltip(tip(words))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.left_out = match this.is_left_out() {
+                        true => None,
+                        false => this.beside.as_ref().map(|beside| beside.path.clone()),
+                    };
+                    this.focus(window, cx);
+                    cx.notify();
+                })),
+        )
+    }
+
     fn attached(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         h_flex()
@@ -782,6 +1006,7 @@ impl Render for Composer {
         let is_empty = self.is_empty(cx);
         let composer = cx.weak_entity();
         let pasted = cx.weak_entity();
+        let bounds = self.bounds.clone();
         v_flex()
             .key_context(PROMPT)
             .w_full()
@@ -863,8 +1088,37 @@ impl Render for Composer {
                         this.drop_files(paths.paths(), window, cx);
                         this.focus(window, cx);
                     }))
+                    .relative()
+                    .child(
+                        canvas(move |place, _, _| bounds.set(place), |_, (), _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .drag_over::<Dragged>(move |style, dragged, _, _| {
+                        if dragged.path().is_some() {
+                            style.bg(ink.overlay)
+                        } else {
+                            style
+                        }
+                    })
+                    .can_drop(|dragged, _, _| {
+                        let dragged = dragged.downcast_ref::<Dragged>();
+                        dragged.is_none_or(|dragged| dragged.path().is_some())
+                    })
+                    .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
+                        if let Some(path) = dragged.path() {
+                            this.drop_files(&[path.to_owned()], window, cx);
+                            this.focus(window, cx);
+                        }
+                    }))
                     .when(!self.pictures.is_empty(), |this| {
                         this.child(self.attached(cx))
+                    })
+                    .when(!self.pieces.is_empty(), |this| {
+                        let pieces = self.pieces.iter().enumerate();
+                        let pieces = pieces.map(|(at, piece)| self.piece(at, piece, cx));
+                        let pieces = pieces.collect::<Vec<_>>();
+                        this.child(h_flex().flex_wrap().gap_2().px_3().pt_3().children(pieces))
                     })
                     .child(
                         div().px_1().pt_1().child(
@@ -898,6 +1152,7 @@ impl Render for Composer {
                             .when(self.situation.has_settings, |this| {
                                 this.child(self.settings(cx))
                             })
+                            .children(self.goes_along(cx))
                             .child(
                                 div()
                                     .flex_1()
@@ -956,6 +1211,22 @@ mod tests {
         assert_eq!(command("see /co", 7), None);
         assert_eq!(spoken("xhigh"), "Extra high");
         assert_eq!(spoken("low"), "Low");
+    }
+
+    #[test]
+    fn a_place_is_written_the_way_its_agent_reads_it() {
+        let (path, claude) = (Path::new("src\\gate.rs"), Some(Agent::Claude));
+        assert_eq!(place(claude, path, Some((4, 9))), "@src/gate.rs#4-9 ");
+        assert_eq!(place(claude, path, Some((4, 4))), "@src/gate.rs#4 ");
+        assert_eq!(
+            place(Some(Agent::Codex), path, Some((4, 9))),
+            "src/gate.rs:4-9 "
+        );
+        assert_eq!(
+            place(claude, Path::new("my gate.rs"), Some((4, 9))),
+            "@\"my gate.rs#4-9\" "
+        );
+        assert_eq!(quoted(" One\n\nTwo "), "> One\n>\n> Two\n\n");
     }
 
     #[test]

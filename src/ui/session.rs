@@ -22,7 +22,7 @@ use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
-use crate::terminal::{Launch, Terminal, TerminalEvent, tagged};
+use crate::terminal::{Launch, NextCommand, PreviousCommand, Terminal, TerminalEvent, tagged};
 use crate::theme::ink;
 use crate::worktime::dollars;
 use crate::wsl;
@@ -234,11 +234,10 @@ impl SessionTab {
 
     pub fn settle_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
-        let composer = self.composer.read(cx);
-        let (text, pictures) = (composer.text(cx), composer.pictures());
+        let written = self.composer.read(cx).message(cx);
         (self.composer, self._composer) = Self::message_box(&self.hub.clone(), window, cx);
         self.composer.update(cx, |composer, cx| {
-            composer.give_back(vec![text], pictures, window, cx);
+            composer.give_back(vec![written], window, cx);
         });
         self.show_offers(cx);
         self._visibility = cx.observe_window_visibility(window, Self::come_into_sight);
@@ -1537,6 +1536,8 @@ impl Render for SessionTab {
             .when(self.reading, |this| {
                 this.key_context(CONVERSATION)
                     .on_action(cx.listener(Self::open_find))
+                    .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.go_up(cx)))
+                    .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.go_down(cx)))
             })
             .on_key_down(cx.listener(Self::type_into_box))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1878,6 +1879,54 @@ pub(super) mod tests {
                     && tab.said().entries.len() == 121
             })
         });
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_go_from_one_of_your_messages_to_the_next(cx: &mut TestAppContext) {
+        let mut told = Told::new("your-messages", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 121));
+        tab.update(told.cx, |tab, cx| {
+            let said = (0..3).flat_map(|at| {
+                let answer = Entry::Reply("A line of the answer\n\n".repeat(80));
+                [Entry::User(format!("Plum {at}")), answer]
+            });
+            tab.conversation.entries.extend(said);
+            tab.arrange();
+            cx.notify();
+        });
+        told.cx.run_until_parked();
+        let press = |goes_up: bool, told: &mut Told| {
+            tab.update(told.cx, |tab, cx| match goes_up {
+                true => tab.go_up(cx),
+                false => tab.go_down(cx),
+            });
+            told.cx.run_until_parked();
+            tab.read_with(told.cx, |tab, _| {
+                let row = tab.rows.get(tab.list.logical_scroll_top().item_ix);
+                match row.and_then(|row| match row {
+                    Row::Entry(index) => tab.said().entries.get(*index),
+                    Row::Steps(..) => None,
+                }) {
+                    Some(Entry::User(text)) => text.clone(),
+                    _ => String::new(),
+                }
+            })
+        };
+        assert_eq!(press(true, &mut told), "Plum 2");
+        assert_eq!(press(true, &mut told), "Plum 1");
+        assert_eq!(press(true, &mut told), "Plum 0");
+        assert_eq!(press(false, &mut told), "Plum 1");
+        assert_eq!(press(false, &mut told), "Plum 2");
+        assert_eq!(press(false, &mut told), "");
         drop((tab, hub));
         told.end();
     }

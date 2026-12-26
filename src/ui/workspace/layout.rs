@@ -359,6 +359,11 @@ impl Workspace {
         }
     }
 
+    fn is_message_box(&self, pane: u64, at: Point<Pixels>, cx: &App) -> bool {
+        let shown = self.pane(pane).active.and_then(|id| self.view(id));
+        matches!(shown, Some(View::Session(view)) if view.read(cx).has_box_at(at, cx))
+    }
+
     fn aim_body(
         &mut self,
         pane: u64,
@@ -461,16 +466,26 @@ impl Workspace {
             .overflow_hidden()
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
-                    let dragged = match event.drag(cx).load {
+                    let dragged = event.drag(cx);
+                    let is_named = dragged.path().is_some();
+                    let dragged = match dragged.load {
                         Load::Tab(id) => Some(id),
                         Load::Open(_) => None,
                     };
-                    this.aim_body(pane, event.event.position, event.bounds, dragged, false, cx);
+                    let at = event.event.position;
+                    if is_named && this.is_message_box(pane, at, cx) {
+                        return this.aim_at(pane, None, cx);
+                    }
+                    this.aim_body(pane, at, event.bounds, dragged, false, cx);
                 }),
             )
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                    this.aim_body(pane, event.event.position, event.bounds, None, true, cx);
+                    let at = event.event.position;
+                    if this.is_message_box(pane, at, cx) {
+                        return this.aim_at(pane, None, cx);
+                    }
+                    this.aim_body(pane, at, event.bounds, None, true, cx);
                 }),
             )
             .map(|this| Self::lands(this, cx))

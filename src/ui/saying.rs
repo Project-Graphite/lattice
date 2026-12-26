@@ -1,7 +1,7 @@
 use super::parts::after;
 use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
-use crate::agents::{Agent, launch};
+use crate::agents::{Agent, launch, text};
 use crate::live::Activity;
 use crate::terminal::Terminal;
 use crate::wsl;
@@ -22,10 +22,28 @@ const HAS_DRAFT: &str =
     "You are writing in the terminal of this session. Send or clear that text first";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub label: String,
+    pub text: String,
+}
+
+impl Piece {
+    fn wrapped(&self) -> String {
+        let from = self.label.replace(['"', '<', '>'], "'");
+        format!(
+            "<pasted_content from=\"{from}\">\n{}\n</pasted_content>",
+            self.text
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
     pub number: u64,
     pub text: String,
+    pub pieces: Vec<Piece>,
+    pub beside: Option<String>,
     pub pictures: Vec<PathBuf>,
     pub takes_over: bool,
     pub accepts: Option<Notice>,
@@ -49,6 +67,10 @@ impl Message {
         let pictures = messages.iter().flat_map(|message| &message.pictures);
         Some(Self {
             text: texts.join("\n\n"),
+            pieces: messages
+                .iter()
+                .flat_map(|message| message.pieces.clone())
+                .collect(),
             pictures: pictures.cloned().collect(),
             takes_over: messages.iter().any(|message| message.takes_over),
             ..messages.front()?.clone()
@@ -59,8 +81,26 @@ impl Message {
         self.text.starts_with(['/', '!'])
     }
 
+    pub fn whole(&self) -> String {
+        let typed = Some(self.text.clone()).filter(|text| !text.is_empty());
+        let (first, last) = match self.text.starts_with('/') {
+            true => (typed, None),
+            false => (self.beside.clone(), typed),
+        };
+        let pieces = self.pieces.iter().map(Piece::wrapped);
+        let parts = first.into_iter().chain(pieces).chain(last);
+        parts.collect::<Vec<_>>().join("\n\n")
+    }
+
+    pub fn shown(&self) -> String {
+        if self.pieces.is_empty() {
+            return self.text.clone();
+        }
+        text::spoken(&self.whole()).unwrap_or_default()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.pictures.is_empty()
+        self.text.is_empty() && self.pieces.is_empty() && self.pictures.is_empty()
     }
 }
 
@@ -104,7 +144,7 @@ pub(super) fn type_into(
     let pictures = message.pictures.iter();
     let mut pieces = pictures
         .map(|path| (terminal.read(cx).seen(path), PICTURE_LANDS))
-        .chain((!message.text.is_empty()).then(|| (message.text.clone(), PASTE_LANDS)))
+        .chain(Some((message.whole(), PASTE_LANDS)).filter(|(text, _)| !text.is_empty()))
         .collect::<VecDeque<_>>();
     let mut wait = PASTE_LANDS;
     if let Some((first, lands)) = pieces.pop_front() {
@@ -290,7 +330,7 @@ impl Hub {
             }
             queue.texts.retain(stays);
             cx.emit(match terminal {
-                Some(_) => HubEvent::Typed(id.to_owned(), message.text),
+                Some(_) => HubEvent::Typed(id.to_owned(), message.shown()),
                 None => HubEvent::Deliver(id.to_owned(), message),
             });
         }
@@ -332,7 +372,7 @@ impl Hub {
                         if type_into(terminal, &message, cx).is_err() {
                             continue;
                         }
-                        cx.emit(HubEvent::Typed(id.clone(), message.text));
+                        cx.emit(HubEvent::Typed(id.clone(), message.shown()));
                     }
                     _ => cx.emit(HubEvent::Deliver(id.clone(), message)),
                 }
@@ -640,6 +680,30 @@ pub(super) mod tests {
             assert_eq!(hub.waiting_for("b").next().unwrap(), "second");
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+    }
+
+    #[test]
+    fn what_goes_along_is_sent_and_only_what_you_added_is_shown() {
+        let mut message = Message::new("Mend the gate".to_owned(), Vec::new());
+        message.beside = Some("<open_file>\nOpen: gate.rs\n</open_file>".to_owned());
+        assert_eq!(
+            message.whole(),
+            "<open_file>\nOpen: gate.rs\n</open_file>\n\nMend the gate"
+        );
+        assert_eq!(message.shown(), "Mend the gate");
+        message.pieces.push(Piece {
+            label: "Pasted <text>".to_owned(),
+            text: "The hinge is bent".to_owned(),
+        });
+        let saved = text::spoken(&message.whole()).unwrap();
+        assert_eq!(saved, "The hinge is bent\n\nMend the gate");
+        assert_eq!(message.shown(), saved);
+        message.text = "/review".to_owned();
+        assert!(
+            message
+                .whole()
+                .starts_with("/review\n\n<pasted_content from=\"Pasted 'text'\">")
+        );
     }
 
     #[test]
