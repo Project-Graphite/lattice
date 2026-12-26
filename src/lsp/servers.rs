@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn a_server_is_found_by_its_full_place_and_never_beside_the_files() {
-        let base = std::env::temp_dir().join(format!("lattice-servers-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("lattice-full-place-{}", std::process::id()));
         let (folder, bin) = (base.join("project"), base.join("bin"));
         let analyzer = format!("rust-analyzer{EXE_SUFFIX}");
         put(&folder.join("Cargo.toml"));
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn prettier_joins_only_where_it_is_installed_and_the_project_chose_it() {
-        let folder = std::env::temp_dir().join(format!("lattice-prettier-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("lattice-joins-{}", std::process::id()));
         let inner = folder.join("packages").join("inner");
         let installed = |at: &Path, name| at.join("node_modules").join(name).join("package.json");
         let root = |file: &str| {

@@ -784,7 +784,7 @@ fn imports_are_organised_before_formatting_and_saving(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_server_needs_trust_and_one_that_keeps_stopping_stays_off(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let folder = std::env::temp_dir().join(format!("lattice-trust-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("lattice-needs-trust-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("a.made");
     fs::write(&file, "made\n").unwrap();

@@ -1328,7 +1328,8 @@ pub mod tests {
 
     #[gpui_kit::test]
     fn a_file_name_opens_from_the_folder_the_prompt_shows(cx: &mut TestAppContext) {
-        let folder = std::env::temp_dir().join(format!("lattice-named-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("lattice-prompt-names-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("src")).unwrap();
         std::fs::write(folder.join("src").join("main.rs"), "").unwrap();
         let terminal = cx.update(|cx| Terminal::replay((160, 32), &Settings::default(), cx));

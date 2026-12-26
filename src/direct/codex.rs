@@ -2329,7 +2329,7 @@ mod tests {
     fn what_is_written_live_gives_way_to_what_is_saved() {
         let mut talk = Talk::open();
         let mut shown = Conversation::default();
-        let path = std::env::temp_dir().join(format!("lattice-codex-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lattice-codex-live-{}", std::process::id()));
         let mut saved = String::new();
         let mut from = 0;
         let mut save = |shown: &mut Conversation, lines: &[Value]| {

@@ -98,7 +98,8 @@ mod tests {
 
     #[test]
     fn files_named_on_the_command_line_reach_the_open_window_in_order() {
-        let data = std::env::temp_dir().join(format!("lattice-handed-{}", std::process::id()));
+        let data =
+            std::env::temp_dir().join(format!("lattice-files-handed-{}", std::process::id()));
         fs::create_dir_all(data.join("Src")).unwrap();
         fs::write(data.join("Src").join("Main.rs"), "").unwrap();
         let named = |args: &[&str]| {
