@@ -220,7 +220,10 @@ impl Hub {
 
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
         for id in self.held.keys().cloned().collect::<Vec<_>>() {
-            let state = self.turn_of(&id, cx);
+            let state = match self.links.get(&id) {
+                Some(link) if link.takes_words => Some((Activity::Idle, link.since_ms)),
+                _ => self.turn_of(&id, cx),
+            };
             let Some(queue) = self.held.get_mut(&id) else {
                 continue;
             };

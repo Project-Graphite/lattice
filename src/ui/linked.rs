@@ -7,6 +7,7 @@ pub struct Linked {
     pub activity: Activity,
     pub since_ms: u64,
     pub has_taken_over: bool,
+    pub takes_words: bool,
 }
 
 impl Hub {

@@ -6,6 +6,7 @@ use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::parts::HubExt;
 use super::requests::{RequestCard, press, sync};
+use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
 use super::{
@@ -142,15 +143,20 @@ impl SessionTab {
         list.set_follow_mode(FollowMode::Tail);
         let (composer, writing) = Self::message_box(&hub, window, cx);
         let look = look(&hub.read(cx).settings);
+        let [observer, listener] = [cx.weak_entity(), cx.weak_entity()];
         Self {
             _composer: writing,
             composer,
             sending: false,
             details: None,
-            _observation: cx.observe_in(&hub, window, |this, _, window, cx| {
-                this.follow(window, cx);
+            _observation: App::observe(cx, &hub, move |_, cx| {
+                Self::in_its_window(&observer, cx, Self::follow);
             }),
-            _told: cx.subscribe_in(&hub, window, Self::told),
+            _told: App::subscribe(cx, &hub, move |_, event, cx| {
+                Self::in_its_window(&listener, cx, |this, window, cx| {
+                    this.told(event, window, cx);
+                });
+            }),
             _closing: cx.on_release(Self::let_go),
             hub,
             agent,
@@ -199,6 +205,18 @@ impl SessionTab {
         }
     }
 
+    fn in_its_window(
+        this: &WeakEntity<Self>,
+        cx: &mut App,
+        hears: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        if let Ok(window) = this.read_with(cx, |this, _| this.window) {
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| hears(this, window, cx))
+            });
+        }
+    }
+
     pub fn settle_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
         let composer = self.composer.read(cx);
@@ -208,14 +226,6 @@ impl SessionTab {
             composer.give_back(vec![text], pictures, window, cx);
         });
         self.show_offers(cx);
-        self._observation = cx.observe_in(&self.hub, window, |this, _, window, cx| {
-            this.follow(window, cx);
-        });
-        self._told = cx.subscribe_in(&self.hub, window, Self::told);
-        self._terminal = self
-            .terminal
-            .as_ref()
-            .map(|terminal| cx.subscribe_in(terminal, window, Self::heard));
         if let Some(terminal) = &self.terminal {
             terminal.update(cx, |terminal, _| terminal.settle_in());
         }
@@ -226,13 +236,7 @@ impl SessionTab {
         self.go_on_moving(cx);
     }
 
-    fn told(
-        &mut self,
-        _: &Entity<Hub>,
-        event: &HubEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn told(&mut self, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             HubEvent::Typed(id, text) if self.id.as_ref() == Some(id) => {
                 self.show_said(text);
@@ -692,7 +696,12 @@ impl SessionTab {
                 if let Some(file) = told {
                     terminal.update(cx, |terminal, _| terminal.tells_in(file));
                 }
-                self._terminal = Some(cx.subscribe_in(&terminal, window, Self::heard));
+                let this = cx.weak_entity();
+                self._terminal = Some(App::subscribe(cx, &terminal, move |terminal, event, cx| {
+                    Self::in_its_window(&this, cx, |this, window, cx| {
+                        this.heard(&terminal, event, window, cx);
+                    });
+                }));
                 self.learn_from_launch(&terminal, cx);
                 self.terminal = Some(terminal);
                 self.heading = None;
@@ -708,7 +717,14 @@ impl SessionTab {
                 self.offer(cx);
                 self.keep_up(cx);
             }
-            Err(problem) => self.problem = Some(problem),
+            Err(problem) => {
+                self.problem = Some(problem);
+                let written = self.composer.read(cx).text(cx);
+                let words = words.map(|words| words.trim_start().to_owned());
+                if let Some(words) = words.filter(|words| written.trim() != words) {
+                    self.put_in_box(vec![Message::new(words, Vec::new())], window, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -1744,6 +1760,30 @@ pub(super) mod tests {
                     && tab.said().entries.len() == 121
             })
         });
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_for_a_session_that_does_not_start_goes_in_its_box(cx: &mut TestAppContext) {
+        let mut told = Told::new("not-started", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        for _ in 0..2 {
+            hub.update(told.cx, |hub, _| {
+                hub.index.sessions.clear();
+                hub.first_words.insert("gate".to_owned(), " oil".to_owned());
+            });
+            told.cx
+                .update(|window, cx| tab.update(cx, |tab, cx| tab.resume(window, cx)));
+            tab.read_with(told.cx, |tab, cx| {
+                assert!(tab.problem.is_some() && tab.terminal.is_none());
+                assert_eq!(tab.composer.read(cx).text(cx), "oil");
+            });
+        }
         drop((tab, hub));
         told.end();
     }

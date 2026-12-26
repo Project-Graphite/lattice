@@ -240,6 +240,9 @@ impl Hub {
                 self._asks = Some(cx.spawn(async move |this, cx| {
                     loop {
                         for (ask, reply) in asked.receive().await {
+                            if !reply.begin() {
+                                continue;
+                            }
                             let Ok(answer) = this.update(cx, |this, cx| this.answer(ask, cx))
                             else {
                                 return;

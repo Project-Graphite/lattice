@@ -305,6 +305,12 @@ impl Hub {
         if crossing::began_in(closed, cx) {
             first.update(cx, |_, window, cx| crossing::stop(window, cx));
         }
+        let without_tab = self.without_tab.clone();
+        first.update(cx, move |_, window, cx| {
+            for view in without_tab.values() {
+                view.update(cx, |view, cx| view.settle_in(window, cx));
+            }
+        });
         self.gather_scopes(cx);
         self.write_screens(cx);
         if at == 0 {

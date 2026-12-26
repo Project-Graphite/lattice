@@ -325,6 +325,7 @@ impl SessionTab {
         self.direct.returns_with = None;
         self.direct.had_terminal = false;
         self.direct.ending = None;
+        self.direct.over = None;
         self.direct.known_ms = now_ms();
         self.direct.terminal_told = None;
         let status = self.direct.now();
@@ -377,8 +378,9 @@ impl SessionTab {
         link._hearing = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 let events = told.receive().await;
-                let heard = this.update_in(cx, |this, window, cx| this.hear(events, window, cx));
-                if heard.is_err() {
+                let heard = cx
+                    .update(|window, cx| this.update(cx, |this, cx| this.hear(events, window, cx)));
+                if !matches!(heard, Ok(Ok(()))) {
                     break;
                 }
                 cx.background_executor().timer(TOGETHER).await;
@@ -516,7 +518,9 @@ impl SessionTab {
                         self.unqueue(window, cx);
                     }
                 }
-                Event::Problem(problem) => self.direct.failed = Some(problem.clone()),
+                Event::Problem(problem) => {
+                    self.direct.failed = Some(problem.clone()).filter(|said| !said.is_empty());
+                }
                 Event::Gone(problem) => self.lost(problem.clone(), window, cx),
                 _ => {}
             }
@@ -575,7 +579,9 @@ impl SessionTab {
             return;
         };
         if self.id.as_ref() == Some(&id)
-            || self.direct.began.is_none() && self.hub.read(cx).session(&id).is_none()
+            || self.id.is_none()
+                && self.direct.began.is_none()
+                && self.hub.read(cx).session(&id).is_none()
         {
             return;
         }
@@ -591,6 +597,7 @@ impl SessionTab {
         });
         self.direct.told = None;
         if old.is_some() {
+            self.direct.over = None;
             self.start_over();
         }
         self.offer(cx);
@@ -624,8 +631,15 @@ impl SessionTab {
             activity,
             since_ms: now_ms(),
             has_taken_over: link.has_taken_over,
+            takes_words: self.asks_after_the_turn(),
         };
         self.hub.update(cx, |hub, cx| hub.link(&id, linked, cx));
+    }
+
+    pub(super) fn asks_after_the_turn(&self) -> bool {
+        let link = self.direct.link.as_ref();
+        self.direct.began.is_none()
+            && link.is_some_and(|link| link.has_taken_over && !link.asks.is_empty())
     }
 
     pub(super) fn works(&self, cx: &App) -> bool {
@@ -789,7 +803,12 @@ impl SessionTab {
             .unwrap_or_default()
     }
 
-    fn put_in_box(&self, messages: Vec<Message>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn put_in_box(
+        &self,
+        messages: Vec<Message>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if messages.iter().all(Message::is_empty) {
             return;
         }
@@ -942,6 +961,7 @@ impl SessionTab {
                 activity: Activity::Working,
                 since_ms: now_ms(),
                 has_taken_over: true,
+                takes_words: false,
             };
             self.hub.update(cx, |hub, cx| hub.link(id, linked, cx));
         }
@@ -1510,6 +1530,107 @@ mod tests {
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_starts_over_shows_nothing_of_the_one_before(cx: &mut TestAppContext) {
+        let mut told = Told::new("cleared", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let is = |id: &str| [Event::Session(id.to_owned()), Event::Ready];
+        let answer = [
+            Event::Began,
+            Event::Text {
+                at: "a".to_owned(),
+                piece: "It opens again".to_owned(),
+            },
+            Event::Over(Ending::Done),
+        ];
+        wire.say(&mut told, is("gate").into_iter().chain(answer));
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.said().entries.is_empty() && tab.direct.over.is_some());
+        });
+        wire.say(&mut told, is("plum"));
+        wire.tab.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.id.as_deref(), Some("plum"));
+            assert!(tab.said().entries.is_empty() && tab.direct.over.is_none());
+            let hub = tab.hub.read(cx);
+            assert!(hub.terminal_of("plum", cx).is_some());
+            assert!(hub.terminal_of("gate", cx).is_none());
+        });
+
+        wire.say(&mut told, [Event::Began, Event::Over(Ending::Stopped)]);
+        wire.tab.update(told.cx, |tab, cx| {
+            assert!(tab.direct.over.is_some());
+            tab.learn_from_launch(&terminal, cx);
+            assert!(tab.direct.over.is_none());
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_beside_an_open_plan_is_sent_at_once(cx: &mut TestAppContext) {
+        let mut told = Told::new("beside-a-plan", cx);
+        let wire = Wire::new(&mut told, None);
+        let plan = Asked {
+            kind: PermissionKind::Plan,
+            plan: Some("1. Oil the hinge".to_owned()),
+            ..asks_to_run("plan")
+        };
+        let trouble = |problem: &str| Event::Problem(problem.to_owned());
+        wire.say(
+            &mut told,
+            [
+                Event::Ready,
+                Event::Began,
+                trouble("Reconnecting... 1/5"),
+                trouble(""),
+                Event::Over(Ending::Done),
+                Event::Asks(plan),
+            ],
+        );
+        wire.tab
+            .read_with(told.cx, |tab, _| assert!(tab.direct.failed.is_none()));
+        assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
+        wire.send(&mut told, "Paint it too");
+        assert_eq!(wire.sent(), ["Paint it too"]);
+        wire.send(&mut told, "Then the post");
+        assert_eq!(wire.sent().len(), 1);
+        let settled = Event::Settled("plan".to_owned());
+        wire.say(&mut told, [settled, Event::Began]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::Working));
+        wire.say(&mut told, [Event::Asks(asks_to_run("1"))]);
+        assert_eq!(wire.activity(&mut told), Some(Activity::NeedsYou));
+        assert_eq!(wire.sent().len(), 1);
+        wire.say(
+            &mut told,
+            [Event::Settled("1".to_owned()), Event::Over(Ending::Done)],
+        );
+        assert_eq!(wire.sent(), ["Paint it too", "Then the post"]);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_cost_a_session_tells_wins_over_the_saved_one(cx: &mut TestAppContext) {
+        let mut told = Told::new("cost", cx);
+        let wire = Wire::new(&mut told, None);
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.index.sessions[0].tally.cost = Some(1.5);
+        });
+        for (tells, shows) in [(None, 1.5), (Some(0.), 1.5), (Some(2.), 2.)] {
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.direct.status.cost = tells;
+                assert_eq!(tab.cost(cx), Some(shows));
+            });
+        }
+        drop(wire);
         told.end();
     }
 

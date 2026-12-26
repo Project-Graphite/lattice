@@ -113,6 +113,7 @@ pub struct Codex {
     files: HashMap<String, Value>,
     plan: Option<String>,
     said: Option<String>,
+    is_retrying: bool,
 }
 
 fn settings(said: &Value) -> Status {
@@ -666,6 +667,11 @@ impl Codex {
         {
             return;
         }
+        let goes_on = method.starts_with("item/") || method == "turn/completed";
+        if goes_on && mem::take(&mut self.is_retrying) {
+            self.said = None;
+            out.tell(Event::Problem(String::new()));
+        }
         let at = text(&params["itemId"]);
         let piece = text(&params["delta"]);
         match method {
@@ -728,7 +734,10 @@ impl Codex {
                 }
             }
             "skills/changed" => self.ask_skills(out),
-            "error" => self.complain(&params["error"], out),
+            "error" => {
+                self.is_retrying = params["willRetry"] == true;
+                self.complain(&params["error"], out);
+            }
             "guardianWarning" => self.complain(params, out),
             _ => {}
         }
@@ -1051,6 +1060,12 @@ impl Codex {
         self.ask(Asking::Message(id), "turn/start", params, out);
     }
 
+    fn turn_down(&mut self, id: String, problem: String, out: &mut Out) {
+        out.tell(Event::Problem(problem));
+        out.tell(Event::Refused(id));
+        self.no_turn(Ending::Refused, out);
+    }
+
     fn send(&mut self, id: String, said: &str, pictures: &[PathBuf], out: &mut Out) {
         self.plan = None;
         let is_past =
@@ -1089,6 +1104,10 @@ impl Codex {
                 .map(|command| ("thread/shellCommand", json!({"command": command}))),
         };
         if let Some((method, mut params)) = order {
+            if !pictures.is_empty() {
+                let problem = format!("{first} takes no pictures. Remove them and send it again");
+                return self.turn_down(id, problem, out);
+            }
             self.is_stopping = false;
             params["threadId"] = self.id.as_str().into();
             let begins = !["thread/name/set", "thread/backgroundTerminals/clean"].contains(&method);
@@ -1113,12 +1132,7 @@ impl Codex {
             let skills = self.skills.iter().flatten();
             let called = skills.filter(|(skill, _)| is_called(skill));
             let Some((name, path)) = called.max_by_key(|(skill, _)| skill.len()) else {
-                out.tell(Event::Problem(format!(
-                    "{first} works only in the terminal"
-                )));
-                out.tell(Event::Refused(id));
-                self.no_turn(Ending::Refused, out);
-                return;
+                return self.turn_down(id, format!("{first} works only in the terminal"), out);
             };
             input.push(json!({"type": "skill", "name": name, "path": path}));
         }
@@ -2159,6 +2173,51 @@ mod tests {
             complaint(&json!({"message": r#"{"error":{"message":"No such model"}}"#})),
             "No such model"
         );
+    }
+
+    #[test]
+    fn a_problem_goes_away_once_a_retry_works() {
+        let mut talk = Talk::open();
+        let retry = || {
+            let error = json!({"message": "Reconnecting... 1/5"});
+            told("error", json!({"willRetry": true, "error": error}))
+        };
+        let mut events = talk.hear(&[
+            began("a"),
+            retry(),
+            written("b", "Oiled"),
+            written("b", " it"),
+            retry(),
+            done("a", "completed"),
+        ]);
+        events.retain(|event| matches!(event, Event::Problem(_)));
+        let reconnecting = problem("Reconnecting... 1/5");
+        assert_eq!(
+            events,
+            [reconnecting.clone(), problem(""), reconnecting, problem("")]
+        );
+    }
+
+    #[test]
+    fn a_command_that_takes_no_pictures_comes_back_with_them() {
+        let mut talk = Talk::open();
+        for (text, command) in [("/review the gate", "/review"), ("!dir", "!dir")] {
+            let events = talk.obey(Command::Send {
+                id: "m1".to_owned(),
+                text: text.to_owned(),
+                pictures: vec![PathBuf::from("gate.png")],
+            });
+            let refusal = format!("{command} takes no pictures. Remove them and send it again");
+            assert_eq!(
+                events,
+                [
+                    problem(&refusal),
+                    Event::Refused("m1".to_owned()),
+                    Event::Over(Ending::Refused)
+                ]
+            );
+        }
+        assert!(talk.sent.is_empty());
     }
 
     #[test]
