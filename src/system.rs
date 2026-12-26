@@ -232,12 +232,6 @@ pub fn is_running(pid: u32) -> bool {
     })
 }
 
-pub fn end(pid: u32) {
-    if let Some(process) = open(pid, PROCESS_TERMINATE) {
-        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-    }
-}
-
 pub fn end_if_it_stays(pid: u32) {
     if let Some(process) = open(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE) {
         std::thread::spawn(move || unsafe {

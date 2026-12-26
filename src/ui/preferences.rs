@@ -16,6 +16,7 @@ use super::{
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
 use crate::autostart::Start;
+use crate::browsers::is_local;
 use crate::settings::{Autosave, EditorSettings, Settings, Shared, TerminalCursor, TopStrip};
 use crate::system;
 use crate::theme::{corner, ink, mono};
@@ -194,12 +195,43 @@ impl SettingsExt for Entity<Hub> {
     }
 }
 
+fn joined(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.starts_with('"') || arg.contains(char::is_whitespace) {
+                format!("\"{arg}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn split(line: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut left = line.trim_start();
+    while !left.is_empty() {
+        let quoted = left.strip_prefix('"').and_then(|text| {
+            text.match_indices('"')
+                .map(|(at, quote)| (&text[..at], &text[at + quote.len()..]))
+                .find(|(_, after)| after.is_empty() || after.starts_with(char::is_whitespace))
+        });
+        let (arg, after) = quoted
+            .or_else(|| left.split_once(char::is_whitespace))
+            .unwrap_or((left, ""));
+        args.push(arg.to_owned());
+        left = after.trim_start();
+    }
+    args
+}
+
 fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
     let args = Agent::ALL.map(|agent| {
         settings
             .agent_args
             .get(agent.key())
-            .map(|args| args.join(" "))
+            .map(|args| joined(args))
             .unwrap_or_default()
     });
     let typed = [
@@ -301,19 +333,22 @@ impl Preferences {
             hub.reread_settings(cx);
             let mut next = hub.settings.clone();
             if let Some(agent) = agent {
-                let args = typed
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
+                let args = next.agent_args.entry(agent.key().to_owned()).or_default();
+                if typed != joined(args) {
+                    *args = split(&typed);
+                }
                 if args.is_empty() {
                     next.agent_args.remove(agent.key());
-                } else {
-                    next.agent_args.insert(agent.key().to_owned(), args);
                 }
             } else if is_shell {
                 next.shell = Some(typed).filter(|shell| !shell.is_empty());
-            } else if typed.starts_with("https://") || typed.starts_with("http://") {
-                let address = typed.trim_end_matches('/').to_owned();
+            } else if !typed.is_empty() {
+                let scheme = match &typed {
+                    typed if typed.contains("://") => "",
+                    typed if is_local(typed) => "http://",
+                    _ => "https://",
+                };
+                let address = format!("{scheme}{}", typed.trim_end_matches('/'));
                 if is_home_page {
                     next.home_page = address;
                 } else {
@@ -1233,9 +1268,39 @@ mod tests {
         assert_eq!(shared(cx), BTreeSet::from([Shared::Folders]));
         view.update(cx, |view, cx| view.share(Shared::Folders, false, cx));
         assert!(shared(cx).is_empty());
+        for (typed, kept) in [
+            ("gardens.example/", "https://gardens.example"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("http://plums.example", "http://plums.example"),
+            ("", "http://plums.example"),
+        ] {
+            view.update_in(cx, |view, window, cx| {
+                let input = view.home_page.clone();
+                input.update(cx, |input, cx| input.set_value(typed, window, cx));
+                view.keep(&input, cx);
+                assert_eq!(view.hub.read(cx).settings.home_page, kept);
+            });
+        }
         drop(view);
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn extra_arguments_keep_their_spaces_and_quotes() {
+        for (typed, args) in [
+            ("", vec![]),
+            ("--verbose  --model x", vec!["--verbose", "--model", "x"]),
+            (
+                r#"--add-dir "C:\My Garden" -c names=["a","b"]"#,
+                vec!["--add-dir", r"C:\My Garden", "-c", r#"names=["a","b"]"#],
+            ),
+            (r#""" "a "b" c="#, vec!["", "a \"b", "c="]),
+            (r#""not closed"#, vec!["\"not", "closed"]),
+        ] {
+            assert_eq!(split(typed), args);
+            assert_eq!(split(&joined(&split(typed))), args);
+        }
     }
 }

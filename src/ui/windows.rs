@@ -275,10 +275,12 @@ impl Hub {
     pub fn write_screens(&mut self, cx: &mut Context<Self>) {
         let file = self.screens.file();
         if file != self.screens.written {
-            if let Err(error) = settings::save(&self.spaces_file(), &file) {
-                self.fail(format!("Could not save the workspaces: {error}"), cx);
+            match settings::save(&self.spaces_file(), &file) {
+                Ok(()) => self.screens.written = file,
+                Err(error) => {
+                    self.fail(format!("Could not save the workspaces: {error}"), cx);
+                }
             }
-            self.screens.written = file;
         }
     }
 

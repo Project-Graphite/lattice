@@ -63,7 +63,7 @@ Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `
 | `title` | The name in search (`Ctrl+K`) |
 | `run` | The program, then each argument on its own. There is no shell: use `["pwsh", "-File", "x.ps1"]` for a script |
 | `folder` | Where it runs. Left out: the mod's folder. `current`: the folder chosen in Lattice. Otherwise a path; `~` is your home folder |
-| `in` | `terminal` (the default) opens a terminal tab. `quietly` shows the first line it prints, or its problem, in the message bar |
+| `in` | `terminal` (the default) opens a terminal tab. `quietly` shows the first line it prints, or its problem, in the message bar, and stops it after a minute |
 | `keys` | An optional shortcut, such as `ctrl-shift-u` or `alt-f5` |
 
 ### `panels`: a side panel of rows

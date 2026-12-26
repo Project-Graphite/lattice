@@ -74,6 +74,7 @@ begin
         Exit;
       end;
       Marks[Index] := Mark;
+      FileCopy(ProgramFile(Index, Mark), ProgramFile(Index, ''), True);
     end;
 end;
 

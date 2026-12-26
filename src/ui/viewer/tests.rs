@@ -288,6 +288,27 @@ fn a_deleted_file_is_only_written_again_when_asked(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn autosave_does_not_bring_back_a_file_that_was_just_deleted(cx: &mut TestAppContext) {
+    let opened = open(cx, "just-deleted.txt", "one\n");
+    let path = opened.folder.join("just-deleted.txt");
+    let file = opened.file.clone();
+    opened.cx.simulate_input("new ");
+    opened.cx.run_until_parked();
+    fs::remove_file(&path).unwrap();
+    for (by, written) in [
+        (super::By::Pause, false),
+        (super::By::Leaving, false),
+        (super::By::Hand, true),
+    ] {
+        file.update(opened.cx, |file, cx| file.write(by, cx));
+        opened.cx.run_until_parked();
+        assert_eq!(path.exists(), written);
+        assert!(file.read_with(opened.cx, |file, _| file.unsaved != written));
+    }
+    opened.done();
+}
+
+#[gpui_kit::test]
 fn autosave_leaves_the_line_being_typed_alone(cx: &mut TestAppContext) {
     let mut opened = open(cx, "typing.txt", "one\ntwo  \n");
     let path = opened.folder.join("typing.txt");

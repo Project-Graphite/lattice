@@ -167,10 +167,6 @@ pub fn is_running(pid: u32) -> bool {
     stat(pid).is_some_and(|stat| !stat.ended)
 }
 
-pub fn end(pid: u32) {
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-}
-
 pub fn end_if_it_stays(pid: u32) {
     let Some(stat) = stat(pid) else {
         return;

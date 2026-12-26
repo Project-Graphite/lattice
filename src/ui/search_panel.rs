@@ -363,6 +363,7 @@ impl SearchPanel {
             Ok(with) => with,
             Err(problem) => return self.hub.fail(problem, cx),
         };
+        let data = self.hub.read(cx).paths.data.clone();
         let working = cx.background_spawn(async move {
             let (mut changes, mut problems, mut count) = (Vec::new(), Vec::new(), 0);
             for (at, file) in found.files.iter().enumerate() {
@@ -375,7 +376,7 @@ impl SearchPanel {
                 let written = if unsaved.contains(&file.path) {
                     Err(format!("{} has changes you have not saved", file.name))
                 } else {
-                    search::replace(file, only, &with, found.started)
+                    search::replace(file, only, &with, found.started, &data)
                 };
                 match written {
                     Ok(change) => {
@@ -419,7 +420,7 @@ impl SearchPanel {
         .detach();
     }
 
-    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = &self.found else {
             return;
         };
@@ -436,16 +437,24 @@ impl SearchPanel {
         } else {
             "Undo replace brings the files back."
         };
-        let this = cx.entity();
+        let (this, asked) = (cx.entity(), found.clone());
         window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
+            let (this, asked) = (this.clone(), asked.clone());
             dialog
                 .title(title.clone())
                 .description(detail)
                 .ok_text("Replace all")
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    this.update(cx, |_, cx| cx.emit(SearchEvent::Replace(Target::All)));
+                    this.update(cx, |this, cx| {
+                        let now = this.found.as_ref();
+                        if now.is_some_and(|now| Arc::ptr_eq(now, &asked)) {
+                            cx.emit(SearchEvent::Replace(Target::All));
+                        } else {
+                            let told = "The results changed, so nothing was replaced";
+                            this.hub.fail(told, cx);
+                        }
+                    });
                     true
                 })
         });

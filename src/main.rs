@@ -314,6 +314,18 @@ fn main() {
     };
     let returned = install.as_ref().is_ok_and(Install::returned);
     let settings = match settings::begin(&paths.settings, &paths.state, returned) {
+        Err(mistake) if !trying && mistake.kind() == ErrorKind::InvalidData => {
+            match settings::begin_without(&paths.settings, &paths.state) {
+                Ok((settings, with)) => {
+                    system::tell(&format!(
+                        "There is a mistake in {mistake}\n\nLattice starts with {with}. Your file is now {}",
+                        paths.settings.with_extension(settings::BAD).display()
+                    ));
+                    settings
+                }
+                Err(error) => return system::tell(&error.to_string()),
+            }
+        }
         Ok(settings) => settings,
         Err(error) => return system::tell(&error.to_string()),
     };

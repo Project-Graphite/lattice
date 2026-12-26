@@ -785,7 +785,8 @@ impl FileTab {
             return Ok(());
         };
         let outgoing = code.outgoing(By::Leaving, cx)?;
-        safety::save(&code.disk, &self.path, &outgoing.bytes, code.stamp, true)
+        let (disk, bytes) = (&code.disk, &outgoing.bytes);
+        safety::save(disk, &self.path, bytes, code.stamp, true, false)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "the file changed on disk".to_owned())?;
         self.keep_saved(outgoing.bytes, cx);
@@ -837,7 +838,7 @@ impl FileTab {
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
         let writing = cx.background_spawn(async move {
-            let written = safety::save(&disk, &path, &bytes, known, false);
+            let written = safety::save(&disk, &path, &bytes, known, false, by == By::Hand);
             let kept = match written {
                 Ok(Some(_)) => local_history::keep_bytes(&data, &path, &bytes, Why::Saved),
                 _ => Ok(()),

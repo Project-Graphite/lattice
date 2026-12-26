@@ -58,15 +58,17 @@ impl Install {
         Ok(aside)
     }
 
-    fn put(&self, from: &Path, to: &Path) -> io::Result<()> {
+    pub fn ready(&self, from: &Path) -> io::Result<PathBuf> {
         let next = self.beside("next");
         fs::copy(from, &next)?;
-        fs::rename(next, to)
+        fs::File::options().write(true).open(&next)?.sync_all()?;
+        Ok(next)
     }
 
     fn swap(&self, build: &Path) -> io::Result<PathBuf> {
+        let next = self.ready(build)?;
         let aside = self.set_aside()?;
-        if let Err(error) = self.put(build, &self.exe) {
+        if let Err(error) = fs::rename(next, &self.exe) {
             fs::rename(&aside, &self.exe)?;
             return Err(error);
         }
@@ -98,7 +100,7 @@ impl Install {
             ));
         }
         if !self.is_custom() {
-            self.put(&self.exe, &self.original())?;
+            fs::rename(self.ready(&self.exe)?, self.original())?;
         }
         let aside = self.swap(build)?;
         fs::write(self.beside("custom"), stamp(&fs::metadata(&self.exe)?))?;

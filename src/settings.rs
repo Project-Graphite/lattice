@@ -4,6 +4,7 @@ use crate::agents::review::Kept;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
 use crate::docks::Docks;
+use crate::files;
 use crate::groups::Groups;
 use crate::panes::Tree;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -770,6 +771,7 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
 
 const KEPT: &str = "json.kept";
 const ORIGINAL: &str = "json.original";
+pub const BAD: &str = "json.bad";
 
 pub fn keep(path: &Path, original: bool) -> io::Result<()> {
     if !path.is_file() {
@@ -783,7 +785,7 @@ pub fn keep(path: &Path, original: bool) -> io::Result<()> {
 }
 
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    let aside = path.with_extension("json.bad");
+    let aside = path.with_extension(BAD);
     fs::rename(path, &aside)?;
     Ok(aside)
 }
@@ -817,10 +819,16 @@ pub fn begin(path: &Path, state: &Path, returned: bool) -> io::Result<Settings> 
     Ok(settings)
 }
 
+pub fn begin_without(path: &Path, state: &Path) -> io::Result<(Settings, &'static str)> {
+    if let Ok(settings) = begin(path, state, true) {
+        return Ok((settings, "the last copy it kept of your settings"));
+    }
+    set_aside(path)?;
+    Ok((begin(path, state, false)?, "the usual settings"))
+}
+
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let next = path.with_extension("json.next");
-    fs::write(&next, serde_json::to_vec_pretty(value)?)?;
-    fs::rename(next, path)
+    files::write(path, &serde_json::to_vec_pretty(value)?)
 }
 
 #[cfg(test)]
@@ -850,6 +858,28 @@ mod tests {
         fs::write(&path, "unreadable").unwrap();
         assert!(read(true).is_err());
         assert!(set_aside(&path).unwrap().is_file() && !path.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_mistake_in_the_settings_is_set_aside_and_lattice_starts_with_others() {
+        let folder = std::env::temp_dir().join(format!("lattice-mistake-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        let mistaken = "{\n  \"zoom\": 110\n  \"pill\": true\n}";
+        for (kept, zoom) in [(None, Settings::default().zoom), (Some(120), 120)] {
+            if let Some(zoom) = kept {
+                let copy = format!(r#"{{"zoom": {zoom}}}"#);
+                fs::write(path.with_extension(KEPT), copy).unwrap();
+            }
+            fs::write(&path, mistaken).unwrap();
+            let error = begin(&path, &state, false).unwrap_err().to_string();
+            assert!(error.contains("settings.json") && error.contains("line 3"));
+            assert_eq!(begin_without(&path, &state).unwrap().0.zoom, zoom);
+            let aside = fs::read_to_string(path.with_extension(BAD)).unwrap();
+            assert_eq!(aside, mistaken);
+            assert_eq!(begin(&path, &state, false).unwrap().zoom, zoom);
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

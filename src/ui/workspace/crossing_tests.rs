@@ -730,6 +730,30 @@ fn a_file_open_in_two_layouts_moves_with_its_unsaved_text(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_file_with_different_unsaved_text_in_two_windows_is_asked_about(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-twice", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let path = rig.at("one/d.txt");
+    types_into(&workspace, path.clone(), "mine", &mut window);
+    types_into(&other, path, "yours", &mut beside);
+    let twice = BTreeSet::from(["d.txt".to_owned()]);
+    for screen in [&workspace, &other] {
+        screen.read_with(cx, |this, cx| {
+            assert_eq!(this.open_twice(true, cx), twice);
+            assert_eq!(this.open_twice(false, cx), twice);
+        });
+    }
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(!this.nothing_is_lost(false, window, cx));
+    });
+    for _ in 0..5 {
+        beside.simulate_keystrokes("backspace");
+    }
+    workspace.read_with(cx, |this, cx| assert!(this.open_twice(true, cx).is_empty()));
+    close(rig, vec![(workspace, window), (other, beside)]);
+}
+
+#[gpui_kit::test]
 fn an_unsaved_file_stays_when_it_can_no_longer_be_opened_as_text(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-grown", cx);
     let ((workspace, mut window), (other, beside)) = two_windows(&rig, cx);
