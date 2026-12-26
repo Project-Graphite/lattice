@@ -368,8 +368,6 @@ impl SessionTab {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(self.look.0 * 54.))
-                    .mx_auto()
                     .px_4()
                     .py_3()
                     .gap_3()
@@ -663,8 +661,6 @@ impl SessionTab {
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(px(self.look.0 * 54.))
-                        .mx_auto()
                         .px_4()
                         .pt_3()
                         .pb_2()

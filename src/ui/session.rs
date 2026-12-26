@@ -1461,9 +1461,9 @@ impl Render for SessionTab {
                             .when(self.said().truncated || self.part.is_some(), |this| {
                                 this.child(
                                     h_flex()
+                                        .px_4()
                                         .py_1()
                                         .gap_2()
-                                        .justify_center()
                                         .text_size(px(13.))
                                         .text_color(ink.muted)
                                         .child(if self.part.is_some() {
@@ -1531,14 +1531,7 @@ impl Render for SessionTab {
                         .border_t_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.surface)
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .when(self.reading, |this| {
-                                    this.max_w(px(self.look.0 * 54.)).mx_auto()
-                                })
-                                .children(self.asking()),
-                        ),
+                        .children(self.asking()),
                 )
             })
             .children(asks.map(|asks| {

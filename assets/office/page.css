@@ -74,8 +74,9 @@ td .pg { display: none; }
 ins { color: #1b6e3c; text-decoration: underline; text-decoration-color: #1b6e3c; }
 del { color: #b3261e; text-decoration: line-through; }
 .new > .n, .gone > .n { text-decoration: inherit; }
-tr.new { box-shadow: inset 3px 0 #1b6e3c; }
-tr.gone { box-shadow: inset 3px 0 #b3261e; }
+tr.new { background: #e3f3e9; }
+tr.gone { background: #fbe7e5; }
+.after tr.new, .before tr.gone { background: none; }
 .after del, .after .gone:not(:has(ins)) > br, .after tr.gone { display: none; }
 .after ins { color: inherit; text-decoration: none; }
 .before ins, .before tr.new { display: none; }
@@ -86,12 +87,11 @@ tr.gone { box-shadow: inset 3px 0 #b3261e; }
   width: 230px;
   padding: 8px 10px;
   border-radius: 6px;
-  border-left: 3px solid #d7a54a;
+  border: 1px solid #d7a54a;
   background: #fff;
   color: #222;
   font: 12px/1.45 "Segoe UI", sans-serif;
   text-align: left;
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.1);
   z-index: 2;
 }
 .comment time { color: #777; margin-left: 4px; }
