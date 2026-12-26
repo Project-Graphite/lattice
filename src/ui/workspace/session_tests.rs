@@ -1,3 +1,4 @@
+use super::file_tests::until;
 use super::saved::SavedSpace;
 use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
@@ -189,6 +190,11 @@ fn a_session_that_only_draws_itself_again_leaves_the_window_alone(cx: &mut TestA
             panic!("no session is open");
         };
         (this.hub.clone(), view.clone())
+    });
+    until(&mut window, |cx| {
+        hub.read_with(cx, |hub, _| {
+            hub.index.today > 0 && hub.index.reading.is_none()
+        })
     });
     hub.update(&mut window, |hub, cx| {
         hub.index.sessions = vec![record("one")];
