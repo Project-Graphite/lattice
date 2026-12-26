@@ -192,6 +192,11 @@ fn the_current_folder_stays_inside_the_workspace(cx: &mut TestAppContext) {
         assert_eq!(this.desk.read(cx).folder, Some(deep.clone()));
         let known = this.desk.read(cx).known_folders(cx);
         assert!(known.contains(&deep) && !known.contains(&rig.at("two")));
+        assert_eq!(this.desk.read(cx).start_folder(), Some(&deep));
+        this.desk
+            .update(cx, |desk, cx| desk.set_folder(deep.clone(), cx));
+        assert_eq!(this.desk.read(cx).folder, Some(deep.clone()));
+        assert_eq!(this.desk.read(cx).start_folder(), Some(&rig.at("one")));
     });
     let (_, program) = run(&workspace, &rig.at("two"), &mut window);
     workspace.update(&mut window, |this, cx| {

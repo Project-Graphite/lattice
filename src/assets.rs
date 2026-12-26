@@ -122,13 +122,57 @@ icon_assets!(
     ]
 );
 
+macro_rules! material {
+    ($($name:literal),* $(,)?) => {
+        const MATERIAL: &[(&str, &[u8])] = &[
+            $((
+                concat!("material/", $name, ".svg"),
+                include_bytes!(concat!("../assets/material/", $name, ".svg")),
+            )),*
+        ];
+    };
+}
+
+material!(
+    "bell",
+    "blocks",
+    "book-open",
+    "bookmark",
+    "boxes",
+    "chart-column",
+    "file",
+    "folder",
+    "folder-tree",
+    "gauge",
+    "git-branch",
+    "git-pull-request",
+    "globe",
+    "layers",
+    "list",
+    "message-square-text",
+    "notebook-pen",
+    "package",
+    "play",
+    "puzzle",
+    "search",
+    "settings",
+    "sparkles",
+    "square-terminal",
+    "star",
+    "table",
+    "users",
+    "zap",
+);
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let own: Option<&'static [u8]> = match path {
             "lattice/mark.svg" => Some(include_bytes!("../assets/mark.svg")),
-            _ => None,
+            _ => MATERIAL
+                .iter()
+                .find_map(|(known, icon)| (*known == path).then_some(*icon)),
         };
         if let Some(own) = own {
             return Ok(Some(Cow::Borrowed(own)));
@@ -164,11 +208,14 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn every_icon_the_app_names_is_inside_it() {
+    fn missing(from: &Path, folder: &str) -> BTreeSet<String> {
         let named = Regex::new(r"IconName::([A-Z]\w+)").unwrap();
         let word = Regex::new(r"[A-Z][a-z]*|\d+").unwrap();
-        let missing = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+        let sources = match from.is_dir() {
+            true => sources(from),
+            false => vec![from.to_owned()],
+        };
+        sources
             .into_iter()
             .filter_map(|path| fs::read_to_string(path).ok())
             .flat_map(|source| {
@@ -184,10 +231,26 @@ mod tests {
             })
             .filter(|name| {
                 !AppAssets
-                    .load(&format!("icons/{name}.svg"))
+                    .load(&format!("{folder}/{name}.svg"))
                     .is_ok_and(|icon| icon.is_some())
             })
-            .collect::<BTreeSet<_>>();
+            .collect()
+    }
+
+    #[test]
+    fn every_icon_the_app_names_is_inside_it() {
+        let missing = missing(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), "icons");
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn every_icon_of_the_side_bar_has_a_material_one() {
+        for file in ["src/ui/customised.rs", "src/ui/workspace/custom.rs"] {
+            let missing = missing(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
+                "material",
+            );
+            assert!(missing.is_empty(), "{missing:?}");
+        }
     }
 }

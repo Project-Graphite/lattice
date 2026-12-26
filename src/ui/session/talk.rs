@@ -240,6 +240,14 @@ impl SessionTab {
             && (self.agent == Some(Agent::Claude) || self.has_taken_over())
     }
 
+    fn change_waiting(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id.as_ref();
+        let message = id.and_then(|id| self.hub.update(cx, |hub, cx| hub.unsay(id, at, cx)));
+        self.put_in_box(message.into_iter().collect(), window, cx);
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
     fn send_waiting(&self, at: usize, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             self.hub.update(cx, |hub, cx| {
@@ -509,11 +517,25 @@ impl SessionTab {
         };
         let has_failed = self.activity(cx) == Some(Activity::Failed);
         let can_send = self.can_send_now(cx) || has_failed && self.takes_messages(cx);
+        let count = held.len();
+        let can_send_all = count > 1 && self.can_send_now(cx);
         let mut rows = held
             .into_iter()
             .enumerate()
             .map(|(at, text)| {
                 waiting(text)
+                    .when(at == 0 && can_send_all, |this| {
+                        this.child(
+                            Button::new("say-all")
+                                .ghost()
+                                .label("Send all now")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    for _ in 0..count {
+                                        this.send_waiting(0, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .when(can_send, |this| {
                         this.child(
                             Button::new(("say-now", at))
@@ -524,6 +546,13 @@ impl SessionTab {
                                 })),
                         )
                     })
+                    .child(
+                        tool(("change", at), IconName::SquarePen, "Change it").on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.change_waiting(at, window, cx);
+                            }),
+                        ),
+                    )
                     .child(
                         tool(("unsay", at), IconName::Close, "Do not send it").on_click(
                             cx.listener(move |this, _, _, cx| {

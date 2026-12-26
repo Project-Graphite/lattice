@@ -82,8 +82,8 @@ impl Home {
     fn start(&self, room: f32, cx: &App) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
-        let folder = self.desk.read(cx).folder.as_deref();
-        let name = folder.map(files::name);
+        let folder = self.desk.read(cx).start_folder();
+        let name = folder.map(|folder| files::name(folder));
         let tile = |id: &'static str, glyph: Icon, label: &'static str| {
             h_flex()
                 .id(id)
@@ -118,7 +118,7 @@ impl Home {
         tiles.push(lit(
             "shell",
             tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal")
-                .on_click(dispatches(workspace::NewTerminal)),
+                .on_click(opens(&self.hub, Open::Shell(folder.cloned()))),
         ));
         if hub.on("web") {
             tiles.push(lit(

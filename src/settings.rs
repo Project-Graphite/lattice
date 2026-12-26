@@ -187,6 +187,14 @@ pub enum Corners {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Icons {
+    #[default]
+    Lucide,
+    Material,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Motion {
     Off,
     Calm,
@@ -533,6 +541,7 @@ pub struct Settings {
     pub your_messages: Option<Colour>,
     pub your_words: Option<Colour>,
     pub corners: Corners,
+    pub icons: Icons,
     pub compact: bool,
     pub code_font: Option<String>,
     pub motion: Motion,
@@ -619,6 +628,7 @@ impl Default for Settings {
             your_messages: None,
             your_words: None,
             corners: Corners::Usual,
+            icons: Icons::Lucide,
             compact: false,
             code_font: None,
             motion: Motion::Usual,
@@ -1026,6 +1036,7 @@ mod tests {
                 "corners",
                 names([Corners::Sharp, Corners::Usual, Corners::Round]),
             ),
+            ("icons", names([Icons::Lucide, Icons::Material])),
             ("compact", Vec::new()),
             ("motion", names(motions)),
             (

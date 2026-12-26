@@ -219,11 +219,9 @@ impl Hub {
             .collect()
     }
 
-    pub(super) fn unsay(&mut self, id: &str, at: usize, cx: &mut Context<Self>) {
-        if let Some(queue) = self.held.get_mut(id) {
-            queue.texts.remove(at);
-            cx.notify();
-        }
+    pub(super) fn unsay(&mut self, id: &str, at: usize, cx: &mut Context<Self>) -> Option<Message> {
+        cx.notify();
+        self.held.get_mut(id)?.texts.remove(at)
     }
 
     pub(super) fn say_now(
