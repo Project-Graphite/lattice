@@ -37,7 +37,7 @@ impl Hub {
         }
     }
 
-    fn hear_again(&self, cx: &mut Context<Self>) {
+    pub(super) fn hear_again(&self, cx: &mut Context<Self>) {
         let hub = cx.entity();
         cx.defer(move |cx| hub.update(cx, |hub, cx| hub.hear(hub.live.clone(), cx)));
     }

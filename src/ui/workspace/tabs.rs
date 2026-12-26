@@ -6,8 +6,9 @@ use crate::system::WINDOW_BUTTONS;
 use crate::theme::{corner, ink};
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
-use crate::ui::parts::{cross, menu_item};
-use crate::ui::{Open, icon, state_mark, tool, web};
+use crate::ui::parts::{cross, entry, menu_item};
+use crate::ui::session::SessionTab;
+use crate::ui::{Open, asleep_mark, icon, state_mark, tool, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -245,6 +246,13 @@ impl Workspace {
             .collect::<Vec<_>>();
         let apart = !self.has_only(id);
         let windows = self.other_windows(cx);
+        let session = match self.view(id) {
+            Some(View::Session(view)) => Some(view),
+            _ => None,
+        };
+        let asleep = tab.face.asleep;
+        let can_sleep = |view: &Entity<SessionTab>| view.read(cx).can_sleep(cx);
+        let rests = session.filter(|view| asleep || can_sleep(view));
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let item = |label: &'static str, glyph, act: DeedOn| {
                 menu_item(&this, label, glyph, move |this, window, cx| {
@@ -264,6 +272,15 @@ impl Workspace {
                     }))
                 })
                 .item(item(label, glyph, |this, id, _, cx| this.pin(id, cx)))
+                .when_some(rests, |menu, view| {
+                    menu.item(if asleep {
+                        entry(&view, "Wake", IconName::Play, |view, _, cx| view.wake(cx))
+                    } else {
+                        entry(&view, "Put to sleep", IconName::Moon, |view, _, cx| {
+                            view.sleep(cx);
+                        })
+                    })
+                })
                 .separator()
                 .item(if below {
                     let label = "Move up with the tabs";
@@ -417,6 +434,8 @@ impl Workspace {
                     .bg(ink.text)
                     .into_any_element(),
             )
+        } else if face.asleep {
+            Some(asleep_mark(cx))
         } else {
             face.activity
                 .filter(|activity| *activity != Activity::Idle)
@@ -512,6 +531,9 @@ impl Workspace {
                         this.keep(id, cx);
                     }
                     this.activate(Some(id), window, cx);
+                    if let Some(View::Session(view)) = this.view(id) {
+                        view.update(cx, |view, cx| view.wake(cx));
+                    }
                 }))
                 .when(!pinned, |this| {
                     this.on_mouse_down(

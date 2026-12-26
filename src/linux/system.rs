@@ -242,6 +242,11 @@ pub fn local_date(ms: u64) -> (i64, i64, i64) {
     date(&local((ms / 1_000) as i64))
 }
 
+pub fn local_time(ms: u64) -> String {
+    let at = local((ms / 1_000) as i64);
+    format!("{:02}:{:02}", at.tm_hour, at.tm_min)
+}
+
 pub fn date_in(days: u64) -> (i64, i64, i64) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

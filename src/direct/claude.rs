@@ -139,6 +139,7 @@ impl Told {
                     _ => Ending::Done,
                 })]
             }
+            Some("left") => vec![Event::Left(said["count"].as_u64())],
             Some("saved") => vec![Event::Saved],
             Some("plan") => vec![Event::Plan(text("text"))],
             Some("state") => vec![Event::AsksInTerminal(said["status"] == "waiting")],
@@ -281,6 +282,13 @@ mod tests {
         let over = |reason: &str| Told::default().hear(&json!({"k":"done","reason":reason}));
         assert_eq!(over("aborted"), [Event::Over(Ending::Stopped)]);
         assert_eq!(over("answer"), [Event::Over(Ending::Done)]);
+    }
+
+    #[test]
+    fn what_a_turn_leaves_running_is_counted() {
+        let hear = |said: Value| Told::default().hear(&said);
+        assert_eq!(hear(json!({"k":"left","count":2})), [Event::Left(Some(2))]);
+        assert_eq!(hear(json!({"k":"left"})), [Event::Left(None)]);
     }
 
     #[test]

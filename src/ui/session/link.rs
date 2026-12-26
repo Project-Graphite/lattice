@@ -13,6 +13,7 @@ use crate::live::{Activity, first_line};
 use crate::settings::Settings;
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
+use crate::ui::composer::EFFORTS;
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
@@ -76,14 +77,15 @@ pub struct Direct {
     seems: Option<Activity>,
     pub is_returning: bool,
     pub is_stale: bool,
-    returns_with: Option<Status>,
+    pub returns_with: Option<Status>,
     pub picked: Vec<(u64, Status)>,
     taking: Option<Message>,
     outgoing: Vec<(String, Message)>,
     had_terminal: bool,
     is_alone: bool,
     is_unchecked: bool,
-    ending: Option<u32>,
+    pub ending: Option<u32>,
+    pub left: Option<u64>,
     known_ms: u64,
     said_at: Option<Instant>,
     sent: usize,
@@ -141,10 +143,19 @@ impl Direct {
             permissions: status.mode.clone(),
         };
         let mut settings = picks.settings(agent, settings);
-        if let Some(effort) = effort.filter(|_| agent == Agent::Codex) {
+        let effort = effort.and_then(|effort| match agent {
+            Agent::Codex => Some([
+                "-c".to_owned(),
+                format!("model_reasoning_effort=\"{effort}\""),
+            ]),
+            Agent::Claude if EFFORTS.contains(&effort.as_str()) => {
+                Some(["--effort".to_owned(), effort.clone()])
+            }
+            _ => None,
+        });
+        if let Some(effort) = effort {
             let own = settings.agent_args.entry(agent.key().to_owned());
-            let effort = format!("model_reasoning_effort=\"{effort}\"");
-            own.or_default().extend(["-c".to_owned(), effort]);
+            own.or_default().extend(effort);
         }
         settings
     }
@@ -409,11 +420,12 @@ impl SessionTab {
     }
 
     pub(super) fn let_go(&mut self, cx: &mut App) {
+        let is_asleep = self.is_asleep(cx);
         let direct = &mut self.direct;
         let Some(id) = self
             .id
             .clone()
-            .filter(|_| direct.link.is_some() || direct.taking.is_some())
+            .filter(|_| direct.link.is_some() || direct.taking.is_some() || is_asleep)
         else {
             return;
         };
@@ -423,6 +435,7 @@ impl SessionTab {
             .chain(direct.taking.take());
         self.hub.update(cx, |hub, cx| {
             hub.unlink(&id, cx);
+            hub.wake_up(&id, cx);
             let draft = hub.state.drafts.get(&id).cloned();
             let unsent = unsent.chain(hub.take_back(&id)).flat_map(|message| {
                 let pictures = message.pictures.into_iter();
@@ -457,6 +470,7 @@ impl SessionTab {
                     self.adopt_meant(cx);
                 }
                 Event::Saved => is_saved = true,
+                Event::Left(left) => self.direct.left = *left,
                 Event::Taken(id) => self.direct.outgoing.retain(|(sent, _)| sent != id),
                 Event::Refused(id) => refused.push(id.clone()),
                 Event::Began => {
@@ -467,6 +481,7 @@ impl SessionTab {
                     self.direct.over = None;
                     self.direct.latest = None;
                     self.direct.failed = None;
+                    self.direct.left = None;
                     self.adopt_meant(cx);
                 }
                 Event::Over(ending) => {
@@ -476,6 +491,7 @@ impl SessionTab {
                     let result = self.conversation.last_reply();
                     let result = result.filter(|_| *ending == Ending::Done);
                     self.direct.latest = result.and_then(first_line);
+                    self.direct.left = self.direct.left.filter(|_| *ending == Ending::Done);
                     if *ending == Ending::Refused {
                         (self.direct.over, self.direct.told) = (None, None);
                         continue;
@@ -593,6 +609,7 @@ impl SessionTab {
             if let Some(old) = &old {
                 hub.unlink(old, cx);
                 hub.terminals.remove(old);
+                hub.tabs.remove(old);
                 hub.hand_on(old, &id);
             }
             hub.claimed.insert(id);
@@ -798,7 +815,12 @@ impl SessionTab {
             .unwrap_or_default()
     }
 
-    fn put_in_box(&self, messages: Vec<Message>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn put_in_box(
+        &self,
+        messages: Vec<Message>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if messages.iter().all(Message::is_empty) {
             return;
         }
@@ -938,12 +960,15 @@ impl SessionTab {
             self.direct.taking = Some(message);
             return self.give_back(window, cx);
         }
+        self.is_up(window, cx);
+        let runs = self.is_running(cx);
         let terminal = self.terminal.take();
         self._terminal = None;
         if let Some(terminal) = &terminal {
             terminal.update(cx, |terminal, cx| terminal.stop(cx));
         }
         self.direct.had_terminal |= terminal.is_some();
+        let terminal = terminal.filter(|_| runs);
         let pid = terminal.and_then(|terminal| terminal.read(cx).pid());
         self.direct.ending = pid.or(self.direct.ending);
         if let Some(id) = &self.id {
@@ -1112,7 +1137,7 @@ impl SessionTab {
         self.direct.picked.push((now_ms(), picked));
     }
 
-    fn keep_settings(&mut self, cx: &App) {
+    pub(super) fn keep_settings(&mut self, cx: &App) {
         self.direct.returns_with = Some(Status {
             mode: self.mode(cx),
             ..self.direct.now()
@@ -1303,7 +1328,7 @@ impl SessionTab {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::agents::steps::Step;
     use crate::direct::Answer;
@@ -1317,14 +1342,14 @@ mod tests {
     use std::cell::RefCell;
     use std::prelude::v1::test;
 
-    struct Wire {
+    pub struct Wire {
         told: Mailbox<Event>,
         commands: Rc<RefCell<Vec<Command>>>,
-        tab: Entity<SessionTab>,
+        pub tab: Entity<SessionTab>,
     }
 
     impl Wire {
-        fn new(told: &mut Told, terminal: Option<Entity<Terminal>>) -> Self {
+        pub fn new(told: &mut Told, terminal: Option<Entity<Terminal>>) -> Self {
             let mailbox = Mailbox::new();
             let commands = Rc::<RefCell<Vec<_>>>::default();
             let (hub, heard) = (told.hub.clone(), commands.clone());
@@ -1353,7 +1378,7 @@ mod tests {
             }
         }
 
-        fn say(&self, told: &mut Told, events: impl IntoIterator<Item = Event>) {
+        pub fn say(&self, told: &mut Told, events: impl IntoIterator<Item = Event>) {
             for event in events {
                 self.told.send(event);
             }

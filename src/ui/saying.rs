@@ -44,7 +44,7 @@ impl Message {
 
 #[derive(Default)]
 pub struct Queue {
-    terminal: Option<WeakEntity<Terminal>>,
+    pub(super) terminal: Option<WeakEntity<Terminal>>,
     texts: VecDeque<Message>,
     typed_at: Option<u64>,
     waiting: Option<Task<()>>,
@@ -174,7 +174,10 @@ impl Hub {
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         let terminal = self.terminal_of(id, cx);
+        let is_asleep = self.is_asleep(id);
+        let is_waking = |terminal: &Entity<Terminal>| terminal.read(cx).held().is_some();
         match &terminal {
+            _ if is_asleep || terminal.as_ref().is_some_and(is_waking) => {}
             None if !self.has_taken_over(id) => return Err(NOT_HERE.to_owned()),
             Some(terminal)
                 if !message.takes_over
@@ -192,6 +195,9 @@ impl Hub {
             queue.typed_at = None;
         }
         queue.texts.push_back(message);
+        if is_asleep {
+            cx.emit(HubEvent::Wake(id.to_owned()));
+        }
         self.type_held(cx);
         Ok(self
             .held
@@ -219,7 +225,8 @@ impl Hub {
     }
 
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
-        for id in self.held.keys().cloned().collect::<Vec<_>>() {
+        let awake = self.held.keys().filter(|id| !self.is_asleep(id));
+        for id in awake.cloned().collect::<Vec<_>>() {
             let state = self.turn_of(&id, cx);
             let Some(queue) = self.held.get_mut(&id) else {
                 continue;
@@ -234,7 +241,7 @@ impl Hub {
             let takes_over = queue.texts.front().is_some_and(|first| first.takes_over);
             let is_free = |terminal: &Entity<Terminal>| {
                 let terminal = terminal.read(cx);
-                terminal.takes_a_paste() && terminal.unsent().is_none()
+                terminal.held().is_none() && terminal.takes_a_paste() && terminal.unsent().is_none()
             };
             let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(is_free);
             if is_ready && let Some(message) = queue.due(state) {
@@ -329,7 +336,7 @@ impl Hub {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        if self.runs_here(id, cx) {
+        if self.runs_here(id, cx) || self.is_asleep(id) {
             return self.say_to(id, text, cx);
         }
         let session = self

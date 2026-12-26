@@ -22,7 +22,7 @@ use std::time::Duration;
 
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PICTURES_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const THUMBNAIL: f32 = 56.;
 const MOST_COMMANDS: usize = 40;
 

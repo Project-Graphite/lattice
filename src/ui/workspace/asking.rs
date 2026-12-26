@@ -99,7 +99,7 @@ impl Workspace {
             if let View::Session(view) = &tab.view
                 && let view = view.read(cx)
                 && let Some(agent) = view.agent
-                && view.is_running(cx)
+                && (view.is_running(cx) || view.is_asleep(cx))
                 && self.space_of(tab.id).is_some_and(|at| self.is_here(at))
             {
                 let id = view.id.clone().unwrap_or_default();

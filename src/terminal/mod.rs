@@ -2,6 +2,7 @@ mod draft;
 mod element;
 mod find;
 pub use find::Find;
+mod held;
 mod keys;
 mod links;
 mod marks;
@@ -105,6 +106,7 @@ pub enum TerminalEvent {
     TitleChanged,
     Bell,
     Exited,
+    Held,
     OpenUrl(String),
     OpenFile(PathBuf, Option<(u32, u32)>),
     Asked(About),
@@ -153,6 +155,7 @@ pub struct Terminal {
     pub typed: bool,
     pub sent: bool,
     drafted: bool,
+    held: Option<String>,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
@@ -370,6 +373,7 @@ impl Terminal {
             typed: false,
             sent: false,
             drafted: false,
+            held: None,
             finder: None,
             commands: VecDeque::new(),
             folder: None,
@@ -502,6 +506,9 @@ impl Terminal {
     }
 
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.keep(&text.replace("\r\n", "\n").replace('\r', "\n"), cx) {
+            return;
+        }
         self.drafted = true;
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let bytes = if self.takes_a_paste() {
@@ -522,6 +529,7 @@ impl Terminal {
         }
         match item.text() {
             Some(text) if !text.is_empty() => self.paste_text(&text, cx),
+            _ if self.keep("", cx) => {}
             _ => self.type_text(self.launch.image_paste, cx),
         }
     }
@@ -630,6 +638,7 @@ impl Terminal {
                     });
                 cx.notify();
             }
+            _ if self.keep_key(keystroke, cx) => {}
             _ if self.exit_code.is_some() => return,
             _ => {
                 let Some(bytes) = keys::escape_sequence(keystroke, self.mode()) else {
@@ -860,7 +869,9 @@ impl Terminal {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        self.selecting = false;
+        if std::mem::take(&mut self.selecting) && !self.has_selection() {
+            self.keep("", cx);
+        }
         if let Some(button) = self.pressed.take() {
             self.report_mouse(code(button), false, event.position, event.modifiers);
         }
@@ -981,7 +992,7 @@ impl EntityInputHandler for Terminal {
         cx: &mut Context<Self>,
     ) {
         self.marked = None;
-        if !text.is_empty() {
+        if !text.is_empty() && !self.keep(text, cx) {
             self.drafted = true;
             let typed = self.erase_chosen() + text;
             self.type_text(typed.into_bytes(), cx);

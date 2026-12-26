@@ -40,7 +40,7 @@ fn so_far(began: u64) -> Option<String> {
     })
 }
 
-fn beside(words: &str, time: Option<String>) -> String {
+pub(super) fn beside(words: &str, time: Option<String>) -> String {
     match time {
         Some(time) => format!("{words} · {time}"),
         None => words.to_owned(),
@@ -61,6 +61,8 @@ impl SessionTab {
                 ComposerEvent::Changed => {
                     if this.composer.read(cx).is_empty(cx) {
                         this.direct.notice = None;
+                    } else if this.problem.is_none() && !this.can_take_over(cx) {
+                        this.wake(cx);
                     }
                     this.keep_draft(cx);
                     cx.emit(SessionEvent::Changed);
@@ -117,7 +119,7 @@ impl SessionTab {
 
     pub(super) fn can_go_on(&self, cx: &App) -> bool {
         self.reading
-            && !self.is_open_here()
+            && (!self.is_open_here() || self.is_asleep(cx))
             && self.problem.is_none()
             && self.job(cx).is_none()
             && self.activity(cx).is_none()
@@ -132,6 +134,9 @@ impl SessionTab {
         if self.can_take_over(cx) {
             self.clear_box(window, cx);
             return self.take_over(message, window, cx);
+        }
+        if self.is_asleep(cx) {
+            return self.tell(message, false, window, cx);
         }
         let Some(id) = self.id.clone() else {
             return;
@@ -289,7 +294,8 @@ impl SessionTab {
         let is_claude = self.agent == Some(Agent::Claude);
         let is_owned = self.has_taken_over();
         let moves = self.can_take_over(cx);
-        let is_steered = here && (is_claude || moves || is_owned) || goes_on && moves;
+        let is_steered =
+            here && (is_claude || moves || is_owned) || goes_on && (moves || self.is_asleep(cx));
         let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
         Some(Situation {
             agent: self.agent,
@@ -306,7 +312,9 @@ impl SessionTab {
                 () if here && moves => {
                     Some("Your message moves this session here from its terminal")
                 }
-                () if goes_on => Some("Your message continues this session here"),
+                () if goes_on && !self.is_asleep(cx) => {
+                    Some("Your message continues this session here")
+                }
                 () => None,
             },
             is_sending: self.sending || self.direct.is_moving(),
@@ -593,6 +601,9 @@ impl SessionTab {
     }
 
     fn doing(&self, cx: &App) -> (Option<Hsla>, String) {
+        if let Some(nap) = self.nap(cx) {
+            return (None, nap);
+        }
         let ink = ink(cx);
         let direct = &self.direct;
         if direct.is_moving() {
@@ -654,11 +665,16 @@ impl SessionTab {
             .text_color(ink.muted)
             .child(
                 h_flex()
+                    .id("doing")
                     .flex_1()
                     .min_w_0()
                     .gap_2()
                     .children(at_work.map(|color| motion::working(color, cx)))
-                    .child(div().min_w_0().truncate().child(words)),
+                    .child(div().min_w_0().truncate().child(words))
+                    .when(self.is_asleep(cx), |this| {
+                        this.cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
+                    }),
             )
             .children(background.map(|count| {
                 h_flex()

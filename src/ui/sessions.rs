@@ -7,8 +7,8 @@ use super::groups::add_menu;
 use super::motion::glide;
 use super::parts::{HubExt, chevron, choice_button, entry, one_line, quiet, tip};
 use super::{
-    Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
-    until,
+    Hub, Open, agent_icon, ago, asleep_mark, context, empty, heading, icon, panel_header, row,
+    state_mark, tool, until,
 };
 use crate::agents::background::{attach, logs};
 use crate::agents::launch::{self, attach_command, can_resume, resume_command, windows_terminal};
@@ -546,7 +546,10 @@ impl SessionsPanel {
                 let detail = detail([place(session.cwd.as_deref()), session.branch.clone()]);
                 self.session_row(
                     session.id.clone(),
-                    div().into_any_element(),
+                    match hub.is_asleep(&session.id) {
+                        true => asleep_mark(cx),
+                        false => div().into_any_element(),
+                    },
                     session.title.clone(),
                     Some(session.agent),
                     detail,
@@ -768,6 +771,9 @@ impl SessionsPanel {
         let member = hub.read(cx).session_member(&id);
         let job = hub.read(cx).job(&id).cloned();
         let idle = job.is_none() && live.is_none();
+        let asleep = hub.read(cx).is_asleep(&id);
+        let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
+        let tab = tab.filter(|tab| tab.read(cx).can_sleep(cx));
         let (this, desk) = (cx.entity(), self.desk.clone());
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = menu.min_w(px(190.));
@@ -777,12 +783,19 @@ impl SessionsPanel {
                     &hub,
                     if job.is_some() {
                         "Attach"
+                    } else if asleep {
+                        "Wake"
                     } else {
                         "Continue session"
                     },
                     IconName::Play,
                     move |hub, _, cx| hub.open(Open::Resume(id.clone()), cx),
                 ));
+            }
+            if let Some(tab) = tab {
+                menu = menu.item(entry(&tab, "Put to sleep", IconName::Moon, |tab, _, cx| {
+                    tab.sleep(cx);
+                }));
             }
             if record.is_some() {
                 let id = id.clone();

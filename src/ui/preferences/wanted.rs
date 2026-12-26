@@ -136,6 +136,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Status line: claude terminal model context limits percent",
             "Started elsewhere: open tab automatically session vs code terminal",
             "Closing its tab: close tab keep running stop agent ask",
+            "Put idle sessions to sleep: sleep wake memory hour claude end program",
         ],
     ),
     (

@@ -369,13 +369,22 @@ fn date(time: &SYSTEMTIME) -> (i64, i64, i64) {
     )
 }
 
-pub fn local_date(ms: u64) -> (i64, i64, i64) {
+fn local(ms: u64) -> SYSTEMTIME {
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {
         FileTimeToSystemTime(&ticks((ms + FILETIME_AT_1970_MS) * 10_000), &mut utc);
         SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local);
     }
-    date(&local)
+    local
+}
+
+pub fn local_date(ms: u64) -> (i64, i64, i64) {
+    date(&local(ms))
+}
+
+pub fn local_time(ms: u64) -> String {
+    let at = local(ms);
+    format!("{:02}:{:02}", at.wHour, at.wMinute)
 }
 
 pub fn date_in(days: u64) -> (i64, i64, i64) {

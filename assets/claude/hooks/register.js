@@ -163,10 +163,17 @@ export function register(on) {
     return completed
   })
 
+  on('classic.Stop', async ($, e, next) => {
+    const stopped = await next(e)
+    if (e.background_tasks && e.session_crons) tell({ k: 'left', count: e.background_tasks.length + e.session_crons.length })
+    return stopped
+  })
+
   for (const door of ['prompt', 'response', 'tool-result', 'command', 'delivery', 'compaction']) {
     on('session.append', { door }, async ($, e, next) => {
       const kept = await next(e)
       if (e.agentId === undefined) tell({ k: 'saved' })
+      if (door === 'command') tell({ k: 'left' }, e.agentId)
       return kept
     })
   }

@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 mod entries;
 mod finding;
 mod link;
+mod sleep;
 mod talk;
 
 pub use link::Notice;
@@ -108,6 +109,7 @@ pub struct SessionTab {
     focus: FocusHandle,
     window: AnyWindowHandle,
     pub shown: bool,
+    seen_ms: u64,
     pub rang: bool,
     problem: Option<String>,
     reported: usize,
@@ -117,6 +119,8 @@ pub struct SessionTab {
     _reading: Option<Task<()>>,
     _keeping_up: Option<Task<()>>,
     _ticking: Option<Task<()>>,
+    _resting: Option<Task<()>>,
+    _waking: Option<Task<()>>,
 
     _composer: Subscription,
     _observation: Subscription,
@@ -191,12 +195,15 @@ impl SessionTab {
             focus: cx.focus_handle(),
             window: window.window_handle(),
             shown: false,
+            seen_ms: 0,
             rang: false,
             problem: None,
             reported: 0,
             _reading: None,
             _keeping_up: None,
             _ticking: None,
+            _resting: None,
+            _waking: None,
 
             _terminal: None,
         }
@@ -245,6 +252,7 @@ impl SessionTab {
                 self.receive(message.clone(), window, cx);
             }
             HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_turn(window, cx),
+            HubEvent::Wake(id) if self.id.as_ref() == Some(id) => self.wake(cx),
             _ => {}
         }
     }
@@ -543,7 +551,9 @@ impl SessionTab {
     }
 
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = shown;
+        if std::mem::replace(&mut self.shown, shown) != shown {
+            self.seen_ms = now_ms();
+        }
         self.show_keys(cx);
         self.be_in_front(cx);
         self.tick(cx);
@@ -603,6 +613,10 @@ impl SessionTab {
     }
 
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_asleep(cx) {
+            self.wake(cx);
+            return self.focus(window, cx);
+        }
         let told = self
             .id
             .as_ref()
@@ -640,10 +654,14 @@ impl SessionTab {
                 let session = hub
                     .session(id)
                     .ok_or("Lattice has not read this session's history yet")?;
-                match words {
+                let mut launch = match words {
                     Some(words) => launch::resume_with(session, words, &settings, home),
                     None => launch::resume(session, &settings, home),
+                }?;
+                if self.is_asleep(cx) {
+                    launch.env.extend(self.as_before());
                 }
+                Ok(launch)
             }
             (Some(agent), None) if let Some(prompt) = &self.prompt => launch::ask(
                 agent,
@@ -711,6 +729,9 @@ impl SessionTab {
                 self.note_run(window, cx);
                 self.offer(cx);
                 self.keep_up(cx);
+                self.seen_ms = now_ms();
+                self.direct.left = self.direct.left.filter(|_| self._waking.is_some());
+                self.rest(cx);
             }
             Err(problem) => self.problem = Some(problem),
         }
@@ -719,8 +740,9 @@ impl SessionTab {
 
     fn offer(&self, cx: &mut Context<Self>) {
         if let (Some(_), Some(id), Some(terminal)) = (self.agent, &self.id, &self.terminal) {
-            let (id, terminal) = (id.clone(), terminal.downgrade());
+            let (id, terminal, tab) = (id.clone(), terminal.downgrade(), cx.weak_entity());
             self.hub.update(cx, |hub, cx| {
+                hub.tabs.insert(id.clone(), tab);
                 hub.terminals.insert(id, terminal);
                 hub.publish(cx);
             });
@@ -776,6 +798,7 @@ impl SessionTab {
                     cx.emit(SessionEvent::Finished);
                 }
             }
+            TerminalEvent::Held => self.wake(cx),
             TerminalEvent::OpenUrl(url) => {
                 self.hub.open(open_link(url, self.cwd.as_deref()), cx);
             }
@@ -1344,15 +1367,7 @@ impl SessionTab {
             "This session"
         };
         Some(
-            h_flex()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_3()
-                .gap_2()
-                .border_t_1()
-                .border_color(ink.outline)
-                .bg(ink.surface)
-                .text_size(px(12.5))
+            foot(cx)
                 .child(div().flex_1().text_color(ink.muted).child(if stopped {
                     "You stopped this".to_owned()
                 } else if code == 0 {
@@ -1405,6 +1420,19 @@ impl SessionTab {
     }
 }
 
+fn foot(cx: &App) -> Div {
+    let ink = ink(cx);
+    h_flex()
+        .h(px(40.))
+        .flex_shrink_0()
+        .px_3()
+        .gap_2()
+        .border_t_1()
+        .border_color(ink.outline)
+        .bg(ink.surface)
+        .text_size(px(12.5))
+}
+
 fn running(title: &str) -> Option<&str> {
     let title = title
         .split_once(".exe - ")
@@ -1423,8 +1451,13 @@ impl Render for SessionTab {
         let way_down = self.way_down(window, cx);
         let ink = ink(cx);
         let is_asking = !self.cards.is_empty() || !self.asks_here().is_empty();
-        let ending = self.ending(cx);
         let talk = self.talk(cx);
+        let nap = self.nap(cx);
+        let is_asleep = nap.is_some();
+        let ending = match nap {
+            Some(nap) => talk.is_none().then(|| self.asleep_bar(nap, cx)),
+            None => self.ending(cx).map(Div::into_any_element),
+        };
         let live = self.live(cx);
         let asks = live.and_then(|live| live.beacon.as_ref()?.asks.clone());
         let elsewhere = asks.is_none() && self.asks_in_terminal(cx);
@@ -1538,7 +1571,8 @@ impl Render for SessionTab {
                             );
                     }
                     this.when_some(self.terminal.clone(), |this, terminal| {
-                        this.child(div().flex_1().min_h_0().child(terminal))
+                        let screen = div().flex_1().min_h_0().child(terminal);
+                        this.child(screen.when(is_asleep, |this| this.opacity(0.6)))
                     })
                 });
                 h_flex()
