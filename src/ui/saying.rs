@@ -509,6 +509,8 @@ pub(super) mod tests {
     use std::prelude::v1::test;
 
     pub fn echoing() -> Launch {
+        #[cfg(windows)]
+        crate::lsp::process::end_all_with_the_tests();
         let (program, args): (&str, &[&str]) = if cfg!(windows) {
             (
                 "powershell.exe",
