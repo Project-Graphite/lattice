@@ -267,7 +267,11 @@ fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
 }
 
 fn live_session(session: &Session) -> LiveSession {
-    let activity = match session.state {
+    let state = match session.state {
+        SessionState::Stalled if session.overlays.background_tasks > 0 => SessionState::Working,
+        state => state,
+    };
+    let activity = match state {
         state if state.needs_input() => Activity::NeedsYou,
         SessionState::Error => Activity::Failed,
         SessionState::Stalled => Activity::Stalled,
@@ -314,8 +318,8 @@ fn live_session(session: &Session) -> LiveSession {
         headless: session.unattended(),
         beacon: Some(InBeacon {
             key: session.session_id.clone(),
-            starting: session.state == SessionState::Starting,
-            needs: needs(session.state),
+            starting: state == SessionState::Starting,
+            needs: needs(state),
             alerting: session.alerting,
             snoozed_until_ms: session.snoozed_until_ms,
             path: prompt_path(session),
@@ -583,6 +587,19 @@ mod tests {
             beacon: None,
             wsl: None,
         }
+    }
+
+    #[test]
+    fn a_session_that_waits_for_its_background_work_is_not_stalled() {
+        let told = |background_tasks| {
+            let mut session = Session::new("a", 1);
+            session.state = SessionState::Stalled;
+            session.overlays.background_tasks = background_tasks;
+            let live = live_session(&session);
+            (live.activity, live.beacon.unwrap().needs)
+        };
+        assert_eq!(told(2), (Activity::Working, None));
+        assert_eq!(told(0), (Activity::Stalled, Some("may be stalled")));
     }
 
     #[test]
