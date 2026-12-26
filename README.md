@@ -79,11 +79,11 @@ You bring the agents: Lattice doesn't come with any. The short introduction is o
 </p>
 <p align="center">
   <img src=".images/usage.png" width="440" alt="Token usage for 30 days split by agent, with plan limits and a table of models">
-  <img src=".images/customise.png" width="440" alt="The Customise page, where each feature can be switched off">
+  <img src=".images/customise.png" width="440" alt="The Customise page: nine themes and one of your own, the accent and the colour of your messages, with the side bar, features, shortcuts and mods on the pages beside it">
 </p>
 <p align="center">
   <img src=".images/light.png" width="440" alt="A conversation in the light theme">
-  <img src=".images/look.png" width="440" alt="The Look page in Settings: nine accents, sharp, usual or round corners, spacing, zoom, four kinds of motion, four marks for an agent at work and a font for code">
+  <img src=".images/look.png" width="440" alt="The Look page in Settings: nine accents, the colour of your messages and their text, sharp, usual or round corners, spacing, zoom, four kinds of motion, four marks for an agent at work and a font for code">
 </p>
 
 The projects and sessions in these pictures are made up.
