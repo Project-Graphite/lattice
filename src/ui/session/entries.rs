@@ -460,6 +460,12 @@ impl SessionTab {
                 .style(TextViewStyle::default().code_block(code))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
+                .code_block_actions(|block, _, _| {
+                    let code = block.code().to_string();
+                    tool("copy-code", IconName::Copy, "Copy this code").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                    })
+                })
                 .on_link_click(move |link, _, _, cx| {
                     let open = open_link(link, folder.as_deref());
                     hub.open(open, cx);

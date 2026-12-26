@@ -443,9 +443,10 @@ impl SessionTab {
             hub.wake_up(&id, cx);
             let draft = hub.state.drafts.get(&id).cloned();
             let unsent = unsent.chain(hub.take_back(&id)).flat_map(|message| {
+                let text = message.shown();
                 let pictures = message.pictures.into_iter();
                 let pictures = pictures.map(|path| path.display().to_string());
-                [message.text].into_iter().chain(pictures)
+                [text].into_iter().chain(pictures)
             });
             let texts = unsent.chain(draft).filter(|text| !text.is_empty());
             hub.keep_draft(&id, texts.collect::<Vec<_>>().join("\n\n"), cx);
@@ -821,7 +822,7 @@ impl SessionTab {
         let outgoing = outgoing.map(|(_, message)| message).collect::<Vec<_>>();
         let typed = unsent
             .into_iter()
-            .filter(|text| outgoing.iter().all(|message| message.text != *text))
+            .filter(|text| outgoing.iter().all(|message| message.shown() != *text))
             .map(|text| Message::new(text, Vec::new()))
             .collect::<Vec<_>>();
         let taking = self.direct.taking.take();
@@ -845,13 +846,8 @@ impl SessionTab {
         if messages.iter().all(Message::is_empty) {
             return;
         }
-        let (texts, pictures) = messages
-            .into_iter()
-            .map(|message| (message.text, message.pictures))
-            .unzip::<_, _, Vec<_>, Vec<_>>();
-        self.composer.update(cx, |composer, cx| {
-            composer.give_back(texts, pictures.concat(), window, cx);
-        });
+        self.composer
+            .update(cx, |composer, cx| composer.give_back(messages, window, cx));
     }
 
     pub(super) fn show_said(&mut self, text: &str) {
@@ -869,8 +865,9 @@ impl SessionTab {
         self.direct.sent += 1;
         self.direct.began.get_or_insert_with(now_ms);
         let id = format!("said-{}", self.direct.sent);
-        if !message.text.is_empty() && !message.text.starts_with(['/', '!']) {
-            self.conversation.say(id.clone(), message.text.clone());
+        let shown = message.shown();
+        if !shown.is_empty() && !message.is_command() {
+            self.conversation.say(id.clone(), shown);
             self.arrange();
         }
         self.list.set_follow_mode(FollowMode::Tail);
@@ -883,7 +880,7 @@ impl SessionTab {
         });
         self.tell_agent(Command::Send {
             id: id.clone(),
-            text: message.text.clone(),
+            text: message.whole(),
             pictures: pictures.collect(),
         });
         self.direct.outgoing.push((id, message));
@@ -908,7 +905,7 @@ impl SessionTab {
                 type_into(&terminal, &message, cx)
             };
             match typed {
-                Ok(()) => self.show_said(&message.text),
+                Ok(()) => self.show_said(&message.shown()),
                 Err(problem) => {
                     self.take_back(message, window, cx);
                     self.hub.fail(problem, cx);
@@ -1360,6 +1357,8 @@ pub(super) mod tests {
     use crate::direct::Answer;
     use crate::mailbox::Mailbox;
     use crate::ui::HubEvent;
+    use crate::ui::asker::About;
+    use crate::ui::composer::{Adding, Beside};
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::tests::Told;
     use beacon_core::PermissionKind;
@@ -1441,6 +1440,65 @@ pub(super) mod tests {
             told.hub
                 .read_with(told.cx, |hub, _| Some(hub.live_session("gate")?.activity))
         }
+    }
+
+    #[gpui_kit::test]
+    fn what_goes_along_with_a_message_is_sent_and_comes_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("goes-along", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let gate = PathBuf::from("gate.rs");
+        let beside = Beside {
+            about: About::file(&gate, None),
+            path: gate.clone(),
+        };
+        let long = "The hinge is bent\n".repeat(40);
+        told.cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(long.clone()));
+            wire.tab.update(cx, |tab, cx| {
+                tab.sit_beside(Some(beside), cx);
+                tab.composer.update(cx, |composer, cx| {
+                    let copied = cx.read_from_clipboard().unwrap();
+                    assert!(composer.paste(&copied, window, cx));
+                    let short = ClipboardItem::new_string("Mend".to_owned());
+                    assert!(!composer.paste(&short, window, cx));
+                    composer.write("Mend", window, cx);
+                });
+                let place = || Adding::Place(gate.clone(), Some((4, 9)));
+                tab.reading = false;
+                assert!(tab.add(place(), window, cx).is_err());
+                tab.reading = true;
+                assert!(tab.add(place(), window, cx).is_ok());
+            });
+        });
+        assert_eq!(wire.written(&mut told), "Mend gate.rs:4-9 ");
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.send(false, window, cx));
+        });
+        told.cx.run_until_parked();
+        assert_eq!(
+            wire.sent(),
+            [format!(
+                "<open_file>\nOpen beside this conversation: gate.rs.\n</open_file>\n\n\
+                 <pasted_content from=\"Pasted text, 40 lines\">\n{long}\n</pasted_content>\n\n\
+                 Mend gate.rs:4-9"
+            )]
+        );
+        let is_empty = |told: &mut Told| {
+            wire.tab
+                .read_with(told.cx, |tab, cx| tab.message(cx).is_empty())
+        };
+        assert!(is_empty(&mut told));
+        let refused = Event::Refused("said-1".to_owned());
+        wire.say(&mut told, [refused, Event::Over(Ending::Failed)]);
+        assert_eq!(wire.written(&mut told), "Mend gate.rs:4-9");
+        assert!(!is_empty(&mut told));
+        let pieces = wire
+            .tab
+            .read_with(told.cx, |tab, cx| tab.message(cx).pieces);
+        assert_eq!(pieces[0].text, long);
+        drop(wire);
+        told.end();
     }
 
     #[gpui_kit::test]

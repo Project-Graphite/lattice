@@ -121,6 +121,7 @@ actions!(
         Search,
         SwitchFolder,
         AskAgent,
+        AddToMessage,
         TurnSession,
         ChooseFolder,
         NewSession,
@@ -202,10 +203,11 @@ fn bring_forward(window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 66] = [
+const COMMANDS: [(IconName, &dyn Action); 67] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
+    (IconName::Paperclip, &AddToMessage),
     (IconName::Globe, &NewWebTab),
     (IconName::SquarePen, &NewNote),
     (IconName::House, &ShowOverview),
@@ -299,7 +301,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 44] = [
+const DEEDS: [(&dyn Action, Deed); 45] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SendToStrata, Workspace::send_to_strata),
@@ -349,6 +351,7 @@ const DEEDS: [(&dyn Action, Deed); 44] = [
     (&AskAgent, |this, window, cx| {
         this.ask_about(this.about(cx), window, cx)
     }),
+    (&AddToMessage, |this, window, cx| this.add_open(window, cx)),
     (&NewGroup, |this, window, cx| {
         this.new_group(Vec::new(), window, cx)
     }),
@@ -497,6 +500,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         | Open::Place(_)
         | Open::Handed(_)
         | Open::HandOver(_)
+        | Open::AddToMessage(_)
         | Open::About(_) => {
             unreachable!()
         }
@@ -924,6 +928,7 @@ pub struct Workspace {
     panes: Tree<Pane>,
     focused: u64,
     visited: Vec<u64>,
+    last_talk: Option<u64>,
     area: Rect,
     aim: Option<layout::Aim>,
     closed: Vec<Open>,
@@ -1035,7 +1040,10 @@ impl Workspace {
         let subscriptions = vec![
             Self::escape_cancels_drags(cx),
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
-                HubEvent::SettingsChanged => this.restyle(cx),
+                HubEvent::SettingsChanged => {
+                    this.restyle(cx);
+                    this.tell_beside(cx);
+                }
                 HubEvent::Customised => this.customised(window, cx),
                 HubEvent::FilesMoved(pairs) => this.files_moved(pairs, window, cx),
                 HubEvent::FilesRemoved(paths) => this.files_removed(paths, window, cx),
@@ -1179,6 +1187,7 @@ impl Workspace {
             panes: Tree::Pane(Pane::new(pane)),
             focused: pane,
             visited: Vec::new(),
+            last_talk: None,
             area: Rect::default(),
             aim: None,
             closed: Vec::new(),
@@ -1407,11 +1416,15 @@ impl Workspace {
             cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
                 FileEvent::Changed => {
                     this.latch(cx);
+                    this.tell_beside(cx);
                     this.remember(cx);
                     this.source.update(cx, |source, cx| source.refresh(cx));
                     cx.notify();
                 }
-                FileEvent::Moved => this.note_visit(cx),
+                FileEvent::Moved => {
+                    this.note_visit(cx);
+                    this.tell_beside(cx);
+                }
                 FileEvent::Key(key) => {
                     let shows = |tab: &Tab| matches!(&tab.view, View::File(known) if known == view);
                     this.press_in(shows, key, window, cx);
@@ -1584,6 +1597,10 @@ impl Workspace {
             }
             Open::About(about) => {
                 self.ask_about(about, window, cx);
+                None
+            }
+            Open::AddToMessage(paths) => {
+                self.add_files(paths, window, cx);
                 None
             }
             Open::HandOver(id) => {
@@ -1976,6 +1993,7 @@ impl Workspace {
     fn focus_pane(&mut self, pane: u64, cx: &mut Context<Self>) {
         if self.focused != pane {
             self.visit(pane);
+            self.tell_beside(cx);
             self.follow_focus(cx);
             self.arrived(cx);
             self.remember(cx);
@@ -2005,6 +2023,9 @@ impl Workspace {
         self.mark_session(cx);
         match self.active_view() {
             Some(View::Session(view)) => {
+                if view.read(cx).agent.is_some() {
+                    self.last_talk = self.active();
+                }
                 let cwd = view.read(cx).cwd.clone();
                 if let Some(cwd) = cwd.filter(|cwd| wsl::is_dir(cwd)) {
                     let folder = git::place(&cwd).unwrap_or(cwd);
@@ -2068,6 +2089,7 @@ impl Workspace {
             let shown = shown.contains(&tab.id) && !(self.covered && tab.view.is_page(cx));
             tab.view.show(shown, window, cx);
         }
+        self.tell_beside(cx);
         self.arrived(cx);
         self.watch(window, cx);
     }
@@ -2669,6 +2691,7 @@ impl Workspace {
             }
         }
         self.source.update(cx, |source, cx| source.refresh(cx));
+        self.tell_beside(cx);
         self.remember(cx);
         cx.notify();
     }

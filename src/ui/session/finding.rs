@@ -68,6 +68,40 @@ impl SessionTab {
         self.follow(window, cx);
     }
 
+    fn is_yours(&self, row: Row) -> bool {
+        let Row::Entry(index) = row else {
+            return false;
+        };
+        matches!(self.said().entries.get(index), Some(Entry::User(_)))
+    }
+
+    pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
+        let top = self.list.logical_scroll_top();
+        let until = top.item_ix + usize::from(top.offset_in_item > px(0.));
+        let mut above = (0..until.min(self.rows.len())).rev();
+        if let Some(item_ix) = above.find(|&at| self.is_yours(self.rows[at])) {
+            self.scroll_to_row(item_ix);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn go_down(&mut self, cx: &mut Context<Self>) {
+        let top = self.list.logical_scroll_top().item_ix;
+        let below = (top + 1..self.rows.len()).find(|&at| self.is_yours(self.rows[at]));
+        match below {
+            Some(item_ix) => self.scroll_to_row(item_ix),
+            None => self.list.set_follow_mode(FollowMode::Tail),
+        }
+        cx.notify();
+    }
+
+    fn scroll_to_row(&self, item_ix: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+    }
+
     pub(super) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_none() {
             self.search(String::new(), Vec::new(), window, cx);
@@ -182,10 +216,7 @@ impl SessionTab {
             self.arrange();
         }
         if let Some(item_ix) = self.rows.iter().position(|&row| row == Row::Entry(index)) {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
+            self.scroll_to_row(item_ix);
         }
         true
     }

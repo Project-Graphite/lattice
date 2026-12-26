@@ -574,6 +574,15 @@ impl Preferences {
                     .switch("Live conversations", |now| &mut now.live_view, cx)
                     .child("Connects to the agent: its words as it writes them, and its requests"),
             )
+            .child(
+                self.hub
+                    .switch(
+                        "Tell the agent which file is open",
+                        |now| &mut now.tell_open_file,
+                        cx,
+                    )
+                    .child("A message says which file and lines are open beside the conversation"),
+            )
             .child(self.hub.sizes(
                 "Size of messages",
                 settings.conversation_text_size.to_string(),

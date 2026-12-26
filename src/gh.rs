@@ -363,12 +363,10 @@ mod tests {
 
     #[cfg(unix)]
     fn fake(program: &Path, _: &[&str], script: &str) {
-        fs::write(
+        crate::files::install_program(
             program,
-            format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\n"),
+        );
     }
 
     #[test]

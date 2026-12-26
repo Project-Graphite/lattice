@@ -12,7 +12,7 @@ use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::parts::Pressed;
-use crate::ui::workspace::AskAgent;
+use crate::ui::workspace::{AddToMessage, AskAgent};
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, Position, RangeDecoration, RangeDecorationCollection,
@@ -56,6 +56,7 @@ pub struct Code {
     pub colours: Brackets,
     pub minimap: Minimap,
     cursor: usize,
+    selected: Range<usize>,
     followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     _changes: [Subscription; 3],
@@ -247,6 +248,7 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
         .menu("Ask an agent", Box::new(AskAgent))
+        .menu("Add to the message", Box::new(AddToMessage))
         .separator()
         .menu("Cut", Box::new(Cut))
         .menu("Copy", Box::new(Copy))
@@ -384,6 +386,7 @@ impl FileTab {
             colours,
             minimap: Minimap::default(),
             cursor: usize::MAX,
+            selected: 0..0,
             followed: 0,
             area: Rc::default(),
             _changes: changes,
@@ -399,6 +402,11 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
+        let selected = code.editor.read(cx).selected_range();
+        if selected != code.selected {
+            code.selected = selected;
+            cx.emit(FileEvent::Moved);
+        }
         let cursor = code.editor.read(cx).cursor();
         if cursor != code.cursor {
             code.cursor = cursor;
@@ -420,7 +428,6 @@ impl FileTab {
                 .collect();
             code.brackets.set(marks, cx);
             self.blame(cx);
-            cx.emit(FileEvent::Moved);
         }
         self.follow_preview(cx);
         cx.notify();

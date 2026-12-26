@@ -17,15 +17,34 @@ const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
 const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "This session does not run in Lattice";
-const NOT_READY: &str = "This agent is not ready for a message yet";
+pub const NOT_READY: &str = "This agent is not ready for a message yet";
 const HAS_DRAFT: &str =
     "You are writing in the terminal of this session. Send or clear that text first";
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub label: String,
+    pub text: String,
+}
+
+impl Piece {
+    fn wrapped(&self) -> String {
+        let from = self.label.replace(['"', '<', '>'], "'");
+        format!(
+            "<pasted_content from=\"{from}\">\n{}\n</pasted_content>",
+            self.text
+        )
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
     pub number: u64,
     pub text: String,
+    pub earlier: Vec<Self>,
+    pub pieces: Vec<Piece>,
+    pub beside: Option<String>,
     pub pictures: Vec<PathBuf>,
     pub takes_over: bool,
     pub accepts: Option<Notice>,
@@ -44,23 +63,67 @@ impl Message {
     }
 
     fn joined(messages: &VecDeque<Self>) -> Option<Self> {
-        let texts = messages.iter().map(|message| message.text.as_str());
-        let texts = texts.filter(|text| !text.is_empty()).collect::<Vec<_>>();
-        let pictures = messages.iter().flat_map(|message| &message.pictures);
+        let front = messages.front()?;
+        let mut earlier = messages.iter().cloned().collect::<Vec<_>>();
+        let pictures = earlier
+            .iter_mut()
+            .flat_map(|message| std::mem::take(&mut message.pictures))
+            .collect();
+        let mut told = None;
+        for message in &mut earlier {
+            if message.beside == told {
+                message.beside = None;
+            } else {
+                told.clone_from(&message.beside);
+            }
+        }
+        let last = earlier.pop()?;
         Some(Self {
-            text: texts.join("\n\n"),
-            pictures: pictures.cloned().collect(),
+            number: front.number,
+            at_ms: front.at_ms,
+            accepts: front.accepts,
             takes_over: messages.iter().any(|message| message.takes_over),
-            ..messages.front()?.clone()
+            earlier,
+            pictures,
+            ..last
         })
+    }
+
+    pub fn apart(mut self) -> Vec<Self> {
+        let mut messages = std::mem::take(&mut self.earlier);
+        messages.push(self);
+        messages
     }
 
     pub fn is_command(&self) -> bool {
         self.text.starts_with(['/', '!'])
     }
 
+    fn laid_out(&self, piece: fn(&Piece) -> String, beside: Option<&String>) -> String {
+        let typed = Some(self.text.clone()).filter(|text| !text.is_empty());
+        let (first, last) = match self.text.starts_with('/') {
+            true => (typed, None),
+            false => (beside.cloned(), typed),
+        };
+        let pieces = self.pieces.iter().map(piece);
+        let parts = first.into_iter().chain(pieces).chain(last);
+        parts.collect::<Vec<_>>().join("\n\n")
+    }
+
+    pub fn whole(&self) -> String {
+        let own = self.laid_out(Piece::wrapped, self.beside.as_ref());
+        let earlier = self.earlier.iter().map(Self::whole);
+        earlier.chain([own]).collect::<Vec<_>>().join("\n\n")
+    }
+
+    pub fn shown(&self) -> String {
+        let own = self.laid_out(|piece| piece.text.clone(), None);
+        let earlier = self.earlier.iter().map(Self::shown);
+        earlier.chain([own]).collect::<Vec<_>>().join("\n\n")
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.pictures.is_empty()
+        self.text.is_empty() && self.pieces.is_empty() && self.pictures.is_empty()
     }
 }
 
@@ -104,7 +167,7 @@ pub(super) fn type_into(
     let pictures = message.pictures.iter();
     let mut pieces = pictures
         .map(|path| (terminal.read(cx).seen(path), PICTURE_LANDS))
-        .chain((!message.text.is_empty()).then(|| (message.text.clone(), PASTE_LANDS)))
+        .chain(Some((message.whole(), PASTE_LANDS)).filter(|(text, _)| !text.is_empty()))
         .collect::<VecDeque<_>>();
     let mut wait = PASTE_LANDS;
     if let Some((first, lands)) = pieces.pop_front() {
@@ -290,7 +353,7 @@ impl Hub {
             }
             queue.texts.retain(stays);
             cx.emit(match terminal {
-                Some(_) => HubEvent::Typed(id.to_owned(), message.text),
+                Some(_) => HubEvent::Typed(id.to_owned(), message.shown()),
                 None => HubEvent::Deliver(id.to_owned(), message),
             });
         }
@@ -332,7 +395,7 @@ impl Hub {
                         if type_into(terminal, &message, cx).is_err() {
                             continue;
                         }
-                        cx.emit(HubEvent::Typed(id.clone(), message.text));
+                        cx.emit(HubEvent::Typed(id.clone(), message.shown()));
                     }
                     _ => cx.emit(HubEvent::Deliver(id.clone(), message)),
                 }
@@ -437,6 +500,7 @@ impl Hub {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::agents::text;
     use crate::live::LiveSession;
     use crate::terminal::Launch;
     use crate::ui::session::tests::Told;
@@ -595,7 +659,7 @@ pub(super) mod tests {
                 .hub
                 .read_with(told.cx, |hub, _| hub.held["a"].texts.clone()),
         );
-        assert_eq!(joined.unwrap().text, "sixth\n\nseventh");
+        assert_eq!(joined.unwrap().shown(), "sixth\n\nseventh");
         assert_eq!(say_now(&mut told, None), Ok(()));
         assert_eq!(waiting(&mut told), 0);
 
@@ -640,6 +704,67 @@ pub(super) mod tests {
             assert_eq!(hub.waiting_for("b").next().unwrap(), "second");
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+    }
+
+    #[test]
+    fn what_goes_along_is_sent_and_only_what_you_added_is_shown() {
+        let mut message = Message::new("Mend the gate".to_owned(), Vec::new());
+        message.beside = Some("<open_file>\nOpen: gate.rs\n</open_file>".to_owned());
+        assert_eq!(
+            message.whole(),
+            "<open_file>\nOpen: gate.rs\n</open_file>\n\nMend the gate"
+        );
+        assert_eq!(message.shown(), "Mend the gate");
+        message.pieces.push(Piece {
+            label: "Pasted <text>".to_owned(),
+            text: "The hinge is bent".to_owned(),
+        });
+        let saved = text::spoken(&message.whole()).unwrap();
+        assert_eq!(saved, "The hinge is bent\n\nMend the gate");
+        assert_eq!(message.shown(), saved);
+        message.text = "/review".to_owned();
+        assert!(
+            message
+                .whole()
+                .starts_with("/review\n\n<pasted_content from=\"Pasted 'text'\">")
+        );
+    }
+
+    #[test]
+    fn messages_sent_together_keep_their_own_files_and_pastes() {
+        let message = |text: &str, file: &str, pasted: &str| Message {
+            beside: Some(format!("<open_file>\n{file}\n</open_file>")),
+            pieces: vec![Piece {
+                label: "Pasted".to_owned(),
+                text: pasted.to_owned(),
+            }],
+            ..Message::new(text.to_owned(), vec![PathBuf::from(file)])
+        };
+        let messages = [
+            message("Mend it", "gate.rs", "# AGENTS.md instructions"),
+            message("Oil it", "gate.rs", "the hinge"),
+            message("Paint it", "post.rs", "the colour"),
+        ];
+        let joined = Message::joined(&messages.clone().into()).unwrap();
+        let pasted =
+            |text: &str| format!("<pasted_content from=\"Pasted\">\n{text}\n</pasted_content>");
+        let parts = [
+            "<open_file>\ngate.rs\n</open_file>".to_owned(),
+            pasted("# AGENTS.md instructions"),
+            "Mend it".to_owned(),
+            pasted("the hinge"),
+            "Oil it".to_owned(),
+            "<open_file>\npost.rs\n</open_file>".to_owned(),
+            pasted("the colour"),
+            "Paint it".to_owned(),
+        ];
+        assert_eq!(joined.whole(), parts.join("\n\n"));
+        assert_eq!(text::spoken(&joined.whole()).unwrap(), joined.shown());
+        assert_eq!(joined.pictures.len(), 3);
+        let apart = joined.apart();
+        let texts = apart.iter().map(|message| message.text.as_str());
+        assert_eq!(texts.collect::<Vec<_>>(), ["Mend it", "Oil it", "Paint it"]);
+        assert_eq!(apart[1].pieces, messages[1].pieces);
     }
 
     #[test]

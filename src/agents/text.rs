@@ -52,16 +52,18 @@ pub fn titled(texts: [&str; 2]) -> String {
 }
 
 pub fn spoken(text: &str) -> Option<String> {
-    static PASTE_MARKS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"</?pasted_content\b[^>]*>\r?\n?").unwrap());
+    static MARKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<open_file>.*?</open_file>\s*|</?pasted_content\b[^>]*>\r?\n?").unwrap()
+    });
     let text = between(text, "<USER_REQUEST>", "</USER_REQUEST>").unwrap_or(text);
-    let text = PASTE_MARKS.replace_all(text, "");
+    let is_pasted = text.contains("<pasted_content");
+    let text = MARKS.replace_all(text, "");
     let mut text = text.trim();
     while let Some(rest) = unwrapped(text) {
         text = rest;
     }
     (!text.is_empty()
-        && !text.starts_with("# AGENTS.md instructions")
+        && (is_pasted || !text.starts_with("# AGENTS.md instructions"))
         && !text.starts_with("Caveat: The messages below"))
     .then(|| text.to_owned())
 }

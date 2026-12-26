@@ -60,6 +60,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `terminal_cursor` | `"block"` | The cursor of a terminal: `"block"`, `"bar"` or `"underline"`. A program can still choose its own |
 | `conversation_first` | `false` | After your first message, a session shows the conversation instead of its terminal |
 | `live_view` | `true` | A conversation connects to its agent: words appear as they are written, and you answer requests and change the model there. Off, it reads the saved history. An open Claude Code or Antigravity session follows a change the next time it starts. While it is on, Antigravity runs on its own in each terminal instead of through a shared `agy server`, so a session can move between the terminal and the conversation |
+| `tell_open_file` | `true` | A message from a conversation tells the agent which file, and which selected lines, are open beside it. An eye under the message box shows it, and a click leaves that file out |
 | `conversation_text_size` | `14.0` | The size of the text in a conversation, from `10` to `32` |
 | `conversation_line_spacing` | `1.6` | How far apart the lines of a conversation are, from `1.0` to `2.4` |
 | `editor.text_size` | `13.0` | The size of the text in files, from `8` to `32` |

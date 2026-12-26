@@ -90,10 +90,13 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
         .iter()
         .map(|shortcut| (shortcut, IN_TERMINAL))
         .collect::<Vec<(&Shortcut, &str)>>();
-    let find = TERMINAL_SHORTCUTS
-        .iter()
-        .filter(|shortcut| shortcut.action == "terminal::Find");
-    inside.extend(find.flat_map(|shortcut| IN_CONVERSATION.map(|context| (shortcut, context))));
+    let reading = TERMINAL_SHORTCUTS.iter().filter(|shortcut| {
+        matches!(
+            shortcut.action,
+            "terminal::Find" | "terminal::PreviousCommand" | "terminal::NextCommand"
+        )
+    });
+    inside.extend(reading.flat_map(|shortcut| IN_CONVERSATION.map(|context| (shortcut, context))));
     if custom.on("files") {
         let file = FILE_SHORTCUTS
             .iter()

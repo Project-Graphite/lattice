@@ -1088,11 +1088,11 @@ impl Explorer {
         let pair = <[_; 2]>::try_from(targets.clone())
             .ok()
             .filter(|pair| pair.iter().all(|path| path.is_file()));
-        let about = About::files(&if targets.is_empty() {
+        let targets = if targets.is_empty() {
             vec![path.clone()]
         } else {
             targets
-        });
+        };
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let open = |label: &'static str, glyph: IconName, open: Open| {
                 entry(&this, label, glyph, move |this, _, cx| {
@@ -1105,7 +1105,12 @@ impl Explorer {
                 .item(open(
                     "Ask an agent",
                     IconName::BotMessageSquare,
-                    Open::About(about),
+                    Open::About(About::files(&targets)),
+                ))
+                .item(open(
+                    "Add to the message",
+                    IconName::Paperclip,
+                    Open::AddToMessage(targets),
                 ))
                 .separator()
                 .item(afterwards(

@@ -4,6 +4,7 @@ use crate::groups::Member;
 use crate::theme::{corner, ink};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::path::Path;
 
 #[derive(Clone)]
 pub enum Load {
@@ -35,6 +36,14 @@ impl Dragged {
             title: title.into(),
             member: None,
             from: None,
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        match (&self.member, &self.load) {
+            (Some(Member::File { path } | Member::Folder { path }), _)
+            | (None, Load::Open(Open::File(path))) => Some(path),
+            _ => None,
         }
     }
 

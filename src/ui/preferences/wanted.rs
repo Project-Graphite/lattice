@@ -81,6 +81,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         &[
             "Show conversations first: session view chat reading instead of terminal",
             "Live conversations: live view connect stream words approve requests direct connection",
+            "Tell the agent which file is open: selection lines editor context beside send along",
             "Size of messages: font text bigger smaller reading",
             "Space between lines: line height spacing apart reading",
         ],

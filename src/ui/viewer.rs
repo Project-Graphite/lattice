@@ -20,8 +20,10 @@ mod status;
 mod text;
 
 use super::asker::About;
+use super::composer::{Adding, Beside};
 use super::desk::Desk;
 use super::parts::{HubExt, after, after_in};
+use super::saying::Piece;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::files;
 use crate::local_history::{self, Why};
@@ -320,6 +322,45 @@ impl FileTab {
             cx.notify();
         } else {
             self.load(true, window, cx);
+        }
+    }
+
+    pub fn lines(&self, cx: &App) -> Option<(usize, usize)> {
+        let editor = self.editor()?.read(cx);
+        let range = editor.selected_range();
+        let text = editor.text();
+        let line = |at| text.offset_to_point(at).row;
+        let first = line(range.start);
+        let last = match text.offset_to_point(range.end) {
+            end if end.column == 0 && end.row > first => end.row - 1,
+            end => end.row,
+        };
+        (!range.is_empty()).then_some((first + 1, last + 1))
+    }
+
+    pub fn beside(&self, cx: &App) -> Beside {
+        let lines = self.lines(cx);
+        let chosen = self.unsaved.then(|| self.selection(cx)).flatten();
+        let about = match (lines, chosen) {
+            (Some(lines), chosen) => About::lines(&self.path, lines, chosen.as_deref()),
+            (None, _) => About::file(&self.path, None),
+        };
+        Beside {
+            path: self.path.clone(),
+            about,
+        }
+    }
+
+    pub fn adding(&self, cx: &App) -> Adding {
+        let path = self.path.clone();
+        let lines = self.lines(cx);
+        match self.selection(cx).filter(|text| !text.trim().is_empty()) {
+            Some(text) if self.unsaved || lines.is_none() => Adding::Piece(Piece {
+                label: About::file(&path, lines).label,
+                text,
+            }),
+            Some(_) => Adding::Place(path, lines),
+            None => Adding::Place(path, None),
         }
     }
 
