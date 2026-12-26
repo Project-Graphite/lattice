@@ -4,7 +4,7 @@ use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
-use super::parts::{HubExt, Pressed};
+use super::parts::{HubExt, Pressed, after};
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 mod entries;
 mod finding;
 mod link;
+mod sleep;
 mod talk;
 
 pub use link::Notice;
@@ -51,6 +52,7 @@ use link::Direct;
 pub const PROMPT: &str = "Prompt";
 const CONVERSATION: &str = "Conversation";
 const KEEP_UP: Duration = Duration::from_secs(1);
+const MINUTE: u64 = 60_000;
 
 pub fn bind_keys(cx: &mut App) {
     let inside = Some("Prompt > Input");
@@ -109,6 +111,7 @@ pub struct SessionTab {
     window: AnyWindowHandle,
     pub shown: bool,
     is_out_of_sight: bool,
+    seen_ms: u64,
     pub rang: bool,
     problem: Option<String>,
     reported: usize,
@@ -117,6 +120,9 @@ pub struct SessionTab {
     details: Option<Entity<SessionDetails>>,
     _reading: Option<Task<()>>,
     _keeping_up: Option<Task<()>>,
+    _ticking: Option<Task<()>>,
+    _resting: Option<Task<()>>,
+    _waking: Option<Task<()>>,
 
     _composer: Subscription,
     _observation: Subscription,
@@ -199,11 +205,15 @@ impl SessionTab {
             window: window.window_handle(),
             shown: false,
             is_out_of_sight: !window.is_visible(),
+            seen_ms: 0,
             rang: false,
             problem: None,
             reported: 0,
             _reading: None,
             _keeping_up: None,
+            _ticking: None,
+            _resting: None,
+            _waking: None,
 
             _terminal: None,
         }
@@ -266,6 +276,7 @@ impl SessionTab {
                 self.receive(message.clone(), window, cx);
             }
             HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_turn(window, cx),
+            HubEvent::Wake(id) if self.id.as_ref() == Some(id) => self.wake(cx),
             _ => {}
         }
     }
@@ -564,9 +575,12 @@ impl SessionTab {
     }
 
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = shown;
+        if std::mem::replace(&mut self.shown, shown) != shown {
+            self.seen_ms = now_ms();
+        }
         self.show_keys(cx);
         self.be_in_front(cx);
+        self.tick(cx);
         if !shown {
             return;
         }
@@ -623,6 +637,10 @@ impl SessionTab {
     }
 
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_asleep(cx) {
+            self.wake(cx);
+            return self.focus(window, cx);
+        }
         let told = self
             .id
             .as_ref()
@@ -660,10 +678,14 @@ impl SessionTab {
                 let session = hub
                     .session(id)
                     .ok_or("Lattice has not read this session's history yet")?;
-                match words {
+                let mut launch = match words {
                     Some(words) => launch::resume_with(session, words, &settings, home),
                     None => launch::resume(session, &settings, home),
+                }?;
+                if self.is_asleep(cx) {
+                    launch.env.extend(self.as_before());
                 }
+                Ok(launch)
             }
             (Some(agent), None) if let Some(prompt) = &self.prompt => launch::ask(
                 agent,
@@ -736,6 +758,9 @@ impl SessionTab {
                 self.note_run(window, cx);
                 self.offer(cx);
                 self.keep_up(cx);
+                self.seen_ms = now_ms();
+                self.direct.left = self.direct.left.filter(|_| self._waking.is_some());
+                self.rest(cx);
             }
             Err(problem) => {
                 self.problem = Some(problem);
@@ -751,8 +776,9 @@ impl SessionTab {
 
     fn offer(&self, cx: &mut Context<Self>) {
         if let (Some(_), Some(id), Some(terminal)) = (self.agent, &self.id, &self.terminal) {
-            let (id, terminal) = (id.clone(), terminal.downgrade());
+            let (id, terminal, tab) = (id.clone(), terminal.downgrade(), cx.weak_entity());
             self.hub.update(cx, |hub, cx| {
+                hub.tabs.insert(id.clone(), tab);
                 hub.terminals.insert(id, terminal);
                 hub.publish(cx);
             });
@@ -808,6 +834,7 @@ impl SessionTab {
                     cx.emit(SessionEvent::Finished);
                 }
             }
+            TerminalEvent::Held => self.wake(cx),
             TerminalEvent::OpenUrl(url) => {
                 self.hub.open(open_link(url, self.cwd.as_deref()), cx);
             }
@@ -876,6 +903,7 @@ impl SessionTab {
                 self.read(cx);
             }
             self.keep_up(cx);
+            self.tick(cx);
         }
         cx.notify();
     }
@@ -931,6 +959,18 @@ impl SessionTab {
                 }
             }));
         }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let began = self.began(cx).filter(|_| self.shown && !self.reading);
+        self._ticking = began.map(|began| {
+            let left = MINUTE - now_ms().saturating_sub(began) % MINUTE;
+            let minute = cx.background_executor().timer(Duration::from_millis(left));
+            after(minute, cx, |this, (), cx| {
+                this.tick(cx);
+                cx.notify();
+            })
+        });
     }
 
     fn look_at_saved(&self, cx: &App) {
@@ -1173,6 +1213,9 @@ impl SessionTab {
         let elsewhere = live.is_some() && job.is_none() && !self.is_open_here();
         let tally = record.map(|record| &record.tally);
         let below = self.reading && self.takes_messages(cx);
+        let is_told_below = self.reading && self.situation(cx).is_some();
+        let progress = self.progress(cx).filter(|_| !self.reading);
+        let tasks = self.tasks(cx).filter(|_| !is_told_below);
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),
             live.and_then(|live| live.branch.clone())
@@ -1225,14 +1268,17 @@ impl SessionTab {
                         job.as_ref()
                             .map(|job| (job.state.activity(), job.state.label()))
                     })
+                    .filter(|_| !is_told_below)
                     .map(|(activity, label)| {
                         h_flex()
                             .gap_1p5()
                             .flex_shrink_0()
                             .child(state_mark(activity, cx))
-                            .child(label)
+                            .child(self.standing(label, cx))
                     }),
             )
+            .children(tasks.map(|tasks| tasks.text_color(ink.muted)))
+            .children(progress.map(|words| div().min_w_0().truncate().child(words)))
             .when(job.is_some(), |this| {
                 this.child(parts::chip("Background", cx))
             })
@@ -1375,15 +1421,7 @@ impl SessionTab {
             "This session"
         };
         Some(
-            h_flex()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_3()
-                .gap_2()
-                .border_t_1()
-                .border_color(ink.outline)
-                .bg(ink.surface)
-                .text_size(px(12.5))
+            foot(cx)
                 .child(div().flex_1().text_color(ink.muted).child(if stopped {
                     "You stopped this".to_owned()
                 } else if code == 0 {
@@ -1436,6 +1474,19 @@ impl SessionTab {
     }
 }
 
+fn foot(cx: &App) -> Div {
+    let ink = ink(cx);
+    h_flex()
+        .h(px(40.))
+        .flex_shrink_0()
+        .px_3()
+        .gap_2()
+        .border_t_1()
+        .border_color(ink.outline)
+        .bg(ink.surface)
+        .text_size(px(12.5))
+}
+
 fn running(title: &str) -> Option<&str> {
     let title = title
         .split_once(".exe - ")
@@ -1456,8 +1507,13 @@ impl Render for SessionTab {
         let asking = self.asking();
         let is_alone = asking.len() == 1;
         let is_low = window.viewport_size().height < px(640.);
-        let ending = self.ending(cx);
         let talk = self.talk(cx);
+        let nap = self.nap(cx);
+        let is_asleep = nap.is_some();
+        let ending = match nap {
+            Some(nap) => talk.is_none().then(|| self.asleep_bar(nap, cx)),
+            None => self.ending(cx).map(Div::into_any_element),
+        };
         let live = self.live(cx);
         let asks = live.and_then(|live| live.beacon.as_ref()?.asks.clone());
         let elsewhere = asks.is_none() && self.asks_in_terminal(cx);
@@ -1572,7 +1628,8 @@ impl Render for SessionTab {
                             );
                     }
                     this.when_some(self.terminal.clone(), |this, terminal| {
-                        this.child(div().flex_1().min_h_0().child(terminal))
+                        let screen = div().flex_1().min_h_0().child(terminal);
+                        this.child(screen.when(is_asleep, |this| this.opacity(0.6)))
                     })
                 });
                 h_flex()

@@ -17,7 +17,9 @@ use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
 use crate::autostart::Start;
 use crate::browsers::is_local;
-use crate::settings::{Autosave, EditorSettings, Settings, Shared, TerminalCursor, TopStrip};
+use crate::settings::{
+    Autosave, EditorSettings, Settings, Shared, SleepAfter, TerminalCursor, TopStrip,
+};
 use crate::system;
 use crate::theme::{corner, ink, mono};
 use beacon_core::Request;
@@ -734,13 +736,20 @@ impl Preferences {
                 self.hub
                     .switch("Closing its tab", |now| &mut now.keep_closed, cx)
                     .child("Keep an agent at work running, without asking"),
-            );
+            )
+            .children(claude.then(|| {
+                setting("Put idle sessions to sleep").child(self.hub.choice(
+                    &SleepAfter::CHOICES,
+                    |now| &mut now.sleep_after,
+                    cx,
+                ))
+            }));
         if !beacon {
             return vec![sessions.into_any_element(), arguments.into_any_element()];
         }
         let more = fold(
             "More for agents",
-            "Status line, sessions started elsewhere, closing tabs, extra arguments, sessions without a window",
+            "Status line, sessions started elsewhere, closing tabs, idle sessions, extra arguments, sessions without a window",
             v_flex()
                 .gap_8()
                 .child(sessions)

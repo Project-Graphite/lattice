@@ -607,6 +607,7 @@ impl View {
                 Self::Session(view) => view.read(cx).activity(cx),
                 _ => None,
             },
+            asleep: self.session_id(cx).is_some_and(|id| hub.is_asleep(id)),
             unsaved: self.file(cx).is_some_and(|file| file.unsaved),
         }
     }
@@ -869,6 +870,7 @@ struct Face {
     member: Option<Member>,
     session: Option<String>,
     activity: Option<Activity>,
+    asleep: bool,
     unsaved: bool,
 }
 
@@ -1052,7 +1054,8 @@ impl Workspace {
                 | HubEvent::PagesKept
                 | HubEvent::Typed(..)
                 | HubEvent::Deliver(..)
-                | HubEvent::Interrupt(_) => {}
+                | HubEvent::Interrupt(_)
+                | HubEvent::Wake(_) => {}
                 HubEvent::Undoable(text) => {
                     this.say(text.clone(), false, cx);
                     this.undoable = true;

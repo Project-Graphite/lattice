@@ -370,6 +370,8 @@ pub mod tests {
                 undelivered: None,
                 asks: None,
                 usage: None,
+                took_ms: None,
+                result: None,
             }),
             wsl: None,
         }

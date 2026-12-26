@@ -419,6 +419,13 @@ impl Hub {
             .collect()
     }
 
+    fn sleepers<'a>(&self, group: &'a Group) -> impl Iterator<Item = &'a String> {
+        group.members.iter().filter_map(|member| match member {
+            Member::Session { id, .. } if self.is_asleep(id) => Some(id),
+            _ => None,
+        })
+    }
+
     pub fn message_group(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
         let Some(group) = self.state.groups.get(id) else {
             return;
@@ -428,9 +435,11 @@ impl Hub {
             .into_iter()
             .map(|(beacon, path)| self.message(&beacon, path, text.clone(), cx))
             .collect::<Vec<_>>();
+        let sleepers = self.sleepers(group).cloned().collect::<Vec<_>>();
+        let woken = sleepers.iter().map(|id| self.say_to(id, text.clone(), cx));
+        let mut problem = woken.filter_map(Result::err).last();
         cx.spawn(async move |this, cx| {
-            let count = sending.len();
-            let mut problem = None;
+            let count = sending.len() + sleepers.len();
             for sent in sending {
                 problem = sent.await.err().or(problem);
             }
@@ -830,7 +839,8 @@ impl GroupsPanel {
         let known = self.hub.read(cx);
         let group = known.state.groups.get(id);
         let (mark, listening) = group.map_or_else(Default::default, |group| {
-            (group.mark, known.listeners(group).len())
+            let listening = known.listeners(group).len() + known.sleepers(group).count();
+            (group.mark, listening)
         });
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let own = |label: &'static str, name, edit: Edit| {

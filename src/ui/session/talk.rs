@@ -41,7 +41,7 @@ fn so_far(began: u64) -> Option<String> {
     })
 }
 
-fn beside(words: &str, time: Option<String>) -> String {
+pub(super) fn beside(words: &str, time: Option<String>) -> String {
     match time {
         Some(time) => format!("{words} · {time}"),
         None => words.to_owned(),
@@ -62,6 +62,8 @@ impl SessionTab {
                 ComposerEvent::Changed => {
                     if this.composer.read(cx).is_empty(cx) {
                         this.direct.notice = None;
+                    } else if this.problem.is_none() && !this.can_take_over(cx) {
+                        this.wake(cx);
                     }
                     this.keep_draft(cx);
                     cx.emit(SessionEvent::Changed);
@@ -118,7 +120,7 @@ impl SessionTab {
 
     pub(super) fn can_go_on(&self, cx: &App) -> bool {
         self.reading
-            && !self.is_open_here()
+            && (!self.is_open_here() || self.is_asleep(cx))
             && self.problem.is_none()
             && self.job(cx).is_none()
             && self.activity(cx).is_none()
@@ -133,6 +135,9 @@ impl SessionTab {
         if self.can_take_over(cx) {
             self.clear_box(window, cx);
             return self.take_over(message, window, cx);
+        }
+        if self.is_asleep(cx) {
+            return self.tell(message, false, window, cx);
         }
         let Some(id) = self.id.clone() else {
             return;
@@ -277,7 +282,7 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn situation(&self, cx: &App) -> Option<Situation> {
+    pub(super) fn situation(&self, cx: &App) -> Option<Situation> {
         let here = self.takes_messages(cx);
         let goes_on = !here && self.can_go_on(cx);
         let path = self.in_beacon(cx).and_then(|beacon| beacon.path);
@@ -290,7 +295,8 @@ impl SessionTab {
         let is_claude = self.agent == Some(Agent::Claude);
         let is_owned = self.has_taken_over();
         let moves = self.can_take_over(cx);
-        let is_steered = here && (is_claude || moves || is_owned) || goes_on && moves;
+        let is_steered =
+            here && (is_claude || moves || is_owned) || goes_on && (moves || self.is_asleep(cx));
         let can_send_now = here && is_working && !is_asking && (is_claude || is_owned);
         Some(Situation {
             agent: self.agent,
@@ -309,7 +315,9 @@ impl SessionTab {
                 () if here && moves => {
                     Some("Your message moves this session here from its terminal")
                 }
-                () if goes_on => Some("Your message continues this session here"),
+                () if goes_on && !self.is_asleep(cx) => {
+                    Some("Your message continues this session here")
+                }
                 () => None,
             },
             is_sending: self.sending || self.direct.is_moving(),
@@ -544,7 +552,65 @@ impl SessionTab {
         rows
     }
 
+    pub(super) fn began(&self, cx: &App) -> Option<u64> {
+        let began = self.direct.began;
+        began
+            .or_else(|| Some(self.live(cx)?.since_ms))
+            .filter(|_| self.is_working)
+    }
+
+    fn took(&self, cx: &App) -> Option<String> {
+        let took = match &self.direct.over {
+            Some(over) => over.took_ms,
+            None => self.live(cx)?.beacon.as_ref()?.took_ms?,
+        };
+        (took >= 1_000).then(|| lasted(Duration::from_millis(took)))
+    }
+
+    pub(super) fn standing(&self, state: &str, cx: &App) -> String {
+        let over = self.direct.over.as_ref();
+        let is_stopped = over.is_some_and(|over| over.ending == Ending::Stopped);
+        let time = match self.began(cx) {
+            Some(began) => so_far(began),
+            None => self.took(cx).map(|took| match is_stopped {
+                true => format!("stopped after {took}"),
+                false => format!("took {took}"),
+            }),
+        };
+        beside(state, time)
+    }
+
+    pub(super) fn progress(&self, cx: &App) -> Option<String> {
+        let live = self.live(cx)?;
+        let latest = &self.direct.latest;
+        match live.activity {
+            Activity::Finished | Activity::Idle if self.direct.over.is_some() => latest.clone(),
+            Activity::Finished | Activity::Idle => live.beacon.as_ref()?.result.clone(),
+            _ => live.doing.clone().or_else(|| latest.clone()),
+        }
+    }
+
+    pub(super) fn tasks(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let ink = ink(cx);
+        let (done, all) = self.live(cx)?.tasks;
+        (all > 0).then(|| {
+            h_flex()
+                .id("tasks")
+                .pressable("Its steps", ink)
+                .flex_shrink_0()
+                .gap_1p5()
+                .cursor_pointer()
+                .hover(|style| style.text_color(ink.text))
+                .child(icon(IconName::ListTodo, 13.))
+                .child(format!("{done} of {all}"))
+                .on_click(cx.listener(|this, _, _, cx| this.turn_details(cx)))
+        })
+    }
+
     fn doing(&self, cx: &App) -> (Option<Hsla>, String) {
+        if let Some(nap) = self.nap(cx) {
+            return (None, nap);
+        }
         let ink = ink(cx);
         let direct = &self.direct;
         if direct.is_moving() {
@@ -564,24 +630,22 @@ impl SessionTab {
             return (None, "Waits for your answer".to_owned());
         }
         if self.is_working {
-            let began = direct.began.or_else(|| Some(self.live(cx)?.since_ms));
             let words = if activity == Some(Activity::Stalled) {
                 Activity::Stalled.label()
             } else {
                 "Working"
             };
-            return (Some(ink.muted), beside(words, began.and_then(so_far)));
+            return (
+                Some(ink.muted),
+                beside(words, self.began(cx).and_then(so_far)),
+            );
         }
-        let words = match &direct.over {
-            Some(over) => {
-                let words = match over.ending {
-                    Ending::Done => "Finished",
-                    Ending::Failed => "Failed",
-                    _ => "Stopped",
-                };
-                let took = Some(over.took_ms).filter(|took| *took >= 1_000);
-                beside(words, took.map(|took| lasted(Duration::from_millis(took))))
-            }
+        let ending = direct.over.as_ref().map(|over| over.ending);
+        let is_done = activity == Some(Activity::Finished);
+        let words = match ending.or(is_done.then_some(Ending::Done)) {
+            Some(Ending::Done) => beside("Finished", self.took(cx)),
+            Some(Ending::Failed) => beside("Failed", self.took(cx)),
+            Some(_) => beside("Stopped", self.took(cx)),
             None if self.is_running(cx) => "Ready".to_owned(),
             None => "Not running".to_owned(),
         };
@@ -603,7 +667,6 @@ impl SessionTab {
             Some(tokens) if tokens > 0 => Some(Fill { tokens, window }),
             _ => self.id.as_ref().and_then(|id| self.hub.read(cx).fill(id)),
         };
-        let tasks = self.live(cx).map_or((0, 0), |live| live.tasks);
         let background = status.background.filter(|count| *count > 0);
         let (at_work, words) = self.doing(cx);
         h_flex()
@@ -614,11 +677,17 @@ impl SessionTab {
             .text_color(ink.muted)
             .child(
                 h_flex()
+                    .id("doing")
                     .flex_1()
                     .min_w_0()
                     .gap_2()
                     .children(at_work.map(|color| motion::working(color, cx)))
-                    .child(div().min_w_0().truncate().child(words)),
+                    .child(div().min_w_0().truncate().child(words))
+                    .when(self.is_asleep(cx), |this| {
+                        this.pressable("Wake this session", ink)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
+                    }),
             )
             .children(background.map(|count| {
                 h_flex()
@@ -627,20 +696,7 @@ impl SessionTab {
                     .child(icon(IconName::Layers, 13.))
                     .child(format!("{count} in the background"))
             }))
-            .when(tasks.1 > 0, |this| {
-                this.child(
-                    h_flex()
-                        .id("tasks")
-                        .pressable("Its steps", ink)
-                        .flex_shrink_0()
-                        .gap_1p5()
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(ink.text))
-                        .child(icon(IconName::ListTodo, 13.))
-                        .child(format!("{} of {}", tasks.0, tasks.1))
-                        .on_click(cx.listener(|this, _, _, cx| this.turn_details(cx))),
-                )
-            })
+            .children(self.tasks(cx))
             .children(
                 self.cost(cx)
                     .map(|cost| div().flex_shrink_0().child(dollars(cost))),

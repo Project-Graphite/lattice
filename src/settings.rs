@@ -389,6 +389,35 @@ impl Autosave {
     ];
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SleepAfter {
+    Never,
+    HalfHour,
+    #[default]
+    Hour,
+    ThreeHours,
+}
+
+impl SleepAfter {
+    pub const CHOICES: [(&str, Self); 4] = [
+        ("Never", Self::Never),
+        ("After 30 minutes", Self::HalfHour),
+        ("After 1 hour", Self::Hour),
+        ("After 3 hours", Self::ThreeHours),
+    ];
+
+    pub fn ms(self) -> Option<u64> {
+        let minutes = match self {
+            Self::Never => return None,
+            Self::HalfHour => 30,
+            Self::Hour => 60,
+            Self::ThreeHours => 180,
+        };
+        Some(minutes * 60_000)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscordSettings {
@@ -524,6 +553,7 @@ pub struct Settings {
     pub status_line: bool,
     pub open_started: bool,
     pub keep_closed: bool,
+    pub sleep_after: SleepAfter,
     pub companions: Companions,
     pub beacon_inside: bool,
     pub notify_needs_you: bool,
@@ -609,6 +639,7 @@ impl Default for Settings {
             status_line: false,
             open_started: false,
             keep_closed: false,
+            sleep_after: SleepAfter::Hour,
             companions: Companions::Nobody,
             beacon_inside: true,
             notify_needs_you: true,
@@ -1003,6 +1034,10 @@ mod tests {
             ),
             ("code_font", Vec::new()),
             ("terminal_cursor", names(cursors)),
+            (
+                "sleep_after",
+                names(SleepAfter::CHOICES.map(|(_, after)| after)),
+            ),
         ] {
             documented(key, &usual[key].to_string(), &all);
         }

@@ -75,6 +75,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `status_line` | `false` | Claude Code sessions you start in Lattice show the model, context and plan limits under the prompt. A status line of your own, in Claude Code's or the project's settings, stays |
 | `open_started` | `false` | A Claude Code or Codex session that starts outside Lattice opens as a tab behind the one you are in |
 | `keep_closed` | `false` | Closing the tab of an agent at work keeps it running without asking, until you close Lattice |
+| `sleep_after` | `"hour"` | How long a Claude Code session is idle before Lattice ends its program and keeps its tab: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. It needs `live_view`, and a session with work or a wake-up of its own ahead stays awake |
 | `companions` | `"nobody"` | Who walks along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the agents of the round table, `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
 | `notify_needs_you` | `true` | A notification when a session needs you |
 | `notify_finished` | `false` | A notification when a session finishes |

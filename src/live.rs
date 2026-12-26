@@ -107,6 +107,8 @@ pub struct InBeacon {
     pub undelivered: Option<String>,
     pub asks: Option<String>,
     pub usage: Option<SessionUsage>,
+    pub took_ms: Option<u64>,
+    pub result: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -336,6 +338,11 @@ fn live_session(session: &Session) -> LiveSession {
                 .usage
                 .clone()
                 .filter(|usage| usage.status == UsageStatus::Ok),
+            took_ms: session
+                .turn_ended_ms
+                .zip(session.turn_started_ms)
+                .map(|(ended, started)| ended.saturating_sub(started)),
+            result: said.as_deref().and_then(first_line),
         }),
         wsl: None,
     }
@@ -443,17 +450,22 @@ pub fn last_words(home: &Path, id: &str, activity: Activity) -> Option<String> {
     last_of(told.entries, activity)
 }
 
+fn plain(text: &str) -> String {
+    text.replace("**", "").replace('`', "")
+}
+
+pub fn first_line(text: &str) -> Option<String> {
+    let text = plain(text);
+    let mut lines = text.lines().map(|line| line.trim_matches(['#', ' ']));
+    let first = lines.find(|line| !line.is_empty())?;
+    Some(first.chars().take(LAST_CHARS).collect())
+}
+
 fn last_of(entries: Vec<Entry>, activity: Activity) -> Option<String> {
     let asks = activity == Activity::NeedsYou;
     let last = entries.into_iter().rev().find_map(|entry| match entry {
-        Entry::Step(step) if asks => Some(if step.detail.starts_with('{') {
-            step.name
-        } else {
-            format!("{}: {}", step.name, step.detail)
-        }),
-        Entry::Reply(text) | Entry::Note(text) if !asks => {
-            Some(text.replace("**", "").replace('`', ""))
-        }
+        Entry::Step(step) if asks => Some(step.line()),
+        Entry::Reply(text) | Entry::Note(text) if !asks => Some(plain(&text)),
         _ => None,
     })?;
     let words = last.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -636,6 +648,8 @@ mod tests {
         let last = |activity| last_of(entries.clone(), activity).unwrap();
         assert_eq!(last(Activity::Idle), "Done. The gate opens again.");
         assert_eq!(last(Activity::NeedsYou), "Bash: npm test");
+        let result = first_line("\n## **Done**\nThe `gate` opens again.");
+        assert_eq!(result.as_deref(), Some("Done"));
     }
 
     #[test]

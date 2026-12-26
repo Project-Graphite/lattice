@@ -1,5 +1,6 @@
 mod alert_settings;
 pub mod asker;
+mod asleep;
 mod background;
 mod beacon_settings;
 mod browser_links;
@@ -236,6 +237,7 @@ pub enum HubEvent {
     Typed(String, String),
     Deliver(String, saying::Message),
     Interrupt(String),
+    Wake(String),
     Folder(PathBuf),
     SettingsChanged,
     Undoable(SharedString),
@@ -269,6 +271,8 @@ pub struct Hub {
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
+    pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
+    asleep: HashMap<String, u64>,
     pub without_tab: HashMap<String, Entity<session::SessionTab>>,
     held: HashMap<String, saying::Queue>,
     links: HashMap<String, linked::Linked>,
@@ -391,6 +395,8 @@ impl Hub {
             host,
             claimed: HashSet::new(),
             terminals: HashMap::new(),
+            tabs: HashMap::new(),
+            asleep: HashMap::new(),
             without_tab: HashMap::new(),
             held: HashMap::new(),
             links: HashMap::new(),
@@ -442,6 +448,7 @@ impl Hub {
                 session.show_in(&front, next.quiet_until_ms.is_some());
             }
         }
+        self.leave_out_sleepers(&mut next);
         self.show_links(&mut next);
         live::sort(&mut next.sessions);
         let turns = |live: &Live| {
@@ -1143,6 +1150,13 @@ pub fn tool(id: impl Into<ElementId>, name: IconName, tip: &'static str) -> Butt
         .icon(icon(name, 14.))
         .tooltip(tip)
         .accessibility_label(tip)
+}
+
+pub fn asleep_mark(cx: &App) -> AnyElement {
+    let muted = ink(cx).muted;
+    icon(IconName::Moon, 12.)
+        .text_color(muted)
+        .into_any_element()
 }
 
 pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
