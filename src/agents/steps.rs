@@ -143,6 +143,7 @@ impl Change {
         let (made, parts) = match did {
             Did::Changed(parts) => (false, parts),
             Did::Made | Did::Wrote => (true, Vec::new()),
+            Did::Replaced { .. } => (false, Vec::new()),
             Did::Deleted(text) => (false, whole(&text, Kind::Removed)),
         };
         Self {

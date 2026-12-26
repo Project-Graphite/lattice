@@ -365,18 +365,22 @@ fn change(
 ) -> Result<(), String> {
     let text = seen(path)?;
     let named = path.display();
+    let changed =
+        format!("{named} changed since this page read it. Look at it again, then change it");
     if known["seen"].as_u64() != Some(hashed(&text)) {
-        return Err(format!(
-            "{named} changed since this page read it. Look at it again, then change it"
-        ));
+        return Err(changed);
     }
     let next = edit(&text).map_err(|problem| format!("{named} stays as it is: {problem}"))?;
     commented::value(&next).map_err(|problem| format!("{named} stays as it is: {problem}"))?;
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|problem| problem.to_string())?;
     }
-    files::write(path, next.as_bytes())
-        .map_err(|problem| format!("{named} could not be saved: {problem}"))
+    let from = path.exists().then_some(text.as_bytes());
+    match files::swap(path, from, next.as_bytes()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(changed),
+        Err(problem) => Err(format!("{named} could not be saved: {problem}")),
+    }
 }
 
 struct Talk {

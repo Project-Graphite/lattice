@@ -746,7 +746,10 @@ impl Workspace {
         let hub = self.hub.read(cx);
         let homes = match open {
             Open::Kept(open) => return self.route(open, window, cx),
-            Open::Session(id) | Open::Resume(id) | Open::Message { session: id, .. } => {
+            Open::Session(id)
+            | Open::Resume(id)
+            | Open::Aside(id)
+            | Open::Message { session: id, .. } => {
                 let homes = homes(&hub.scopes, id, hub.cwd_of(id));
                 if let Some(at) = self.parked_session(id, cx) {
                     if self.is_here(at) || !self.is_home(&homes, cx) {

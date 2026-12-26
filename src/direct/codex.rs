@@ -161,7 +161,18 @@ fn settings(said: &Value) -> Status {
     }
 }
 
-fn complaint(error: &Value) -> String {
+pub(super) fn hello() -> Value {
+    json!({
+        "clientInfo": {
+            "name": "lattice",
+            "title": "Lattice",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "capabilities": {"experimentalApi": true},
+    })
+}
+
+pub(super) fn complaint(error: &Value) -> String {
     let said = text(&error["message"]);
     let inner = serde_json::from_str::<Value>(&said).unwrap_or_default();
     let said = inner["error"]["message"].as_str().unwrap_or(&said);
@@ -1170,17 +1181,6 @@ fn applied(wanted: &Status, is_applied: bool, out: &mut Out) {
 fn commands() -> impl Iterator<Item = Offer> {
     let commands = COMMANDS.iter();
     commands.map(|(name, about)| offer(name, &format!("/{name}"), about))
-}
-
-pub(super) fn hello() -> Value {
-    json!({
-        "clientInfo": {
-            "name": "lattice",
-            "title": "Lattice",
-            "version": env!("CARGO_PKG_VERSION"),
-        },
-        "capabilities": {"experimentalApi": true},
-    })
 }
 
 impl Protocol for Codex {

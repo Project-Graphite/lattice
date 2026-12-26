@@ -1,13 +1,13 @@
 use super::SessionTab;
 use super::entries::Row;
-use crate::agents::said;
 use crate::agents::transcript::{self, Entry};
+use crate::agents::{said, saved};
 use crate::terminal::Find;
 use crate::theme::ink;
 use crate::ui::parts::after;
 use crate::ui::{icon, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, SelectAll};
+use gpui_kit::component::input::{Escape, IndentInline, Input, InputEvent, InputState, SelectAll};
 use gpui_kit::component::{Disableable, Sizable, h_flex};
 use gpui_kit::*;
 
@@ -17,7 +17,7 @@ pub struct Search {
     at: usize,
     is_landed: bool,
     _typed: Subscription,
-    _finding: Option<Task<()>>,
+    finding: Option<Task<()>>,
 }
 
 impl Search {
@@ -27,13 +27,7 @@ impl Search {
 }
 
 impl SessionTab {
-    fn search(
-        &mut self,
-        query: String,
-        places: Vec<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         let query = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Find in this conversation")
@@ -46,11 +40,11 @@ impl SessionTab {
         });
         self.search = Some(Search {
             query,
-            places,
+            places: Vec::new(),
             at: 0,
             is_landed: false,
             _typed: typed,
-            _finding: None,
+            finding: None,
         });
     }
 
@@ -61,10 +55,9 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search(query, vec![place], window, cx);
+        self.search(query, window, cx);
         self.find_again(Some(place), cx);
         self.reading = true;
-        self.land(cx);
         self.follow(window, cx);
     }
 
@@ -77,22 +70,60 @@ impl SessionTab {
 
     pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
         let top = self.list.logical_scroll_top();
-        let until = top.item_ix + usize::from(top.offset_in_item > px(0.));
-        let mut above = (0..until.min(self.rows.len())).rev();
-        if let Some(item_ix) = above.find(|&at| self.is_yours(self.rows[at])) {
-            self.scroll_to_row(item_ix);
+        let top = top.item_ix + usize::from(top.offset_in_item > px(0.));
+        let reached = self.reached_row();
+        let until = reached.unwrap_or(top).min(self.rows.len());
+        let is_yours = |&at: &usize| self.is_yours(self.rows[at]);
+        let mut above = (0..until).rev();
+        let mut below = (until..self.rows.len()).filter(|_| reached.is_none());
+        if let Some(item_ix) = above.find(is_yours).or_else(|| below.find(is_yours)) {
+            self.reach(item_ix);
             cx.notify();
         }
     }
 
     pub(super) fn go_down(&mut self, cx: &mut Context<Self>) {
         let top = self.list.logical_scroll_top().item_ix;
-        let below = (top + 1..self.rows.len()).find(|&at| self.is_yours(self.rows[at]));
+        let from = self.reached_row().unwrap_or(top) + 1;
+        let below = (from..self.rows.len()).find(|&at| self.is_yours(self.rows[at]));
         match below {
-            Some(item_ix) => self.scroll_to_row(item_ix),
-            None => self.list.set_follow_mode(FollowMode::Tail),
+            Some(item_ix) => self.reach(item_ix),
+            None => {
+                self.reached = None;
+                self.list.set_follow_mode(FollowMode::Tail);
+            }
         }
         cx.notify();
+    }
+
+    fn reach(&mut self, item_ix: usize) {
+        self.scroll_to_row(item_ix);
+        self.reached = match self.rows[item_ix] {
+            Row::Entry(index) => Some(index),
+            Row::Steps(..) => None,
+        };
+    }
+
+    fn reached_row(&self) -> Option<usize> {
+        let reached = Row::Entry(self.reached?);
+        self.rows.iter().position(|&row| row == reached)
+    }
+
+    pub(super) fn go_to_tools(
+        &mut self,
+        _: &IndentInline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tools.contains_focused(window, cx) {
+            window.focus(&self.tools, cx);
+        }
+        window.focus_next(cx);
+        if !self.tools.contains_focused(window, cx) {
+            self.reached = None;
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     fn scroll_to_row(&self, item_ix: usize) {
@@ -104,7 +135,7 @@ impl SessionTab {
 
     pub(super) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_none() {
-            self.search(String::new(), Vec::new(), window, cx);
+            self.search(String::new(), window, cx);
         }
         if let Some(search) = &self.search {
             search.query.update(cx, |query, cx| query.focus(window, cx));
@@ -131,7 +162,7 @@ impl SessionTab {
             .collect()
     }
 
-    fn find_again(&mut self, kept: Option<u64>, cx: &mut Context<Self>) {
+    fn find_again(&mut self, wanted: Option<u64>, cx: &mut Context<Self>) {
         let Some(search) = &self.search else {
             return;
         };
@@ -141,37 +172,41 @@ impl SessionTab {
         } else {
             self.holding(&query)
         };
-        let path = self.transcript(cx).map(|(_, path, _)| path);
+        let saved = self.transcript(cx);
         let database = self.hub.read(cx).paths.index();
         let finding = cx.background_spawn(async move {
-            let saved = path.and_then(|path| said::places(&database, &query, &path).ok());
-            let mut places = saved.unwrap_or_default();
-            places.extend(known);
+            let parts = saved.and_then(|(agent, path, _)| saved::parts(agent, &path).ok());
+            let parts = parts.unwrap_or_default();
+            let own = parts.last().map_or(0, |part| part.from);
+            let mut places = known;
+            for part in parts {
+                let found = said::places(&database, &query, &part.path).unwrap_or_default();
+                let within = found.into_iter().map(|place| part.from + place);
+                places.extend(within.filter(|place| *place < part.until));
+            }
             places.sort_unstable();
             places.dedup();
-            places
+            (places, wanted.map(|place| own + place))
         });
         if let Some(search) = &mut self.search {
-            search._finding = Some(after(finding, cx, move |this, places, cx| {
-                this.found(places, kept, cx);
+            search.finding = Some(after(finding, cx, |this, (places, wanted), cx| {
+                this.found(places, wanted, cx);
             }));
         }
     }
 
-    fn found(&mut self, places: Vec<u64>, kept: Option<u64>, cx: &mut Context<Self>) {
+    fn found(&mut self, places: Vec<u64>, wanted: Option<u64>, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
         };
-        match kept.map(|kept| places.binary_search(&kept)) {
-            Some(Ok(at)) => (search.places, search.at) = (places, at),
-            Some(Err(_)) => {}
-            None => {
-                search.at = places.len().saturating_sub(1);
-                search.places = places;
-                search.is_landed = false;
-                self.land(cx);
-            }
-        }
+        let last = places.len().saturating_sub(1);
+        (search.places, search.at) = match wanted.map(|place| places.binary_search(&place)) {
+            Some(Ok(at)) => (places, at),
+            Some(Err(_)) => (wanted.into_iter().collect(), 0),
+            None => (places, last),
+        };
+        (search.finding, search.is_landed) = (None, false);
+        self.land(cx);
         cx.notify();
     }
 
@@ -269,6 +304,7 @@ impl SessionTab {
                         .text_color(ink.muted)
                         .child(match count {
                             _ if is_blank => String::new(),
+                            0 if search.finding.is_some() => String::new(),
                             0 => "No messages".to_owned(),
                             _ => format!("{} of {count}", search.at + 1),
                         }),

@@ -30,7 +30,7 @@ use crate::wsl;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{SelectToEnd, SelectToStart};
+use gpui_kit::component::input::{IndentInline, SelectToEnd, SelectToStart};
 use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -38,6 +38,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod aside;
+mod back;
 mod entries;
 mod finding;
 mod glance;
@@ -51,6 +53,8 @@ pub use entries::image_of;
 pub use glance::{standing, with_own};
 pub use link::Notice;
 
+use aside::Aside;
+use back::Back;
 use entries::{Row, Unfolded};
 use finding::Search;
 use link::Direct;
@@ -69,6 +73,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", NoAction, running),
         KeyBinding::new("ctrl-shift-up", SelectToStart, inside),
         KeyBinding::new("ctrl-shift-down", SelectToEnd, inside),
+        KeyBinding::new("tab", IndentInline, Some(CONVERSATION)),
     ]);
 }
 
@@ -101,6 +106,10 @@ pub struct SessionTab {
     conversation: Conversation,
     part: Option<Conversation>,
     direct: Direct,
+    back: Back,
+    aside: Option<Aside>,
+    reached: Option<usize>,
+    tools: FocusHandle,
     is_working: bool,
     rows: Vec<Row>,
     search: Option<Search>,
@@ -197,6 +206,10 @@ impl SessionTab {
             conversation: Conversation::default(),
             part: None,
             direct: Direct::default(),
+            back: Back::default(),
+            aside: None,
+            reached: None,
+            tools: cx.focus_handle(),
             is_working: false,
             rows: Vec::new(),
             search: None,
@@ -314,24 +327,22 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let known = {
-            let hub = hub.read(cx);
-            hub.index
-                .sessions
-                .iter()
-                .map(|session| session.id.clone())
-                .chain(hub.live.sessions.iter().map(|session| session.id.clone()))
-                .collect()
-        };
         let mut this = Self::new(hub, Some(agent), Some(cwd), window, cx);
         this.account = account;
-        this.known = known;
-        this.started = true;
+        this.start_new(cx);
         this.name = this
             .hub
             .update(cx, |hub, _| hub.naming.take())
             .filter(|_| agent == Agent::Claude);
         this
+    }
+
+    fn start_new(&mut self, cx: &App) {
+        let hub = self.hub.read(cx);
+        let saved = hub.index.sessions.iter().map(|session| &session.id);
+        let live = hub.live.sessions.iter().map(|session| &session.id);
+        self.known = saved.chain(live).cloned().collect();
+        self.started = true;
     }
 
     pub fn program(
@@ -1050,7 +1061,7 @@ impl SessionTab {
     fn show_anew(&mut self) {
         self.opened.clear();
         self.unfolded.clear();
-        self.seen = None;
+        (self.seen, self.reached) = (None, None);
         self.arrived.clear();
         self.unfolding.clear();
         self.rows.clear();
@@ -1579,6 +1590,16 @@ impl Render for SessionTab {
                     .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.go_up(cx)))
                     .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.go_down(cx)))
             })
+            .when(self.reached.is_some(), |this| {
+                let ends = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.reached = None;
+                    cx.notify();
+                };
+                this.capture_action(cx.listener(Self::go_to_tools))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| ends(this, cx)))
+                    .on_scroll(cx.listener(move |this, _, _, cx| ends(this, cx)))
+                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| ends(this, cx)))
+            })
             .on_key_down(cx.listener(Self::type_into_box))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let is_choosing = this.composer.read(cx).is_choosing();
@@ -1742,6 +1763,7 @@ impl Render for SessionTab {
                     .child(div().flex_1().min_w_0().child(asks))
             }))
             .children(elsewhere.then(|| self.question_in_terminal(cx)))
+            .children(self.aside_card(window, cx))
             .children(talk)
             .children(ending)
             .font_normal()
@@ -1896,6 +1918,7 @@ pub(super) mod tests {
             tab.update(cx, |tab, cx| {
                 tab.show(true, window, cx);
                 tab.look_for("gate".to_owned(), 0, window, cx);
+                assert!(tab.search.as_ref().unwrap().place().is_none());
             });
         });
         let at_the_top = |tab: &SessionTab| {

@@ -1,7 +1,9 @@
 pub mod antigravity;
+pub mod aside;
 pub mod bridge;
 pub mod claude;
 pub mod codex;
+pub mod copy;
 pub mod order;
 pub mod rpc;
 

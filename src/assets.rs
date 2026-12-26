@@ -26,6 +26,8 @@ icon_assets!(
         FolderPlus,
         FolderTree,
         GitBranch,
+        GitFork,
+        MessageCircleQuestionMark,
         GitCommitHorizontal,
         GripVertical,
         Hexagon,

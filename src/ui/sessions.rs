@@ -2,6 +2,7 @@ mod picking;
 
 use super::background;
 use super::changes::review;
+use super::copies::copy_item;
 use super::deleting;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
@@ -837,6 +838,8 @@ impl SessionsPanel {
         let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
         let tab = tab.filter(|tab| tab.read(cx).can_sleep(cx));
         let hands_over = hub.read(cx).can_hand_over(&id);
+        let can_copy = hub.read(cx).can_copy(&id);
+        let can_ask_aside = hub.read(cx).can_ask_aside(&id);
         let (this, desk) = (cx.entity(), self.desk.clone());
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = menu.min_w(px(190.));
@@ -862,6 +865,18 @@ impl SessionsPanel {
             }
             if hands_over {
                 menu = menu.item(continue_elsewhere(&hub, id.clone()));
+            }
+            if can_copy {
+                menu = menu.item(copy_item(&hub, id.clone()));
+            }
+            if can_ask_aside {
+                let id = id.clone();
+                menu = menu.item(entry(
+                    &hub,
+                    "Ask a side question",
+                    IconName::MessageCircleQuestionMark,
+                    move |hub, _, cx| hub.open(Open::Aside(id.clone()), cx),
+                ));
             }
             if record.is_some() {
                 let id = id.clone();

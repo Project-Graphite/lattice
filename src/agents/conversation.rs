@@ -32,13 +32,18 @@ pub struct Conversation {
     since: usize,
 }
 
-fn words(text: &str) -> String {
+pub fn without_images(text: &str) -> String {
     let mut text = text.to_owned();
     while let Some(at) = text.find(IMAGE)
         && let Some(end) = text[at..].find(']')
     {
         text.replace_range(at..=at + end, " ");
     }
+    text.trim().to_owned()
+}
+
+fn words(text: &str) -> String {
+    let text = without_images(text);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
