@@ -850,14 +850,7 @@ impl Explorer {
             format!("Move to {BIN}"),
             move |this, cx| {
                 let targets = targets.clone();
-                this.act(
-                    false,
-                    move || match ops::recycle(&targets) {
-                        Ok(()) => (Done::Deleted(targets), None),
-                        Err(problem) => (Done::Deleted(Vec::new()), Some(problem)),
-                    },
-                    cx,
-                );
+                this.act(false, move || ops::delete(targets), cx);
             },
             window,
             cx,
