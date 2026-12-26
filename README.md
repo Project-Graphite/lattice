@@ -261,7 +261,7 @@ Inside a terminal, plain `Ctrl` keys go to the program, so use the second form s
 | ``Ctrl+Shift+` `` | New terminal at the bottom |
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
 | `Ctrl+Shift+Y` | Send the selection to Strata |
-| `Ctrl+Shift+S`, `E`, `G` | Sessions, files, Git |
+| `Ctrl+Shift+S`, `E`, `G`, `R` | Sessions, files, Git, scripts |
 | `Ctrl+P`, `Ctrl+Alt+P` | Open a file by name |
 | `Ctrl+Shift+P` | Run a command |
 | `Ctrl+Shift+F` | Search inside files. `F4` and `Shift+F4` step through the results |
