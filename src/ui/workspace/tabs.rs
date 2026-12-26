@@ -6,7 +6,7 @@ use crate::system::WINDOW_BUTTONS;
 use crate::theme::{corner, ink};
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
-use crate::ui::parts::{cross, menu_item};
+use crate::ui::parts::{Pressed, cross, menu_item};
 use crate::ui::{Open, icon, state_mark, tool, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -471,6 +471,7 @@ impl Workspace {
                             }))
                             .child(
                                 cross(("close-tab", id), ink)
+                                    .named("Close")
                                     .absolute()
                                     .inset_0()
                                     .when(!active || has_mark || tight, |this| this.invisible())
@@ -487,6 +488,9 @@ impl Workspace {
             ("tab-in", cell),
             Self::side_buttons(Self::lands(div(), cx), cx)
                 .id(("tab", id))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .aria_selected(active)
                 .group("tab")
                 .absolute()
                 .occlude()
@@ -761,6 +765,7 @@ impl Workspace {
         let home = self.active().is_none();
         Self::lands(div(), cx)
             .id("overview")
+            .pressable("Overview", ink)
             .w_full()
             .h(px(ROW))
             .flex_shrink_0()

@@ -387,9 +387,15 @@ impl SessionTab {
             removed += less;
         }
         let working = to == self.said().entries.len() && self.is_at_work(from);
+        let steps = match count {
+            0 => "Thinking".to_owned(),
+            _ => plural(count, "step"),
+        };
         self.wide().py_1().child(
             h_flex()
                 .id(("steps", from))
+                .pressable(steps.clone(), ink)
+                .aria_expanded(open)
                 .min_h(px(32.))
                 .px_3()
                 .gap_2()
@@ -400,10 +406,7 @@ impl SessionTab {
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text).bg(ink.raised))
                 .child(chevron("opened", open, 14.))
-                .child(div().flex_shrink_0().child(match count {
-                    0 => "Thinking".to_owned(),
-                    _ => plural(count, "step"),
-                }))
+                .child(div().flex_shrink_0().child(steps))
                 .child(one_line(used(entries)))
                 .children(
                     [(failed, "failed"), (refused, "not allowed")]

@@ -1,5 +1,5 @@
 use super::desk::Desk;
-use super::parts::{HubExt, after, tip};
+use super::parts::{HubExt, Pressed, after, tip};
 
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
@@ -543,6 +543,7 @@ impl Asker {
             .children(READY.into_iter().map(|(label, text)| {
                 div()
                     .id(label)
+                    .pressable(label, ink)
                     .px_2p5()
                     .py_1()
                     .rounded_full()
@@ -569,6 +570,7 @@ impl Asker {
         let open = self.list.as_ref().map(|list| list.of);
         let pick = |id, label, value: String, unchecked: bool, keys, what: What| {
             pill(id, open == Some(Listing::Options(what)), cx)
+                .pressable(format!("{label}: {value}"), ink)
                 .min_w_0()
                 .child(label)
                 .child(
@@ -598,6 +600,8 @@ impl Asker {
     fn claude(&self, cx: &mut Context<Self>) -> Div {
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             pill(id, on, cx)
+                .pressable(label, ink(cx))
+                .aria_selected(on)
                 .child(icon(if on { IconName::Check } else { IconName::Plus }, 12.))
                 .child(label)
         };
@@ -629,6 +633,8 @@ impl Asker {
         let picked = at == self.chosen;
         h_flex()
             .id(("target", at))
+            .named(target.name.clone())
+            .aria_selected(picked)
             .h(px(ROW))
             .px_3()
             .gap_2p5()

@@ -4,7 +4,7 @@ use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
-use super::parts::HubExt;
+use super::parts::{HubExt, Pressed};
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
@@ -1213,14 +1213,11 @@ impl SessionTab {
             Some(Origin::App) => "Open in its app",
             _ => "Open in another terminal",
         });
-        h_flex()
-            .h(px(38.))
-            .flex_shrink_0()
-            .px_3()
+        let about = h_flex()
+            .flex_1()
+            .min_w(px(240.))
+            .h(px(37.))
             .gap_2()
-            .border_b_1()
-            .border_color(ink.outline)
-            .text_size(px(12.))
             .child(agent_icon(Some(agent), 14.))
             .children(
                 live.map(|live| (live.activity, live.activity.label()))
@@ -1247,7 +1244,11 @@ impl SessionTab {
                     .truncate()
                     .text_color(ink.muted)
                     .child(facts),
-            )
+            );
+        let actions = h_flex()
+            .flex_wrap()
+            .py_1()
+            .gap_2()
             .children(request.map(|(number, url)| {
                 Button::new("pull-request")
                     .ghost()
@@ -1340,7 +1341,17 @@ impl SessionTab {
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
                 )
-            })
+            });
+        h_flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .px_3()
+            .gap_x_2()
+            .border_b_1()
+            .border_color(ink.outline)
+            .text_size(px(12.))
+            .child(about)
+            .child(actions)
     }
 
     fn asking(&self) -> Vec<Entity<RequestCard>> {
@@ -1442,7 +1453,8 @@ impl Render for SessionTab {
         self.notice_arrivals(cx);
         let way_down = self.way_down(window, cx);
         let ink = ink(cx);
-        let is_asking = !self.cards.is_empty() || !self.asks_here().is_empty();
+        let asking = self.asking();
+        let is_alone = asking.len() == 1;
         let ending = self.ending(cx);
         let talk = self.talk(cx);
         let live = self.live(cx);
@@ -1529,6 +1541,7 @@ impl Render for SessionTab {
                                             this.child(
                                                 div()
                                                     .id("latest")
+                                                    .pressable("Go to the latest", ink)
                                                     .cursor_pointer()
                                                     .underline()
                                                     .hover(|style| style.text_color(ink.text))
@@ -1577,7 +1590,7 @@ impl Render for SessionTab {
                             .child(details)
                     }))
             })
-            .when(is_asking, |this| {
+            .when(!asking.is_empty(), |this| {
                 this.child(
                     v_flex()
                         .id("requests")
@@ -1587,7 +1600,12 @@ impl Render for SessionTab {
                         .border_t_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.surface)
-                        .children(self.asking()),
+                        .children(asking.into_iter().map(|card| {
+                            v_flex()
+                                .min_h_0()
+                                .when(!is_alone, |this| this.flex_shrink_0())
+                                .child(card)
+                        })),
                 )
             })
             .children(asks.map(|asks| {

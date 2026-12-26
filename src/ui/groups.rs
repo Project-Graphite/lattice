@@ -1,6 +1,8 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
-use super::parts::{HubExt, chevron, cross, dispatches, menu_item, one_line, opens, plural};
+use super::parts::{
+    HubExt, Pressed, chevron, cross, dispatches, menu_item, one_line, opens, plural,
+};
 use super::session::SessionTab;
 use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
@@ -963,6 +965,7 @@ impl GroupsPanel {
         let key = group * 10_000 + at as u64;
         let line = h_flex()
             .id(("member", key))
+            .pressable(title.clone(), ink)
             .group("member")
             .relative()
             .h(px(40.))
@@ -1104,6 +1107,13 @@ impl GroupsPanel {
             );
         let title = h_flex()
             .id(("group", id))
+            .map(|this| {
+                if naming.is_some() {
+                    this
+                } else {
+                    this.pressable(name.clone(), ink)
+                }
+            })
             .group("group")
             .relative()
             .h(px(46.))
@@ -1203,6 +1213,7 @@ impl GroupsPanel {
                 this.child(takes(
                     div()
                         .id(("bare", id))
+                        .pressable("Add to this group", ink)
                         .ml(px(30.))
                         .mr_2()
                         .mb_1()
@@ -1236,6 +1247,7 @@ impl Render for GroupsPanel {
         let groups = self.desk.read(cx).groups(hub).cloned().collect::<Vec<_>>();
         let new = h_flex()
             .id("new-group-here")
+            .pressable("New group", ink)
             .h(px(40.))
             .flex_shrink_0()
             .mt_1()
@@ -1337,6 +1349,7 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                     }
                     let card = v_flex()
                         .id(("group-card", id))
+                        .pressable(group.name.clone(), ink)
                         .w(px(CARD))
                         .p_3()
                         .gap_2()

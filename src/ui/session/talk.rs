@@ -7,7 +7,7 @@ use crate::theme::{Ink, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Composer, ComposerEvent, Situation};
 use crate::ui::context::{self, Fill};
-use crate::ui::parts::HubExt;
+use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::saying::{Message, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
@@ -631,6 +631,7 @@ impl SessionTab {
                 this.child(
                     h_flex()
                         .id("tasks")
+                        .pressable("Its steps", ink)
                         .flex_shrink_0()
                         .gap_1p5()
                         .cursor_pointer()

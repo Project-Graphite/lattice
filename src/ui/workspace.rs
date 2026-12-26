@@ -24,7 +24,7 @@ mod switcher;
 mod tabs;
 mod trail;
 
-use super::parts::HubExt;
+use super::parts::{HubExt, Pressed};
 use crate::wsl;
 use beside::{
     MoveTabInto, MoveTabOut, MoveWorkspaceOut, NewScratch, NewWindow, QuitLattice, ShowEverything,
@@ -3103,19 +3103,22 @@ impl Workspace {
         let ink = ink(cx);
         let undo = self.undo_button(cx);
         let hub = self.hub.read(cx);
-        let place = |id: &'static str| {
+        let place = |id: &'static str, name: String| {
             h_flex()
                 .id(id)
+                .pressable(name, ink)
                 .h_full()
                 .px_2()
                 .gap_1p5()
                 .flex_shrink_0()
                 .cursor_pointer()
         };
-        let item =
-            |id: &'static str| place(id).hover(|style| style.bg(ink.overlay).text_color(ink.text));
+        let item = |id: &'static str, name: String| {
+            place(id, name).hover(|style| style.bg(ink.overlay).text_color(ink.text))
+        };
         let desk = self.desk.read(cx);
         let folder = desk.folder.as_deref().map(files::name);
+        let folder = folder.unwrap_or_else(|| "Choose a folder".to_owned());
         let status = self.source.read(cx).own();
         let compact = hub.look().compact == Some(true);
         let calling = !desk.sight(hub).everything()
@@ -3138,7 +3141,7 @@ impl Workspace {
         });
         let beacon = hub.live.source != Source::Files;
         let zooming = |id, tip: &'static str, action: &'static dyn Action, by| {
-            item(id)
+            item(id, tip.to_owned())
                 .px_1()
                 .tooltip(move |window, cx| Tooltip::new(tip).action(action, None).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.zoom(by, cx)))
@@ -3154,8 +3157,9 @@ impl Workspace {
             .when(!hub.hides("workspace-button"), |this| {
                 let colour = self.colour_of(self.spaces[self.shown].id, cx);
                 let words = colour.map_or(ink.text, theme::words_over);
+                let name = self.spaces[self.lead_of(self.shown)].name();
                 this.child(
-                place("status-workspace")
+                place("status-workspace", format!("Workspace {name}"))
                     .text_color(words)
                     .map(|this| match colour {
                         Some(colour) => this.bg(colour).hover(|style| style.bg(colour.opacity(0.85))),
@@ -3166,7 +3170,7 @@ impl Workspace {
                         div()
                             .max_w(px(180.))
                             .truncate()
-                            .child(self.spaces[self.lead_of(self.shown)].name()),
+                            .child(name),
                     )
                     .when(calling, |this| {
                         this.child(state_mark(Activity::NeedsYou, cx))
@@ -3187,16 +3191,16 @@ impl Workspace {
                 )
             })
             .child(
-                item("status-folder")
+                item("status-folder", folder.clone())
                     .child(icon(IconName::Folder, 12.))
-                    .child(folder.unwrap_or_else(|| "Choose a folder".to_owned()))
+                    .child(folder)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_palette(Mode::Folders, window, cx);
                     })),
             )
             .children(status.map(|status| {
                 let changes = status.staged.len() + status.unstaged.len();
-                item("status-branch")
+                item("status-branch", format!("Branch {}", status.branch))
                     .child(icon(IconName::GitBranch, 12.))
                     .child(
                         div()
@@ -3237,7 +3241,7 @@ impl Workspace {
             )
             .when(waiting + working_now > 0, |this| {
                 this.child(
-                    item("status-live")
+                    item("status-live", "Agents at work".to_owned())
                         .when(waiting > 0, |this| {
                             this.child(state_mark(Activity::NeedsYou, cx))
                                 .child(div().text_color(ink.text).child(if waiting == 1 {
@@ -3256,7 +3260,7 @@ impl Workspace {
                 )
             })
             .children(tightest.into_iter().flatten().map(|(agent, used, label)| {
-                item(agent.key())
+                item(agent.key(), format!("{} plan, {used:.0}% used", agent.name()))
                     .child(agent_icon(Some(agent), 12.))
                     .child(meter(used, cx).w(px(34.)))
                     .child(format!("{used:.0}%"))
@@ -3269,7 +3273,7 @@ impl Workspace {
                     }))
             }))
             .children(hub.update.waits().map(|label| {
-                item("status-update")
+                item("status-update", label.to_owned())
                     .text_color(ink.text)
                     .child(icon(IconName::ArrowDownToLine, 12.))
                     .child(label)
@@ -3279,7 +3283,7 @@ impl Workspace {
             }))
             .children(hub.on("beacon").then(|| {
                 let home = hub.paths.beacon.clone();
-                item("status-beacon")
+                item("status-beacon", "Beacon".to_owned())
                     .cursor_default()
                     .child(icon(
                         if beacon { IconName::RadioTower } else { IconName::Unplug },

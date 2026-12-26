@@ -5,7 +5,7 @@ use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
 use super::motion::glide;
-use super::parts::{HubExt, chevron, choice_button, entry, one_line, quiet, tip};
+use super::parts::{HubExt, Pressed, chevron, choice_button, entry, one_line, quiet, tip};
 use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
     until,
@@ -478,7 +478,9 @@ impl SessionsPanel {
                 .child(quiet(11.5, count.to_string(), cx))
                 .when(FOLDED.contains(&name), |this| {
                     let open = self.unfolded.contains(name);
-                    this.cursor_pointer()
+                    this.named(name)
+                        .aria_expanded(open)
+                        .cursor_pointer()
                         .child(chevron("unfolded", open, 12.).text_color(ink(cx).muted))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.unfolded.remove(name) {
@@ -593,6 +595,7 @@ impl SessionsPanel {
             false,
             cx,
         )
+        .named(session.title.clone())
         .h(SAID_HEIGHT)
         .items_start()
         .pt(px(5.))
@@ -682,6 +685,7 @@ impl SessionsPanel {
         };
         let marks = takes.clone();
         row(SharedString::from(id), selected, cx)
+            .named(title.clone())
             .h(self.row_height)
             .drag_over::<Dragged>(move |style, dragged, _, cx| {
                 let Some(carried) = marks(dragged, &over, cx) else {
@@ -1041,6 +1045,7 @@ impl SessionsPanel {
             .map(|(at, entry)| {
                 let session = entry.session.clone().filter(|id| known(id));
                 row(("alert", at), false, cx)
+                    .named(entry.title.clone())
                     .py_2()
                     .child(
                         v_flex()

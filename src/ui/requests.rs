@@ -609,6 +609,7 @@ impl Render for RequestCard {
         let why = self.here.as_ref().and_then(|here| here.why.clone());
         let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
         arriving(v_flex(), self.came, window, cx)
+            .min_h_0()
             .gap_3()
             .p_4()
             .child(
@@ -646,8 +647,15 @@ impl Render for RequestCard {
                         )
                     }),
             )
-            .children(why.map(|why| self.quiet(self.readable(&why), cx)))
-            .child(self.body(cx))
+            .child(
+                v_flex()
+                    .id("asked")
+                    .min_h(px(40.))
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .children(why.map(|why| self.quiet(self.readable(&why), cx).flex_shrink_0()))
+                    .child(div().flex_shrink_0().child(self.body(cx))),
+            )
             .children(self.danger.clone().map(|reason| {
                 h_flex()
                     .gap_1p5()

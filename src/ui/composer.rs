@@ -1,4 +1,4 @@
-use super::parts::{HubExt, after, tip};
+use super::parts::{HubExt, Pressed, after, tip};
 use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
 use super::session::PROMPT;
 use super::{Hub, icon, tool};
@@ -640,6 +640,7 @@ impl Composer {
                     keys: &'static str| {
             h_flex()
                 .id(id)
+                .pressable(format!("{id}: {value}"), ink)
                 .h(px(32.))
                 .min_w_0()
                 .px_2()
