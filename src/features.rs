@@ -114,27 +114,6 @@ pub const FEATURES: &[Feature] = &[
         ..PLAIN
     },
     Feature {
-        id: "debug",
-        name: "Debugging",
-        about: "Breakpoints, stepping, variables and a console, with the debuggers on this PC.",
-        icon: IconName::Bug,
-        needs: "A debugger for the language, such as debugpy",
-        actions: &[
-            "lattice::ShowDebug",
-            "lattice::DebugStart",
-            "lattice::DebugFile",
-            "lattice::DebugPause",
-            "lattice::DebugRestart",
-            "lattice::DebugStop",
-            "lattice::StepOver",
-            "lattice::StepInto",
-            "lattice::StepOut",
-            "editor::ToggleBreakpoint",
-            "editor::BreakpointCondition",
-        ],
-        ..PLAIN
-    },
-    Feature {
         id: "panes",
         name: "Split panes",
         about: "Drag tabs to the edges of the window to see several at once.",

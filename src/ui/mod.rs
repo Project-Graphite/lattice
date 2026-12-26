@@ -12,8 +12,6 @@ mod context;
 mod controls;
 mod customise;
 mod customised;
-mod debug_panel;
-pub mod debugger;
 mod deleting;
 mod desk;
 mod dialogs;
@@ -28,7 +26,6 @@ mod kinds;
 mod launcher;
 mod linked;
 mod links;
-mod log_lines;
 mod mod_panel;
 mod motion;
 mod notes;
@@ -306,7 +303,6 @@ pub struct Hub {
     pub runs: HashMap<String, scripts::Run>,
     _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
-    pub debugger: Option<Entity<debugger::Debugger>>,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -402,7 +398,6 @@ impl Hub {
             scopes: Vec::new(),
             _closing: windows::follow_closing(cx),
             language: None,
-            debugger: None,
             grouping: Default::default(),
             _tasks: [
                 on_mail(indexed, cx, |this, mut updates, cx| {

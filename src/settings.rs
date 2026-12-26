@@ -3,7 +3,6 @@ use crate::agents::options::Picks;
 use crate::agents::review::Kept;
 use crate::browsers::LinksIn;
 use crate::custom::Custom;
-use crate::debug::Breakpoint;
 use crate::docks::Docks;
 use crate::groups::Groups;
 use crate::panes::Tree;
@@ -487,7 +486,6 @@ pub struct Settings {
     pub workspaces: WorkspaceSettings,
     pub editor: EditorSettings,
     pub language: crate::lsp::Config,
-    pub debug: crate::debug::Config,
     pub discord: DiscordSettings,
 }
 
@@ -569,7 +567,6 @@ impl Default for Settings {
             workspaces: WorkspaceSettings::default(),
             editor: EditorSettings::default(),
             language: Default::default(),
-            debug: Default::default(),
             discord: DiscordSettings::default(),
         }
     }
@@ -692,8 +689,6 @@ pub struct State {
     pub kept: BTreeMap<String, Kept>,
     pub split_diffs: bool,
     pub prompt_picks: BTreeMap<String, Picks>,
-    pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
-    pub debugged: BTreeMap<PathBuf, Option<String>>,
     pub drafts: BTreeMap<String, String>,
 }
 

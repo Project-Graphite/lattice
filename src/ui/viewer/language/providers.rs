@@ -258,27 +258,10 @@ impl HoverProvider for Provide {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Option<Hover>>> {
-        let text = self.sync(rope);
+        self.sync(rope);
         let asked = self.at("hover", offset);
-        let value = self
-            .snippets
-            .hub
-            .read(cx)
-            .debugger
-            .as_ref()
-            .and_then(|debugger| {
-                debugger
-                    .read(cx)
-                    .explain(&self.document.borrow().path, &text, offset)
-            });
         cx.background_spawn(async move {
             let mut said = Vec::new();
-            if let Some((expression, value)) = value
-                && let Ok(value) = value.await
-                && let Some(value) = value["result"].as_str()
-            {
-                said.push(format!("```\n{expression} = {value}\n```"));
-            }
             for (_, reply) in asked {
                 let Ok(result) = reply.within(ANSWER).await else {
                     continue;

@@ -7,9 +7,6 @@ pub mod crossing;
 #[cfg(test)]
 mod crossing_tests;
 mod custom;
-#[cfg(test)]
-mod debug_tests;
-mod debugging;
 mod docking;
 #[cfg(test)]
 mod file_tests;
@@ -49,8 +46,6 @@ use super::changes::{ChangesTab, What, review};
 use super::companions::Company;
 use super::customise::Customise;
 use super::customised::ModPart;
-use super::debug_panel::{DebugPanel, Start};
-use super::debugger::Debugger;
 use super::desk::{Desk, DeskEvent};
 use super::dialogs;
 use super::drag::{Dragged, Load};
@@ -82,7 +77,7 @@ use crate::TITLE;
 use crate::agents::Agent;
 use crate::away::is_away;
 use crate::beacon::{self, Source};
-use crate::custom::{DEBUG_SHORTCUTS, SHORTCUTS};
+use crate::custom::SHORTCUTS;
 use crate::docks::{Area, Docks};
 use crate::features;
 use crate::files;
@@ -146,15 +141,6 @@ actions!(
         ShowFiles,
         ShowGit,
         ShowScripts,
-        ShowDebug,
-        DebugStart,
-        DebugFile,
-        DebugPause,
-        DebugRestart,
-        DebugStop,
-        StepOver,
-        StepInto,
-        StepOut,
         ShowUsage,
         ShowTable,
         ShowPreferences,
@@ -216,7 +202,7 @@ fn bring_forward(window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 75] = [
+const COMMANDS: [(IconName, &dyn Action); 66] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
@@ -238,15 +224,6 @@ const COMMANDS: [(IconName, &dyn Action); 75] = [
     (IconName::FolderTree, &ShowFiles),
     (IconName::GitBranch, &ShowGit),
     (IconName::Play, &ShowScripts),
-    (IconName::Bug, &ShowDebug),
-    (IconName::Bug, &DebugStart),
-    (IconName::Bug, &DebugFile),
-    (IconName::CirclePause, &DebugPause),
-    (IconName::RotateCcw, &DebugRestart),
-    (IconName::Square, &DebugStop),
-    (IconName::RedoDot, &StepOver),
-    (IconName::ArrowDownToDot, &StepInto),
-    (IconName::ArrowUpFromDot, &StepOut),
     (IconName::NotebookPen, &ToggleNotes),
     (IconName::PanelLeft, &TogglePanel),
     (IconName::Undo2, &ReopenTab),
@@ -300,7 +277,6 @@ fn label(command: &dyn Action) -> &'static str {
         "lattice::ImportGroups" => "Bring in VS Code's session groups",
         name => SHORTCUTS
             .iter()
-            .chain(DEBUG_SHORTCUTS)
             .find(|shortcut| shortcut.action == name)
             .map(|shortcut| shortcut.label)
             .expect("a command is listed with its shortcut"),
@@ -323,14 +299,13 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 52] = [
+const DEEDS: [(&dyn Action, Deed); 44] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SendToStrata, Workspace::send_to_strata),
     (&CloseTab, Workspace::close_active),
     (&QuickOpen, Workspace::quick_open),
     (&SearchFiles, Workspace::search_files),
-    (&DebugStart, Workspace::start_or_continue),
     (&NewBottomTerminal, Workspace::new_bottom_terminal),
     (&ResetLayout, Workspace::reset_layout),
     (&ToggleNotes, Workspace::toggle_notes),
@@ -377,17 +352,6 @@ const DEEDS: [(&dyn Action, Deed); 52] = [
     (&NewGroup, |this, window, cx| {
         this.new_group(Vec::new(), window, cx)
     }),
-    (&DebugFile, |this, window, cx| {
-        this.start_debugging(Start::File, window, cx)
-    }),
-    (&DebugPause, |this, _, cx| this.debug(Debugger::pause, cx)),
-    (&DebugRestart, |this, _, cx| {
-        this.debug(Debugger::restart, cx)
-    }),
-    (&DebugStop, |this, _, cx| this.debug(Debugger::stop, cx)),
-    (&StepOver, |this, _, cx| this.debug_step("next", cx)),
-    (&StepInto, |this, _, cx| this.debug_step("stepIn", cx)),
-    (&StepOut, |this, _, cx| this.debug_step("stepOut", cx)),
     (&ImportGroups, |this, _, cx| {
         this.hub.update(cx, |hub, cx| hub.import_groups(cx));
     }),
@@ -544,7 +508,6 @@ enum Panel {
     Files,
     Git,
     Scripts,
-    Debug,
     Groups,
     Mods,
     Notes,
@@ -552,12 +515,11 @@ enum Panel {
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 9] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Sessions, "sessions"),
         (Self::Files, "files"),
         (Self::Git, "git"),
         (Self::Scripts, "scripts"),
-        (Self::Debug, "debug"),
         (Self::Groups, "groups"),
         (Self::Mods, "mods"),
         (Self::Notes, "notes"),
@@ -946,7 +908,6 @@ pub struct Workspace {
     search: Entity<SearchPanel>,
     source: Entity<SourcePanel>,
     scripts: Entity<ScriptsPanel>,
-    debugging: Entity<DebugPanel>,
     notes: Entity<NotesPanel>,
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
     zoomed: u32,
@@ -1056,7 +1017,6 @@ impl Workspace {
         let search = cx.new(|cx| SearchPanel::new(desk.clone(), window, cx));
         let source = cx.new(|cx| SourcePanel::new(desk.clone(), window, cx));
         let scripts = cx.new(|cx| ScriptsPanel::new(desk.clone(), window, cx));
-        let debugging = cx.new(|cx| DebugPanel::new(desk.clone(), window, cx));
         let notes = cx.new(|cx| NotesPanel::new(desk.clone(), window, cx));
         let home = cx.new(|cx| Home::new(desk.clone(), window, cx));
         let company = cx.new(|cx| Company::new(desk.clone(), window, cx));
@@ -1145,9 +1105,6 @@ impl Workspace {
                     this.source.update(cx, |source, cx| source.refresh(cx));
                 }
             }),
-            cx.subscribe_in(&debugging, window, |this, _, start, window, cx| {
-                this.start_debugging(start.clone(), window, cx);
-            }),
             cx.subscribe_in(&source, window, |this, _, event, window, cx| {
                 let SourceEvent::Menu(at, menu) = event;
                 this.show_menu(*at, menu.clone(), window, cx);
@@ -1202,7 +1159,6 @@ impl Workspace {
             search,
             source,
             scripts,
-            debugging,
             notes,
             mod_panels: BTreeMap::new(),
             zoomed: 100,
@@ -2113,9 +2069,6 @@ impl Workspace {
         self.scripts.update(cx, |scripts, cx| {
             scripts.set_watching(awake && shows(Panel::Scripts), cx);
         });
-        let file = self.active_file(cx);
-        self.debugging
-            .update(cx, |debugging, cx| debugging.look_at(file, cx));
         self.watch_mod_panels(&panels, awake, cx);
         self.explorer.update(cx, |explorer, cx| {
             explorer.set_watching(awake && shows(Panel::Files), cx);
@@ -3387,7 +3340,6 @@ impl Workspace {
             (&ShowSessions as &dyn Action, Panel::Sessions),
             (&ShowGit, Panel::Git),
             (&ShowScripts, Panel::Scripts),
-            (&ShowDebug, Panel::Debug),
             (&ShowGroups, Panel::Groups),
         ] {
             element = Self::acts(element, action, panel, cx, Self::show_panel);

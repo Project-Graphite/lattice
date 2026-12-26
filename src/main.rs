@@ -14,7 +14,6 @@ mod cards;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;
-mod debug;
 mod direct;
 mod discord;
 mod docks;

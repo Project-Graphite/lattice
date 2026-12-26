@@ -24,7 +24,6 @@ A line you leave out has its usual value, and Lattice adds it again the next tim
 | `editor.brackets` | `true` | Brackets have a colour for how deep they are |
 | `beacon_inside` | `true` | Runs Beacon inside Lattice when the Beacon app is closed. Without it, running Claude Code sessions show up but can't be answered here |
 | `language.servers` | `{}` | Your own [language servers](#language-servers) |
-| `debug.adapters` | `{}` | Your own [debuggers](../README.md#add-a-debugger) |
 
 The editor's switches are also in the **…** menu of an open file.
 
@@ -98,7 +97,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | Setting | Usual value | What it does |
 | --- | --- | --- |
 | `fetch_by_itself` | `false` | Fetches from the remote in the background. Switch it in the Git panel |
-| `language.trusted` | `{}` | The folders where you allowed or refused language servers and debuggers |
+| `language.trusted` | `{}` | The folders where you allowed or refused language servers |
 | `discord.agents` | `true` | With the Discord mod on, your profile names the agents that work. Switch this and the nine below under the mod in **Customise** |
 | `discord.models` | `false` | Also names their models |
 | `discord.tokens` | `false` | Also shows how many tokens you used today |

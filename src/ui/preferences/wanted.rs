@@ -381,15 +381,7 @@ mod tests {
         let settings = serde_json::to_value(Settings::default()).unwrap();
         for (name, value) in settings.as_object().unwrap() {
             let inner = value.as_object().filter(|_| {
-                [
-                    "editor",
-                    "language",
-                    "debug",
-                    "custom",
-                    "workspaces",
-                    "discord",
-                ]
-                .contains(&name.as_str())
+                ["editor", "language", "custom", "workspaces", "discord"].contains(&name.as_str())
             });
             let keys = match inner {
                 Some(inner) => inner.keys().map(|key| format!("{name}.{key}")).collect(),

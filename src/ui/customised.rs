@@ -536,7 +536,6 @@ impl Hub {
             item("search", IconName::Search, "Search", "files"),
             item("git", IconName::GitBranch, "Git", "git"),
             item("scripts", IconName::Play, "Scripts", "scripts"),
-            item("debug", IconName::Bug, "Debug", "debug"),
             item("groups", IconName::Boxes, "Groups", "groups"),
         ];
         top.retain(|item| item.key != "sessions" || sessions);
