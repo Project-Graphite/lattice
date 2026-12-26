@@ -104,11 +104,14 @@ fn line_of(step: &Step) -> String {
     let paths = step.changes.iter().map(|change| change.path.as_str());
     let paths = paths.collect::<Vec<_>>().join(", ");
     let line = if paths.is_empty() {
-        redact(&step.line())
+        step.line()
     } else {
         format!("{}: {paths}", step.name)
     };
-    let mut line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line = redact(&line)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if line.len() > LONGEST_STEP {
         line.truncate(line.floor_char_boundary(LONGEST_STEP));
         line += " …";
@@ -125,7 +128,7 @@ fn line_of(step: &Step) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::steps::Outcome;
+    use crate::agents::steps::{Change, Outcome};
     use crate::agents::{Agent, Origin};
     use crate::files;
     use crate::ui::asker::{About, Asker};
@@ -186,6 +189,9 @@ mod tests {
                 "# The garden gate\n\nA conversation between a user and Claude Code, with one line for each step Claude Code took.\n\n## User\n\nOil the hinge with {masked}\n\nPicture: {picture}\n\n## Claude Code\n\n- Bash: oil hinge (failed)\n\nIt opens again\n"
             )
         );
+        let mut step = Step::new("", "Edit", &json!({}));
+        step.changes = vec![Change::made("/garden/API_TOKEN=plum/gate.txt", "shut")];
+        assert_eq!(line_of(&step), "- Edit: /garden/API_TOKEN=***");
         read.entries.push(Entry::User("plum ".repeat(LONGEST)));
         let text = told(&read).unwrap();
         assert!(text.contains("The oldest part is left out."));

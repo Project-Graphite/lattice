@@ -1,7 +1,7 @@
 use super::links::open_link;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, button, spawn_then};
-use super::request_body::{Body, facts, has_secrets, hide, small};
+use super::request_body::{Body, facts, has_secrets, small};
 use super::viewer::media::linked;
 use super::{Hub, icon, now_ms, tool};
 use crate::agents::Agent;
@@ -10,7 +10,7 @@ use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{corner, ink, mono};
-use beacon_core::{Decision, PendingDecision, PermissionKind, Request};
+use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -320,7 +320,7 @@ impl RequestCard {
 
     fn readable(&self, text: &str) -> String {
         if self.masked {
-            hide(text)
+            redact(text)
         } else {
             text.to_owned()
         }

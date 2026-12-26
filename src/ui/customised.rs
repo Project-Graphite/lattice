@@ -654,8 +654,18 @@ impl Hub {
         if on_the_bar {
             self.put_at(key, end, cx);
         }
-        let beside = onto.and_then(|(onto, after)| self.landing(key, onto, after, panel));
-        self.arrange(key, panel, area, beside.as_deref(), cx);
+        let named = if panel { place_of(key) } else { key };
+        let beside = onto.and_then(|(onto, after)| {
+            let onto = match onto {
+                _ if onto == key => named,
+                _ if on_the_bar => onto,
+                _ => place_of(onto),
+            };
+            let places = self.rail_places();
+            let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
+            custom::landing(&shown, named, onto, after).map(str::to_owned)
+        });
+        self.put_beside(key, named, area, beside.as_deref(), cx);
         (panel, area)
     }
 
@@ -672,18 +682,10 @@ impl Hub {
             .collect()
     }
 
-    fn landing(&self, key: &str, onto: &str, after: bool, panel: bool) -> Option<String> {
+    fn reorder_rail(&self, place: &str, onto: Option<&str>) -> Vec<String> {
         let places = self.rail_places();
         let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
-        let named = |key| if panel { place_of(key) } else { key };
-        custom::landing(&shown, named(key), named(onto), after).map(str::to_owned)
-    }
-
-    fn reorder_rail(&self, key: &str, onto: Option<&str>, panel: bool) -> Vec<String> {
-        let places = self.rail_places();
-        let shown = places.iter().map(String::as_str).collect::<Vec<_>>();
-        let named = |key| if panel { place_of(key) } else { key };
-        let mut order = custom::dropped(&shown, named(key), onto.map(named));
+        let mut order = custom::dropped(&shown, place, onto);
         let away = self
             .settings
             .custom
@@ -715,7 +717,19 @@ impl Hub {
         onto: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let order = self.reorder_rail(key, onto, panel);
+        let named = |key| if panel { place_of(key) } else { key };
+        self.put_beside(key, named(key), area, onto.map(named), cx);
+    }
+
+    fn put_beside(
+        &mut self,
+        key: &str,
+        place: &str,
+        area: Area,
+        onto: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.reorder_rail(place, onto);
         let key = key.to_owned();
         self.change_custom(
             |custom| {

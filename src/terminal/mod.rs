@@ -155,7 +155,7 @@ pub struct Terminal {
     pub typed: bool,
     pub sent: bool,
     drafted: bool,
-    held: Option<(Agent, String)>,
+    held: Option<held::Held>,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,

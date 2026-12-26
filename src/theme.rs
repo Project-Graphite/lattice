@@ -145,6 +145,10 @@ impl Colours {
             }
             self.named.insert(name.clone(), colour);
         }
+        let [accent, words] = ["accent", "on_accent"].map(|name| self.number(name));
+        if look.contains_key("accent") && contrast(accent, words) < 4.5 {
+            self.set("on_accent", words_on(accent));
+        }
         let [band, words] = ["yours", "yours_text"].map(|name| self.number(name));
         if contrast(band, words) < 4.5 {
             let words = if look.contains_key("yours_text") {
@@ -310,9 +314,14 @@ impl Source {
         } else {
             source
         };
+        let over = |side: OwnSide, usual| match far_from(side.background.0) {
+            _ if theme != ThemeName::Own => usual,
+            0 => &look.light,
+            _ => &look.dark,
+        };
         Self {
-            dark: source.dark.under(&look.dark),
-            light: source.light.under(&look.light),
+            dark: source.dark.under(over(look.own.dark, &look.dark)),
+            light: source.light.under(over(look.own.light, &look.light)),
             ..source
         }
     }
@@ -555,6 +564,42 @@ mod tests {
         let source = Source::of(ThemeName::Moss, &look);
         assert_eq!(source.dark.hex("$yours"), "#FFD000");
         assert_eq!(source.dark.hex("$yours_text"), "#102030");
+    }
+
+    #[test]
+    fn an_accent_can_be_read_on_a_theme_of_your_own() {
+        for ((_, accent), background) in Accent::CHOICES
+            .into_iter()
+            .flat_map(|accent| [0, 0x80_8080, 0xFF_FFFF].map(|behind| (accent, Colour(behind))))
+        {
+            let picked = OwnSide {
+                background,
+                accent: Colour(0xFF_FFFF),
+            };
+            let mut look = Look {
+                own: OwnTheme {
+                    dark: picked,
+                    light: picked,
+                },
+                ..Look::default()
+            };
+            tint(&mut look, accent);
+            let source = Source::of(ThemeName::Own, &look);
+            for side in [&source.dark, &source.light] {
+                let of = |name: &str| side.hex(&format!("${name}"));
+                for (words, behind, least) in [
+                    ("on_accent", "accent", 4.5),
+                    ("mark", "surface", 3.),
+                    ("link", "background", 4.5),
+                ] {
+                    let contrast = contrast(&of(words), &of(behind));
+                    assert!(
+                        contrast >= least,
+                        "{words} on {behind} with {background:?} and {accent:?}: {contrast:.1}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

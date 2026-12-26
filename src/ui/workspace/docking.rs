@@ -1617,6 +1617,12 @@ mod tests {
             rail(&mut window)[0],
             ["web", "files", "search", "git", "groups", "usage"]
         );
+        drag(&mut window, above(1., 0.), upward(2.));
+        release(&mut window, (22., 733. - 2. * 38. - 8.));
+        assert_eq!(
+            rail(&mut window)[1],
+            ["sessions", "strata", "files", "notes", "table", "customise"]
+        );
         workspace.update_in(&mut window, |this, window, cx| {
             let customise = SharedString::from("customise");
             this.move_item(

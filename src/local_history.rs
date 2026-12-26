@@ -108,14 +108,20 @@ struct Asked {
 
 fn ignored(path: &Path, why: Why) -> bool {
     static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
-    let Some(parent) = path.parent().filter(|parent| git::place(parent).is_some()) else {
+    let Some(parent) = path.parent() else {
         return false;
     };
-    let rules = path.ancestors().skip(1).filter_map(|folder| {
-        let rules = fs::metadata(folder.join(".gitignore"));
-        rules.and_then(|rules| rules.modified()).ok()
-    });
-    let rules = rules.max();
+    let Some(repository) = git::place(parent) else {
+        return false;
+    };
+    let shared = git::combine::folders(&repository).into_iter();
+    let rules = path
+        .ancestors()
+        .skip(1)
+        .map(|folder| folder.join(".gitignore"))
+        .chain(shared.map(|folder| folder.join("info").join("exclude")))
+        .filter_map(|rules| fs::metadata(rules).and_then(|rules| rules.modified()).ok())
+        .max();
     let mut asked = locked(&ASKED);
     asked.retain(|known| {
         known.at.elapsed() < ASKED_AGAIN
@@ -320,13 +326,18 @@ mod tests {
         let (data, log) = (root.join("data"), root.join("gate.log"));
         git::run(&root, &["init", "-q"]).unwrap();
         keep_bytes(&data, &log, b"open", Why::Outside).unwrap();
-        fs::write(root.join(".git/info/exclude"), "gate.log\n").unwrap();
+        let everywhere = root.join("everywhere");
+        fs::write(&everywhere, "gate.log\n").unwrap();
+        let everywhere = everywhere.to_string_lossy();
+        git::run(&root, &["config", "core.excludesFile", &everywhere]).unwrap();
         keep_bytes(&data, &log, b"shut", Why::Outside).unwrap();
         assert_eq!(versions(&data, &log).len(), 2);
-        fs::write(root.join(".gitignore"), "gate.log\n").unwrap();
-        for why in [Why::Outside, Why::Saved] {
-            keep_bytes(&data, &log, b"ajar", why).unwrap();
-            assert_eq!(versions(&data, &log).len(), 2);
+        for rules in [".git/info/exclude", ".gitignore"] {
+            fs::write(root.join(rules), "gate.log\n").unwrap();
+            for why in [Why::Outside, Why::Saved] {
+                keep_bytes(&data, &log, b"ajar", why).unwrap();
+                assert_eq!(versions(&data, &log).len(), 2);
+            }
         }
         fs::remove_dir_all(root).unwrap();
     }

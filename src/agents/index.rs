@@ -309,16 +309,18 @@ impl Library {
                 Some((distro.name, home, distro.generation))
             })
             .collect::<Vec<_>>();
-        let (mut found, mut read) = (HashMap::new(), Vec::new());
-        self.find(&self.home, agents, &mut found, &mut read);
+        let (mut found, mut read, mut missed) = (HashMap::new(), Vec::new(), Vec::new());
+        self.find(&self.home, agents, &mut found, &mut read, &mut missed);
         for (_, home, _) in &due {
-            self.find(home, &Agent::ALL, &mut found, &mut read);
+            self.find(home, &Agent::ALL, &mut found, &mut read, &mut missed);
         }
+        let holds =
+            |roots: &[PathBuf], path: &Path| roots.iter().any(|root| path.starts_with(root));
         let gone = self
             .files
             .extract_if(|path, _| {
                 !found.contains_key(path)
-                    && (read.iter().any(|root| path.starts_with(root))
+                    && (holds(&read, path) && !holds(&missed, path)
                         || wsl::split(path).is_some_and(|(name, _)| wsl::gone(&name)))
             })
             .collect::<Vec<_>>();
@@ -427,6 +429,7 @@ impl Library {
         agents: &[Agent],
         found: &mut HashMap<PathBuf, Found>,
         read: &mut Vec<PathBuf>,
+        missed: &mut Vec<PathBuf>,
     ) {
         let is_wanted = |agent| agents.contains(&agent) && !self.left.out(agent);
         let gemini = home.join(".gemini");
@@ -436,7 +439,7 @@ impl Library {
             (Agent::Codex, home.join(".codex").join("archived_sessions")),
         ] {
             if is_wanted(agent) && is_in_reach(&root) {
-                walk(&root, agent, found);
+                walk(&root, agent, found, missed);
                 read.push(root);
             }
         }
@@ -674,14 +677,23 @@ fn is_in_reach(folder: &Path) -> bool {
     }
 }
 
-fn walk(folder: &Path, agent: Agent, found: &mut HashMap<PathBuf, Found>) {
-    for entry in files::entries(folder) {
+fn walk(
+    folder: &Path,
+    agent: Agent,
+    found: &mut HashMap<PathBuf, Found>,
+    missed: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return missed.push(folder.to_owned());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
         let Ok(metadata) = entry.metadata() else {
+            missed.push(path);
             continue;
         };
-        let path = entry.path();
         if metadata.is_dir() {
-            walk(&path, agent, found);
+            walk(&path, agent, found, missed);
         } else if path
             .extension()
             .is_some_and(|extension| extension == "jsonl")
@@ -895,6 +907,43 @@ mod tests {
         assert!(is_in_reach(&project.join("never").join("made")));
         assert!(!is_in_reach(&database));
         assert!(!is_in_reach(Path::new(r"\\?\Volume{0}\projects")));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sessions_in_a_folder_that_cannot_be_read_stay() {
+        let home = std::env::temp_dir().join(format!("lattice-locked-{}", std::process::id()));
+        let project = home.join(".claude").join("projects").join("C--gate");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("one.jsonl"), reply("one", 1) + "\n").unwrap();
+        let mut library =
+            Library::open(home.clone(), &home.join("index.db"), Left::default()).unwrap();
+        let mut known = || {
+            let index = library.refresh(&Agent::ALL, &Mailbox::new()).unwrap();
+            index.sessions.len()
+        };
+        let set = |access: &[&str]| {
+            let mut icacls = std::process::Command::new("icacls");
+            assert!(
+                icacls
+                    .arg(&project)
+                    .args(access)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        assert_eq!(known(), 1);
+        set(&["/deny", "*S-1-1-0:(RD)"]);
+        let locked = fs::read_dir(&project).is_err();
+        let count = known();
+        set(&["/remove:d", "*S-1-1-0"]);
+        assert_eq!((locked, count, known()), (true, 1, 1));
+        fs::remove_file(project.join("one.jsonl")).unwrap();
+        assert_eq!(known(), 0);
+        drop(library);
         fs::remove_dir_all(home).unwrap();
     }
 

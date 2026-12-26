@@ -1,5 +1,6 @@
 use super::ago;
 use crate::files;
+use crate::risk::SCRIPTS;
 use crate::theme::{corner, ink, mono};
 use beacon_core::{PendingDecision, redact, redact_json};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
@@ -42,7 +43,7 @@ pub fn has_secrets(request: &PendingDecision) -> bool {
     hide_in("", &asked) != asked
 }
 
-pub fn hide(text: &str) -> String {
+fn hide(text: &str) -> String {
     let redacted = redact(text);
     let mut pieces = redacted.split("***").peekable();
     let mut shown = pieces.next().unwrap_or_default().to_owned();
@@ -63,14 +64,8 @@ pub fn hide(text: &str) -> String {
 fn hide_in(name: &str, value: &Value) -> Value {
     let redacted = redact_json(name, value);
     match value {
-        _ if redacted == "***" => {
-            if written(value).contains(CODE) {
-                value.clone()
-            } else {
-                redacted
-            }
-        }
-        Value::String(text) => Value::from(hide(text)),
+        _ if redacted == "***" => redacted,
+        Value::String(text) if SCRIPTS.contains(&name) => Value::from(hide(text)),
         Value::Array(items) => items.iter().map(|item| hide_in(name, item)).collect(),
         Value::Object(fields) => fields
             .iter()
@@ -393,10 +388,20 @@ mod tests {
         ] {
             assert_eq!(hide(command), shown);
         }
-        let input = json!({ "gates": [{ "key": "plum" }, { "key": "`node gate.js`" }] });
+        let ran = "API_KEY=`node gate.js` npm test";
+        let key = "-----BEGIN PRIVATE KEY-----\nplum\n-----END PRIVATE KEY-----";
+        let input = json!({
+            "command": ran,
+            "steps": [{ "script": ran }, { "key": "plum\npear" }],
+            "content": format!("{key}\npassword=plum;gate=open"),
+        });
         assert_eq!(
             hide_in("", &input),
-            json!({ "gates": [{ "key": "***" }, { "key": "`node gate.js`" }] })
+            json!({
+                "command": ran,
+                "steps": [{ "script": ran }, { "key": "***" }],
+                "content": "-----BEGIN PRIVATE KEY-----***\npassword=***",
+            })
         );
     }
 
