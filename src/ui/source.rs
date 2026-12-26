@@ -309,12 +309,14 @@ impl SourcePanel {
             this._reading = None;
             match found {
                 Ok(repository) => {
+                    if this.problem.take().is_some() {
+                        cx.notify();
+                    }
                     if this.repository.as_ref() != Some(&repository) {
                         this.arrange(&repository);
                         this.repository = Some(repository);
                         cx.notify();
                     }
-                    this.problem = None;
                     if this._watching.is_some() {
                         this.read_pulls(false, cx);
                     }
@@ -905,6 +907,11 @@ impl SourcePanel {
         Some(shown.on_click(clicked).into_any_element())
     }
 
+    fn trouble(&self, cx: &App) -> Option<Div> {
+        let problem = self.problem.clone()?;
+        Some(div().p_3().child(heading(problem, cx)))
+    }
+
     fn top(&self, repository: &Repository, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let status = &repository.status;
@@ -1139,38 +1146,39 @@ impl Render for SourcePanel {
                     None,
                     cx,
                 )),
-                (Some(repository), _) => this.child(self.top(&repository, cx)).child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .key_context("GitList")
-                        .track_focus(&self.focus)
-                        .on_key_down(cx.listener(Self::key))
-                        .on_prepaint({
-                            let list_at = self.list_at.clone();
-                            move |bounds, _, _| list_at.set(bounds.origin)
-                        })
-                        .child(
-                            uniform_list(
-                                "changes",
-                                self.lines.len(),
-                                cx.processor(|this, range: Range<usize>, _, cx| {
-                                    range
-                                        .map(|index| {
-                                            this.line(index, cx)
-                                                .unwrap_or_else(|| div().into_any_element())
-                                        })
-                                        .collect()
-                                }),
-                            )
-                            .track_scroll(&self.scroll)
-                            .size_full()
-                            .py_1(),
-                        ),
-                ),
-                (None, _) => this.when_some(self.problem.clone(), |this, problem| {
-                    this.child(div().p_3().child(heading(problem, cx)))
-                }),
+                (Some(repository), _) => this
+                    .child(self.top(&repository, cx))
+                    .children(self.trouble(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .key_context("GitList")
+                            .track_focus(&self.focus)
+                            .on_key_down(cx.listener(Self::key))
+                            .on_prepaint({
+                                let list_at = self.list_at.clone();
+                                move |bounds, _, _| list_at.set(bounds.origin)
+                            })
+                            .child(
+                                uniform_list(
+                                    "changes",
+                                    self.lines.len(),
+                                    cx.processor(|this, range: Range<usize>, _, cx| {
+                                        range
+                                            .map(|index| {
+                                                this.line(index, cx)
+                                                    .unwrap_or_else(|| div().into_any_element())
+                                            })
+                                            .collect()
+                                    }),
+                                )
+                                .track_scroll(&self.scroll)
+                                .size_full()
+                                .py_1(),
+                            ),
+                    ),
+                (None, _) => this.children(self.trouble(cx)),
             })
     }
 }

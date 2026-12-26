@@ -449,6 +449,63 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_commit_takes_only_its_own_message_and_a_git_problem_is_told(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-newer-{}", std::process::id()));
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for root in [&first, &second] {
+            begin(root);
+        }
+        fs::write(first.join("plums.md"), "ripe").unwrap();
+        let (desk, panel, window) = open(&folder, cx);
+        for (typed, left) in [("plums", ""), ("plums and pears", "plums and pears")] {
+            panel.update_in(window, |panel, window, cx| {
+                let committed = ("Committing", "Committed");
+                let root = first.clone();
+                panel.record(
+                    root,
+                    "plums".to_owned(),
+                    committed,
+                    |_, _| Ok(()),
+                    window,
+                    cx,
+                );
+                let message = panel.message.clone();
+                message.update(cx, |message, cx| message.set_value(typed, window, cx));
+                panel.pick_repository(second.clone(), window, cx);
+            });
+            window.run_until_parked();
+            panel.update_in(window, |panel, window, cx| {
+                panel.pick_repository(first.clone(), window, cx);
+                assert_eq!(panel.message.read(cx).value(), left);
+            });
+            window.run_until_parked();
+        }
+        let head = first.join(".git").join("HEAD");
+        let held = fs::read(&head).unwrap();
+        for breaks in [true, false] {
+            if breaks {
+                fs::remove_file(&head).unwrap();
+            } else {
+                fs::write(&head, &held).unwrap();
+            }
+            panel.update(window, |panel, cx| panel.refresh(cx));
+            window.run_until_parked();
+            panel.read_with(window, |panel, _| {
+                assert!(panel.repository.is_some());
+                assert_eq!(panel.problem.is_some(), breaks);
+            });
+        }
+        drop((desk, panel));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        let started = Instant::now();
+        while fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+    }
+
+    #[gpui_kit::test]
     fn each_repository_in_a_folder_keeps_its_own_changes_and_message(cx: &mut TestAppContext) {
         let folder = std::env::temp_dir().join(format!("lattice-nearby-{}", std::process::id()));
         let [first, second] = ["first", "second"].map(|name| folder.join(name));

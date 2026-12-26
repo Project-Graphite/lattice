@@ -707,7 +707,8 @@ impl SourcePanel {
             doing,
             move |root| job(&root, &given),
             move |this, (), window, cx| {
-                this.messages.remove(&recorded);
+                this.messages
+                    .retain(|root, kept| *root != recorded || kept.trim() != message);
                 this.message.update(cx, |state, cx| {
                     if state.value().trim() == message {
                         state.set_value("", window, cx);
