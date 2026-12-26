@@ -47,6 +47,8 @@ pub enum Event {
     Offers(Offers),
     Over(Ending),
     Left(Option<u64>),
+    Fills(Vec<(String, u64)>),
+    Servers(Vec<(String, String)>),
     Problem(String),
     Gone(Option<String>),
 }
@@ -88,6 +90,8 @@ pub enum Answer {
 pub struct Status {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub ultracode: Option<bool>,
+    pub speed: Option<String>,
     pub mode: Option<String>,
     pub used: Option<u64>,
     pub window: Option<u64>,
@@ -99,6 +103,8 @@ impl Status {
     pub fn take(&mut self, new: Self) {
         self.model = new.model.or(self.model.take());
         self.effort = new.effort.or(self.effort.take());
+        self.ultracode = new.ultracode.or(self.ultracode);
+        self.speed = new.speed.or(self.speed.take());
         self.mode = new.mode.or(self.mode.take());
         self.used = new.used.or(self.used);
         self.window = new.window.or(self.window);
@@ -125,9 +131,12 @@ impl Offers {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub key: String,
+    pub id: String,
     pub name: String,
     pub about: String,
     pub efforts: Vec<String>,
+    pub has_ultracode: bool,
+    pub speeds: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -151,6 +160,7 @@ pub enum Command {
         answer: Answer,
     },
     Set(Status),
+    Look,
     Front(bool),
     Name(String),
     End,

@@ -413,6 +413,7 @@ impl Antigravity {
             key: choice.key,
             name: choice.name,
             about: choice.about,
+            ..Model::default()
         }
     }
 
@@ -891,7 +892,7 @@ impl Protocol for Antigravity {
             }
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.answer(&key, answer, out),
-            Command::Front(_) | Command::Name(_) | Command::End => {}
+            Command::Look | Command::Front(_) | Command::Name(_) | Command::End => {}
         }
     }
 }

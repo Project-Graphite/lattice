@@ -116,6 +116,24 @@ pub struct Codex {
     is_retrying: bool,
 }
 
+pub fn models(said: &Value) -> Vec<Model> {
+    list(&said["data"])
+        .filter(|model| model["hidden"] != true)
+        .map(|model| Model {
+            key: text(&model["id"]),
+            name: text(&model["displayName"]),
+            about: text(&model["description"]),
+            efforts: list(&model["supportedReasoningEfforts"])
+                .map(|effort| text(&effort["reasoningEffort"]))
+                .collect(),
+            speeds: list(&model["serviceTiers"])
+                .map(|tier| (text(&tier["id"]), text(&tier["name"])))
+                .collect(),
+            ..Model::default()
+        })
+        .collect()
+}
+
 fn settings(said: &Value) -> Status {
     let sandbox = match &said["sandbox"] {
         Value::Null => &said["sandboxPolicy"],
@@ -137,6 +155,7 @@ fn settings(said: &Value) -> Status {
             .as_str()
             .or(said["effort"].as_str())
             .map(str::to_owned),
+        speed: Some(text(&said["serviceTier"])),
         mode: Some(mode.to_owned()),
         ..Status::default()
     }
@@ -400,6 +419,12 @@ impl Codex {
                 params[name] = value.as_str().into();
             }
         }
+        if let Some(speed) = &wanted.speed {
+            params["serviceTier"] = match speed.as_str() {
+                "" => Value::Null,
+                speed => speed.into(),
+            };
+        }
         if let Some(mode) = &wanted.mode {
             params["collaborationMode"] = json!({
                 "mode": if mode == PLAN { PLAN } else { "default" },
@@ -482,17 +507,8 @@ impl Codex {
                     self.now.effort = self.now.model.as_deref().and_then(|now| self.usual(now));
                     out.tell(Event::Status(self.now.clone()));
                 }
-                let models = self.models.iter().filter(|model| model["hidden"] != true);
-                let models = models.map(|model| Model {
-                    key: text(&model["id"]),
-                    name: text(&model["displayName"]),
-                    about: text(&model["description"]),
-                    efforts: list(&model["supportedReasoningEfforts"])
-                        .map(|effort| text(&effort["reasoningEffort"]))
-                        .collect(),
-                });
                 out.tell(Event::Offers(Offers {
-                    models: Some(models.collect()),
+                    models: Some(models(result)),
                     ..Offers::default()
                 }));
                 self.go_on(out);
@@ -615,6 +631,7 @@ impl Codex {
             }
             Command::Answer { .. }
             | Command::Stop
+            | Command::Look
             | Command::Front(_)
             | Command::Name(_)
             | Command::End => false,
@@ -1213,7 +1230,7 @@ impl Protocol for Codex {
                     self.ask(Asking::Change, "thread/settings/update", params, out);
                 }
             }
-            Command::Front(_) | Command::Name(_) | Command::End => {}
+            Command::Look | Command::Front(_) | Command::Name(_) | Command::End => {}
         }
     }
 }

@@ -48,6 +48,14 @@ async function measure($) {
   tell({ k: 'usage', tokens: context.tokens, window: context.window, usd: cost?.usd })
 }
 
+async function look($) {
+  const { context } = await $.session.usage({ breakdown: 'summary' })
+  const kinds = context.breakdown?.categories.filter(({ kind }) => kind === 'used') ?? []
+  tell({ k: 'fills', list: kinds.map(({ name, tokens }) => [name, tokens]) })
+  const servers = (await $.state.get({ plugin: 'engine', key: 'servers' })).value ?? []
+  tell({ k: 'servers', list: servers.map(({ name, state }) => [name, state]) })
+}
+
 async function introduce($) {
   mode = (await $.state.get({ plugin: 'engine', key: 'mode' })).value
   tell({ k: 'session', id: await $.session.id(), model: await $.session.model(), mode })
@@ -114,9 +122,10 @@ async function write($, mine) {
 
 async function listen($, mine) {
   while (line === mine) {
-    const { front, stop, name } = await post($, { role: 'hear', front: isInFront })
+    const { front, stop, name, look: looks } = await post($, { role: 'hear', front: isInFront })
     isInFront = front
     if (name) void $.command.run({ command: 'rename', args: name }).catch(() => {})
+    if (looks) void look($).catch(() => {})
     if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
   }
 }
@@ -226,6 +235,14 @@ export function register(on) {
       if (e.agentId === undefined) tell({ k: 'saved' })
       if (door === 'command') tell({ k: 'left' }, e.agentId)
       return kept
+    })
+  }
+
+  for (const door of ['command', 'notice']) {
+    on('session.append', { door }, ($, e, next) => {
+      const said = e.message.content.find(({ text }) => text?.startsWith('<local-command-stdout>'))
+      if (said) tell({ k: 'ran', text: said.text }, e.agentId)
+      return next(e)
     })
   }
 

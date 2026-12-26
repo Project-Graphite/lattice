@@ -25,7 +25,47 @@ const FILES: [(&str, &str); 3] = [
         include_str!("../../assets/claude/hooks/register.js"),
     ),
 ];
-const STAYS: [&str; 4] = ["compact", "clear", "init", "review"];
+const STAYS: [&str; 27] = [
+    "compact",
+    "clear",
+    "init",
+    "review",
+    "batch",
+    "claude-api",
+    "claude-approvals",
+    "code-review",
+    "dataviz",
+    "debug",
+    "deep-research",
+    "design-sync",
+    "fewer-permission-prompts",
+    "insights",
+    "keybindings-help",
+    "loop",
+    "plugin-authoring",
+    "recap",
+    "reload-plugins",
+    "reload-skills",
+    "run",
+    "run-skill-generator",
+    "security-review",
+    "simplify",
+    "update-config",
+    "verify",
+    "workflow-authoring",
+];
+pub const SAY_ONE_LINE: [&str; 10] = [
+    "autocompact",
+    "color",
+    "config",
+    "effort",
+    "fast",
+    "goal",
+    "mcp",
+    "model",
+    "output-style",
+    "rename",
+];
 const REFUSED: &str = "The user refused this in Lattice";
 
 pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> {
@@ -140,6 +180,30 @@ impl Told {
                 })]
             }
             Some("left") => vec![Event::Left(said["count"].as_u64())],
+            Some("fills") => {
+                let fills = pairs(said).map(|(name, tokens)| Some((name, tokens.as_u64()?)));
+                vec![Event::Fills(fills.flatten().collect())]
+            }
+            Some("servers") => {
+                let servers = pairs(said).map(|(name, state)| (name, super::text(state)));
+                vec![Event::Servers(servers.collect())]
+            }
+            Some("ran") => {
+                let ran = text("text");
+                let [fast, usual, ultracode, plain] = [
+                    "Fast mode ON",
+                    "Fast mode OFF",
+                    "Ultracode on",
+                    "Ultracode off",
+                ]
+                .map(|words| ran.contains(words));
+                let speed = fast.then(|| "on".to_owned());
+                vec![Event::Status(Status {
+                    speed: speed.or(usual.then(String::new)),
+                    ultracode: (ultracode || plain).then_some(ultracode),
+                    ..Status::default()
+                })]
+            }
             Some("saved") => vec![Event::Saved],
             Some("plan") => vec![Event::Plan(text("text"))],
             Some("state") => vec![Event::AsksInTerminal(said["status"] == "waiting")],
@@ -171,6 +235,10 @@ impl Told {
             _ => Vec::new(),
         }
     }
+}
+
+fn pairs(said: &Value) -> impl Iterator<Item = (String, &Value)> {
+    list(&said["list"]).map(|pair| (text(&pair[0]), &pair[1]))
 }
 
 fn status(said: &Value) -> Status {
@@ -289,6 +357,58 @@ mod tests {
         let hear = |said: Value| Told::default().hear(&said);
         assert_eq!(hear(json!({"k":"left","count":2})), [Event::Left(Some(2))]);
         assert_eq!(hear(json!({"k":"left"})), [Event::Left(None)]);
+    }
+
+    #[test]
+    fn a_look_tells_what_fills_the_context_and_how_the_servers_stand() {
+        let hear = |said: Value| Told::default().hear(&said);
+        assert_eq!(
+            hear(json!({"k":"fills","list":[["Messages", 440], ["Skills", 9972]]})),
+            [Event::Fills(vec![
+                ("Messages".to_owned(), 440),
+                ("Skills".to_owned(), 9972)
+            ])]
+        );
+        assert_eq!(
+            hear(json!({"k":"servers","list":[["well","needs-auth"]]})),
+            [Event::Servers(vec![(
+                "well".to_owned(),
+                "needs-auth".to_owned()
+            )])]
+        );
+    }
+
+    #[test]
+    fn fast_and_ultracode_are_on_only_when_claude_says_so() {
+        let hear = |text: Value| Told::default().hear(&json!({"k":"ran","text":text}));
+        let status = |speed: Option<&str>, ultracode| {
+            [Event::Status(Status {
+                speed: speed.map(str::to_owned),
+                ultracode,
+                ..Status::default()
+            })]
+        };
+        assert_eq!(
+            hear(json!(
+                "Ultracode on (this session only): dynamic workflows on every task"
+            )),
+            status(None, Some(true))
+        );
+        assert_eq!(
+            hear(json!("Ultracode off. Effort stays high.")),
+            status(None, Some(false))
+        );
+        assert_eq!(hear(json!("Fast mode ON")), status(Some("on"), None));
+        assert_eq!(
+            hear(json!("Set model to Haiku 9 · Fast mode OFF")),
+            status(Some(""), None)
+        );
+        for refused in [
+            json!("Fast mode unavailable: not in your plan"),
+            Value::Null,
+        ] {
+            assert_eq!(hear(refused), status(None, None));
+        }
     }
 
     #[test]

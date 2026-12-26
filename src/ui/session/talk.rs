@@ -1,7 +1,9 @@
+use super::glance::Glance;
 use super::link::Notice;
 use super::{SessionEvent, SessionTab};
 use crate::agents::steps::Ending;
 use crate::agents::{Agent, launch};
+use crate::direct::claude::SAY_ONE_LINE;
 use crate::live::Activity;
 use crate::theme::{Ink, ink, mono};
 use crate::ui::cast::model_name;
@@ -12,7 +14,7 @@ use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
 use crate::ui::viewer::media::linked;
-use crate::ui::{icon, motion, now_ms, state_mark, tool};
+use crate::ui::{icon, motion, near_limit, now_ms, state_mark, tool};
 use crate::worktime::dollars;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
@@ -82,6 +84,7 @@ impl SessionTab {
                 ComposerEvent::Effort(effort) => {
                     this.pick_model(None, Some(effort.clone()), window, cx)
                 }
+                ComposerEvent::Speed(speed) => this.pick_speed(speed.clone(), window, cx),
                 ComposerEvent::Mode(mode) => this.pick_mode(mode.clone(), cx),
                 ComposerEvent::NextMode => this.next_mode(cx),
             },
@@ -155,7 +158,7 @@ impl SessionTab {
         }
     }
 
-    fn clear_box(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn clear_box(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, cx| composer.clear(window, cx));
         self.keep_draft(cx);
@@ -209,11 +212,12 @@ impl SessionTab {
     }
 
     fn answers_in_terminal(&self, text: &str) -> bool {
-        let name = text[1..].split_whitespace().next().unwrap_or_default();
+        let mut words = text[1..].split_whitespace();
+        let name = words.next().unwrap_or_default();
+        let is_answered = SAY_ONE_LINE.contains(&name) && words.next().is_some();
         let commands = self.direct.offers.commands.iter().flatten();
-        commands
-            .filter(|known| known.key == name)
-            .all(|known| known.opens_terminal)
+        let mut commands = commands.filter(|known| known.key == name);
+        !is_answered && commands.all(|known| known.opens_terminal)
     }
 
     fn written(&self, cx: &App) -> Option<Message> {
@@ -280,6 +284,9 @@ impl SessionTab {
                 Ok(()) => self.clear_box(window, cx),
                 Err(problem) => self.hub.fail(problem, cx),
             }
+            return;
+        }
+        if self.answer_here(&message, window, cx) {
             return;
         }
         if self.can_go_on(cx) {
@@ -394,7 +401,7 @@ impl SessionTab {
         if !here && !goes_on && path.is_none() {
             return None;
         }
-        let known = self.known(cx);
+        let (known, now) = (self.known(cx), self.direct.now());
         let is_working = self.is_working;
         let is_asking = self.activity(cx) == Some(Activity::NeedsYou);
         let is_claude = self.agent == Some(Agent::Claude);
@@ -406,6 +413,7 @@ impl SessionTab {
         Some(Situation {
             agent: self.agent,
             folder: self.cwd.clone(),
+            account: self.account.clone(),
             label: match path {
                 Some(PromptPath::Prefill) => "Open in VS Code",
                 Some(PromptPath::CopyAndJump) => "Copy and show its window",
@@ -434,6 +442,8 @@ impl SessionTab {
             model_name: known.model.as_deref().map(model_name),
             model: known.model,
             effort: known.effort,
+            ultracode: now.ultracode == Some(true),
+            speed: now.speed,
             mode: known.mode,
             size: self.look.0,
         })
@@ -794,16 +804,23 @@ impl SessionTab {
         costs.flatten().find(|cost| *cost > 0.)
     }
 
-    fn status_line(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
+    pub(super) fn fill(&self, cx: &App) -> Option<Fill> {
         let status = &self.direct.status;
         let window = self.record(cx).and_then(|record| record.tally.window);
         let window = window.or(status.window);
-        let fill = match status.used {
+        match status.used {
             Some(tokens) if tokens > 0 => Some(Fill { tokens, window }),
             _ => self.id.as_ref().and_then(|id| self.hub.read(cx).fill(id)),
-        };
-        let background = status.background.filter(|count| *count > 0);
+        }
+    }
+
+    fn status_line(&self, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let background = self.direct.status.background.filter(|count| *count > 0);
+        let model = self.known(cx).model.unwrap_or_default();
+        let plan = self
+            .plan(cx)
+            .and_then(|plan| near_limit::mark(&plan, &model, cx));
         let (at_work, words) = self.doing(cx);
         h_flex()
             .min_h(px(24.))
@@ -837,7 +854,17 @@ impl SessionTab {
                 self.cost(cx)
                     .map(|cost| div().flex_shrink_0().child(dollars(cost))),
             )
-            .children(fill.map(|fill| context::mark(fill, "status-context", cx)))
+            .children(plan.map(|plan| {
+                plan.on_click(cx.listener(|this, _, _, cx| this.turn_glance(Glance::Usage, cx)))
+            }))
+            .children(self.fill(cx).map(|fill| {
+                context::mark(fill, "status-context", cx)
+                    .pressable("What fills the context", ink)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.turn_glance(Glance::Context, cx);
+                    }))
+            }))
     }
 
     pub(super) fn turn_details(&mut self, cx: &mut Context<Self>) {
@@ -869,6 +896,7 @@ impl SessionTab {
                         .pt_3()
                         .pb_2()
                         .gap_1p5()
+                        .children(self.glance(cx))
                         .children(self.above(cx))
                         .child(self.composer.clone())
                         .child(self.status_line(cx)),

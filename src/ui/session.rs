@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 
 mod entries;
 mod finding;
+mod glance;
 mod heading;
 mod link;
 mod place;
@@ -47,6 +48,7 @@ mod sleep;
 mod talk;
 
 pub use entries::image_of;
+pub use glance::{standing, with_own};
 pub use link::Notice;
 
 use entries::{Row, Unfolded};
@@ -1579,7 +1581,13 @@ impl Render for SessionTab {
             })
             .on_key_down(cx.listener(Self::type_into_box))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let is_choosing = this.composer.read(cx).is_choosing();
                 let key = match event.keystroke.key.as_str() {
+                    "escape" if !is_choosing && this.reading && this.direct.glance.is_some() => {
+                        this.direct.glance = None;
+                        cx.notify();
+                        return cx.stop_propagation();
+                    }
                     "y" => "a",
                     "n" => "d",
                     digit if digit.parse::<u8>().is_ok() => digit,
