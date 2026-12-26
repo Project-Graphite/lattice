@@ -466,6 +466,11 @@ impl SessionsPanel {
         (off != px(0.)).then(|| div().w_full().relative().top(off.clamp(-most, most)))
     }
 
+    fn is_divided(&self, index: usize) -> bool {
+        let pair = self.lines.get(index..index + 2);
+        pair.is_some_and(|pair| !pair.iter().any(|line| matches!(line, Line::Header(..))))
+    }
+
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let hub = self.hub.read(cx);
         match self.lines[index].clone() {
@@ -1302,11 +1307,21 @@ impl Render for SessionsPanel {
                         |this, range: Range<usize>, window, cx| {
                             range
                                 .map(|index| {
-                                    let line = this.line(index, cx);
-                                    match this.gliding(index, window, cx) {
-                                        Some(moving) => moving.child(line).into_any_element(),
-                                        None => line,
-                                    }
+                                    this.gliding(index, window, cx)
+                                        .unwrap_or_else(|| div().w_full().relative())
+                                        .when(this.is_divided(index), |this| {
+                                            this.child(
+                                                div()
+                                                    .absolute()
+                                                    .bottom_0()
+                                                    .left_3()
+                                                    .right_3()
+                                                    .h(px(1.))
+                                                    .bg(ink.outline_strong.opacity(0.7)),
+                                            )
+                                        })
+                                        .child(this.line(index, cx))
+                                        .into_any_element()
                                 })
                                 .collect()
                         },
@@ -1395,6 +1410,30 @@ mod tests {
         look_for(&mut told, "p");
         told.until(|cx| panel.read_with(cx, |panel, _| panel.found == Found::default()));
         drop((panel, search, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_line_stands_only_between_two_sessions(cx: &mut TestAppContext) {
+        let told = Told::new("divided", cx);
+        let hub = told.hub.clone();
+        let panel = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub.clone()));
+            cx.new(|cx| SessionsPanel::new(desk, window, cx))
+        });
+        panel.update(told.cx, |panel, _| {
+            panel.lines = vec![
+                Line::Header("Now", 2),
+                Line::Live(0),
+                Line::Live(1),
+                Line::Header("Today", 1),
+                Line::Past(0),
+            ];
+            let divided = (0..5).filter(|at| panel.is_divided(*at));
+            assert_eq!(divided.collect::<Vec<_>>(), [1]);
+            panel.lines.clear();
+        });
+        drop((panel, hub));
         told.end();
     }
 }
