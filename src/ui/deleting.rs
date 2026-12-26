@@ -1,4 +1,4 @@
-use super::parts::{HubExt, spawn_then};
+use super::parts::{HubExt, plural};
 use super::{Hub, HubEvent, background, dialogs};
 use crate::agents::deleting::{self, Fate, fate};
 use crate::agents::{Agent, SessionRecord};
@@ -7,12 +7,13 @@ use crate::system::BIN;
 use gpui_kit::*;
 
 impl Hub {
-    fn held_open(&self, session: &SessionRecord, cx: &App) -> Option<&'static str> {
-        let id = &session.id;
-        if self.job(id).is_some_and(|job| job.running) {
-            return Some("It runs in the background. Stop it first, then delete it");
-        }
+    pub(super) fn has_copies(&self, id: &str) -> bool {
+        let copies = self.index.sessions.iter().filter(|known| known.id == id);
+        copies.count() > 1
+    }
 
+    pub(super) fn is_open(&self, session: &SessionRecord, cx: &App) -> bool {
+        let id = &session.id;
         let in_use = self
             .live
             .sessions
@@ -23,23 +24,61 @@ impl Hub {
                 session.agent == Agent::Claude
                     || matches!(live.activity, Activity::Working | Activity::NeedsYou)
             });
-        (self.runs_here(id, cx) || in_use)
+        self.runs_here(id, cx) || in_use
+    }
+
+    fn held_open(&self, session: &SessionRecord, cx: &App) -> Option<&'static str> {
+        if self.has_copies(&session.id) {
+            return Some("There is more than one copy of this session, so Lattice deletes none");
+        }
+        if self.job(&session.id).is_some_and(|job| job.running) {
+            return Some("It runs in the background. Stop it first, then delete it");
+        }
+        self.is_open(session, cx)
             .then_some("It is still open. Close it first, then delete it")
     }
 
     pub(super) fn delete_session(&mut self, session: SessionRecord, cx: &mut Context<Self>) {
-        if let Some(problem) = self.held_open(&session, cx) {
-            return self.fail(problem, cx);
-        }
-        self.say(format!("Deleting {}", session.title), cx);
-        let (home, deleted) = (self.paths.home.clone(), session.clone());
-        let deleting = async move { deleting::delete(&deleted, &home) };
-        spawn_then(cx, deleting, move |this, deleted, cx| match deleted {
-            Ok(()) => {
-                this.forget_session(&session, cx);
-                this.say(format!("Deleted {}", session.title), cx);
+        self.delete_sessions(vec![session], cx);
+    }
+
+    fn delete_sessions(&mut self, sessions: Vec<SessionRecord>, cx: &mut Context<Self>) {
+        let asked = sessions.len();
+        let what = match &sessions[..] {
+            [session] => session.title.clone(),
+            _ => plural(asked, "session"),
+        };
+        self.say(format!("Deleting {what}"), cx);
+        let home = self.paths.home.clone();
+        cx.spawn(async move |this, cx| {
+            let (mut deleted, mut problem) = (0, None);
+            for session in sessions {
+                let held = this.update(cx, |this, cx| this.held_open(&session, cx))?;
+                let told = match held {
+                    Some(held) => Err(held.to_owned()),
+                    None => {
+                        let (session, home) = (session.clone(), home.clone());
+                        cx.background_spawn(async move { deleting::delete(&session, &home) })
+                            .await
+                    }
+                };
+                match told {
+                    Ok(()) => {
+                        deleted += 1;
+                        this.update(cx, |this, cx| this.forget_session(&session, cx))?;
+                    }
+                    Err(told) => {
+                        problem.get_or_insert(told);
+                    }
+                }
             }
-            Err(problem) => this.fail(problem, cx),
+            this.update(cx, |this, cx| match problem {
+                None => this.say(format!("Deleted {what}"), cx),
+                Some(problem) if asked == 1 => this.fail(problem, cx),
+                Some(problem) => {
+                    this.fail(format!("Deleted {deleted} of {what}. {problem}"), cx);
+                }
+            })
         })
         .detach();
     }
@@ -53,6 +92,8 @@ impl Hub {
         self.state.archived.remove(id);
         self.state.kept.remove(id);
         self.state.drafts.remove(id);
+        self.state.names.remove(id);
+        self.state.unread.remove(id);
         for order in [&mut self.state.pinned_order, &mut self.state.session_order] {
             order.retain(|known| known != id);
         }
@@ -114,25 +155,212 @@ fn told(session: &SessionRecord, in_background: bool) -> String {
     format!("{title}\n\n{what}{job} Files it changed stay as they are.")
 }
 
-pub fn confirm(hub: &Entity<Hub>, session: SessionRecord, window: &mut Window, cx: &mut App) {
-    if let Some(problem) = hub.read(cx).held_open(&session, cx) {
-        return hub.fail(problem, cx);
-    }
-    let job = hub.read(cx).job(&session.id).cloned();
-    let text = told(&session, job.is_some());
-    let hub = hub.clone();
-    dialogs::after_menu(window, cx, move |window, cx| {
-        background::ask(
-            hub,
-            "Delete this session?",
-            text,
-            "Delete",
-            move |hub, window, cx| match job.clone() {
+fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
+    let counted = |wanted: Fate| {
+        let fates = sessions.iter().map(fate);
+        fates.filter(|fate| *fate == wanted).count()
+    };
+    let lines = [
+        (format!("To the {BIN}"), counted(Fate::Recycled)),
+        ("Deleted for good".to_owned(), counted(Fate::Destroyed)),
+        (
+            "Only out of Lattice, they stay in their app".to_owned(),
+            counted(Fate::LeftInItsApp),
+        ),
+        (
+            "Still open or in the background, so they stay".to_owned(),
+            held,
+        ),
+        ("In more than one copy, so they stay".to_owned(), copied),
+    ];
+    let lines = lines.iter().filter(|(_, count)| *count > 0);
+    let lines = lines.map(|(what, count)| format!("{what}: {count}\n"));
+    format!(
+        "{}\nNo agent can continue a deleted conversation. Files they changed stay as they are.",
+        lines.collect::<String>()
+    )
+}
+
+pub fn confirm(
+    hub: &Entity<Hub>,
+    mut sessions: Vec<SessionRecord>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let known = hub.read(cx);
+    if let [session] = &sessions[..] {
+        if let Some(problem) = known.held_open(session, cx) {
+            return hub.fail(problem, cx);
+        }
+        let session = session.clone();
+        let job = known.job(&session.id).cloned();
+        let text = told(&session, job.is_some());
+        let delete =
+            move |hub: &mut Hub, window: &mut Window, cx: &mut Context<Hub>| match job.clone() {
                 Some(job) => hub.remove_job(job, None, Some(session.clone()), window, cx),
                 None => hub.delete_session(session.clone(), cx),
-            },
-            window,
-            cx,
-        );
+            };
+        return ask(hub, "Delete this session?", text, delete, window, cx);
+    }
+    let asked = sessions.len();
+    sessions.retain(|session| !known.has_copies(&session.id));
+    let alone = sessions.len();
+    sessions.retain(|session| {
+        known.held_open(session, cx).is_none() && known.job(&session.id).is_none()
     });
+    if sessions.is_empty() {
+        if asked > 0 {
+            hub.fail(
+                "None can be deleted. They are still open, in the background or there more than once",
+                cx,
+            );
+        }
+        return;
+    }
+    let text = told_of(&sessions, alone - sessions.len(), asked - alone);
+    let delete = move |hub: &mut Hub, _: &mut Window, cx: &mut Context<Hub>| {
+        hub.delete_sessions(sessions.clone(), cx);
+    };
+    ask(hub, "Delete these sessions?", text, delete, window, cx);
+}
+
+fn ask(
+    hub: &Entity<Hub>,
+    title: &'static str,
+    text: String,
+    delete: impl Fn(&mut Hub, &mut Window, &mut Context<Hub>) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let hub = hub.clone();
+    dialogs::after_menu(window, cx, move |window, cx| {
+        background::ask(hub, title, text, "Delete", delete, window, cx);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::Origin;
+    use crate::ui::saying::tests::live;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::prelude::v1::test;
+    use std::rc::Rc;
+
+    fn record(id: &str, origin: Origin) -> SessionRecord {
+        SessionRecord {
+            id: id.to_owned(),
+            agent: Agent::Antigravity,
+            title: format!("Row {id}"),
+            cwd: None,
+            branch: None,
+            model: None,
+            updated_ms: 0,
+            origin,
+            archived: false,
+            transcript: PathBuf::from(
+                "antigravity/brain/row/.system_generated/logs/transcript.jsonl",
+            ),
+            tally: Default::default(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn several_sessions_are_deleted_together_and_an_open_one_stays(cx: &mut TestAppContext) {
+        let mut told = Told::new("delete-several", cx);
+        let hub = told.hub.clone();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let _heard = told.cx.update(|_, cx| {
+            let said = said.clone();
+            cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+                if let HubEvent::Said(text, _) = event {
+                    said.borrow_mut().push(text.to_string());
+                }
+            })
+        });
+        let rows = ["a", "b", "c", "d"].map(|id| record(id, Origin::App));
+        hub.update(told.cx, |hub, cx| {
+            hub.index.sessions = rows.to_vec();
+            hub.live.sessions = vec![live("c", Activity::Working, 1)];
+            hub.state.unread.extend(["a", "c"].map(str::to_owned));
+            hub.delete_sessions(rows[..3].to_vec(), cx);
+        });
+        told.until(|_| said.borrow().len() == 2);
+        let held = "It is still open. Close it first, then delete it";
+        assert_eq!(
+            *said.borrow(),
+            [
+                "Deleting 3 sessions".to_owned(),
+                format!("Deleted 2 of 3 sessions. {held}")
+            ]
+        );
+        hub.read_with(told.cx, |hub, _| {
+            let left = hub.index.sessions.iter().map(|session| &session.id);
+            assert_eq!(left.collect::<Vec<_>>(), ["c", "d"]);
+            assert_eq!(hub.state.deleted, ["a", "b"].map(str::to_owned).into());
+            assert_eq!(hub.state.unread, ["c".to_owned()].into());
+        });
+        drop(hub);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_with_a_copy_is_neither_deleted_nor_archived_in_codex(cx: &mut TestAppContext) {
+        let mut told = Told::new("delete-copies", cx);
+        let hub = told.hub.clone();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let _heard = told.cx.update(|_, cx| {
+            let said = said.clone();
+            cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+                if let HubEvent::Said(text, true) = event {
+                    said.borrow_mut().push(text.to_string());
+                }
+            })
+        });
+        let copies = ["Orchard", "Tidepool"].map(|distro| SessionRecord {
+            agent: Agent::Codex,
+            transcript: PathBuf::from(format!(r"\\wsl.localhost\{distro}\home\a.jsonl")),
+            ..record("a", Origin::Terminal)
+        });
+        hub.update(told.cx, |hub, cx| {
+            hub.index.sessions = copies.to_vec();
+            hub.delete_sessions(vec![copies[1].clone()], cx);
+        });
+        told.until(|_| said.borrow().len() == 1);
+        hub.update(told.cx, |hub, cx| {
+            assert_eq!(hub.index.sessions, copies);
+            assert!(hub.state.deleted.is_empty());
+            hub.set_archived(&["a".to_owned()].into(), true, cx);
+            assert!(!hub.is_in_codex_archive(&copies[0]));
+            hub.index.sessions[0].archived = true;
+            hub.leave_archive_to_codex(cx);
+            assert!(copies.iter().all(|copy| hub.is_archived(copy)));
+        });
+        told.cx.run_until_parked();
+        assert_eq!(
+            *said.borrow(),
+            [
+                "There is more than one copy of this session, so Lattice deletes none",
+                "Codex was not told about a session that it has more than one copy of",
+            ]
+        );
+        drop(hub);
+        told.end();
+    }
+
+    #[test]
+    fn what_becomes_of_several_sessions_is_said_before_they_are_deleted() {
+        let mut claude = record("a", Origin::Terminal);
+        claude.agent = Agent::Claude;
+        let said = told_of(&[claude.clone(), claude, record("b", Origin::App)], 1, 0);
+        assert_eq!(
+            said,
+            format!(
+                "To the {BIN}: 2\nOnly out of Lattice, they stay in their app: 1\nStill open or in the background, so they stay: 1\n\nNo agent can continue a deleted conversation. Files they changed stay as they are."
+            )
+        );
+    }
 }

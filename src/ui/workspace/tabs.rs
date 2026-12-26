@@ -4,6 +4,7 @@ use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::system::WINDOW_BUTTONS;
 use crate::theme::{corner, ink};
+use crate::ui::export::copy_menu;
 use crate::ui::groups::add_menu;
 use crate::ui::handover::continue_elsewhere;
 use crate::ui::motion::{fade, glide};
@@ -254,6 +255,8 @@ impl Workspace {
         let asleep = tab.face.asleep;
         let can_sleep = |view: &Entity<SessionTab>| view.read(cx).can_sleep(cx);
         let own = session.as_ref().and_then(|view| view.read(cx).id.clone());
+        let record = own.as_ref().and_then(|id| hub.read(cx).session(id));
+        let record = record.cloned();
         let hands_over = own.filter(|id| hub.read(cx).can_hand_over(id));
         let rests = session.filter(|view| asleep || can_sleep(view));
         PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -275,6 +278,17 @@ impl Workspace {
                     }))
                 })
                 .item(item(label, glyph, |this, id, _, cx| this.pin(id, cx)))
+                .when_some(record, |menu, record| {
+                    let rename = item("Rename…", IconName::SquarePen, Self::rename_session);
+                    copy_menu(
+                        menu.item(rename),
+                        &hub,
+                        Vec::new(),
+                        Some(record),
+                        window,
+                        cx,
+                    )
+                })
                 .when_some(rests, |menu, view| {
                     menu.item(if asleep {
                         entry(&view, "Wake", IconName::Play, |view, _, cx| view.wake(cx))
@@ -346,7 +360,7 @@ impl Workspace {
                         })
                 })
                 .when_some(member, |menu, member| {
-                    add_menu(menu.separator(), &hub, member, window, cx)
+                    add_menu(menu.separator(), &hub, vec![member], window, cx)
                 })
                 .when(!others.is_empty(), |menu| {
                     let this = this.clone();
@@ -403,6 +417,13 @@ impl Workspace {
                         .item(item("Close all", IconName::Close, Self::close_all))
                 })
         })
+    }
+
+    fn rename_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(Some(id), window, cx);
+        if let Some(View::Session(view)) = self.view(id) {
+            view.update(cx, |view, cx| view.rename(window, cx));
+        }
     }
 
     fn keep(&mut self, id: u64, cx: &mut Context<Self>) {

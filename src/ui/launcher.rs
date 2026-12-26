@@ -187,8 +187,9 @@ impl Launcher {
                     _ => Ok(launch::shell(Some(cwd), settings)),
                 };
                 let launch = launch.map(|mut launch| {
-                    let named = name.map(|name| ["--name".to_owned(), name]);
-                    launch.args.extend(named.into_iter().flatten());
+                    if let Some(name) = name {
+                        launch::give_name(&mut launch, name);
+                    }
                     launch
                 });
                 hub.open_in_windows_terminal(&wt, launch, cx);

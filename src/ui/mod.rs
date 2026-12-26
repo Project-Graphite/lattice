@@ -19,7 +19,9 @@ mod dialogs;
 mod drag;
 mod drives;
 mod explorer;
+mod export;
 mod file_history;
+mod filing;
 mod gathered;
 mod groups;
 mod handover;
@@ -30,6 +32,7 @@ mod linked;
 mod links;
 mod mod_panel;
 mod motion;
+mod naming;
 mod notes;
 mod notifier;
 mod palette;
@@ -240,6 +243,7 @@ pub enum HubEvent {
     Typed(String, String),
     Deliver(String, saying::Message),
     Interrupt(String),
+    Named(String, String),
     Wake(String),
     Folder(PathBuf),
     SettingsChanged,
@@ -264,6 +268,7 @@ pub struct Hub {
     pub jobs: Vec<Job>,
     in_wsl: Option<wsl::Agents>,
     pub naming: Option<String>,
+    to_codex: naming::ToCodex,
     pub indexer: Indexer,
     pub watcher: Watcher,
     remote: Option<Remote>,
@@ -373,6 +378,7 @@ impl Hub {
             jobs: Vec::new(),
             in_wsl: None,
             naming: None,
+            to_codex: naming::ToCodex::default(),
             indexer,
             watcher,
             remote: None,
@@ -413,6 +419,8 @@ impl Hub {
                 on_mail(indexed, cx, |this, mut updates, cx| {
                     this.index = updates.pop_back().unwrap_or_default();
                     this.leave_out_deleted();
+                    this.keep_names(cx);
+                    this.leave_archive_to_codex(cx);
                     if let Some(problem) = this.index.problem.clone() {
                         this.fail(format!("Session history: {problem}"), cx);
                     }
@@ -456,6 +464,7 @@ impl Hub {
         }
         self.leave_out_sleepers(&mut next);
         self.show_links(&mut next);
+        self.show_names(&mut next);
         live::sort(&mut next.sessions);
         let turns = |live: &Live| {
             live.sessions
@@ -661,7 +670,8 @@ impl Hub {
         {
             link.activity = Activity::Idle;
         }
-        let mut sessions = self.live.sessions.iter_mut();
+        let live = &mut self.live;
+        let mut sessions = live.sessions.iter_mut().chain(&mut live.hidden);
         let session = sessions.find(|session| session.id == id);
         let Some(session) = session.filter(|session| session.activity == Activity::Finished) else {
             return;
@@ -1090,14 +1100,6 @@ impl Hub {
     pub fn toggle_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.state.pinned.remove(id) {
             self.state.pinned.insert(id.to_owned());
-        }
-        self.save_state(cx);
-        cx.notify();
-    }
-
-    pub fn toggle_archived(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.state.archived.remove(id) {
-            self.state.archived.insert(id.to_owned());
         }
         self.save_state(cx);
         cx.notify();

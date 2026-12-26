@@ -194,7 +194,7 @@ pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mu
         "Remove this background session?",
         format!(
             "{} leaves the list. Its conversation is kept and can be continued later.",
-            job.name
+            hub.read(cx).job_name(&job)
         ),
         "Remove",
         move |this, window, cx| this.remove_job(job.clone(), None, None, window, cx),

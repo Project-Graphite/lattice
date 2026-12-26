@@ -40,6 +40,7 @@ struct Session {
     hears: Option<Arc<Call>>,
     in_front: bool,
     stops: bool,
+    name: Option<String>,
 }
 
 struct Shared {
@@ -102,7 +103,11 @@ impl Session {
     fn say(&mut self) -> io::Result<()> {
         self.hears.take().map_or(Ok(()), |call| {
             let stops = std::mem::take(&mut self.stops);
-            call.answer(&json!({"front": self.in_front, "stop": stops}))
+            let mut told = json!({"front": self.in_front, "stop": stops});
+            if let Some(name) = self.name.take() {
+                told["name"] = name.into();
+            }
+            call.answer(&told)
         })
     }
 }
@@ -163,7 +168,7 @@ impl Shared {
         {
             let mut session = locked(&self.session);
             session.hears = Some(call.clone());
-            if session.stops || session.in_front != known {
+            if session.stops || session.name.is_some() || session.in_front != known {
                 return session.say();
             }
         }
@@ -198,6 +203,7 @@ impl Shared {
         session.is_taken = false;
         session.told = Told::default();
         session.stops = false;
+        session.name = None;
         if let Some(call) = session.hears.take() {
             let _ = call.stream.shutdown(Shutdown::Both);
         }
@@ -251,6 +257,11 @@ impl Shared {
             Command::Stop => {
                 let mut session = locked(&self.session);
                 session.stops = true;
+                let _ = session.say();
+            }
+            Command::Name(name) => {
+                let mut session = locked(&self.session);
+                session.name = Some(name);
                 let _ = session.say();
             }
             Command::Answer { key, answer } => {
@@ -389,6 +400,11 @@ mod tests {
         assert_eq!(said(hearing), json!({"front": true, "stop": false}));
         connection.tell(Command::Stop);
         assert_eq!(said(hears(true)), json!({"front": true, "stop": true}));
+        connection.tell(Command::Name("The garden gate".to_owned()));
+        assert_eq!(
+            said(hears(true)),
+            json!({"front": true, "stop": false, "name": "The garden gate"})
+        );
         let ask = |heard: &mut Heard| {
             let asks = say(question.clone());
             let Event::Asks(asked) = heard.next() else {

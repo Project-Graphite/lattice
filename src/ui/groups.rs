@@ -246,11 +246,28 @@ impl Hub {
         }
     }
 
-    fn toggle_member(&mut self, id: u64, member: Member, cx: &mut Context<Self>) {
-        let group = self.state.groups.get(id);
-        match group.and_then(|group| group.place_of(&member)) {
-            Some(at) => self.remove_member(id, at, cx),
-            None => self.add_to_group(id, vec![member], None, cx),
+    fn toggle_members(&mut self, id: u64, members: &[Member], cx: &mut Context<Self>) {
+        let Some(group) = self.state.groups.get(id) else {
+            return;
+        };
+        let places = |group: &Group| {
+            let places = members.iter().filter_map(|member| group.place_of(member));
+            places.collect::<Vec<_>>()
+        };
+        match places(group)[..] {
+            [at] if members.len() == 1 => self.remove_member(id, at, cx),
+            ref held if held.len() == members.len() => {
+                let said = format!("Removed {} from {}", items(held.len()), group.name);
+                let take_out = |groups: &mut Groups| {
+                    for member in members {
+                        if let Some(at) = groups.get(id).and_then(|group| group.place_of(member)) {
+                            groups.remove_member(id, at);
+                        }
+                    }
+                };
+                self.take_away(said, take_out, cx);
+            }
+            _ => self.add_to_group(id, members.to_vec(), None, cx),
         }
     }
 
@@ -544,7 +561,7 @@ pub fn new_group(
 pub fn add_menu(
     menu: PopupMenu,
     hub: &Entity<Hub>,
-    member: Member,
+    members: Vec<Member>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -552,8 +569,12 @@ pub fn add_menu(
         return menu;
     }
     let hub = hub.clone();
+    let holds = |group: &Group, members: &[Member]| {
+        let mut members = members.iter();
+        members.all(|member| group.place_of(member).is_some())
+    };
     let groups = hub.read(cx).state.groups.all().iter();
-    let mut holding = groups.filter(|group| group.place_of(&member).is_some());
+    let mut holding = groups.filter(|group| holds(group, &members));
     let label = match (holding.next(), holding.count()) {
         (None, _) => "Add to group".to_owned(),
         (Some(group), 0) => format!("In group {}", group.name),
@@ -570,24 +591,24 @@ pub fn add_menu(
             let sight = known.sight(front.map_or(0, |screen| screen.saved.current));
             let all = known.state.groups.all().iter();
             let groups = all
-                .map(|group| (group.clone(), group.place_of(&member).is_some()))
+                .map(|group| (group.clone(), holds(group, &members)))
                 .filter(|(group, holds)| *holds || known.group_belongs(group, sight))
                 .collect::<Vec<_>>();
             let menu = menu.min_w(px(180.)).check_side(Side::Right);
             let menu = groups.iter().fold(menu, |menu, (group, holds)| {
-                let (id, member) = (group.id, member.clone());
+                let (id, members) = (group.id, members.clone());
                 let (name, glyph) = (group.name.clone(), group.mark.icon());
                 let item = menu_item(&hub.downgrade(), name, glyph, move |hub, _, cx| {
-                    hub.toggle_member(id, member.clone(), cx);
+                    hub.toggle_members(id, &members, cx);
                 });
                 menu.item(item.checked(*holds))
             });
-            let (hub, member) = (hub.clone(), member.clone());
+            let (hub, members) = (hub.clone(), members.clone());
             menu.when(!groups.is_empty(), PopupMenu::separator).item(
                 PopupMenuItem::new("New group…")
                     .icon(icon(IconName::Plus, 14.))
                     .on_click(move |_, window, cx| {
-                        new_group(&hub, vec![member.clone()], |_, _, _| {}, window, cx);
+                        new_group(&hub, members.clone(), |_, _, _| {}, window, cx);
                     }),
             )
         },

@@ -1,6 +1,6 @@
 use super::limits::{self, Limits};
 use super::said::{Listener, Progress};
-use super::{Agent, Left, SessionRecord, antigravity, claude, codex};
+use super::{Agent, Left, SessionRecord, Tally, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
 use crate::{files, wsl};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -234,15 +234,20 @@ impl Library {
                 ))
             })?
             .filter_map(|row| match row {
-                Ok((path, agent, modified, offset, head)) => Some(Ok((
-                    path,
-                    FileState {
-                        agent: Agent::from_key(&agent)?,
-                        modified,
-                        offset,
-                        head: serde_json::from_str(&head).ok()?,
-                    },
-                ))),
+                Ok((path, agent, modified, offset, text)) => {
+                    let mut head = serde_json::from_str::<claude::Head>(&text).ok()?;
+                    head.lacks_own_title = head.named && !text.contains(r#""own_title":"#);
+                    let agent = Agent::from_key(&agent)?;
+                    Some(Ok((
+                        path,
+                        FileState {
+                            agent,
+                            modified,
+                            offset,
+                            head,
+                        },
+                    )))
+                }
                 Err(error) => Some(Err(error)),
             })
             .collect::<rusqlite::Result<_>>()?;
@@ -345,7 +350,9 @@ impl Library {
             .into_values()
             .filter(|file| {
                 self.files.get(&file.path).is_none_or(|known| {
-                    known.modified != file.modified || file.size != known.offset
+                    known.modified != file.modified
+                        || file.size != known.offset
+                        || known.head.lacks_own_title
                 })
             })
             .collect::<Vec<_>>();
@@ -359,7 +366,8 @@ impl Library {
             .map(|file| {
                 let known = self.files.get(&file.path);
                 let offset = known.map_or(0, |known| known.offset);
-                let restart = file.size < offset;
+                let restart =
+                    file.size < offset || known.is_some_and(|known| known.head.lacks_own_title);
                 (
                     if restart { 0 } else { offset },
                     known
@@ -576,7 +584,10 @@ impl Library {
                         |(model, tokens)| claude::window(model, tokens, &claude_settings),
                     );
             } else if let Some(file) = self.files.get(&session.transcript) {
-                session.tally = file.head.tally.clone();
+                session.tally = Tally {
+                    own_title: session.tally.own_title.take(),
+                    ..file.head.tally.clone()
+                };
             }
         }
         sessions.sort_by(|a, b| {
@@ -852,6 +863,50 @@ mod tests {
             58
         );
         drop((held, library));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_named_session_indexed_before_its_own_title_was_kept_is_read_again() {
+        let home = std::env::temp_dir().join(format!("lattice-reread-{}", std::process::id()));
+        let project = home.join(".claude").join("projects").join("C--garden");
+        fs::create_dir_all(&project).unwrap();
+        let lines = [
+            r#"{"type":"user","cwd":"C:\\garden","message":{"content":"Mend it"}}"#,
+            r#"{"type":"ai-title","aiTitle":"The garden gate"}"#,
+            r#"{"type":"custom-title","customTitle":"Mine"}"#,
+            &reply("a", 40),
+        ];
+        fs::write(project.join("one.jsonl"), lines.join("\n") + "\n").unwrap();
+        let database = home.join("index.db");
+        let open = || Library::open(home.clone(), &database, Left::default()).unwrap();
+        let index = |mut library: Library| {
+            let index = library.refresh(&Agent::ALL, &Mailbox::new()).unwrap();
+            let session = &index.sessions[0];
+            assert_eq!(session.title, "Mine");
+            (
+                session.tally.own_title.clone(),
+                index.usage[0].usage.output,
+                library.files.values().any(|file| file.head.lacks_own_title),
+            )
+        };
+        let whole = (Some("The garden gate".to_owned()), 40, false);
+        assert_eq!(index(open()), whole);
+
+        let library = open();
+        let head = library.files.values().next().unwrap().head.clone();
+        let mut head = serde_json::to_value(head).unwrap();
+        head.as_object_mut().unwrap().remove("own_title");
+        head["tally"].as_object_mut().unwrap().remove("own_title");
+        library
+            .connection
+            .execute("UPDATE file SET head = ?1", [head.to_string()])
+            .unwrap();
+        drop(library);
+        let library = open();
+        assert!(library.files.values().all(|file| file.head.lacks_own_title));
+        assert_eq!(index(library), whole);
+        assert!(!open().files.values().any(|file| file.head.lacks_own_title));
         fs::remove_dir_all(home).unwrap();
     }
 

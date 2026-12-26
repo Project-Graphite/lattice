@@ -4,6 +4,7 @@ mod claude;
 pub mod codex;
 pub mod conversation;
 pub mod deleting;
+pub mod documents;
 pub mod edits;
 mod index;
 pub mod launch;
@@ -33,6 +34,8 @@ pub struct Tally {
     pub model: Option<String>,
     #[serde(default)]
     pub set_ms: Option<u64>,
+    #[serde(default)]
+    pub own_title: Option<String>,
     pub started_ms: Option<u64>,
 }
 

@@ -4,6 +4,7 @@ use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
+use super::naming::Naming;
 use super::parts::{HubExt, Pressed, after};
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
@@ -33,13 +34,15 @@ use gpui_kit::component::input::{SelectToEnd, SelectToStart};
 use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod entries;
 mod finding;
+mod heading;
 mod link;
+mod place;
 mod sleep;
 mod talk;
 
@@ -49,6 +52,7 @@ pub use link::Notice;
 use entries::{Row, Unfolded};
 use finding::Search;
 use link::Direct;
+use place::Place;
 
 pub const PROMPT: &str = "Prompt";
 const CONVERSATION: &str = "Conversation";
@@ -82,6 +86,7 @@ pub struct SessionTab {
     prompt: Option<String>,
     picks: Picks,
     name: Option<String>,
+    naming: Option<Naming>,
     program: Option<(String, Launch)>,
     script: Option<Script>,
     _released: Option<Subscription>,
@@ -115,6 +120,7 @@ pub struct SessionTab {
     seen_ms: u64,
     pub rang: bool,
     problem: Option<String>,
+    place: Place,
     reported: usize,
     composer: Entity<Composer>,
     sending: bool,
@@ -176,6 +182,7 @@ impl SessionTab {
             prompt: None,
             picks: Picks::default(),
             name: None,
+            naming: None,
             program: None,
             script: None,
             _released: None,
@@ -209,6 +216,7 @@ impl SessionTab {
             seen_ms: 0,
             rang: false,
             problem: None,
+            place: Place::default(),
             reported: 0,
             _reading: None,
             _keeping_up: None,
@@ -259,6 +267,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         self.is_out_of_sight = !visibility.is_visible();
+        self.look_at_place(cx);
         if self.shown && !self.is_out_of_sight {
             self.look_again(cx);
         } else {
@@ -276,6 +285,7 @@ impl SessionTab {
                 self.receive(message.clone(), window, cx);
             }
             HubEvent::Interrupt(id) if self.id.as_ref() == Some(id) => self.stop_turn(window, cx),
+            HubEvent::Named(id, name) if self.id.as_ref() == Some(id) => self.take_name(name),
             HubEvent::Wake(id) if self.id.as_ref() == Some(id) => self.wake(cx),
             _ => {}
         }
@@ -549,7 +559,8 @@ impl SessionTab {
         let job = self
             .job(cx)
             .filter(|job| job.running && self.is_running(cx))?;
-        Some(format!("{} keeps running in the background", job.name))
+        let name = self.hub.read(cx).job_name(job);
+        Some(format!("{name} keeps running in the background"))
     }
 
     pub fn used(&self, cx: &App) -> bool {
@@ -581,6 +592,7 @@ impl SessionTab {
         self.show_keys(cx);
         self.be_in_front(cx);
         self.tick(cx);
+        self.look_at_place(cx);
         if !shown {
             return;
         }
@@ -713,14 +725,16 @@ impl SessionTab {
             .id
             .as_ref()
             .and_then(|id| self.hub.update(cx, |hub, _| hub.first_words.remove(id)));
+        self.goes_on(words.is_some() || self.wakes_to_words(cx), cx);
         self.disconnect(cx);
         let (mut bridge, mut told) = (None, None);
         let opened = self.prepare(words.as_deref(), cx).and_then(|mut launch| {
             if let Some(name) = named {
-                launch.args.extend(["--name".to_owned(), name]);
+                launch::give_name(&mut launch, name);
             }
-            if let Some(agent) = self.agent.filter(|_| self.id.is_some()) {
+            if let Some((agent, id)) = self.agent.zip(self.id.as_ref()) {
                 self.hub.update(cx, |hub, cx| {
+                    hub.give_name(id, &mut launch);
                     hub.leave_deleted_folder(&mut launch, agent, cx);
                 });
             }
@@ -771,6 +785,7 @@ impl SessionTab {
                 }
             }
         }
+        self.look_at_place(cx);
         cx.notify();
     }
 
@@ -905,6 +920,7 @@ impl SessionTab {
             self.keep_up(cx);
             self.tick(cx);
         }
+        self.look_at_place(cx);
         cx.notify();
     }
 
@@ -912,6 +928,9 @@ impl SessionTab {
         let is_working = self.works(cx);
         if self.is_working != is_working {
             self.is_working = is_working;
+            if is_working {
+                self.place.turn_began();
+            }
             self.arrange();
             self.measure_from(self.conversation.turn());
         }
@@ -1256,8 +1275,15 @@ impl SessionTab {
             .filter(|_| !below)
             .and_then(|id| hub.fill(id));
         let request = tally.and_then(|tally| tally.pull_request.clone());
+        let archived = record.filter(|record| record.archived);
+        let archived = archived.map(|record| BTreeSet::from([record.id.clone()]));
         let place = match record.map(|record| record.origin) {
-            _ if !elsewhere => (can_continue && job.is_none()).then_some("Not running"),
+            _ if archived.is_some() => Some("Archived"),
+            _ if !elsewhere && can_continue => job.is_none().then_some("Not running"),
+            Some(Origin::App) if !elsewhere && agent == Agent::Antigravity => {
+                Some("In the Antigravity app, read only")
+            }
+            _ if !elsewhere => None,
             Some(Origin::Editor) => Some("Open in VS Code"),
             Some(Origin::App) => Some("Open in its app"),
             _ => Some("Open in another terminal"),
@@ -1268,6 +1294,7 @@ impl SessionTab {
             .h(px(37.))
             .gap_2()
             .child(agent_icon(Some(agent), 14.))
+            .children(self.name_here(cx))
             .children(
                 live.map(|live| (live.activity, live.activity.label()))
                     .or_else(|| {
@@ -1380,6 +1407,17 @@ impl SessionTab {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     background::confirm_removal(&this.hub, job.clone(), window, cx);
                 }))
+            }))
+            .children(archived.map(|id| {
+                Button::new("unarchive")
+                    .xsmall()
+                    .primary()
+                    .label("Move out of archive")
+                    .tooltip("Codex continues a session only when it is out of its archive")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hub
+                            .update(cx, |hub, cx| hub.set_archived(&id, false, cx));
+                    }))
             }))
             .when(can_continue, |this| {
                 this.child(
@@ -1578,6 +1616,7 @@ impl Render for SessionTab {
                         .child(div().flex_1().child(problem)),
                 )
             })
+            .children(self.place_note(cx))
             .child({
                 let main = v_flex().flex_1().min_w_0().h_full().map(|this| {
                     if self.reading {

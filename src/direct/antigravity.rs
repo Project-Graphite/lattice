@@ -891,7 +891,7 @@ impl Protocol for Antigravity {
             }
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.answer(&key, answer, out),
-            Command::Front(_) | Command::End => {}
+            Command::Front(_) | Command::Name(_) | Command::End => {}
         }
     }
 }

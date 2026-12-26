@@ -3,17 +3,34 @@ use super::limits::Limits;
 use super::{Agent, Origin, SessionRecord, Tally, read_only, text};
 use serde::Deserialize;
 use serde_json::Value;
-use std::fs::File;
+use std::collections::HashMap;
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const TAIL_BYTES: u64 = 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Named {
+    id: String,
+    thread_name: String,
+}
+
+fn names(home: &Path) -> HashMap<String, String> {
+    fs::read_to_string(home.join("session_index.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Named>(line).ok())
+        .map(|named| (named.id, named.thread_name))
+        .collect()
+}
 
 pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
     let database = home.join("state_5.sqlite");
     if !database.is_file() {
         return Ok(Vec::new());
     }
+    let mut names = names(home);
     let connection = read_only(&database)?;
     let mut statement = connection.prepare(
         "SELECT id, rollout_path, updated_at, source, cwd, title, git_branch, archived, model, \
@@ -21,17 +38,22 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
     )?;
     statement
         .query_map([], |row| {
+            let id: String = row.get(0)?;
             let source: String = row.get(3)?;
             let title: String = row.get(5)?;
             let first: String = row.get(9)?;
+            let title = names
+                .remove(&id)
+                .unwrap_or_else(|| text::titled([&title, &first]));
+            let own_title = Some(text::titled([&first])).filter(|own| *own != title);
             let path = |at: usize| -> rusqlite::Result<PathBuf> {
                 let path: String = row.get(at)?;
                 Ok(path.trim_start_matches(r"\\?\").into())
             };
             Ok(SessionRecord {
-                id: row.get(0)?,
+                id,
                 agent: Agent::Codex,
-                title: text::titled([&title, &first]),
+                title,
                 cwd: Some(path(4)?),
                 branch: row.get(6)?,
                 model: row.get(8)?,
@@ -43,7 +65,10 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
                 },
                 archived: row.get(7)?,
                 transcript: path(1)?,
-                tally: Tally::default(),
+                tally: Tally {
+                    own_title,
+                    ..Tally::default()
+                },
             })
         })?
         .collect()
@@ -233,6 +258,43 @@ mod tests {
         assert_eq!(sessions[0].transcript, Path::new(r"C:\orchard\a.jsonl"));
         assert_eq!(sessions[0].cwd.as_deref(), Some(Path::new(r"C:\orchard")));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_last_name_codex_was_given_is_the_title_also_after_the_session_goes_on() {
+        let home = std::env::temp_dir().join(format!("lattice-named-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        Connection::open(home.join("state_5.sqlite"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE threads (id, rollout_path, updated_at, source, cwd, title,
+                      git_branch, archived, model, first_user_message);
+                  INSERT INTO threads VALUES ('a', 'a.jsonl', 2, 'cli', 'orchard',
+                      'Mend the gate', NULL, 0, NULL, 'Mend the gate');
+                  INSERT INTO threads VALUES ('b', 'b.jsonl', 1, 'cli', 'orchard',
+                      'Oil the hinge', NULL, 1, NULL, 'Oil the hinge');",
+            )
+            .unwrap();
+        let named = |name: &str| format!("{{\"id\":\"a\",\"thread_name\":\"{name}\"}}\n");
+        fs::write(
+            home.join("session_index.jsonl"),
+            named("The gate") + &named("The garden gate"),
+        )
+        .unwrap();
+        let known = sessions(&home).unwrap();
+        let titles = known
+            .iter()
+            .map(|known| (known.title.as_str(), known.tally.own_title.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            [
+                ("The garden gate", Some("Mend the gate")),
+                ("Oil the hinge", None)
+            ]
+        );
+        assert!(!known[0].archived && known[1].archived);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod guard;
 pub mod history;
 pub mod manage;
 pub mod part;
+pub mod stray;
 
 use crate::files::{self, ops};
 use crate::system::Quietly;

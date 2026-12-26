@@ -613,7 +613,11 @@ impl Codex {
             {
                 true
             }
-            Command::Answer { .. } | Command::Stop | Command::Front(_) | Command::End => false,
+            Command::Answer { .. }
+            | Command::Stop
+            | Command::Front(_)
+            | Command::Name(_)
+            | Command::End => false,
             Command::Set(_) if self.wants.is_some() => true,
             _ => {
                 !self.is_ready
@@ -1151,19 +1155,22 @@ fn commands() -> impl Iterator<Item = Offer> {
     commands.map(|(name, about)| offer(name, &format!("/{name}"), about))
 }
 
+pub(super) fn hello() -> Value {
+    json!({
+        "clientInfo": {
+            "name": "lattice",
+            "title": "Lattice",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "capabilities": {"experimentalApi": true},
+    })
+}
+
 impl Protocol for Codex {
     const MARKED: bool = false;
 
     fn begin(&mut self, out: &mut Out) {
-        let hello = json!({
-            "clientInfo": {
-                "name": "lattice",
-                "title": "Lattice",
-                "version": env!("CARGO_PKG_VERSION"),
-            },
-            "capabilities": {"experimentalApi": true},
-        });
-        self.ask(Asking::Hello, "initialize", hello, out);
+        self.ask(Asking::Hello, "initialize", hello(), out);
     }
 
     fn hear(&mut self, message: Value, out: &mut Out) {
@@ -1206,7 +1213,7 @@ impl Protocol for Codex {
                     self.ask(Asking::Change, "thread/settings/update", params, out);
                 }
             }
-            Command::Front(_) | Command::End => {}
+            Command::Front(_) | Command::Name(_) | Command::End => {}
         }
     }
 }

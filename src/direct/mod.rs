@@ -2,6 +2,7 @@ pub mod antigravity;
 pub mod bridge;
 pub mod claude;
 pub mod codex;
+pub mod order;
 pub mod rpc;
 
 use crate::agents::steps::{Ending, Step};
@@ -151,6 +152,7 @@ pub enum Command {
     },
     Set(Status),
     Front(bool),
+    Name(String),
     End,
 }
 
@@ -204,11 +206,11 @@ fn refused(later: &mut VecDeque<Command>) -> Vec<Event> {
 
 pub struct Connection {
     pub told: Mailbox<Event>,
-    tell: Box<dyn Fn(Command)>,
+    tell: Box<dyn Fn(Command) + Send>,
 }
 
 impl Connection {
-    pub fn new(told: Mailbox<Event>, tell: impl Fn(Command) + 'static) -> Self {
+    pub fn new(told: Mailbox<Event>, tell: impl Fn(Command) + Send + 'static) -> Self {
         Self {
             told,
             tell: Box::new(tell),

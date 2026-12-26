@@ -189,6 +189,7 @@ impl SessionTab {
         };
         match told {
             Ok(waits) => {
+                self.place.message_sent();
                 self.clear_box(window, cx);
                 self.list.set_follow_mode(FollowMode::Tail);
                 let opens_terminal = is_command
