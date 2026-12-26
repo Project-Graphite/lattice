@@ -1,6 +1,6 @@
 use super::SettingsExt;
 use crate::settings::{
-    Accent, Appearance, Colour, Companions, Corners, Motion, OwnSide, Settings, ThemeName,
+    Accent, Appearance, Colour, Companions, Corners, Icons, Motion, OwnSide, Settings, ThemeName,
     WorkingMark,
 };
 use crate::system;
@@ -522,6 +522,11 @@ impl LookSettings {
                     self.hub.set(|now| &mut now.corners),
                 )),
             )
+            .child(setting("Side bar icons").child(self.hub.choice(
+                &[("Lucide", Icons::Lucide), ("Material", Icons::Material)],
+                |now| &mut now.icons,
+                cx,
+            )))
             .child(setting("Spacing").child(self.hub.choice(
                 &[("Usual", false), ("Compact", true)],
                 |now| &mut now.compact,

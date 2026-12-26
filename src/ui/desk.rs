@@ -18,6 +18,7 @@ pub struct Desk {
     pub hub: Entity<Hub>,
     pub folder: Option<PathBuf>,
     pub folders: Vec<PathBuf>,
+    picked: Option<PathBuf>,
     pub space: u64,
     pub group: Option<u64>,
 }
@@ -30,12 +31,29 @@ impl Desk {
             hub,
             folder: None,
             folders: Vec::new(),
+            picked: None,
             space: 0,
             group: None,
         }
     }
 
+    pub fn start_folder(&self) -> Option<&PathBuf> {
+        self.picked
+            .as_ref()
+            .or(self.folders.first())
+            .or(self.folder.as_ref())
+    }
+
+    pub fn pick_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.set_folder(folder.clone(), cx);
+        self.picked = Some(folder);
+        cx.notify();
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.picked.take().is_some() {
+            cx.notify();
+        }
         self.hub.update(cx, |hub, cx| hub.used_folder(&folder, cx));
         if self.folder.as_ref() != Some(&folder) {
             self.folder = Some(folder);
@@ -54,6 +72,7 @@ impl Desk {
         self.space = space;
         self.folders = folders;
         self.folder = None;
+        self.picked = None;
         match folder {
             Some(folder) => self.set_folder(folder, cx),
             None => {
@@ -80,9 +99,10 @@ impl Desk {
     }
 
     pub fn known_folders(&self, cx: &App) -> Vec<PathBuf> {
-        let mut folders = self
-            .folder
-            .iter()
+        let start = self.start_folder();
+        let mut folders = start
+            .into_iter()
+            .chain(&self.folder)
             .chain(&self.folders)
             .filter(|folder| wsl::is_dir(folder))
             .cloned()
@@ -91,7 +111,9 @@ impl Desk {
         folders.extend(hub.folders());
         let sight = self.sight(hub);
         let mut seen = std::collections::HashSet::new();
-        folders.retain(|folder| sight.holds(folder) && seen.insert(folder.clone()));
+        folders.retain(|folder| {
+            (Some(folder) == start || sight.holds(folder)) && seen.insert(folder.clone())
+        });
         folders.truncate(FOLDERS_KEPT);
         folders
     }

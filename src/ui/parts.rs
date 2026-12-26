@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Sizable, StyledExt, h_flex};
+use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::VecDeque;
@@ -153,12 +153,12 @@ pub fn confirm<T: 'static>(
 pub fn menu_item<T: 'static>(
     this: &WeakEntity<T>,
     label: impl Into<SharedString>,
-    glyph: IconName,
+    glyph: impl Into<Icon>,
     act: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> PopupMenuItem {
     let this = this.clone();
     PopupMenuItem::new(label)
-        .icon(icon(glyph, 14.))
+        .icon(glyph.into().size(px(14.)).flex_shrink_0())
         .on_click(move |_, window, cx| {
             this.update(cx, |this, cx| act(this, window, cx)).ok();
         })

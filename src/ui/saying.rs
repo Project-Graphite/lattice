@@ -8,6 +8,7 @@ use crate::wsl;
 use gpui_kit::*;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const LOOKS_AGAIN: Duration = Duration::from_secs(1);
@@ -17,9 +18,13 @@ const TURN_STARTS: Duration = Duration::from_secs(10);
 const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "This session does not run in Lattice";
 const NOT_READY: &str = "This agent is not ready for a message yet";
+const HAS_DRAFT: &str =
+    "You are writing in the terminal of this session. Send or clear that text first";
+static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
+    pub number: u64,
     pub text: String,
     pub pictures: Vec<PathBuf>,
     pub takes_over: bool,
@@ -30,11 +35,28 @@ pub struct Message {
 impl Message {
     pub fn new(text: String, pictures: Vec<PathBuf>) -> Self {
         Self {
+            number: NEXT.fetch_add(1, Ordering::Relaxed),
             text,
             pictures,
             at_ms: now_ms(),
             ..Self::default()
         }
+    }
+
+    fn joined(messages: &VecDeque<Self>) -> Option<Self> {
+        let texts = messages.iter().map(|message| message.text.as_str());
+        let texts = texts.filter(|text| !text.is_empty()).collect::<Vec<_>>();
+        let pictures = messages.iter().flat_map(|message| &message.pictures);
+        Some(Self {
+            text: texts.join("\n\n"),
+            pictures: pictures.cloned().collect(),
+            takes_over: messages.iter().any(|message| message.takes_over),
+            ..messages.front()?.clone()
+        })
+    }
+
+    pub fn is_command(&self) -> bool {
+        self.text.starts_with(['/', '!'])
     }
 
     pub fn is_empty(&self) -> bool {
@@ -205,9 +227,12 @@ impl Hub {
             .is_some_and(|queue| !queue.texts.is_empty()))
     }
 
+    pub(super) fn held_for(&self, id: &str) -> impl Iterator<Item = &Message> {
+        self.held.get(id).into_iter().flat_map(|queue| &queue.texts)
+    }
+
     pub(super) fn waiting_for(&self, id: &str) -> impl Iterator<Item = &String> {
-        let queue = self.held.get(id).into_iter();
-        queue.flat_map(|queue| queue.texts.iter().map(|message| &message.text))
+        self.held_for(id).map(|message| &message.text)
     }
 
     pub(super) fn take_back(&mut self, id: &str) -> Vec<Message> {
@@ -217,11 +242,60 @@ impl Hub {
             .collect()
     }
 
-    pub(super) fn unsay(&mut self, id: &str, at: usize, cx: &mut Context<Self>) {
-        if let Some(queue) = self.held.get_mut(id) {
-            queue.texts.remove(at);
-            cx.notify();
+    pub(super) fn unsay(
+        &mut self,
+        id: &str,
+        number: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Message> {
+        cx.notify();
+        let texts = &mut self.held.get_mut(id)?.texts;
+        let at = texts.iter().position(|message| message.number == number)?;
+        texts.remove(at)
+    }
+
+    pub(super) fn say_now(
+        &mut self,
+        id: &str,
+        only: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let is_resting = self
+            .turn_of(id, cx)
+            .is_some_and(|(activity, _)| rests(activity));
+        let terminal = self
+            .terminal_of(id, cx)
+            .filter(|_| !self.has_taken_over(id));
+        let has_draft = |terminal: &Entity<Terminal>| terminal.read(cx).unsent().is_some();
+        if terminal.as_ref().is_some_and(has_draft) {
+            return Err(HAS_DRAFT.to_owned());
         }
+        let Some(queue) = self.held.get_mut(id) else {
+            return Ok(());
+        };
+        let stays = |message: &Message| only.is_some_and(|number| message.number != number);
+        let mut going = queue.texts.clone();
+        going.retain(|message| !stays(message));
+        let Some(mut message) = Message::joined(&going) else {
+            return Ok(());
+        };
+        if is_resting {
+            queue.texts.retain(stays);
+            message.at_ms = now_ms();
+            queue.texts.push_front(message);
+            self.type_held(cx);
+        } else {
+            if let Some(terminal) = &terminal {
+                type_into(terminal, &message, cx)?;
+            }
+            queue.texts.retain(stays);
+            cx.emit(match terminal {
+                Some(_) => HubEvent::Typed(id.to_owned(), message.text),
+                None => HubEvent::Deliver(id.to_owned(), message),
+            });
+        }
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
@@ -248,7 +322,7 @@ impl Hub {
             };
             let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(is_free);
             if is_ready && let Some(message) = queue.due(state) {
-                let wait = if message.text.starts_with(['/', '!']) {
+                let wait = if message.is_command() {
                     COMMAND_ENDS
                 } else {
                     TURN_STARTS
@@ -484,6 +558,45 @@ pub(super) mod tests {
         assert_eq!(say(&mut told, "after it"), Ok(true));
         told.cx.executor().advance_clock(COMMAND_ENDS);
         told.cx.run_until_parked();
+        assert_eq!(waiting(&mut told), 0);
+
+        let say_now = |told: &mut Told, at: Option<usize>| {
+            told.hub.clone().update(told.cx, |hub, cx| {
+                let number = at.map(|at| hub.held["a"].texts[at].number);
+                hub.say_now("a", number, cx)
+            })
+        };
+        now(&mut told, Activity::Working, 12);
+        assert_eq!(say(&mut told, "third"), Ok(true));
+        assert_eq!(say(&mut told, "fourth"), Ok(true));
+        assert_eq!(say_now(&mut told, Some(1)), Ok(()));
+        assert_eq!(waiting(&mut told), 1);
+        told.until(|cx| {
+            terminal.read_with(cx, |terminal, _| terminal.last_lines(20).contains("fourth"))
+        });
+        std::thread::sleep(Duration::from_millis(5));
+        now(&mut told, Activity::Failed, now_ms());
+        assert_eq!(waiting(&mut told), 1);
+        assert_eq!(say_now(&mut told, Some(0)), Ok(()));
+        assert_eq!(waiting(&mut told), 0);
+
+        now(&mut told, Activity::Working, 13);
+        assert_eq!(say(&mut told, "fifth"), Ok(true));
+        assert_eq!(say(&mut told, "sixth"), Ok(true));
+        let gone = told.hub.clone().update(told.cx, |hub, cx| {
+            let first = hub.held["a"].texts[0].number;
+            assert!(hub.unsay("a", first, cx).is_some());
+            hub.unsay("a", first, cx)
+        });
+        assert_eq!((gone, waiting(&mut told)), (None, 1));
+        assert_eq!(say(&mut told, "seventh"), Ok(true));
+        let joined = Message::joined(
+            &told
+                .hub
+                .read_with(told.cx, |hub, _| hub.held["a"].texts.clone()),
+        );
+        assert_eq!(joined.unwrap().text, "sixth\n\nseventh");
+        assert_eq!(say_now(&mut told, None), Ok(()));
         assert_eq!(waiting(&mut told), 0);
 
         now(&mut told, Activity::Working, 6);

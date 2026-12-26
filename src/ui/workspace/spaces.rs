@@ -842,7 +842,9 @@ impl Workspace {
             if folders.len() <= 1 && !folders.iter().any(|known| folder.starts_with(known)) {
                 *folders = vec![folder.clone()];
             }
-            this.show_folders(Some(folder), cx);
+            this.show_folders(Some(folder.clone()), cx);
+            this.desk
+                .update(cx, |desk, cx| desk.pick_folder(folder, cx));
         });
     }
 
