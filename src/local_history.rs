@@ -99,8 +99,15 @@ fn holds_a_key(bytes: &[u8]) -> bool {
     text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
 }
 
+struct Asked {
+    path: PathBuf,
+    at: Instant,
+    rules: Option<SystemTime>,
+    is_ignored: bool,
+}
+
 fn ignored(path: &Path, why: Why) -> bool {
-    static ASKED: Mutex<Vec<(PathBuf, Instant, Option<SystemTime>, bool)>> = Mutex::new(Vec::new());
+    static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
     let Some(parent) = path.parent().filter(|parent| git::place(parent).is_some()) else {
         return false;
     };
@@ -110,11 +117,12 @@ fn ignored(path: &Path, why: Why) -> bool {
     });
     let rules = rules.max();
     let mut asked = locked(&ASKED);
-    asked.retain(|(known, at, read, _)| {
-        at.elapsed() < ASKED_AGAIN && (known != path || why == Why::Outside && *read == rules)
+    asked.retain(|known| {
+        known.at.elapsed() < ASKED_AGAIN
+            && (known.path != path || why == Why::Outside && known.rules == rules)
     });
-    if let Some((.., is_ignored)) = asked.iter().find(|(known, ..)| known == path) {
-        return *is_ignored;
+    if let Some(known) = asked.iter().find(|known| known.path == path) {
+        return known.is_ignored;
     }
     drop(asked);
     let is_ignored = git::command(parent)
@@ -122,7 +130,12 @@ fn ignored(path: &Path, why: Why) -> bool {
         .arg(files::name(path))
         .status()
         .map_or(true, |status| status.code() != Some(1));
-    locked(&ASKED).push((path.to_owned(), Instant::now(), rules, is_ignored));
+    locked(&ASKED).push(Asked {
+        path: path.to_owned(),
+        at: Instant::now(),
+        rules,
+        is_ignored,
+    });
     is_ignored
 }
 
