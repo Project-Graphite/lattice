@@ -4,7 +4,7 @@ use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
-use super::parts::HubExt;
+use super::parts::{HubExt, after};
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
@@ -50,6 +50,7 @@ use link::Direct;
 pub const PROMPT: &str = "Prompt";
 const CONVERSATION: &str = "Conversation";
 const KEEP_UP: Duration = Duration::from_secs(1);
+const MINUTE: u64 = 60_000;
 
 pub fn bind_keys(cx: &mut App) {
     let inside = Some("Prompt > Input");
@@ -115,6 +116,7 @@ pub struct SessionTab {
     details: Option<Entity<SessionDetails>>,
     _reading: Option<Task<()>>,
     _keeping_up: Option<Task<()>>,
+    _ticking: Option<Task<()>>,
 
     _composer: Subscription,
     _observation: Subscription,
@@ -194,6 +196,7 @@ impl SessionTab {
             reported: 0,
             _reading: None,
             _keeping_up: None,
+            _ticking: None,
 
             _terminal: None,
         }
@@ -543,6 +546,7 @@ impl SessionTab {
         self.shown = shown;
         self.show_keys(cx);
         self.be_in_front(cx);
+        self.tick(cx);
         if !shown {
             return;
         }
@@ -840,6 +844,7 @@ impl SessionTab {
                 self.read(cx);
             }
             self.keep_up(cx);
+            self.tick(cx);
         }
         cx.notify();
     }
@@ -894,6 +899,18 @@ impl SessionTab {
                 }
             }));
         }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let began = self.began(cx).filter(|_| self.shown && !self.reading);
+        self._ticking = began.map(|began| {
+            let left = MINUTE - now_ms().saturating_sub(began) % MINUTE;
+            let minute = cx.background_executor().timer(Duration::from_millis(left));
+            after(minute, cx, |this, (), cx| {
+                this.tick(cx);
+                cx.notify();
+            })
+        });
     }
 
     fn look_at_saved(&self, cx: &App) {
@@ -1130,6 +1147,9 @@ impl SessionTab {
         let elsewhere = live.is_some() && job.is_none() && !self.is_open_here();
         let tally = record.map(|record| &record.tally);
         let below = self.reading && self.takes_messages(cx);
+        let is_told_below = self.reading && self.situation(cx).is_some();
+        let progress = self.progress(cx).filter(|_| !self.reading);
+        let tasks = self.tasks(cx).filter(|_| !is_told_below);
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),
             live.and_then(|live| live.branch.clone())
@@ -1185,14 +1205,17 @@ impl SessionTab {
                         job.as_ref()
                             .map(|job| (job.state.activity(), job.state.label()))
                     })
+                    .filter(|_| !is_told_below)
                     .map(|(activity, label)| {
                         h_flex()
                             .gap_1p5()
                             .flex_shrink_0()
                             .child(state_mark(activity, cx))
-                            .child(label)
+                            .child(self.standing(label, cx))
                     }),
             )
+            .children(tasks.map(|tasks| tasks.text_color(ink.muted)))
+            .children(progress.map(|words| div().min_w_0().truncate().child(words)))
             .when(job.is_some(), |this| {
                 this.child(parts::chip("Background", cx))
             })

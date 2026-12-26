@@ -9,7 +9,7 @@ use crate::direct::codex::Codex;
 use crate::direct::{
     Answer, Asked, Command, Connection, Event, Offers, Status, bridge, claude, rpc,
 };
-use crate::live::Activity;
+use crate::live::{Activity, first_line};
 use crate::settings::Settings;
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
@@ -66,6 +66,7 @@ pub struct Direct {
     pub offers: Offers,
     pub began: Option<u64>,
     pub over: Option<Over>,
+    pub latest: Option<String>,
     pub failed: Option<String>,
     pub notice: Option<Notice>,
     pub asks_in_terminal: bool,
@@ -464,6 +465,7 @@ impl SessionTab {
                     }
                     self.direct.began = Some(now_ms());
                     self.direct.over = None;
+                    self.direct.latest = None;
                     self.direct.failed = None;
                     self.adopt_meant(cx);
                 }
@@ -471,6 +473,9 @@ impl SessionTab {
                     is_saved = true;
                     gives_back = matches!(ending, Ending::Failed | Ending::Stopped);
                     let began = self.direct.began.take();
+                    let result = self.conversation.last_reply();
+                    let result = result.filter(|_| *ending == Ending::Done);
+                    self.direct.latest = result.and_then(first_line);
                     if *ending == Ending::Refused {
                         (self.direct.over, self.direct.told) = (None, None);
                         continue;
@@ -500,6 +505,10 @@ impl SessionTab {
                     if let Some(link) = &mut self.direct.link {
                         link.asks.retain(|asked| asked.key != *key);
                     }
+                }
+                Event::Step(step) => {
+                    let line = first_line(&step.line());
+                    self.direct.latest = line.or(self.direct.latest.take());
                 }
                 Event::Plan(plan) => {
                     self.direct.plan = Some(plan.clone()).filter(|plan| !plan.is_empty());
@@ -1296,6 +1305,7 @@ impl SessionTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::steps::Step;
     use crate::direct::Answer;
     use crate::mailbox::Mailbox;
     use crate::ui::HubEvent;
@@ -1507,6 +1517,74 @@ mod tests {
         wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
         wire.tab.read_with(told.cx, |tab, cx| {
             assert!(!tab.is_linked() && tab.is_running(cx));
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_header_tells_what_a_turn_does_and_then_what_came_of_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("progress", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let header = |told: &mut Told, activity| {
+            told.hub.clone().update(told.cx, |hub, cx| {
+                hub.live.sessions = vec![live("gate", activity, now_ms())];
+                cx.notify();
+            });
+            told.cx.run_until_parked();
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.reading = false;
+                tab.tick(cx);
+                (
+                    tab.standing(activity.label(), cx),
+                    tab.progress(cx),
+                    tab._ticking.is_some(),
+                )
+            })
+        };
+        let began = |told: &mut Told| {
+            wire.say(told, [Event::Began]);
+            wire.tab.update(told.cx, |tab, _| {
+                tab.direct.began = Some(now_ms() - 125_000);
+            });
+        };
+        wire.say(&mut told, [Event::Session("gate".to_owned()), Event::Ready]);
+        began(&mut told);
+        let step = Step::new("1", "Bash", &json!({"command": "cargo test"}));
+        wire.say(&mut told, [Event::Step(step)]);
+        let (state, now, is_ticking) = header(&mut told, Activity::Working);
+        assert_eq!(state, "Working · 2m");
+        assert_eq!(now.as_deref(), Some("Bash: cargo test"));
+        assert!(is_ticking);
+
+        let reply = Event::Text {
+            at: "a".to_owned(),
+            piece: "\nThe `gate` opens again.\nIt was the hinge.".to_owned(),
+        };
+        wire.say(&mut told, [reply, Event::Over(Ending::Done)]);
+        let (state, result, is_ticking) = header(&mut told, Activity::Idle);
+        assert_eq!(state, "Idle · took 2m 5s");
+        assert_eq!(result.as_deref(), Some("The gate opens again."));
+        assert!(!is_ticking);
+
+        began(&mut told);
+        wire.say(&mut told, [Event::Over(Ending::Stopped)]);
+        let (state, result, _) = header(&mut told, Activity::Idle);
+        assert_eq!(state, "Idle · stopped after 2m 5s");
+        assert_eq!(result, None);
+
+        began(&mut told);
+        header(&mut told, Activity::Working);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.show(false, window, cx);
+                assert!(tab._ticking.is_none());
+            });
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));

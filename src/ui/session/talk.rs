@@ -276,7 +276,7 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn situation(&self, cx: &App) -> Option<Situation> {
+    pub(super) fn situation(&self, cx: &App) -> Option<Situation> {
         let here = self.takes_messages(cx);
         let goes_on = !here && self.can_go_on(cx);
         let path = self.in_beacon(cx).and_then(|beacon| beacon.path);
@@ -538,6 +538,60 @@ impl SessionTab {
         rows
     }
 
+    pub(super) fn began(&self, cx: &App) -> Option<u64> {
+        let began = self.direct.began;
+        began
+            .or_else(|| Some(self.live(cx)?.since_ms))
+            .filter(|_| self.is_working)
+    }
+
+    fn took(&self, cx: &App) -> Option<String> {
+        let took = match &self.direct.over {
+            Some(over) => over.took_ms,
+            None => self.live(cx)?.beacon.as_ref()?.took_ms?,
+        };
+        (took >= 1_000).then(|| lasted(Duration::from_millis(took)))
+    }
+
+    pub(super) fn standing(&self, state: &str, cx: &App) -> String {
+        let over = self.direct.over.as_ref();
+        let is_stopped = over.is_some_and(|over| over.ending == Ending::Stopped);
+        let time = match self.began(cx) {
+            Some(began) => so_far(began),
+            None => self.took(cx).map(|took| match is_stopped {
+                true => format!("stopped after {took}"),
+                false => format!("took {took}"),
+            }),
+        };
+        beside(state, time)
+    }
+
+    pub(super) fn progress(&self, cx: &App) -> Option<String> {
+        let live = self.live(cx)?;
+        let latest = &self.direct.latest;
+        match live.activity {
+            Activity::Finished | Activity::Idle if self.direct.over.is_some() => latest.clone(),
+            Activity::Finished | Activity::Idle => live.beacon.as_ref()?.result.clone(),
+            _ => live.doing.clone().or_else(|| latest.clone()),
+        }
+    }
+
+    pub(super) fn tasks(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let ink = ink(cx);
+        let (done, all) = self.live(cx)?.tasks;
+        (all > 0).then(|| {
+            h_flex()
+                .id("tasks")
+                .flex_shrink_0()
+                .gap_1p5()
+                .cursor_pointer()
+                .hover(|style| style.text_color(ink.text))
+                .child(icon(IconName::ListTodo, 13.))
+                .child(format!("{done} of {all}"))
+                .on_click(cx.listener(|this, _, _, cx| this.turn_details(cx)))
+        })
+    }
+
     fn doing(&self, cx: &App) -> (Option<Hsla>, String) {
         let ink = ink(cx);
         let direct = &self.direct;
@@ -558,24 +612,22 @@ impl SessionTab {
             return (None, "Waits for your answer".to_owned());
         }
         if self.is_working {
-            let began = direct.began.or_else(|| Some(self.live(cx)?.since_ms));
             let words = if activity == Some(Activity::Stalled) {
                 Activity::Stalled.label()
             } else {
                 "Working"
             };
-            return (Some(ink.muted), beside(words, began.and_then(so_far)));
+            return (
+                Some(ink.muted),
+                beside(words, self.began(cx).and_then(so_far)),
+            );
         }
-        let words = match &direct.over {
-            Some(over) => {
-                let words = match over.ending {
-                    Ending::Done => "Finished",
-                    Ending::Failed => "Failed",
-                    _ => "Stopped",
-                };
-                let took = Some(over.took_ms).filter(|took| *took >= 1_000);
-                beside(words, took.map(|took| lasted(Duration::from_millis(took))))
-            }
+        let ending = direct.over.as_ref().map(|over| over.ending);
+        let is_done = activity == Some(Activity::Finished);
+        let words = match ending.or(is_done.then_some(Ending::Done)) {
+            Some(Ending::Done) => beside("Finished", self.took(cx)),
+            Some(Ending::Failed) => beside("Failed", self.took(cx)),
+            Some(_) => beside("Stopped", self.took(cx)),
             None if self.is_running(cx) => "Ready".to_owned(),
             None => "Not running".to_owned(),
         };
@@ -592,7 +644,6 @@ impl SessionTab {
             _ => self.id.as_ref().and_then(|id| self.hub.read(cx).fill(id)),
         };
         let cost = tally.and_then(|tally| tally.cost).or(status.cost);
-        let tasks = self.live(cx).map_or((0, 0), |live| live.tasks);
         let background = status.background.filter(|count| *count > 0);
         let (at_work, words) = self.doing(cx);
         h_flex()
@@ -616,19 +667,7 @@ impl SessionTab {
                     .child(icon(IconName::Layers, 13.))
                     .child(format!("{count} in the background"))
             }))
-            .when(tasks.1 > 0, |this| {
-                this.child(
-                    h_flex()
-                        .id("tasks")
-                        .flex_shrink_0()
-                        .gap_1p5()
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(ink.text))
-                        .child(icon(IconName::ListTodo, 13.))
-                        .child(format!("{} of {}", tasks.0, tasks.1))
-                        .on_click(cx.listener(|this, _, _, cx| this.turn_details(cx))),
-                )
-            })
+            .children(self.tasks(cx))
             .children(
                 cost.filter(|cost| *cost > 0.)
                     .map(|cost| div().flex_shrink_0().child(dollars(cost))),

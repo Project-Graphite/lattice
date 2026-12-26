@@ -162,6 +162,13 @@ impl Conversation {
         said.collect()
     }
 
+    pub fn last_reply(&self) -> Option<&str> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Reply(text) => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
     pub fn turn(&self) -> usize {
         self.entries[..self.saved()]
             .iter()
