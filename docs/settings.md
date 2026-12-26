@@ -33,7 +33,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 
 | Setting | Usual value | What it does |
 | --- | --- | --- |
-| `stall_minutes` | `10` | A working session that says nothing for this long counts as stalled |
+| `stall_minutes` | `10` | A working session that says nothing for this long counts as stalled. One that only waits for its own background work doesn't |
 | `clear_finished_minutes` | `10` | A finished session leaves the list after this long. `0` keeps it |
 
 ## Also on the Settings page
