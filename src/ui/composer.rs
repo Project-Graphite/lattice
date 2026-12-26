@@ -109,7 +109,7 @@ fn loaded(path: &Path) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, fs::read(path).ok()?)))
 }
 
-fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
+pub fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     let end = match image.format {
         ImageFormat::Jpeg => "jpg",

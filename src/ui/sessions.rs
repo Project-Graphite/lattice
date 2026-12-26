@@ -4,6 +4,7 @@ use super::deleting;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
+use super::handover::continue_elsewhere;
 use super::motion::glide;
 use super::parts::{HubExt, Pressed, chevron, choice_button, entry, one_line, quiet, tip};
 use super::{
@@ -778,6 +779,7 @@ impl SessionsPanel {
         let asleep = hub.read(cx).is_asleep(&id);
         let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
         let tab = tab.filter(|tab| tab.read(cx).can_sleep(cx));
+        let hands_over = hub.read(cx).can_hand_over(&id);
         let (this, desk) = (cx.entity(), self.desk.clone());
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = menu.min_w(px(190.));
@@ -800,6 +802,9 @@ impl SessionsPanel {
                 menu = menu.item(entry(&tab, "Put to sleep", IconName::Moon, |tab, _, cx| {
                     tab.sleep(cx);
                 }));
+            }
+            if hands_over {
+                menu = menu.item(continue_elsewhere(&hub, id.clone()));
             }
             if record.is_some() {
                 let id = id.clone();

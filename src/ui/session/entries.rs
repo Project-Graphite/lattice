@@ -76,6 +76,16 @@ fn is_unfinished(entry: &Entry) -> bool {
     matches!(entry, Entry::Step(step) if step.outcome.is_none())
 }
 
+pub fn image_of(picture: &Picture) -> Image {
+    let format = match picture.as_slice() {
+        [0xFF, 0xD8, ..] => ImageFormat::Jpeg,
+        [b'G', b'I', b'F', ..] => ImageFormat::Gif,
+        [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
+        _ => ImageFormat::Png,
+    };
+    Image::from_bytes(format, picture.to_vec())
+}
+
 fn called(step: &Step) -> String {
     if step.name.contains([':', ' ']) || step.name.contains(char::is_uppercase) {
         return step.name.clone();
@@ -219,13 +229,7 @@ impl Unfolded {
             .borrow_mut()
             .entry(Arc::as_ptr(picture) as usize)
             .or_insert_with(|| {
-                let format = match picture.as_slice() {
-                    [0xFF, 0xD8, ..] => ImageFormat::Jpeg,
-                    [b'G', b'I', b'F', ..] => ImageFormat::Gif,
-                    [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
-                    _ => ImageFormat::Png,
-                };
-                let image = Arc::new(Image::from_bytes(format, picture.to_vec()));
+                let image = Arc::new(image_of(picture));
                 (picture.clone(), image)
             })
             .1

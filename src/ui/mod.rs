@@ -22,6 +22,7 @@ mod explorer;
 mod file_history;
 mod gathered;
 mod groups;
+mod handover;
 mod home;
 mod kinds;
 mod launcher;
@@ -192,6 +193,7 @@ pub enum Open {
     },
     Workspace(PathBuf),
     About(asker::About),
+    HandOver(String),
     Script(Box<Script>),
     Place(PathBuf),
     Handed(Handed),
@@ -434,8 +436,11 @@ impl Hub {
         this.follow_jobs(cx);
         this.follow_wsl(cx);
         let data = this.paths.data.clone();
-        cx.background_spawn(async move { composer::forget_pictures(&data) })
-            .detach();
+        cx.background_spawn(async move {
+            composer::forget_pictures(&data);
+            crate::ask::forget_briefs(&data);
+        })
+        .detach();
         this
     }
 

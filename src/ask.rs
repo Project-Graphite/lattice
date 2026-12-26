@@ -48,13 +48,22 @@ fn quoted(request: &str) -> String {
     request.trim().lines().collect::<Vec<_>>().join("\n> ")
 }
 
-pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
+pub fn forget_briefs(data: &Path) {
+    files::forget_older(&data.join("briefs"), BRIEFS_KEPT);
+}
+
+pub fn save(data: &Path, name: &str, brief: &str) -> Result<PathBuf, String> {
+    forget_briefs(data);
     let folder = data.join("briefs");
-    files::forget_older(&folder, BRIEFS_KEPT);
-    let file = folder.join(format!("{}.md", now_ms()));
+    let file = folder.join(name);
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&file, brief))
         .map_err(|error| format!("The brief could not be written: {error}"))?;
+    Ok(file)
+}
+
+pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
+    let file = save(data, &format!("{}.md", now_ms()), brief)?;
     Ok(format!(
         "Read the file {} and do what it says.",
         file.display()

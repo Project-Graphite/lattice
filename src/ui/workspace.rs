@@ -496,6 +496,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         | Open::Script(_)
         | Open::Place(_)
         | Open::Handed(_)
+        | Open::HandOver(_)
         | Open::About(_) => {
             unreachable!()
         }
@@ -1582,6 +1583,10 @@ impl Workspace {
             }
             Open::About(about) => {
                 self.ask_about(about, window, cx);
+                None
+            }
+            Open::HandOver(id) => {
+                self.hand_over(&id, window, cx);
                 None
             }
             Open::Script(script) => {
@@ -2772,7 +2777,9 @@ impl Workspace {
             cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
                 this.menu = None;
                 this.settle(window, cx);
-                this.focus_active(window, cx);
+                if this.palette.is_none() {
+                    this.focus_active(window, cx);
+                }
                 cx.notify();
             });
         self.menu = Some((at, menu, subscription));
