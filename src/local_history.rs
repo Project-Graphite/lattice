@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn git_is_asked_once_a_minute_or_when_its_rules_change() {
-        let root = scratch("asked");
+        let root = scratch("asked-once");
         let (data, log) = (root.join("data"), root.join("gate.log"));
         git::run(&root, &["init", "-q"]).unwrap();
         keep_bytes(&data, &log, b"open", Why::Outside).unwrap();

@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn the_last_name_codex_was_given_is_the_title_also_after_the_session_goes_on() {
-        let home = std::env::temp_dir().join(format!("lattice-named-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("lattice-codex-names-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         Connection::open(home.join("state_5.sqlite"))
             .unwrap()

@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn a_session_whose_folder_was_deleted_continues_in_the_closest_one_left() {
-        let left = std::env::temp_dir().join(format!("lattice-deleted-{}", std::process::id()));
+        let left = std::env::temp_dir().join(format!("lattice-closest-{}", std::process::id()));
         fs::create_dir_all(&left).unwrap();
         let home = Path::new("home");
         let continued = |agent, cwd: &Path| {

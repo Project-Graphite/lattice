@@ -968,7 +968,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn sessions_in_a_folder_that_cannot_be_read_stay() {
-        let home = std::env::temp_dir().join(format!("lattice-locked-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("lattice-no-entry-{}", std::process::id()));
         let project = home.join(".claude").join("projects").join("C--gate");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("one.jsonl"), reply("one", 1) + "\n").unwrap();

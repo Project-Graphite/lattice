@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn a_terminal_gets_the_mod_and_its_address() {
-        let data = std::env::temp_dir().join(format!("lattice-mod-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("lattice-mod-address-{}", std::process::id()));
         let mut launch = Launch {
             program: "claude".to_owned(),
             args: Vec::new(),

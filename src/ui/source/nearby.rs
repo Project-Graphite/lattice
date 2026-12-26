@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_folder_tells_once_that_something_changed_and_always_when_it_cannot_be_watched() {
-        let folder = std::env::temp_dir().join(format!("lattice-watched-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("lattice-told-once-{}", std::process::id()));
         fs::create_dir_all(folder.join("inside")).unwrap();
         let watch = watch::folder(&folder);
         std::thread::sleep(EVERY / 25);
@@ -408,6 +408,14 @@ mod tests {
         assert!(made.unwrap().success());
     }
 
+    fn remove(folder: &Path) {
+        let started = Instant::now();
+        while fs::remove_dir_all(folder).is_err() {
+            assert!(started.elapsed() < EVERY);
+            std::thread::sleep(EVERY / 100);
+        }
+    }
+
     fn open<'a>(
         folder: &Path,
         cx: &'a mut TestAppContext,
@@ -471,7 +479,7 @@ mod tests {
         drop((desk, panel));
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
-        fs::remove_dir_all(folder).unwrap();
+        remove(&folder);
     }
 
     #[gpui_kit::test]
@@ -524,11 +532,7 @@ mod tests {
         drop((desk, panel));
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
-        let started = Instant::now();
-        while fs::remove_dir_all(&folder).is_err() {
-            assert!(started.elapsed() < EVERY);
-            std::thread::sleep(EVERY / 100);
-        }
+        remove(&folder);
     }
 
     #[gpui_kit::test]
@@ -560,11 +564,7 @@ mod tests {
         drop((desk, panel));
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
-        let started = Instant::now();
-        while fs::remove_dir_all(&folder).is_err() {
-            assert!(started.elapsed() < EVERY);
-            std::thread::sleep(EVERY / 100);
-        }
+        remove(&folder);
     }
 
     #[gpui_kit::test]
@@ -601,7 +601,7 @@ mod tests {
             });
         });
 
-        fs::remove_dir_all(&second).unwrap();
+        remove(&second);
         panel.update(window, |panel, cx| panel.look_again(cx));
         window.run_until_parked();
         panel.update(window, |panel, _| {
@@ -617,10 +617,6 @@ mod tests {
         drop((desk, panel));
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
-        let started = Instant::now();
-        while fs::remove_dir_all(&folder).is_err() {
-            assert!(started.elapsed() < EVERY);
-            std::thread::sleep(EVERY / 100);
-        }
+        remove(&folder);
     }
 }

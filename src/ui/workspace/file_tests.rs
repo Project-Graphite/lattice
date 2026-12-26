@@ -380,7 +380,7 @@ fn results_are_stepped_through_replaced_and_put_back(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn only_the_results_that_were_asked_about_are_replaced(cx: &mut TestAppContext) {
-    let root = project("asked");
+    let root = project("asked-about");
     let (workspace, cx) = open(&root, cx);
     let count = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, cx| this.search.read(cx).count())
