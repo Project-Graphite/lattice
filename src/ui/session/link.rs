@@ -722,22 +722,24 @@ impl SessionTab {
         let Some(link) = &mut self.direct.link else {
             return;
         };
-        if self.direct.began.take().is_some() {
-            self.direct.over = Some(Over {
-                at: Instant::now(),
-                ending: Ending::Stopped,
-                took_ms: 0,
-            });
-        }
+        let began = self.direct.began.take();
         if !link.has_taken_over {
             link.asks.clear();
             link.is_ready = false;
+            self.direct.status = Status::default();
             self.direct.told = None;
             self.direct.asks_in_terminal = false;
             if let Some(id) = self.id.clone() {
                 self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
             }
             return;
+        }
+        if began.is_some() {
+            self.direct.over = Some(Over {
+                at: Instant::now(),
+                ending: Ending::Stopped,
+                took_ms: 0,
+            });
         }
         let is_leaving = link.is_leaving;
         let returns = is_leaving || link.is_ready || self.direct.had_terminal;
@@ -1507,6 +1509,35 @@ mod tests {
         wire.say(&mut told, [Event::Over(Ending::Done), Event::Gone(None)]);
         wire.tab.read_with(told.cx, |tab, cx| {
             assert!(!tab.is_linked() && tab.is_running(cx));
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_live_view_that_breaks_off_forgets_what_it_showed_and_comes_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("broken-off", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let status = Status {
+            model: Some("opus".to_owned()),
+            ..Status::default()
+        };
+        let events = [Event::Ready, Event::Began, Event::Status(status.clone())];
+        wire.say(&mut told, events.clone());
+        wire.say(&mut told, [Event::Gone(None)]);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.is_linked() && tab.direct.over.is_none());
+            assert_eq!(tab.direct.status, Status::default());
+        });
+        wire.say(&mut told, events);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.is_linked() && tab.is_working);
+            assert_eq!(tab.direct.status, status);
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));

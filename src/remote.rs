@@ -18,6 +18,7 @@ const HELLO: usize = 68;
 const LONGEST_REQUEST: u64 = 128 * 1024;
 const LONGEST_TEXT: usize = 8000;
 const PATIENCE: Duration = Duration::from_secs(5);
+const STARTS: [&str; 5] = ["explorer", "wininit", "lattice", "slate", "duet"];
 
 #[derive(Debug, PartialEq)]
 pub enum Ask {
@@ -254,13 +255,19 @@ fn from_an_agent(pipe: &Pipe) -> bool {
         .map(|home| live::claude_pids(&home))
         .unwrap_or_default();
     let lineage = system::lineage(client);
-    lineage.is_empty() || holds_an_agent(&lineage, &sessions)
+    holds_an_agent(&lineage, &sessions) || !holds_a_start(&lineage)
 }
 
 fn holds_an_agent(lineage: &[(u32, String)], sessions: &[u32]) -> bool {
     lineage.iter().any(|(pid, name)| {
         sessions.contains(pid) || ["claude", "codex", "agy"].contains(&stem(name).as_str())
     })
+}
+
+fn holds_a_start(lineage: &[(u32, String)]) -> bool {
+    lineage
+        .iter()
+        .any(|(pid, name)| *pid == 1 || STARTS.contains(&stem(name).as_str()))
 }
 
 fn read(request: &Value, held: &Arc<OnceLock<()>>) -> Result<Ask, String> {
@@ -530,9 +537,23 @@ mod tests {
         assert!(holds_an_agent(&under("codex"), &[]));
         assert!(holds_an_agent(&under("node.exe"), &[2]));
         assert!(!holds_an_agent(&under("explorer.exe"), &[7]));
+        assert!(holds_a_start(&[(4, "Slate.exe".to_owned())]));
+        assert!(!holds_a_start(&[(4, "node.exe".to_owned())]));
+        assert!(!holds_a_start(&[]));
         let lineage = system::lineage(std::process::id());
         assert!(lineage.len() > 1);
         assert_eq!(lineage[0].0, std::process::id());
+    }
+
+    #[test]
+    fn a_program_that_leaves_at_once_does_not_end_the_pipe() {
+        let home = Home::new("left");
+        let name = pipe::name(&home.0, "left");
+        let mut listener = Listener::new(&name).unwrap();
+        for _ in 0..2 {
+            drop(pipe::connect(&name).unwrap());
+            listener.accept().unwrap();
+        }
     }
 
     #[test]

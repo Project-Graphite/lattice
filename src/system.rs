@@ -287,8 +287,7 @@ pub fn lineage(pid: u32) -> Vec<(u32, String)> {
         let name = entry.szExeFile.split(|&unit| unit == 0).next();
         lineage.push((child, String::from_utf16_lossy(name.unwrap_or_default())));
         let parent = entry.th32ParentProcessID;
-        if !matches!((created(parent), created(child)), (Some(first), Some(then)) if first <= then)
-        {
+        if created(parent) > created(child) {
             break;
         }
         child = parent;
