@@ -928,6 +928,7 @@ pub struct Workspace {
     panes: Tree<Pane>,
     focused: u64,
     visited: Vec<u64>,
+    last_talk: Option<u64>,
     area: Rect,
     aim: Option<layout::Aim>,
     closed: Vec<Open>,
@@ -1186,6 +1187,7 @@ impl Workspace {
             panes: Tree::Pane(Pane::new(pane)),
             focused: pane,
             visited: Vec::new(),
+            last_talk: None,
             area: Rect::default(),
             aim: None,
             closed: Vec::new(),
@@ -2021,6 +2023,9 @@ impl Workspace {
         self.mark_session(cx);
         match self.active_view() {
             Some(View::Session(view)) => {
+                if view.read(cx).agent.is_some() {
+                    self.last_talk = self.active();
+                }
                 let cwd = view.read(cx).cwd.clone();
                 if let Some(cwd) = cwd.filter(|cwd| wsl::is_dir(cwd)) {
                     let folder = git::place(&cwd).unwrap_or(cwd);

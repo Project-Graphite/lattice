@@ -1,7 +1,7 @@
 use super::parts::after;
 use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
-use crate::agents::{Agent, launch, text};
+use crate::agents::{Agent, launch};
 use crate::live::Activity;
 use crate::terminal::Terminal;
 use crate::wsl;
@@ -42,6 +42,7 @@ impl Piece {
 pub struct Message {
     pub number: u64,
     pub text: String,
+    pub earlier: Vec<Self>,
     pub pieces: Vec<Piece>,
     pub beside: Option<String>,
     pub pictures: Vec<PathBuf>,
@@ -62,41 +63,63 @@ impl Message {
     }
 
     fn joined(messages: &VecDeque<Self>) -> Option<Self> {
-        let texts = messages.iter().map(|message| message.text.as_str());
-        let texts = texts.filter(|text| !text.is_empty()).collect::<Vec<_>>();
-        let pictures = messages.iter().flat_map(|message| &message.pictures);
+        let front = messages.front()?;
+        let mut earlier = messages.iter().cloned().collect::<Vec<_>>();
+        let pictures = earlier
+            .iter_mut()
+            .flat_map(|message| std::mem::take(&mut message.pictures))
+            .collect();
+        let mut told = None;
+        for message in &mut earlier {
+            if message.beside == told {
+                message.beside = None;
+            } else {
+                told.clone_from(&message.beside);
+            }
+        }
+        let last = earlier.pop()?;
         Some(Self {
-            text: texts.join("\n\n"),
-            pieces: messages
-                .iter()
-                .flat_map(|message| message.pieces.clone())
-                .collect(),
-            pictures: pictures.cloned().collect(),
+            number: front.number,
+            at_ms: front.at_ms,
+            accepts: front.accepts,
             takes_over: messages.iter().any(|message| message.takes_over),
-            ..messages.front()?.clone()
+            earlier,
+            pictures,
+            ..last
         })
+    }
+
+    pub fn apart(mut self) -> Vec<Self> {
+        let mut messages = std::mem::take(&mut self.earlier);
+        messages.push(self);
+        messages
     }
 
     pub fn is_command(&self) -> bool {
         self.text.starts_with(['/', '!'])
     }
 
-    pub fn whole(&self) -> String {
+    fn laid_out(&self, piece: fn(&Piece) -> String, beside: Option<&String>) -> String {
         let typed = Some(self.text.clone()).filter(|text| !text.is_empty());
         let (first, last) = match self.text.starts_with('/') {
             true => (typed, None),
-            false => (self.beside.clone(), typed),
+            false => (beside.cloned(), typed),
         };
-        let pieces = self.pieces.iter().map(Piece::wrapped);
+        let pieces = self.pieces.iter().map(piece);
         let parts = first.into_iter().chain(pieces).chain(last);
         parts.collect::<Vec<_>>().join("\n\n")
     }
 
+    pub fn whole(&self) -> String {
+        let own = self.laid_out(Piece::wrapped, self.beside.as_ref());
+        let earlier = self.earlier.iter().map(Self::whole);
+        earlier.chain([own]).collect::<Vec<_>>().join("\n\n")
+    }
+
     pub fn shown(&self) -> String {
-        if self.pieces.is_empty() {
-            return self.text.clone();
-        }
-        text::spoken(&self.whole()).unwrap_or_default()
+        let own = self.laid_out(|piece| piece.text.clone(), None);
+        let earlier = self.earlier.iter().map(Self::shown);
+        earlier.chain([own]).collect::<Vec<_>>().join("\n\n")
     }
 
     pub fn is_empty(&self) -> bool {
@@ -477,6 +500,7 @@ impl Hub {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::agents::text;
     use crate::live::LiveSession;
     use crate::terminal::Launch;
     use crate::ui::session::tests::Told;
@@ -635,7 +659,7 @@ pub(super) mod tests {
                 .hub
                 .read_with(told.cx, |hub, _| hub.held["a"].texts.clone()),
         );
-        assert_eq!(joined.unwrap().text, "sixth\n\nseventh");
+        assert_eq!(joined.unwrap().shown(), "sixth\n\nseventh");
         assert_eq!(say_now(&mut told, None), Ok(()));
         assert_eq!(waiting(&mut told), 0);
 
@@ -704,6 +728,43 @@ pub(super) mod tests {
                 .whole()
                 .starts_with("/review\n\n<pasted_content from=\"Pasted 'text'\">")
         );
+    }
+
+    #[test]
+    fn messages_sent_together_keep_their_own_files_and_pastes() {
+        let message = |text: &str, file: &str, pasted: &str| Message {
+            beside: Some(format!("<open_file>\n{file}\n</open_file>")),
+            pieces: vec![Piece {
+                label: "Pasted".to_owned(),
+                text: pasted.to_owned(),
+            }],
+            ..Message::new(text.to_owned(), vec![PathBuf::from(file)])
+        };
+        let messages = [
+            message("Mend it", "gate.rs", "# AGENTS.md instructions"),
+            message("Oil it", "gate.rs", "the hinge"),
+            message("Paint it", "post.rs", "the colour"),
+        ];
+        let joined = Message::joined(&messages.clone().into()).unwrap();
+        let pasted =
+            |text: &str| format!("<pasted_content from=\"Pasted\">\n{text}\n</pasted_content>");
+        let parts = [
+            "<open_file>\ngate.rs\n</open_file>".to_owned(),
+            pasted("# AGENTS.md instructions"),
+            "Mend it".to_owned(),
+            pasted("the hinge"),
+            "Oil it".to_owned(),
+            "<open_file>\npost.rs\n</open_file>".to_owned(),
+            pasted("the colour"),
+            "Paint it".to_owned(),
+        ];
+        assert_eq!(joined.whole(), parts.join("\n\n"));
+        assert_eq!(text::spoken(&joined.whole()).unwrap(), joined.shown());
+        assert_eq!(joined.pictures.len(), 3);
+        let apart = joined.apart();
+        let texts = apart.iter().map(|message| message.text.as_str());
+        assert_eq!(texts.collect::<Vec<_>>(), ["Mend it", "Oil it", "Paint it"]);
+        assert_eq!(apart[1].pieces, messages[1].pieces);
     }
 
     #[test]

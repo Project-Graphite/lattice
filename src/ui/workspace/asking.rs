@@ -137,8 +137,10 @@ impl Workspace {
     fn talk_to_add_to(&self, cx: &App) -> Option<u64> {
         let shown = self.shown_tabs(cx);
         let used = |pane| self.pane(pane).used.iter().rev().flatten().copied();
+        let last = self.last_talk.filter(|&tab| self.holder(tab).is_some());
         self.active()
             .into_iter()
+            .chain(last)
             .chain(self.panes_by_use().filter_map(|pane| self.pane(pane).active))
             .chain(shown)
             .chain(self.panes_by_use().chain([BOTTOM]).flat_map(used))

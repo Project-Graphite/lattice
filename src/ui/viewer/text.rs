@@ -56,6 +56,7 @@ pub struct Code {
     pub colours: Brackets,
     pub minimap: Minimap,
     cursor: usize,
+    selected: Range<usize>,
     followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     _changes: [Subscription; 3],
@@ -385,6 +386,7 @@ impl FileTab {
             colours,
             minimap: Minimap::default(),
             cursor: usize::MAX,
+            selected: 0..0,
             followed: 0,
             area: Rc::default(),
             _changes: changes,
@@ -400,6 +402,11 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
+        let selected = code.editor.read(cx).selected_range();
+        if selected != code.selected {
+            code.selected = selected;
+            cx.emit(FileEvent::Moved);
+        }
         let cursor = code.editor.read(cx).cursor();
         if cursor != code.cursor {
             code.cursor = cursor;
@@ -421,7 +428,6 @@ impl FileTab {
                 .collect();
             code.brackets.set(marks, cx);
             self.blame(cx);
-            cx.emit(FileEvent::Moved);
         }
         self.follow_preview(cx);
         cx.notify();

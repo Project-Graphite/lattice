@@ -340,7 +340,7 @@ impl FileTab {
 
     pub fn beside(&self, cx: &App) -> Beside {
         let lines = self.lines(cx);
-        let chosen = self.selection(cx).filter(|_| self.unsaved);
+        let chosen = self.unsaved.then(|| self.selection(cx)).flatten();
         let about = match (lines, chosen) {
             (Some(lines), chosen) => About::lines(&self.path, lines, chosen.as_deref()),
             (None, _) => About::file(&self.path, None),

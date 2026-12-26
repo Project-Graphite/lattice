@@ -266,6 +266,12 @@ fn the_file_beside_a_conversation_goes_along_and_can_be_added(cx: &mut TestAppCo
     window.run_until_parked();
     let beside = message(&window).beside.unwrap();
     assert!(beside.contains("gate.rs, lines 1 to 2."), "{beside}");
+    window.simulate_keystrokes("ctrl-end ctrl-a");
+    window.run_until_parked();
+    let beside = message(&window).beside.unwrap();
+    assert!(beside.contains("gate.rs, lines 1 to 3."), "{beside}");
+    window.simulate_keystrokes("ctrl-home shift-down shift-down");
+    window.run_until_parked();
     window.dispatch_action(AddToMessage);
     window.run_until_parked();
     assert_eq!(message(&window).text, "@gate.rs#1-2");

@@ -393,6 +393,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let messages = messages.into_iter().flat_map(Message::apart);
+        let messages = messages.collect::<Vec<_>>();
         let written = self.text(cx);
         let texts = messages
             .iter()
@@ -401,10 +403,12 @@ impl Composer {
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>();
         self.write(&texts.join("\n\n"), window, cx);
+        let later = std::mem::take(&mut self.pieces);
         for message in messages {
             self.pieces.extend(message.pieces);
             self.attach(&message.pictures, cx);
         }
+        self.pieces.extend(later);
     }
 
     pub fn recall(
@@ -723,8 +727,9 @@ impl Composer {
                 _ => {}
             }
         }
-        let is_long =
-            |text: &String| text.len() > LONG_PASTE || text.lines().nth(LONG_PASTE_LINES).is_some();
+        let is_long = |text: &String| {
+            text.chars().nth(LONG_PASTE).is_some() || text.lines().nth(LONG_PASTE_LINES).is_some()
+        };
         let Some(text) = item.text().filter(is_long) else {
             return false;
         };
