@@ -74,7 +74,7 @@ use crate::autostart::{self, Start};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
 use crate::discord::Discord;
-use crate::git::FileChange;
+use crate::git::{self, FileChange};
 use crate::groups::Member;
 use crate::handed::Handed;
 use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
@@ -85,7 +85,7 @@ use crate::scripts::Script;
 use crate::settings::{self, Settings, Shared, State};
 use crate::system;
 use crate::terminal::{Launch, Terminal, TerminalEvent};
-use crate::theme::{self, DISPLAY_FONT, ink};
+use crate::theme::{self, DISPLAY_FONT, corner, ink};
 use beacon_core::Request;
 use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
@@ -320,6 +320,7 @@ impl Hub {
         plain: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        git::guard::trust(&settings.language.trusted);
         state.folder = state.folder.filter(|folder| wsl::is_dir(folder));
         let custom = if plain {
             Custom::default()
@@ -932,6 +933,7 @@ impl Hub {
             theme::set(chosen, cx);
         }
         self.settings = next;
+        git::guard::trust(&self.settings.language.trusted);
         self.gather_scopes(cx);
         self.apply_custom(cx);
         cx.emit(HubEvent::SettingsChanged);
@@ -1195,27 +1197,88 @@ pub fn segments<T: Copy + PartialEq + 'static>(
     pick: impl Fn(T, &mut App) + Clone + 'static,
 ) -> Div {
     let ink = ink(cx);
-    h_flex()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(8.))
-        .bg(ink.raised)
-        .children(options.iter().map(|&(label, option)| {
-            let (on, pick) = (option == now, pick.clone());
+    let Some((first, _)) = options.first() else {
+        return div();
+    };
+    div().child(
+        div().id(*first).child(Segments {
+            chosen: options.iter().position(|(_, option)| *option == now),
+            options: options
+                .iter()
+                .map(|&(label, option)| {
+                    let (on, pick) = (option == now, pick.clone());
+                    div()
+                        .id(label)
+                        .h(px(26.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .rounded(corner(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .text_color(if on { ink.text } else { ink.muted })
+                        .child(label)
+                        .on_click(move |_, _, cx| pick(option, cx))
+                })
+                .collect(),
+        }),
+    )
+}
+
+#[derive(IntoElement)]
+struct Segments {
+    chosen: Option<usize>,
+    options: Vec<Stateful<Div>>,
+}
+
+impl RenderOnce for Segments {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = ink(cx);
+        let places = window.use_keyed_state("places", cx, |_, _| Vec::<(Pixels, Pixels)>::new());
+        let chosen = self.chosen;
+        let place = chosen.and_then(|at| places.read(cx).get(at).copied());
+        let thumb = place.map(|(left, width)| {
             div()
-                .id(label)
-                .h(px(26.))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .text_color(if on { ink.text } else { ink.muted })
-                .when(on, |this| this.bg(ink.outline_strong))
-                .child(label)
-                .on_click(move |_, _, cx| pick(option, cx))
-        }))
+                .absolute()
+                .top(px(2.))
+                .bottom(px(2.))
+                .left(motion::glide("thumb-x", left.into(), true, window, cx))
+                .w(motion::glide("thumb-w", width.into(), true, window, cx))
+                .rounded(corner(6.))
+                .bg(ink.outline_strong)
+        });
+        h_flex()
+            .relative()
+            .p(px(2.))
+            .rounded(corner(8.))
+            .bg(ink.raised)
+            .children(thumb)
+            .child(
+                h_flex()
+                    .gap(px(2.))
+                    .children(self.options.into_iter().enumerate().map(|(at, option)| {
+                        option.when(place.is_none() && chosen == Some(at), |option| {
+                            option.bg(ink.outline_strong)
+                        })
+                    }))
+                    .on_children_prepainted(move |options, _, cx| {
+                        let Some(first) = options.first() else {
+                            return;
+                        };
+                        let start = first.left() - px(2.);
+                        let now = options
+                            .iter()
+                            .map(|option| (option.left() - start, option.size.width))
+                            .collect::<Vec<_>>();
+                        if *places.read(cx) != now {
+                            places.update(cx, |places, cx| {
+                                *places = now;
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+    }
 }
 
 #[derive(IntoElement)]
@@ -1239,7 +1302,7 @@ impl Styled for Setting {
 impl RenderOnce for Setting {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let wanted = wanted::setting(self.name, cx);
-        self.row.when(!wanted, |row| row.hidden())
+        self.row.id(self.name).when(!wanted, |row| row.hidden())
     }
 }
 

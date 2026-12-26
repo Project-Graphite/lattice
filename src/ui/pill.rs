@@ -5,7 +5,7 @@ use crate::alerts::{FINISHED, alerting};
 use crate::frame::Frame;
 use crate::live::{Activity, Live, LiveSession};
 use crate::settings::{PillOpens, PillPlace, PillSize};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
@@ -394,7 +394,7 @@ impl Pill {
             .w_full()
             .min_h_0()
             .overflow_hidden()
-            .rounded(px(12.))
+            .rounded(corner(12.))
             .bg(ink.surface)
             .border_1()
             .border_color(ink.outline_strong)

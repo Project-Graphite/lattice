@@ -584,6 +584,7 @@ impl SessionTab {
             if let Some(old) = &old {
                 hub.unlink(old, cx);
                 hub.terminals.remove(old);
+                hub.hand_on(old, &id);
             }
             hub.claimed.insert(id);
             hub.indexer.refresh();

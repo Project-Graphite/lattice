@@ -3,7 +3,7 @@ use super::{BOTTOM, DeedOn, Dragged, Load, NewSession, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::system::WINDOW_BUTTONS;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::groups::add_menu;
 use crate::ui::motion::{fade, glide};
 use crate::ui::parts::{cross, menu_item};
@@ -406,30 +406,28 @@ impl Workspace {
         let focused = self.focused == pane;
         let active = known.active == Some(id) && (pane != BOTTOM || self.tabs_shown_below(cx));
         let held = self.held == Some(id) && cx.has_active_drag();
-        let title = tab.view.title(cx);
-        let place = tab.view.place(self.hub.read(cx), cx);
-        let mark = match &tab.view {
-            View::Session(view) => view
-                .read(cx)
-                .activity(cx)
-                .filter(|activity| *activity != Activity::Idle)
-                .map(|activity| state_mark(activity, cx)),
-            View::File(view) if view.read(cx).unsaved => Some(
+        let face = &tab.face;
+        let title = face.title.clone();
+        let mark = if face.unsaved {
+            Some(
                 div()
                     .size(px(7.))
                     .m(px(2.5))
                     .rounded_full()
                     .bg(ink.text)
                     .into_any_element(),
-            ),
-            _ => None,
+            )
+        } else {
+            face.activity
+                .filter(|activity| *activity != Activity::Idle)
+                .map(|activity| state_mark(activity, cx))
         };
         let has_mark = mark.is_some();
         let (row, x) = strip.place(at);
         let cell = (pane << 32) + id * 2 + row as u64;
         let pill = h_flex()
             .size_full()
-            .rounded(px(7.))
+            .rounded(corner(7.))
             .when(!active, |this| {
                 this.group_hover("tab", |style| style.bg(ink.raised).text_color(ink.text))
             })
@@ -437,14 +435,14 @@ impl Workspace {
                 if pinned || strip.tab < LABELLED {
                     return this
                         .justify_center()
-                        .child(mark.unwrap_or_else(|| tab.view.icon(cx).into_any_element()));
+                        .child(mark.unwrap_or_else(|| tab.icon(cx)));
                 }
                 let tight = strip.tab < ROOMY;
                 this.pl_2p5()
                     .pr_1()
                     .gap_2()
                     .when(tight, |this| this.pl_2().gap_1p5())
-                    .child(tab.view.icon(cx))
+                    .child(tab.icon(cx))
                     .child(
                         div()
                             .flex_1()
@@ -459,7 +457,10 @@ impl Workspace {
                             .size(px(18.))
                             .flex_shrink_0()
                             .when(tight && !has_mark, |this| {
-                                this.absolute().right(px(5.)).top(px(5.)).rounded(px(4.))
+                                this.absolute()
+                                    .right(px(5.))
+                                    .top(px(5.))
+                                    .rounded(corner(4.))
                             })
                             .children(mark.map(|mark| {
                                 div()
@@ -505,7 +506,7 @@ impl Workspace {
                     ink.muted
                 })
                 .child(pill.when(held, |this| this.opacity(0.35)))
-                .tooltip(spoken(title.clone(), vec![place]))
+                .tooltip(spoken(title.clone(), vec![face.place.to_string()]))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.keep(id, cx);
@@ -586,7 +587,7 @@ impl Workspace {
                     .top(glide(key("pill-y"), y, moves, window, cx))
                     .w(glide(key("pill-w"), wide, moves, window, cx))
                     .h(px(PILL))
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .map(|this| {
                         if focused {
                             this.bg(ink.overlay)
@@ -774,7 +775,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .border_1()
                     .border_color(transparent_black())
                     .map(|this| {

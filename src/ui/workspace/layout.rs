@@ -1,7 +1,7 @@
 use super::docking::sliver;
 use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace, bring_forward, fresh};
 use crate::panes::{self, GAP, Rect, Side, Tree};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::motion::{fade, glide, slide_in};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -177,7 +177,7 @@ impl Workspace {
                 };
                 let cwd = cwd.or_else(|| self.desk.read(cx).folder.clone());
                 let (view, subscription) = self.make(Open::Shell(cwd), window, cx);
-                self.insert(new, view, subscription, None)
+                self.insert(new, view, subscription, None, cx)
             }
         };
         self.activate(Some(id), window, cx);
@@ -430,7 +430,7 @@ impl Workspace {
                     .child(
                         div()
                             .size_full()
-                            .rounded(px(9.))
+                            .rounded(corner(9.))
                             .bg(ink.text.opacity(0.09))
                             .border_2()
                             .border_color(ink.text.opacity(0.45)),

@@ -1,6 +1,6 @@
 use super::debugger::Debugger;
 use crate::log_text::Level;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{ink, mono};
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
@@ -19,7 +19,7 @@ pub fn list(debugger: Entity<Debugger>, scroll: &UniformListScrollHandle, cx: &A
                     .w_full()
                     .px_3()
                     .gap_2()
-                    .font_family(MONO_FONT)
+                    .font_family(mono(cx))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .hover(|style| style.bg(ink.raised))

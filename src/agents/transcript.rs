@@ -181,7 +181,7 @@ fn user(text: &str, entries: &mut Vec<Entry>) {
     if text.starts_with("[Request interrupted by user") {
         entries.push(Entry::Mark(STOPPED.to_owned()));
     } else if let Some(text) = text::spoken(text) {
-        entries.push(Entry::User(text.to_owned()));
+        entries.push(Entry::User(text));
     }
 }
 
@@ -358,8 +358,8 @@ fn antigravity(line: &Value, read: &mut Found) {
     match line["type"].as_str() {
         Some("USER_INPUT") => {
             let said = text::of(&line["content"]);
-            let said = text::spoken(said).unwrap_or(said);
-            user(said.strip_prefix("/plan ").unwrap_or(said), entries);
+            let said = text::spoken(said).unwrap_or_else(|| said.to_owned());
+            user(said.strip_prefix("/plan ").unwrap_or(&said), entries);
         }
         Some("PLANNER_RESPONSE") => {
             thought(text::of(&line["thinking"]), entries);

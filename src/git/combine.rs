@@ -119,6 +119,7 @@ pub fn switch_to_remote(root: &Path, branch: &str) -> Result<(), String> {
 pub fn fetch_quietly(root: &Path) -> bool {
     command(root)
         .args(["-c", "credential.interactive=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
         .args(["fetch", "--prune", "--quiet"])
         .env("GCM_INTERACTIVE", "never")
         .env("SSH_ASKPASS_REQUIRE", "never")

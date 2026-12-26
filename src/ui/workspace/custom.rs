@@ -10,11 +10,11 @@ use crate::custom::{
 use crate::docks::{AROUND_THE_BOTTOM, Area, RAIL};
 use crate::features;
 use crate::frame::{Frame, ZOOMS_LIVE};
-use crate::theme::{self, ink};
+use crate::theme::{self, corner, ink};
 use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::links::runs;
-use crate::ui::motion::{fade, glide};
+use crate::ui::motion::{self, fade, glide};
 use crate::ui::{Hub, Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
@@ -253,7 +253,9 @@ impl Workspace {
         let hub = self.hub.read(cx);
         let (look, custom, commands) = (hub.look(), hub.custom().clone(), mod_keys(hub));
         self.zoomed = (look.size.unwrap_or(100) * hub.settings.zoom / 100).clamp(40, 300);
+        let (motion, mark) = (hub.settings.motion, hub.settings.working_mark);
         theme::paint(&look, cx);
+        motion::set(motion, mark, cx);
         self.keep_zoom(window, cx);
         bind_shortcuts(&custom, &commands, cx);
         let mut kept = 0;
@@ -384,7 +386,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.))
+                .rounded(corner(8.))
                 .cursor_pointer()
                 .text_color(if on { ink.text } else { ink.muted })
                 .hover(|style| {
@@ -411,7 +413,7 @@ impl Workspace {
                         .absolute()
                         .left(px((43. - size) / 2.))
                         .size(px(size))
-                        .rounded(px(8.))
+                        .rounded(corner(8.))
                         .bg(ink.overlay),
                 )
                 .child(

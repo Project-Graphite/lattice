@@ -5,7 +5,7 @@ use crate::agents::Agent;
 use crate::agents::options::{self, Choice, What};
 use crate::files;
 use crate::finder;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -102,7 +102,7 @@ impl<K> List<K> {
                     .flex_shrink_0()
                     .px_3()
                     .gap_2p5()
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(colour)

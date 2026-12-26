@@ -52,6 +52,122 @@ impl ThemeName {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Accent {
+    #[default]
+    OfTheTheme,
+    Graphite,
+    Frost,
+    Sage,
+    Steel,
+    Iris,
+    Rose,
+    Clay,
+    Amber,
+}
+
+type Shades = [u32; 4];
+
+impl Accent {
+    pub const CHOICES: [(&str, Self); 9] = [
+        ("The theme's own", Self::OfTheTheme),
+        ("Graphite", Self::Graphite),
+        ("Frost", Self::Frost),
+        ("Sage", Self::Sage),
+        ("Steel", Self::Steel),
+        ("Iris", Self::Iris),
+        ("Rose", Self::Rose),
+        ("Clay", Self::Clay),
+        ("Amber", Self::Amber),
+    ];
+
+    pub fn shades(self) -> Option<(Shades, Shades)> {
+        Some(match self {
+            Self::OfTheTheme => return None,
+            Self::Graphite => (
+                [0xCE_CED3, 0xE2_E2E5, 0xAC_ACB5, 0x64_646A],
+                [0x15_1518, 0x2A_2A30, 0x4A_4A55, 0x64_646A],
+            ),
+            Self::Frost => (
+                [0x77_C0CC, 0x96_CED7, 0x50_A7B5, 0x4C_6B6F],
+                [0x24_5C65, 0x1F_4E56, 0x29_6871, 0x4C_6B6F],
+            ),
+            Self::Sage => (
+                [0x85_C1A5, 0xA1_D0BA, 0x61_AA88, 0x51_6B5E],
+                [0x2D_5D47, 0x27_503D, 0x33_6950, 0x51_6B5E],
+            ),
+            Self::Steel => (
+                [0x92_B7E5, 0xAB_C8EB, 0x71_9ED7, 0x50_6682],
+                [0x29_568C, 0x23_4979, 0x2E_609E, 0x50_6682],
+            ),
+            Self::Iris => (
+                [0xBE_ABEA, 0xCD_BEEF, 0xA6_8FDD, 0x6D_5C95],
+                [0x60_37BF, 0x52_2FA4, 0x6B_44C9, 0x6D_5C95],
+            ),
+            Self::Rose => (
+                [0xE1_A5B3, 0xE8_BAC4, 0xD1_8798, 0x86_5863],
+                [0x96_2F47, 0x80_283D, 0xA9_3450, 0x86_5863],
+            ),
+            Self::Clay => (
+                [0xE0_A893, 0xE7_BCAC, 0xCF_8C71, 0x80_5E50],
+                [0x85_4127, 0x72_3821, 0x96_4A2B, 0x80_5E50],
+            ),
+            Self::Amber => (
+                [0xD7_AE69, 0xE0_C18C, 0xC3_9341, 0x73_6346],
+                [0x6C_501F, 0x5D_441B, 0x7A_5A23, 0x73_6346],
+            ),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corners {
+    Sharp,
+    #[default]
+    Usual,
+    Round,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    Off,
+    Calm,
+    #[default]
+    Usual,
+    Lively,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingMark {
+    #[default]
+    Lap,
+    Sweep,
+    Breath,
+    Bars,
+}
+
+impl WorkingMark {
+    pub const CHOICES: [(&str, Self); 4] = [
+        ("Lap", Self::Lap),
+        ("Sweep", Self::Sweep),
+        ("Breath", Self::Breath),
+        ("Bars", Self::Bars),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursor {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ShowPill {
     #[default]
     WhileWorking,
@@ -326,6 +442,13 @@ impl Default for EditorSettings {
 pub struct Settings {
     pub appearance: Appearance,
     pub theme: ThemeName,
+    pub accent: Accent,
+    pub corners: Corners,
+    pub compact: bool,
+    pub code_font: Option<String>,
+    pub motion: Motion,
+    pub working_mark: WorkingMark,
+    pub terminal_cursor: TerminalCursor,
     pub terminal_font_size: f32,
     pub terminal_line_spacing: f32,
     pub terminal_history: usize,
@@ -402,6 +525,13 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             theme: ThemeName::SoftGraphite,
+            accent: Accent::OfTheTheme,
+            corners: Corners::Usual,
+            compact: false,
+            code_font: None,
+            motion: Motion::Usual,
+            working_mark: WorkingMark::Lap,
+            terminal_cursor: TerminalCursor::Block,
             terminal_font_size: 13.,
             terminal_line_spacing: 1.,
             terminal_history: 5_000,
@@ -746,5 +876,47 @@ mod tests {
         fs::write(&path, "{ not json").unwrap();
         assert!(load::<Settings>(&path).is_err());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_look_has_the_names_the_docs_give_it_and_starts_as_the_usual_one() {
+        let docs = include_str!("../docs/settings.md");
+        let documented = |key: &str, usual: &str, others: &[String]| {
+            let row = docs
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{key}` | `{usual}` |")))
+                .unwrap_or_else(|| panic!("{key} is not {usual} in the docs"));
+            others
+                .iter()
+                .for_each(|name| assert!(row.contains(&format!("`{name}`")), "{key} {name}"));
+        };
+        fn names<T: Serialize>(choices: impl IntoIterator<Item = T>) -> Vec<String> {
+            let name = |choice| serde_json::to_string(&choice).unwrap();
+            choices.into_iter().map(name).collect()
+        }
+        let usual = serde_json::to_value(Settings::default()).unwrap();
+        let motions = [Motion::Off, Motion::Calm, Motion::Usual, Motion::Lively];
+        let cursors = [
+            TerminalCursor::Block,
+            TerminalCursor::Bar,
+            TerminalCursor::Underline,
+        ];
+        for (key, all) in [
+            ("accent", names(Accent::CHOICES.map(|(_, accent)| accent))),
+            (
+                "corners",
+                names([Corners::Sharp, Corners::Usual, Corners::Round]),
+            ),
+            ("compact", Vec::new()),
+            ("motion", names(motions)),
+            (
+                "working_mark",
+                names(WorkingMark::CHOICES.map(|(_, mark)| mark)),
+            ),
+            ("code_font", Vec::new()),
+            ("terminal_cursor", names(cursors)),
+        ] {
+            documented(key, &usual[key].to_string(), &all);
+        }
     }
 }

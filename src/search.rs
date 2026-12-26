@@ -13,6 +13,7 @@ use std::time::SystemTime;
 pub const CAP: usize = 2_000;
 const BEFORE: usize = 24;
 const AFTER: usize = 160;
+const WIDEST: usize = 4;
 const BOM: &[u8] = "\u{feff}".as_bytes();
 
 #[derive(Clone, Default, PartialEq)]
@@ -145,7 +146,7 @@ fn pathspecs(include: &str, exclude: &str, repository: bool) -> Vec<String> {
         .collect()
 }
 
-fn marked(line: &[u8]) -> (Vec<u8>, Vec<Range<usize>>) {
+fn marked(line: &[u8], room: usize) -> (Vec<u8>, Vec<Range<usize>>) {
     let (mut plain, mut spans, mut open) = (Vec::new(), Vec::new(), None);
     let mut rest = line;
     while let Some(&byte) = rest.first() {
@@ -153,7 +154,11 @@ fn marked(line: &[u8]) -> (Vec<u8>, Vec<Range<usize>>) {
             open = Some(plain.len());
             rest = after;
         } else if let Some(after) = rest.strip_prefix(b"\x1b[m") {
-            spans.extend(open.take().map(|start| start..plain.len()));
+            spans.extend(
+                open.take()
+                    .filter(|_| spans.len() < room)
+                    .map(|start| start..plain.len()),
+            );
             rest = after;
         } else {
             plain.push(byte);
@@ -163,27 +168,35 @@ fn marked(line: &[u8]) -> (Vec<u8>, Vec<Range<usize>>) {
     (plain, spans)
 }
 
-fn parse(record: &[u8]) -> Option<(String, Vec<Hit>)> {
+fn parse(record: &[u8], room: usize) -> Option<(String, Vec<Hit>)> {
     let mut fields = record.splitn(3, |&byte| byte == 0);
     let path = String::from_utf8_lossy(fields.next()?).into_owned();
     let line = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
     let text = fields.next()?;
     let text = text.strip_suffix(b"\n").unwrap_or(text);
     let text = text.strip_suffix(b"\r").unwrap_or(text);
-    let (plain, spans) = marked(text);
+    let (plain, spans) = marked(text, room);
     let whole = files::hashed(&plain);
     let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\t', " ");
+    let start = match line {
+        1 if plain.starts_with(BOM) => BOM.len(),
+        _ => 0,
+    };
+    let (mut read, mut column) = (start, 1);
     let hits = spans
         .into_iter()
         .map(|span| {
-            let before = &plain[..span.start];
-            let before = match line {
-                1 => before.strip_prefix(BOM).unwrap_or(before),
-                _ => before,
+            let passed = &plain[read.min(span.start)..span.start];
+            column += String::from_utf8_lossy(passed).chars().count() as u32;
+            read = span.start;
+            let before = plain[start.min(span.start)..span.start].trim_ascii_start();
+            let before = shown(&before[before.len().saturating_sub(WIDEST * (BEFORE + 1))..]);
+            let near = |from: usize, to: usize| {
+                shown(&plain[from..to.min(from + WIDEST * AFTER)])
+                    .chars()
+                    .take(AFTER)
+                    .collect()
             };
-            let column = String::from_utf8_lossy(before).chars().count() as u32 + 1;
-            let before = shown(before);
-            let before = before.trim_start();
             let cut = before.chars().count().saturating_sub(BEFORE);
             let lead = if cut > 0 { "…" } else { "" };
             Hit {
@@ -191,8 +204,8 @@ fn parse(record: &[u8]) -> Option<(String, Vec<Hit>)> {
                 column,
                 preview: [
                     format!("{lead}{}", before.chars().skip(cut).collect::<String>()),
-                    shown(&plain[span.clone()]).chars().take(AFTER).collect(),
-                    shown(&plain[span.end..]).chars().take(AFTER).collect(),
+                    near(span.start, span.end),
+                    near(span.end, plain.len()),
                 ],
                 span,
                 whole,
@@ -286,7 +299,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
                 .map_err(|error| error.to_string())?
                 > 0
         {
-            if let Some((name, mut hits)) = parse(&record) {
+            if let Some((name, mut hits)) = parse(&record, CAP - found.count + 1) {
                 if found.count + hits.len() > CAP {
                     hits.truncate(CAP - found.count);
                     found.more = true;
@@ -543,6 +556,7 @@ mod tests {
     fn a_grep_line_gives_every_match_with_its_column() {
         let (path, hits) = parse(
             b"a b.txt\x001\x00\xef\xbb\xbf\t\xc3\xa9 \x1b[31mone\x1b[m \x1b[31mone\x1b[m\r\n",
+            CAP,
         )
         .unwrap();
         assert_eq!(path, "a b.txt");
@@ -550,6 +564,18 @@ mod tests {
         assert_eq!(columns, [4, 8]);
         assert_eq!(hits[0].preview, ["é ", "one", " one"]);
         assert_eq!(hits[1].preview, ["é one ", "one", ""]);
+    }
+
+    #[test]
+    fn a_very_long_line_is_read_only_as_far_as_its_matches_are_shown() {
+        let line = "\x1b[31mone\x1b[m, two ".repeat(200_000);
+        let (_, hits) = parse(format!("a.txt\x007\x00{line}\n").as_bytes(), 1_000).unwrap();
+        assert_eq!(hits.len(), 1_000);
+        let last = &hits[999];
+        assert_eq!((last.column, last.span.start), (999 * 9 + 1, 999 * 9));
+        let before = format!("…{}", &"one, two ".repeat(4)[36 - BEFORE..]);
+        assert_eq!(last.preview[..2], [before, "one".to_owned()]);
+        assert_eq!(last.preview[2].chars().count(), AFTER);
     }
 
     #[test]

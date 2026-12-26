@@ -8,7 +8,7 @@ use crate::autostart::Start;
 use crate::beacon::Source;
 use crate::settings::{AlertsFrom, PillOpens, PillPlace, PillSize, Settings, ShowPill};
 use crate::shortcut;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::switch::Switch;
@@ -93,7 +93,7 @@ impl AlertSettings {
                     .w(px(74.))
                     .h(px(26.))
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(corner(6.))
                     .border_1()
                     .border_color(transparent_black())
                     .cursor_pointer()
@@ -145,7 +145,7 @@ impl AlertSettings {
             .h(px(148.))
             .p_1()
             .justify_between()
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .border_1()
             .border_color(ink.outline_strong)
             .bg(ink.surface)
@@ -284,7 +284,7 @@ impl AlertSettings {
                     .track_focus(&self.focus)
                     .h(px(30.))
                     .px_3()
-                    .rounded(px(8.))
+                    .rounded(corner(8.))
                     .border_1()
                     .border_color(if self.recording {
                         ink.text

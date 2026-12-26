@@ -1,6 +1,7 @@
 pub mod brief;
 pub mod combine;
 pub mod graph;
+pub mod guard;
 pub mod history;
 pub mod manage;
 pub mod part;
@@ -98,6 +99,14 @@ pub struct Repository {
 }
 
 pub fn root(folder: &Path) -> Option<PathBuf> {
+    place(folder).filter(|root| !guard::is_held_back(root))
+}
+
+pub fn held_back(folder: &Path) -> Option<PathBuf> {
+    place(folder).filter(|root| guard::is_held_back(root))
+}
+
+pub fn place(folder: &Path) -> Option<PathBuf> {
     folder
         .ancestors()
         .find(|folder| folder.join(".git").exists())
@@ -109,7 +118,7 @@ pub fn repositories(folders: &[PathBuf]) -> Vec<PathBuf> {
     for folder in folders {
         let mut inside = files::entries(folder)
             .map(|entry| entry.path())
-            .filter(|path| path.join(".git").exists())
+            .filter(|path| path.join(".git").exists() && !guard::is_held_back(path))
             .collect::<Vec<_>>();
         inside.sort();
         for repository in root(folder).into_iter().chain(inside) {
@@ -158,6 +167,8 @@ fn prepared(git: &Path, root: &Path) -> Command {
     };
     command
         .args(["-c", "core.quotepath=false"])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "safe.bareRepository=explicit"])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true");

@@ -30,20 +30,36 @@ const ALERTS: &str = "Alerts and the pill";
 
 const SETTINGS: &[(Page, &str, &[&str])] = &[
     (
-        Page::Themes,
+        Page::Look,
         "Themes",
         &[
             "Appearance: dark light colours colors mode",
             "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort",
+            "Accent: colour color highlight buttons links tint frost sage steel iris rose clay amber",
         ],
     ),
     (
-        Page::General,
-        "Look",
+        Page::Look,
+        "Window",
         &[
+            "Corners: round rounded sharp square radius",
+            "Spacing: compact density tight space rows",
             "Zoom: size scale bigger smaller interface",
             "Company: companions pets bears dogs cats characters walking animals strip fun",
         ],
+    ),
+    (
+        Page::Look,
+        "Motion",
+        &[
+            "Animations: movement animate reduce off calm lively speed smooth",
+            "While an agent works: spinner loading busy mark dots",
+        ],
+    ),
+    (
+        Page::Look,
+        "Code",
+        &["Code font: typeface monospace letters family editor cascadia consolas jetbrains"],
     ),
     (
         Page::General,
@@ -52,6 +68,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Program: shell powershell bash command prompt",
             "Text size: font bigger smaller zoom",
             "Row spacing: line height apart gap reading",
+            "Cursor: caret block bar underline shape",
         ],
     ),
     (
@@ -321,7 +338,7 @@ mod tests {
 
     const PAGES: [&str; 6] = [
         include_str!("../preferences.rs"),
-        include_str!("themes.rs"),
+        include_str!("look.rs"),
         include_str!("../beacon_settings.rs"),
         include_str!("../alert_settings.rs"),
         include_str!("../browser_settings.rs"),

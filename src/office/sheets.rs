@@ -405,9 +405,7 @@ impl Sheet {
                 if cell.text.is_empty() && cell.formula.is_none() && looks.is_plain(look) {
                     continue;
                 }
-                if !cell.text.is_empty() || !looks.is_plain(look) {
-                    last = (last.0.max(at), last.1.max(column));
-                }
+                last = (last.0.max(at), last.1.max(column));
                 cells.insert(column, cell);
             }
             if !cells.is_empty() {
@@ -797,6 +795,29 @@ mod tests {
             "SUM(B3:$B4)*D$3&\"A1\"&LOG10(E6)"
         );
         assert_eq!(moved("'A1 sheet'!A1", 1, 0), "'A1 sheet'!A2");
+    }
+
+    #[test]
+    fn a_formula_without_a_result_still_has_its_column() {
+        let row = (1..=60).map(|at| format!(r#"<c r="{}1"><f>1+{at}</f></c>"#, letters(at)));
+        let sheet = format!(
+            r#"<worksheet><sheetData><row r="1">{}</row></sheetData></worksheet>"#,
+            row.collect::<String>()
+        );
+        let package = Package::read(packed(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns:r="http://x/relationships"><sheets><sheet name="Plan" r:id="r1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<R><Relationship Id="r1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></R>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ]))
+        .unwrap();
+        let book = Book::read(&package, "xl/workbook.xml").unwrap();
+        assert!(book.sheets[0].widths.len() > 60);
     }
 
     #[test]

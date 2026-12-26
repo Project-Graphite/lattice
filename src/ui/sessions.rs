@@ -4,6 +4,7 @@ use super::deleting;
 use super::desk::{Desk, elsewhere};
 use super::drag::{Dragged, Load};
 use super::groups::add_menu;
+use super::motion::glide;
 use super::parts::{HubExt, chevron, choice_button, entry, one_line, quiet, tip};
 use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
@@ -38,6 +39,7 @@ use std::time::Duration;
 
 const HEADER_HEIGHT: Pixels = px(30.);
 const SESSION_HEIGHT: Pixels = px(46.);
+const COMPACT_HEIGHT: Pixels = px(30.);
 const SAID_HEIGHT: Pixels = px(80.);
 const TYPING_RESTS: Duration = Duration::from_millis(120);
 const LETTERS_NEEDED: usize = 2;
@@ -180,6 +182,8 @@ pub struct SessionsPanel {
     stale: bool,
     lines: Vec<Line>,
     sizes: Rc<Vec<Size<Pixels>>>,
+    tops: Vec<Pixels>,
+    row_height: Pixels,
     scroll: VirtualListScrollHandle,
     pub selected: Option<String>,
     asked: Option<(String, u64, Vec<Within>)>,
@@ -220,6 +224,8 @@ impl SessionsPanel {
             stale: true,
             lines: Vec::new(),
             sizes: Rc::default(),
+            tops: Vec::new(),
+            row_height: SESSION_HEIGHT,
             scroll: VirtualListScrollHandle::new(),
             selected: None,
             asked: None,
@@ -413,21 +419,50 @@ impl SessionsPanel {
             self.lines
                 .extend((0..self.found.hits.len()).map(Line::Said));
         }
-        self.sizes = Rc::new(
-            self.lines
-                .iter()
-                .map(|line| {
-                    size(
-                        px(0.),
-                        match line {
-                            Line::Header(..) => HEADER_HEIGHT,
-                            Line::Said(_) => SAID_HEIGHT,
-                            _ => SESSION_HEIGHT,
-                        },
-                    )
-                })
-                .collect(),
+        self.row_height = if hub.look().compact == Some(true) {
+            COMPACT_HEIGHT
+        } else {
+            SESSION_HEIGHT
+        };
+        let heights = self.lines.iter().map(|line| match line {
+            Line::Header(..) => HEADER_HEIGHT,
+            Line::Said(_) => SAID_HEIGHT,
+            _ => self.row_height,
+        });
+        self.tops = heights
+            .clone()
+            .scan(px(0.), |bottom, height| {
+                let top = *bottom;
+                *bottom += height;
+                Some(top)
+            })
+            .collect();
+        self.sizes = Rc::new(heights.map(|height| size(px(0.), height)).collect());
+    }
+
+    fn gliding(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let hub = self.hub.read(cx);
+        let mut twins = 0;
+        let id = match self.lines[index] {
+            Line::Live(at) => {
+                let id = &hub.live.sessions.get(at)?.id;
+                let before = hub.live.sessions[..at].iter();
+                twins = before.filter(|session| session.id == *id).count();
+                id
+            }
+            Line::Hidden(at) => &hub.live.hidden.get(at)?.id,
+            Line::Job(at) => &hub.jobs.get(at)?.session_id,
+            Line::Past(at) => &hub.index.sessions.get(at)?.id,
+            Line::Header(..) | Line::Said(_) => return None,
+        };
+        let (key, top) = (
+            SharedString::from(format!("place-{twins}-{id}")),
+            self.tops[index],
         );
+        let settled = self.search.read(cx).value().is_empty();
+        let off = glide(key, top.into(), settled, window, cx) - top;
+        let most = self.row_height * 2.;
+        (off != px(0.)).then(|| div().w_full().relative().top(off.clamp(-most, most)))
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -444,7 +479,7 @@ impl SessionsPanel {
                 .when(FOLDED.contains(&name), |this| {
                     let open = self.unfolded.contains(name);
                     this.cursor_pointer()
-                        .child(chevron(open, 12.).text_color(ink(cx).muted))
+                        .child(chevron("unfolded", open, 12.).text_color(ink(cx).muted))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.unfolded.remove(name) {
                                 this.unfolded.insert(name);
@@ -647,7 +682,7 @@ impl SessionsPanel {
         };
         let marks = takes.clone();
         row(SharedString::from(id), selected, cx)
-            .h(SESSION_HEIGHT)
+            .h(self.row_height)
             .drag_over::<Dragged>(move |style, dragged, _, cx| {
                 let Some(carried) = marks(dragged, &over, cx) else {
                     return style;
@@ -667,7 +702,16 @@ impl SessionsPanel {
                 }
             }))
             .cursor_pointer()
-            .child(
+            .child(if self.row_height == COMPACT_HEIGHT {
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(agent_icon(agent, 12.).text_color(ink.muted))
+                    .child(one_line(title).text_size(px(13.)))
+                    .child(mark)
+                    .child(quiet(11.5, when, cx))
+            } else {
                 v_flex()
                     .flex_1()
                     .min_w_0()
@@ -687,8 +731,8 @@ impl SessionsPanel {
                             .child(one_line(detail))
                             .children(fill.map(|fill| context::mark(fill, "row-context", cx)))
                             .child(when),
-                    ),
-            )
+                    )
+            })
             .on_click(cx.listener(Self::opens(Open::Session(opened))))
             .on_mouse_down(
                 MouseButton::Middle,
@@ -837,7 +881,7 @@ impl SessionsPanel {
                         IconName::FolderTree,
                         move |hub, _, cx| {
                             hub.set_folder(
-                                crate::git::root(&cwd).unwrap_or_else(|| cwd.clone()),
+                                crate::git::place(&cwd).unwrap_or_else(|| cwd.clone()),
                                 cx,
                             );
                         },
@@ -1232,8 +1276,16 @@ impl Render for SessionsPanel {
                         cx.entity(),
                         "session-list",
                         self.sizes.clone(),
-                        |this, range: Range<usize>, _, cx| {
-                            range.map(|index| this.line(index, cx)).collect()
+                        |this, range: Range<usize>, window, cx| {
+                            range
+                                .map(|index| {
+                                    let line = this.line(index, cx);
+                                    match this.gliding(index, window, cx) {
+                                        Some(moving) => moving.child(line).into_any_element(),
+                                        None => line,
+                                    }
+                                })
+                                .collect()
                         },
                     )
                     .track_scroll(&self.scroll)

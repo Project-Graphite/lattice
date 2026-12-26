@@ -6,7 +6,7 @@ use crate::files;
 use crate::finder;
 use crate::git::{self, history::Entry};
 use crate::local_history::{self, Version};
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{ink, mono};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
@@ -481,7 +481,7 @@ impl HistoryTab {
                                 this.child(
                                     h_flex()
                                         .gap_1p5()
-                                        .font_family(MONO_FONT)
+                                        .font_family(mono(cx))
                                         .text_size(px(11.))
                                         .child(
                                             div()

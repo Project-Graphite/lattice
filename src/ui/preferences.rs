@@ -1,10 +1,10 @@
-mod themes;
+mod look;
 pub mod wanted;
 
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
-use super::controls::{fold, pictured, small_window, tick, ticks};
+use super::controls::{PICTURE, fold, pictured, small_window, tick, ticks};
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
 use super::parts::{HubExt, ask_for_folders, button, headline, one_line, quiet, tip};
@@ -16,9 +16,9 @@ use super::{
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
 use crate::autostart::Start;
-use crate::settings::{Autosave, Companions, EditorSettings, Settings, Shared, TopStrip};
+use crate::settings::{Autosave, EditorSettings, Settings, Shared, TerminalCursor, TopStrip};
 use crate::system;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{ButtonVariants, Toggle};
@@ -35,7 +35,7 @@ const NARROW: f32 = 640.;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
-    Themes,
+    Look,
     Editor,
     Agents,
     Alerts,
@@ -48,7 +48,7 @@ enum Page {
 impl Page {
     const ALL: [Self; 9] = [
         Self::General,
-        Self::Themes,
+        Self::Look,
         Self::Editor,
         Self::Agents,
         Self::Alerts,
@@ -61,7 +61,7 @@ impl Page {
     fn shown(self) -> (&'static str, IconName) {
         match self {
             Self::General => ("General", IconName::Settings),
-            Self::Themes => ("Themes", IconName::Palette),
+            Self::Look => ("Look", IconName::Palette),
             Self::Editor => ("Editor", IconName::TextCursor),
             Self::Agents => ("Agents", IconName::Bot),
             Self::Alerts => ("Alerts", IconName::Bell),
@@ -100,6 +100,7 @@ pub struct Preferences {
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
+    fonts: Vec<SharedString>,
     #[cfg(windows)]
     in_explorer: bool,
     _subscriptions: Vec<Subscription>,
@@ -168,6 +169,23 @@ fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
     (typed, args)
 }
 
+fn prompt(width: Pixels, height: Pixels, cx: &App) -> Div {
+    let ink = ink(cx);
+    h_flex()
+        .px_3()
+        .bg(ink.background)
+        .font_family(mono(cx))
+        .text_size(px(12.))
+        .text_color(ink.muted)
+        .child("git st")
+        .child(
+            h_flex()
+                .h(px(16.))
+                .items_end()
+                .child(div().w(width).h(height).bg(ink.mark)),
+        )
+}
+
 impl Preferences {
     pub fn new(
         hub: Entity<Hub>,
@@ -223,6 +241,7 @@ impl Preferences {
             args,
             found: Agent::ALL
                 .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
+            fonts: look::code_fonts(cx),
             #[cfg(windows)]
             in_explorer: crate::explorer_menu::is_on(),
             _subscriptions: subscriptions,
@@ -322,7 +341,7 @@ impl Preferences {
                     div()
                         .w(px(36.))
                         .text_center()
-                        .font_family(MONO_FONT)
+                        .font_family(mono(cx))
                         .child(shown),
                 )
                 .child(larger),
@@ -357,7 +376,7 @@ impl Preferences {
     fn body(&self, page: Page, cx: &mut Context<Self>) -> Div {
         match page {
             Page::General => self.general(cx),
-            Page::Themes => self.themes(cx),
+            Page::Look => self.look(cx),
             Page::Editor => self.editor(cx),
             Page::Agents => self.agents(cx),
             Page::Alerts => div().child(self.alerts.clone()),
@@ -446,15 +465,6 @@ impl Preferences {
         v_flex()
             .gap_8()
             .child(
-                settings_section("Look", cx)
-                    .child(self.sizes("Zoom", format!("{}%", settings.zoom), Settings::zoom_by, cx))
-                    .child(setting("Company").child(self.hub.choice(
-                        &Companions::CHOICES,
-                        |now| &mut now.companions,
-                        cx,
-                    ))),
-            )
-            .child(
                 settings_section("Terminal", cx)
                     .child(
                         self.sizes(
@@ -468,7 +478,7 @@ impl Preferences {
                         )
                         .child(
                             one_line("git commit -m \"Ready\"")
-                                .font_family(MONO_FONT)
+                                .font_family(mono(cx))
                                 .text_size(px(settings.terminal_font_size))
                                 .text_color(ink(cx).muted),
                         ),
@@ -479,6 +489,22 @@ impl Preferences {
                         Settings::terminal_lines_by,
                         cx,
                     ))
+                    .child(
+                        setting("Cursor").items_start().child(pictured(
+                            [
+                                ("Block", TerminalCursor::Block, px(8.), px(16.)),
+                                ("Bar", TerminalCursor::Bar, px(2.), px(16.)),
+                                ("Underline", TerminalCursor::Underline, px(8.), px(2.)),
+                            ]
+                            .map(|(name, shape, width, height)| {
+                                (name, shape, prompt(width, height, cx))
+                            }),
+                            size(px(112.), px(44.)),
+                            settings.terminal_cursor,
+                            cx,
+                            self.hub.set(|now| &mut now.terminal_cursor),
+                        )),
+                    )
                     .child(
                         setting("Program")
                             .child(div().flex_1().child(Input::new(&self.shell).small())),
@@ -521,7 +547,7 @@ impl Preferences {
                 div()
                     .max_w(px(settings.conversation_text_size * 48.))
                     .p_3()
-                    .rounded(px(8.))
+                    .rounded(corner(8.))
                     .bg(ink(cx).surface)
                     .text_size(px(settings.conversation_text_size))
                     .line_height(relative(settings.conversation_line_spacing))
@@ -570,7 +596,7 @@ impl Preferences {
                     .into_iter()
                     .map(|(name, key)| {
                         setting(name)
-                            .child(div().font_family(MONO_FONT).text_size(px(12.)).child(key))
+                            .child(div().font_family(mono(cx)).text_size(px(12.)).child(key))
                     }),
             )
             .child(
@@ -761,6 +787,7 @@ impl Preferences {
                         small_window(ink, &[], Some("Shop")),
                     ),
                 ],
+                PICTURE,
                 rules.strip,
                 cx,
                 self.hub.set(|now| &mut now.workspaces.strip),
@@ -817,7 +844,7 @@ impl Preferences {
                     .h(px(28.))
                     .px_2p5()
                     .gap_1p5()
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .border_1()
                     .border_color(ink.outline_strong)
                     .bg(ink.overlay)
@@ -848,7 +875,7 @@ impl Preferences {
             .min_h(px(154.))
             .p_3()
             .gap_3()
-            .rounded(px(10.))
+            .rounded(corner(10.))
             .border_1()
             .border_color(ink.outline_strong)
             .drag_over::<CarriedPart>(move |style, _, _, _| style.border_color(ink.text))
@@ -957,7 +984,7 @@ impl Preferences {
                 .h(px(PAGE - 2.))
                 .px_2p5()
                 .gap_2p5()
-                .rounded(px(7.))
+                .rounded(corner(7.))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(if on { ink.text } else { ink.muted })
@@ -992,7 +1019,7 @@ impl Preferences {
                             .right_0()
                             .h(px(PAGE - 2.))
                             .top(glide("page", at as f32 * PAGE, true, window, cx))
-                            .rounded(px(7.))
+                            .rounded(corner(7.))
                             .when(!searching, |this| this.bg(ink.overlay)),
                     )
                     .children(pages.iter().enumerate().map(|(at, &page)| {

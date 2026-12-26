@@ -164,12 +164,13 @@ A folder becomes the folder you work in; a file opens in a tab. They appear in s
 |---|---|
 | `dark`, `light` | Colours over the theme chosen in Settings, as `#rrggbb`: `background`, `surface`, `raised`, `overlay`, `outline`, `outline_strong`, `text`, `muted`, `positive`, `warning`, `danger` |
 | `size` | The size of the whole window's content in percent, from 80 to 160 |
-| `density` | `compact` or `comfortable`: the space in the side rail, status bar and overview |
-| `radius` | How round buttons, fields, menus and dialogs are, from 0 to 16 |
+| `density` | `compact` or `comfortable`: the space in the side rail, status bar, start page and list of sessions |
+| `radius` | How round corners are, from 0 to 16. `6` is the usual look |
 | `hide` | Parts to hide: `status-bar`, `workspace-button` (the workspace's name in the status bar), `workspace-strip` (the strip at the top), `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits` |
 
 A look change asks for nothing new: it applies while the mod is on. When two mods set the same
-thing, the one later by name wins.
+thing, the one later by name wins. What you choose under **Settings > Look** wins over
+a mod; **Usual** there leaves it to the mods.
 
 ## What a mod cannot do
 

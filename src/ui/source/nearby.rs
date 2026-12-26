@@ -20,6 +20,7 @@ const ROWS: f32 = 8.5;
 #[derive(Default)]
 pub struct Nearby {
     known: Vec<(PathBuf, Option<Status>)>,
+    pub(super) held_back: Option<PathBuf>,
     looked: bool,
     all: bool,
     due: Option<Instant>,
@@ -84,7 +85,8 @@ impl SourcePanel {
         let shown = self.root.clone();
         let looking = cx.background_spawn(async move {
             let began = Instant::now();
-            let own = git::root(&folder);
+            let (own, held_back) = (git::root(&folder), git::held_back(&folder));
+            let must_go = shown.as_deref().is_some_and(git::guard::is_held_back);
             let known = git::repositories(&folders)
                 .into_iter()
                 .map(|root| {
@@ -96,18 +98,23 @@ impl SourcePanel {
                     (root, status)
                 })
                 .collect::<Vec<_>>();
-            (own, known, began.elapsed())
+            (own, held_back, must_go, known, began.elapsed())
         });
         let window = self.window;
         self.nearby.reading = Some(cx.spawn(async move |this, cx| {
-            let (own, known, took) = looking.await;
+            let (own, held_back, must_go, known, took) = looking.await;
             window
                 .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
                         this.nearby.reading = None;
                         this.nearby.due = Some(Instant::now() + (EVERY * 3).max(took * RESTS));
-                        if this.own != own || this.nearby.known != known || !this.nearby.looked {
+                        if this.own != own
+                            || this.nearby.held_back != held_back
+                            || this.nearby.known != known
+                            || !this.nearby.looked
+                        {
                             this.own = own;
+                            this.nearby.held_back = held_back;
                             this.nearby.known = known;
                             this.nearby.looked = true;
                             cx.notify();
@@ -118,8 +125,9 @@ impl SourcePanel {
                             .iter()
                             .find(|(_, status)| status.as_ref().is_some_and(|at| !is_quiet(at)));
                         let first = changed.or(known.first()).map(|(root, _)| root);
+                        let first = first.filter(|_| this.nearby.held_back.is_none());
                         let next = this.own.as_ref().or(first).cloned();
-                        if left && next.is_some() && !window.has_active_dialog(cx) {
+                        if must_go || left && next.is_some() && !window.has_active_dialog(cx) {
                             this.show(next, window, cx);
                         }
                     })
@@ -322,9 +330,10 @@ mod tests {
     use crate::ui::source::has_moved;
     use crate::ui::{Hub, Paths};
     use crate::watch;
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::fs;
+    use std::path::Path;
     use std::prelude::v1::test;
 
     #[test]
@@ -365,27 +374,27 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
-    #[gpui_kit::test]
-    fn each_repository_in_a_folder_keeps_its_own_changes_and_message(cx: &mut TestAppContext) {
+    fn begin(root: &Path) {
+        fs::create_dir_all(root).unwrap();
+        let made = git::command(root)
+            .args(["init", "-q", "-b", "main"])
+            .status();
+        assert!(made.unwrap().success());
+    }
+
+    fn open<'a>(
+        folder: &Path,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Desk>, Entity<SourcePanel>, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
-        let folder = std::env::temp_dir().join(format!("lattice-nearby-{}", std::process::id()));
-        let [first, second] = ["first", "second"].map(|name| folder.join(name));
-        for root in [&first, &second] {
-            fs::create_dir_all(root).unwrap();
-            let made = git::command(root)
-                .args(["init", "-q", "-b", "main"])
-                .status();
-            assert!(made.unwrap().success());
-        }
-        fs::write(second.join("new.md"), "# New").unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(Default::default(), cx);
         });
         let paths = Paths {
-            home: folder.clone(),
+            home: folder.to_owned(),
             beacon: folder.join("beacon"),
-            data: folder.clone(),
+            data: folder.to_owned(),
             settings: folder.join("settings.json"),
             state: folder.join("state.json"),
         };
@@ -403,8 +412,51 @@ mod tests {
         });
         let (desk, panel) = made.unwrap();
         panel.update(window, |panel, cx| panel.set_watching(true, cx));
-        desk.update(window, |desk, cx| desk.set_folder(folder.clone(), cx));
+        desk.update(window, |desk, cx| desk.set_folder(folder.to_owned(), cx));
         window.run_until_parked();
+        (desk, panel, window)
+    }
+
+    #[gpui_kit::test]
+    fn a_repository_that_waits_for_trust_is_let_go_and_asked_about(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-waits-{}", std::process::id()));
+        let inside = folder.join("inside");
+        begin(&folder);
+        begin(&inside);
+        let (desk, panel, window) = open(&folder, cx);
+        let shown = |window: &mut VisualTestContext| {
+            panel.read_with(window, |panel, _| {
+                (panel.root.clone(), panel.nearby.held_back.clone())
+            })
+        };
+        assert_eq!(shown(window), (Some(folder.clone()), None));
+        git::run(&folder, &["config", "filter.a.clean", "echo"]).unwrap();
+        panel.update(window, |panel, cx| panel.look_again(cx));
+        window.run_until_parked();
+        assert_eq!(shown(window), (None, Some(folder.clone())));
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.repositories(cx).is_some());
+                panel.pick_repository(inside.clone(), window, cx);
+            });
+        });
+        window.run_until_parked();
+        assert_eq!(shown(window).0, Some(inside));
+        drop((desk, panel));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn each_repository_in_a_folder_keeps_its_own_changes_and_message(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-nearby-{}", std::process::id()));
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for root in [&first, &second] {
+            begin(root);
+        }
+        fs::write(second.join("new.md"), "# New").unwrap();
+        let (desk, panel, window) = open(&folder, cx);
 
         window.update(|window, cx| {
             panel.update(cx, |panel, cx| {

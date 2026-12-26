@@ -3,6 +3,7 @@ use super::changes::review;
 use super::composer::Composer;
 use super::links::open_link;
 use super::list::counted_problems;
+use super::motion::Arrivals;
 use super::parts::HubExt;
 use super::requests::{RequestCard, press, sync};
 use super::scripts::{Ending, Run, lasted};
@@ -99,6 +100,9 @@ pub struct SessionTab {
     look: (f32, f32),
     opened: HashSet<usize>,
     unfolded: Unfolded,
+    seen: Option<usize>,
+    arrived: Arrivals,
+    unfolding: Arrivals,
     cards: Vec<Entity<RequestCard>>,
     focus: FocusHandle,
     window: AnyWindowHandle,
@@ -178,6 +182,9 @@ impl SessionTab {
             look,
             opened: HashSet::new(),
             unfolded: Unfolded::default(),
+            seen: None,
+            arrived: Arrivals::default(),
+            unfolding: Arrivals::default(),
             cards: Vec::new(),
             focus: cx.focus_handle(),
             window: window.window_handle(),
@@ -782,11 +789,10 @@ impl SessionTab {
         if self.agent.is_some()
             && self.id.is_none()
             && !self.has_meant()
-            && (self.prompt.is_some()
-                || self
-                    .terminal
-                    .as_ref()
-                    .is_some_and(|terminal| terminal.read(cx).typed))
+            && self.terminal.as_ref().is_some_and(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.exit_code().is_none() && (terminal.sent || self.prompt.is_some())
+            })
         {
             self.adopt(cx);
         }
@@ -942,6 +948,9 @@ impl SessionTab {
     fn show_anew(&mut self) {
         self.opened.clear();
         self.unfolded.clear();
+        self.seen = None;
+        self.arrived.clear();
+        self.unfolding.clear();
         self.rows.clear();
         self.list.reset(0);
         self.arrange();
@@ -1386,7 +1395,9 @@ fn running(title: &str) -> Option<&str> {
 }
 
 impl Render for SessionTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.notice_arrivals(cx);
+        let way_down = self.way_down(window, cx);
         let ink = ink(cx);
         let is_asking = !self.cards.is_empty() || !self.asks_here().is_empty();
         let ending = self.ending(cx);
@@ -1494,11 +1505,13 @@ impl Render for SessionTab {
                                     .child(
                                         list(
                                             self.list.clone(),
-                                            cx.processor(|this, at, _, cx| this.row(at, cx)),
+                                            cx.processor(|this, at, window, cx| {
+                                                this.row(at, window, cx)
+                                            }),
                                         )
                                         .size_full(),
                                     )
-                                    .children(self.way_down(cx)),
+                                    .children(way_down),
                             );
                     }
                     this.when_some(self.terminal.clone(), |this, terminal| {
@@ -1556,7 +1569,7 @@ impl Render for SessionTab {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::entries::{rows, used};
+    use super::entries::{ARRIVING, rows, used};
     use super::*;
     use crate::agents::steps::Step;
     use crate::agents::transcript::Entry;
@@ -1660,6 +1673,33 @@ pub(super) mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn only_what_is_said_while_you_watch_moves_in(cx: &mut TestAppContext) {
+        let mut told = Told::new("arrivals", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.seen == Some(121)));
+        let after = |more: usize, told: &mut Told| {
+            tab.update(told.cx, |tab, cx| {
+                let said = (0..more).map(|at| Entry::User(format!("Plum {at}")));
+                tab.conversation.entries.extend(said);
+                cx.notify();
+            });
+            told.cx.run_until_parked();
+            tab.read_with(told.cx, |tab, _| tab.arrived.places())
+        };
+        assert!(after(0, &mut told).is_empty());
+        assert_eq!(after(2, &mut told), [121, 122]);
+        assert_eq!(after(ARRIVING + 1, &mut told), [121, 122]);
+        drop((tab, hub));
+        told.end();
     }
 
     #[gpui_kit::test]

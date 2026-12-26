@@ -7,7 +7,7 @@ use crate::files;
 use crate::mods::Gathering;
 use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
 use crate::settings::Shared;
-use crate::theme::{DISPLAY_FONT, ink};
+use crate::theme::{DISPLAY_FONT, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
@@ -419,7 +419,7 @@ impl TableTab {
             .h(px(BUBBLE - 8.))
             .justify_center()
             .px_2()
-            .rounded(px(9.))
+            .rounded(corner(9.))
             .border_1()
             .border_color(if calling {
                 ink.warning
@@ -534,7 +534,7 @@ impl TableTab {
                     .text_color(ink.muted)
                     .when(place.is_some(), |this| {
                         this.px_2()
-                            .rounded(px(5.))
+                            .rounded(corner(5.))
                             .border_1()
                             .border_color(ink.outline_strong)
                             .bg(ink.surface)
@@ -767,7 +767,7 @@ impl TableTab {
                 };
                 row(("earlier", at), false, cx)
                     .h(px(34.))
-                    .rounded(px(6.))
+                    .rounded(corner(6.))
                     .text_size(px(13.))
                     .child(agent_icon(first.and_then(|seat| seat.agent), 13.).text_color(ink.muted))
                     .child(one_line(title))
@@ -783,7 +783,7 @@ impl TableTab {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .rounded(px(6.))
+                                        .rounded(corner(6.))
                                         .bg(ink.raised)
                                         .hover(|style| style.bg(ink.outline_strong))
                                         .child(agent_icon(seat.agent, 13.))

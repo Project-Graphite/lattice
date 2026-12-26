@@ -1,7 +1,7 @@
 use super::lists::as_page;
 use super::{Editing, NotesPanel, SAVE_AFTER, Sending, View};
 use crate::strata::{Note, Problem};
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::parts::{HubExt, quiet, small_button, spawn_then};
 use crate::ui::{Open, tool};
 use gpui_kit::assets::IconName;
@@ -284,7 +284,7 @@ impl NotesPanel {
             .mb_2()
             .p_2()
             .gap_2()
-            .rounded(px(6.))
+            .rounded(corner(6.))
             .bg(ink.raised)
             .text_size(px(12.))
             .child(problem.to_string())
@@ -405,7 +405,7 @@ impl NotesPanel {
                         .mb_2()
                         .p_2()
                         .gap_2()
-                        .rounded(px(6.))
+                        .rounded(corner(6.))
                         .bg(ink.raised)
                         .text_size(px(12.))
                         .child(format!(

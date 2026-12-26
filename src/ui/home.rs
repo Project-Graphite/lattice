@@ -1,7 +1,7 @@
 use super::cast::{self, Persona, Tones};
 use super::desk::Desk;
 use super::groups::cards;
-use super::motion::{glide, rise, settle};
+use super::motion::{glide, lit, rise, settle};
 use super::parts::{dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
@@ -13,7 +13,7 @@ use crate::agents::{Agent, Origin};
 use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::seats::Mood;
-use crate::theme::{DISPLAY_FONT, ink};
+use crate::theme::{DISPLAY_FONT, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -134,25 +134,35 @@ impl Home {
                             cwd: folder.unwrap_or(&hub.paths.home).to_owned(),
                             account: None,
                         };
-                        tile(agent.key(), icon(agent.icon(), 18.), agent.name())
-                            .on_click(opens(&self.hub, session))
+                        lit(
+                            agent.key(),
+                            tile(agent.key(), icon(agent.icon(), 18.), agent.name())
+                                .on_click(opens(&self.hub, session)),
+                        )
                     }))
-                    .child(
+                    .child(lit(
+                        "shell",
                         tile("shell", icon(IconName::SquareTerminal, 18.), "Terminal")
                             .on_click(dispatches(workspace::NewTerminal)),
-                    )
+                    ))
                     .children(hub.on("web").then(|| {
-                        tile("web", icon(IconName::Globe, 18.), "Web page")
-                            .on_click(dispatches(workspace::NewWebTab))
+                        lit(
+                            "web",
+                            tile("web", icon(IconName::Globe, 18.), "Web page")
+                                .on_click(dispatches(workspace::NewWebTab)),
+                        )
                     }))
                     .children(hub.lacks_an_agent().then(|| {
-                        tile("add", icon(IconName::Plus, 18.), "Add an agent")
-                            .on_click(dispatches(workspace::ShowCustomise))
+                        lit(
+                            "add",
+                            tile("add", icon(IconName::Plus, 18.), "Add an agent")
+                                .on_click(dispatches(workspace::ShowCustomise)),
+                        )
                     })),
             )
     }
 
-    fn live(&self, session: &LiveSession, cx: &App) -> AnyElement {
+    fn live(&self, at: usize, session: &LiveSession, cx: &App) -> AnyElement {
         let ink = ink(cx);
         let place = [
             session.cwd.as_deref().map(files::name),
@@ -163,7 +173,7 @@ impl Home {
         .collect::<Vec<_>>()
         .join(" · ");
         let (done, all) = session.tasks;
-        v_flex()
+        let card = v_flex()
             .id(SharedString::from(session.id.clone()))
             .min_h(px(124.))
             .p_4()
@@ -214,8 +224,8 @@ impl Home {
                             .map(|fill| context::mark(fill, "card-context", cx)),
                     ),
             )
-            .on_click(opens(&self.hub, Open::Session(session.id.clone())))
-            .into_any_element()
+            .on_click(opens(&self.hub, Open::Session(session.id.clone())));
+        lit(("live", at), card).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -234,7 +244,7 @@ impl Home {
             .mx(px(-12.))
             .w_auto()
             .h(px(34.))
-            .rounded(px(6.))
+            .rounded(corner(6.))
             .cursor_pointer()
             .text_size(px(13.))
             .child(agent_icon(agent, 13.).text_color(ink.muted))
@@ -303,7 +313,7 @@ impl Home {
                             .id("whose-sessions")
                             .px_2()
                             .h(px(22.))
-                            .rounded(px(6.))
+                            .rounded(corner(6.))
                             .cursor_pointer()
                             .text_size(px(11.5))
                             .text_color(ink.muted)
@@ -401,7 +411,7 @@ impl Home {
                 .gap_3()
                 .border_1()
                 .border_color(ink.outline_strong)
-                .rounded(px(10.))
+                .rounded(corner(10.))
                 .bg(ink.background)
                 .cursor_pointer()
                 .hover(|style| style.bg(ink.raised))
@@ -438,7 +448,7 @@ fn lattice(color: Hsla) -> Div {
         .border_color(color)
         .bg(color)
         .gap(px(1.))
-        .rounded(px(10.))
+        .rounded(corner(10.))
         .overflow_hidden()
 }
 
@@ -625,7 +635,7 @@ impl Render for Home {
                                         .h(px(124.))
                                         .border_1()
                                         .border_color(ink.outline_strong)
-                                        .rounded(px(10.))
+                                        .rounded(corner(10.))
                                         .child(empty(
                                             IconName::Bot,
                                             "No agent is running",
@@ -638,7 +648,10 @@ impl Render for Home {
                                         .grid()
                                         .grid_cols(columns as u16)
                                         .children(
-                                            sessions.iter().map(|session| self.live(session, cx)),
+                                            sessions
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(at, session)| self.live(at, session, cx)),
                                         )
                                         .children((0..blanks).map(|_| div().bg(ink.background)))
                                 },

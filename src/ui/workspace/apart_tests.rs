@@ -6,7 +6,7 @@ use crate::alerts::tests::{live, session};
 use crate::alerts::{Entry, FINISHED};
 use crate::groups::Member;
 use crate::mods::{self, MANIFEST};
-use crate::settings::{AlertsFrom, State, TopStrip, WorkspaceSettings};
+use crate::settings::{AlertsFrom, Corners, State, TopStrip, WorkspaceSettings};
 use crate::ui::windows::Screens;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
@@ -439,6 +439,39 @@ fn a_mod_shows_only_in_the_workspaces_it_names(cx: &mut TestAppContext) {
         assert!(!this.shows(&key, window, cx));
     });
     drop(workspace);
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_look_chosen_in_settings_wins_over_a_mods(cx: &mut TestAppContext) {
+    let rig = Rig::new("apart-look", cx);
+    let (workspace, mut window) = two_open(&rig, cx);
+    let folder = rig.at("mods").join("plain");
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest = serde_json::json!({
+        "name": "Plain",
+        "look": { "radius": 4, "density": "comfortable" },
+    });
+    std::fs::write(folder.join(MANIFEST), manifest.to_string()).unwrap();
+    let found = mods::read(&folder);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, cx| {
+        let consent = (found.id.clone(), found.fingerprint.clone());
+        hub.mods = vec![found];
+        hub.change_custom(|custom| custom.mods.extend([consent]), cx);
+        let shape = |hub: &Hub| (hub.look().radius, hub.look().compact);
+        assert_eq!(shape(hub), (Some(4), Some(false)));
+        hub.change_settings(
+            |settings| {
+                settings.corners = Corners::Round;
+                settings.compact = true;
+            },
+            cx,
+        );
+        assert_eq!(shape(hub), (Some(12), Some(true)));
+    });
+    drop((workspace, hub));
     shut(&mut window);
     rig.remove();
 }

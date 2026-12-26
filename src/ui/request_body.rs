@@ -1,6 +1,6 @@
 use super::ago;
 use crate::files;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
 use beacon_core::{PendingDecision, redact, redact_json};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -229,14 +229,14 @@ impl Body {
 
     pub fn show(&self, size: Pixels, cx: &App) -> Div {
         let ink = ink(cx);
-        let mono = || div().font_family(MONO_FONT).text_size(size);
+        let mono = || div().font_family(mono(cx)).text_size(size);
         let block = |id: &'static str| {
             div()
                 .id(id)
                 .max_h(TALLEST)
                 .overflow_y_scroll()
                 .p_2()
-                .rounded(px(6.))
+                .rounded(corner(6.))
                 .bg(ink.raised)
         };
         let quiet = |text: String| div().text_size(size).text_color(ink.muted).child(text);
@@ -286,7 +286,7 @@ impl Body {
                 .child(
                     div()
                         .h((size * CODE_LINE * (lines + 1) as f32 + px(8.)).min(TALLEST))
-                        .rounded(px(6.))
+                        .rounded(corner(6.))
                         .overflow_hidden()
                         .border_1()
                         .border_color(ink.outline_strong)

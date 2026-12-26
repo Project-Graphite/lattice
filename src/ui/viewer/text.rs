@@ -11,7 +11,7 @@ use super::preview::{Preview, Rich};
 use super::safety::Stamp;
 use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::settings::EditorSettings;
-use crate::theme::{Ink, ink};
+use crate::theme::{Ink, corner, ink};
 use crate::ui::workspace::AskAgent;
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{
@@ -237,7 +237,7 @@ pub fn popover(top: Pixels, ink: &Ink) -> Div {
         .left(px(48.))
         .right(px(24.))
         .occlude()
-        .rounded(px(8.))
+        .rounded(corner(8.))
         .border_1()
         .border_color(ink.outline_strong)
         .bg(ink.overlay)

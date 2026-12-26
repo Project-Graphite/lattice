@@ -3,7 +3,7 @@ use super::{SessionEvent, SessionTab};
 use crate::agents::steps::Ending;
 use crate::agents::{Agent, launch};
 use crate::live::Activity;
-use crate::theme::{Ink, MONO_FONT, ink};
+use crate::theme::{Ink, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Composer, ComposerEvent, Situation};
 use crate::ui::context::{self, Fill};
@@ -354,7 +354,7 @@ impl SessionTab {
                 })
                 .child(
                     div()
-                        .font_family(MONO_FONT)
+                        .font_family(mono(cx))
                         .opacity(0.8)
                         .child(format!("Alt+{}", at + 1)),
                 )

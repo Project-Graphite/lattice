@@ -3,7 +3,7 @@ use super::switcher::DraggedSpace;
 use super::{Dragged, Load, Workspace};
 use crate::frame::{Frame, monitor_at};
 use crate::settings::WindowPlace;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::Hub;
 use crate::ui::windows::{self, Screen};
 use gpui_kit::component::v_flex;
@@ -283,7 +283,7 @@ impl Workspace {
                     div()
                         .absolute()
                         .inset(px(5.))
-                        .rounded(px(9.))
+                        .rounded(corner(9.))
                         .bg(ink.text.opacity(0.09))
                         .border_2()
                         .border_color(ink.text.opacity(0.45)),
@@ -308,7 +308,7 @@ impl Workspace {
                             .py_2()
                             .gap_0p5()
                             .max_w(px(320.))
-                            .rounded(px(9.))
+                            .rounded(corner(9.))
                             .bg(ink.overlay)
                             .border_1()
                             .border_color(ink.outline_strong)

@@ -13,7 +13,8 @@ use super::parts::{
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
+use crate::ui::parts::small_button;
 use crate::watch::{self, Watch};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -600,6 +601,9 @@ impl SourcePanel {
     }
 
     fn confirm_discard(&self, file: FileChange, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         let partly_staged = self.repository.as_ref().is_some_and(|repository| {
             let mut staged = repository.status.staged.iter();
             staged.any(|staged| staged.path == file.path)
@@ -627,7 +631,8 @@ impl SourcePanel {
             "OK",
             move |this, _, cx| {
                 let file = file.clone();
-                this.work(
+                this.work_at(
+                    root.clone(),
                     "Discarding",
                     "Change discarded",
                     move |root| git::discard(&root, &file),
@@ -759,7 +764,7 @@ impl SourcePanel {
                     .h(ROW)
                     .gap_1p5()
                     .cursor_pointer()
-                    .child(chevron(!folded, 12.).text_color(ink.muted))
+                    .child(chevron(section.name(), !folded, 12.).text_color(ink.muted))
                     .child(heading(section.name(), cx))
                     .child(quiet(11.5, count.to_string(), cx).flex_1())
                     .children(self.header_tool(section, cx))
@@ -785,7 +790,7 @@ impl SourcePanel {
                         tinted(12., color, file.change.letter())
                             .w(px(12.))
                             .flex_shrink_0()
-                            .font_family(MONO_FONT),
+                            .font_family(mono(cx)),
                     )
                     .child(div().flex_shrink_0().max_w(px(200.)).truncate().child(name))
                     .child(quiet(11.5, folder, cx).flex_1().min_w_0().truncate())
@@ -880,7 +885,7 @@ impl SourcePanel {
                     .child(
                         quiet(11.5, commit.hash.clone(), cx)
                             .flex_shrink_0()
-                            .font_family(MONO_FONT),
+                            .font_family(mono(cx)),
                     )
                     .children(names(&commit.refs, cx))
                     .child(one_line(commit.subject.clone()))
@@ -925,7 +930,7 @@ impl SourcePanel {
                             .h(px(26.))
                             .px_2()
                             .gap_1p5()
-                            .rounded(px(6.))
+                            .rounded(corner(6.))
                             .bg(ink.raised)
                             .cursor_pointer()
                             .hover(|style| style.bg(ink.overlay))
@@ -1069,7 +1074,7 @@ fn names(refs: &[String], cx: &App) -> Vec<Div> {
                 .min_w(px(28.))
                 .max_w(px(96.))
                 .px_1()
-                .rounded(px(4.))
+                .rounded(corner(4.))
                 .border_1()
                 .border_color(if current {
                     ink.muted
@@ -1106,6 +1111,27 @@ impl Render for SourcePanel {
             .children(self.repositories(cx))
             .map(|this| match (repository, &self.root) {
                 (_, None) if self.folder.is_some() && !self.has_looked() => this,
+                (_, None) if self.nearby.held_back.is_some() => this.child(empty(
+                    IconName::ShieldAlert,
+                    "This repository can start programs",
+                    "Its own Git settings name programs to run. Trust the folder only if you know where it comes from: code help and debuggers may then start in it too.",
+                    Some(
+                        small_button("trust-repository", "Trust it")
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(root) = this.nearby.held_back.clone() {
+                                    this.hub.change_settings(
+                                        |settings| {
+                                            settings.language.trusted.insert(root, true);
+                                        },
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .into_any_element(),
+                    ),
+                    cx,
+                )),
                 (_, None) => this.child(empty(
                     IconName::GitBranch,
                     "Not a git repository",

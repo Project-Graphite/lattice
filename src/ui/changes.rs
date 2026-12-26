@@ -7,7 +7,7 @@ use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
 use crate::git::part::{self, Patch, Place};
 use crate::git::{self, Change, FileChange};
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{ink, mono};
 use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
@@ -444,7 +444,7 @@ impl Render for ChangesTab {
                     .child(
                         h_flex()
                             .gap_2()
-                            .font_family(MONO_FONT)
+                            .font_family(mono(cx))
                             .text_size(px(12.))
                             .child(
                                 div()

@@ -1,5 +1,6 @@
 use super::{Drafts, FileTab, commands, text};
 use crate::features::FEATURES;
+use crate::git::{self, tests::repository_with};
 use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
 use crate::ui::{Hub, Paths};
@@ -101,6 +102,33 @@ fn a_file_opens_at_a_line_and_column(cx: &mut TestAppContext) {
         let editor = file.code().unwrap().editor.read(cx);
         assert_eq!(editor.cursor_position(), Position::new(301, 2));
     });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn an_open_change_goes_away_when_a_commit_replaces_what_it_was(cx: &mut TestAppContext) {
+    let long = "a line\n".repeat(40);
+    let root = repository_with("committed.rs", &[("committed.rs", &long)]);
+    let opened = open(cx, "committed.rs", "a line\n");
+    let shown = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        opened.file.read_with(cx, |file, _| {
+            let code = file.code().unwrap();
+            code.open_change("a line\n").is_some()
+        })
+    };
+    assert!(!shown(opened.cx));
+    opened
+        .file
+        .update(opened.cx, |file, cx| file.jump_to_change(true, cx));
+    assert!(shown(opened.cx));
+    git::stage_content(&root.join("committed.rs"), b"a line\n").unwrap();
+    git::commit(&root, "second").unwrap();
+    opened
+        .file
+        .update(opened.cx, |file, cx| file.load_history(cx));
+    assert!(!shown(opened.cx));
     opened.done();
 }
 

@@ -1,8 +1,20 @@
 pub use graphite_usage_limits::iso_ms;
+use regex::Regex;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 const TITLE_CHARS: usize = 120;
+const ADDED_BY_AGENTS: [&str; 8] = [
+    "agent-",
+    "bash-",
+    "command-",
+    "cross-session-",
+    "local-command-",
+    "system-",
+    "task-",
+    "user-prompt-",
+];
 
 pub fn of(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -20,7 +32,8 @@ pub fn at_ms(line: &Value) -> Option<u64> {
 }
 
 pub fn title(text: &str) -> Option<String> {
-    let line = spoken(text)?
+    let text = spoken(text)?;
+    let line = text
         .lines()
         .map(|line| line.trim().trim_start_matches(['#', '>', '*', '-', ' ']))
         .find(|line| !line.is_empty())?;
@@ -38,18 +51,29 @@ pub fn titled(texts: [&str; 2]) -> String {
         .unwrap_or_else(|| "Untitled session".to_owned())
 }
 
-pub fn spoken(text: &str) -> Option<&str> {
+pub fn spoken(text: &str) -> Option<String> {
+    static PASTE_MARKS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"</?pasted_content\b[^>]*>\r?\n?").unwrap());
     let text = between(text, "<USER_REQUEST>", "</USER_REQUEST>").unwrap_or(text);
+    let text = PASTE_MARKS.replace_all(text, "");
     let mut text = text.trim();
-    while text.starts_with('<') {
-        let name = text[1..].split(['>', ' ', '\n']).next()?;
-        let close = format!("</{name}>");
-        text = text[text.find(&close)? + close.len()..].trim_start();
+    while let Some(rest) = unwrapped(text) {
+        text = rest;
     }
     (!text.is_empty()
         && !text.starts_with("# AGENTS.md instructions")
         && !text.starts_with("Caveat: The messages below"))
-    .then_some(text)
+    .then(|| text.to_owned())
+}
+
+fn unwrapped(text: &str) -> Option<&str> {
+    let name = text.strip_prefix('<')?.split(['>', ' ', '\n']).next()?;
+    let is_added = name.contains('_')
+        || name == "skill"
+        || ADDED_BY_AGENTS.iter().any(|start| name.starts_with(start));
+    let close = format!("</{name}>");
+    let at = text.find(&close).filter(|_| is_added)?;
+    Some(text[at + close.len()..].trim_start())
 }
 
 fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -95,6 +119,28 @@ mod tests {
         );
         assert_eq!(title("# AGENTS.md instructions for C:\\work"), None);
         assert_eq!(title("<command-name>/clear</command-name>"), None);
+    }
+
+    #[test]
+    fn pasted_words_and_typed_tags_are_kept() {
+        let pasted = "Look here:\n\n<pasted_content id=\"4f\">\r\nOil the hinge\n</pasted_content id=\"4f\">\nThanks";
+        assert_eq!(
+            spoken(pasted).as_deref(),
+            Some("Look here:\n\nOil the hinge\nThanks")
+        );
+        assert_eq!(
+            spoken("<ide_selection>a</ide_selection>\n<div>x</div> is off").as_deref(),
+            Some("<div>x</div> is off")
+        );
+        assert_eq!(
+            spoken("<T> is not used").as_deref(),
+            Some("<T> is not used")
+        );
+        assert_eq!(
+            spoken("<task-notification>a</task-notification>\n<my-button>Save</my-button> is off")
+                .as_deref(),
+            Some("<my-button>Save</my-button> is off")
+        );
     }
 
     #[test]

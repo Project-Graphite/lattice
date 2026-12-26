@@ -20,7 +20,7 @@ use crate::live::Activity;
 use crate::mods::{self, Mod, Run};
 use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
 use crate::versions::{self, Install};
 use crate::{beacon, settings, system};
 use gpui_kit::assets::IconName;
@@ -89,7 +89,7 @@ impl Render for Dragged {
             .h(px(32.))
             .px_3()
             .gap_2()
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .bg(ink.overlay)
             .text_color(ink.text)
             .text_size(px(13.))
@@ -163,7 +163,7 @@ fn card(cx: &App) -> Div {
     v_flex()
         .border_1()
         .border_color(ink.outline_strong)
-        .rounded(px(10.))
+        .rounded(corner(10.))
         .overflow_hidden()
 }
 
@@ -329,7 +329,7 @@ impl Customise {
                     .children(state.map(|(yes, text)| {
                         div()
                             .px_1p5()
-                            .rounded(px(4.))
+                            .rounded(corner(4.))
                             .bg(ink.raised)
                             .text_size(px(11.))
                             .text_color(if yes { ink.positive } else { ink.muted })
@@ -395,7 +395,7 @@ impl Customise {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(14.))
+                                    .rounded(corner(14.))
                                     .bg(rgb(0x0D0D0F))
                                     .child(
                                         svg()
@@ -433,7 +433,7 @@ impl Customise {
                                 div()
                                     .mt_1p5()
                                     .py_1()
-                                    .rounded(px(6.))
+                                    .rounded(corner(6.))
                                     .bg(ink.overlay)
                                     .text_center()
                                     .text_size(px(12.))
@@ -463,7 +463,7 @@ impl Customise {
                         .child(
                             div()
                                 .p_3()
-                                .rounded(px(8.))
+                                .rounded(corner(8.))
                                 .bg(ink.surface)
                                 .child(profile.unwrap_or_else(|| note("Nothing, until an agent works.", cx))),
                         ),
@@ -1106,7 +1106,7 @@ impl Customise {
                 v_flex()
                     .p_3()
                     .gap_2()
-                    .rounded(px(8.))
+                    .rounded(corner(8.))
                     .bg(ink.raised)
                     .when(lines.is_empty(), |this| {
                         this.child(note("It runs and opens nothing. It only changes how Lattice looks.", cx))
@@ -1117,7 +1117,7 @@ impl Customise {
                             .child(note(when, cx))
                             .child(
                                 div()
-                                    .font_family(MONO_FONT)
+                                    .font_family(mono(cx))
                                     .text_size(px(12.))
                                     .child(what),
                             )
@@ -1618,7 +1618,7 @@ impl Render for Customise {
                         block.child(
                             div()
                                 .p_3()
-                                .rounded(px(8.))
+                                .rounded(corner(8.))
                                 .border_1()
                                 .border_color(ink.warning)
                                 .text_size(px(12.5))

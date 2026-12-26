@@ -2,7 +2,7 @@ use super::answers::{Place, Texts};
 use super::list::Picked;
 use super::{Language, inside};
 use crate::files;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::viewer::format::language;
 use crate::ui::{Hub, row, tool};
 use gpui_kit::assets::IconName;
@@ -155,7 +155,7 @@ impl Render for Peek {
         v_flex()
             .size_full()
             .overflow_hidden()
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .border_1()
             .border_color(ink.outline_strong)
             .bg(ink.surface)

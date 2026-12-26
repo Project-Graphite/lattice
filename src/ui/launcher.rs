@@ -6,7 +6,7 @@ use super::{Hub, Open, icon};
 use crate::agents::background::Start;
 use crate::agents::{Agent, launch, limits};
 use crate::files;
-use crate::theme::{DISPLAY_FONT, ink};
+use crate::theme::{DISPLAY_FONT, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -255,7 +255,7 @@ impl Launcher {
         div()
             .relative()
             .h(px(TILE))
-            .rounded(px(10.))
+            .rounded(corner(10.))
             .border_1()
             .border_color(ink.outline_strong)
             .child(
@@ -271,7 +271,7 @@ impl Launcher {
                         cx,
                     ))
                     .w(px(width - 8.))
-                    .rounded(px(7.))
+                    .rounded(corner(7.))
                     .bg(ink.overlay)
                     .border_1()
                     .border_color(ink.outline_strong),
@@ -369,7 +369,7 @@ impl Launcher {
                                 .right_0()
                                 .h(px(ROW))
                                 .top(glide("place", self.folder as f32 * ROW, true, window, cx))
-                                .rounded(px(7.))
+                                .rounded(corner(7.))
                                 .bg(ink.overlay),
                         )
                     })
@@ -404,7 +404,7 @@ impl Launcher {
                         .id(("account", at))
                         .px_2()
                         .py_0p5()
-                        .rounded(px(6.))
+                        .rounded(corner(6.))
                         .cursor_pointer()
                         .text_color(if picked { ink.text } else { ink.muted })
                         .when(picked, |this| this.bg(ink.overlay))
@@ -435,7 +435,7 @@ impl Render for Launcher {
                 .h(px(ROW))
                 .px_3()
                 .gap_2p5()
-                .rounded(px(7.))
+                .rounded(corner(7.))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(ink.muted)
@@ -451,7 +451,7 @@ impl Render for Launcher {
             .bg(cx.theme().popover)
             .border_1()
             .border_color(ink.outline_strong)
-            .rounded(px(14.))
+            .rounded(corner(14.))
             .shadow_lg()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {

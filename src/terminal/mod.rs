@@ -14,7 +14,7 @@ use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
 use crate::agents::terminal_state::{Told, read};
 use crate::live::Activity;
-use crate::settings::Settings;
+use crate::settings::{Settings, TerminalCursor};
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use element::TerminalElement;
@@ -36,7 +36,7 @@ use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::tty::{self, Options, Shell};
 #[cfg(test)]
 use alacritty_terminal::vte::ansi::Processor;
-use alacritty_terminal::vte::ansi::Rgb;
+use alacritty_terminal::vte::ansi::{self, CursorShape, Rgb};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -151,6 +151,8 @@ pub struct Terminal {
     line_spacing: f32,
     _events: Option<Task<()>>,
     pub typed: bool,
+    pub sent: bool,
+    drafted: bool,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
@@ -182,8 +184,8 @@ impl Terminal {
     }
 
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let mut term = self.term.lock();
         if let Some(replay) = &mut self.replay {
-            let mut term = self.term.lock();
             term.resize(GridSize {
                 columns: replay.columns,
                 lines: replay.lines,
@@ -191,8 +193,10 @@ impl Terminal {
             });
             replay.parser.advance(&mut *term, bytes);
             term.resize(self.size);
-            cx.notify();
+        } else {
+            <Processor>::new().advance(&mut *term, bytes);
         }
+        cx.notify();
     }
 }
 
@@ -213,6 +217,14 @@ fn config(settings: &Settings) -> Config {
     Config {
         scrolling_history: settings.terminal_history,
         osc52: Osc52::OnlyCopy,
+        default_cursor_style: ansi::CursorStyle {
+            shape: match settings.terminal_cursor {
+                TerminalCursor::Block => CursorShape::Block,
+                TerminalCursor::Bar => CursorShape::Beam,
+                TerminalCursor::Underline => CursorShape::Underline,
+            },
+            blinking: false,
+        },
         ..Config::default()
     }
 }
@@ -356,6 +368,8 @@ impl Terminal {
             line_spacing: settings.terminal_line_spacing,
             _events: None,
             typed: false,
+            sent: false,
+            drafted: false,
             finder: None,
             commands: VecDeque::new(),
             folder: None,
@@ -482,7 +496,13 @@ impl Terminal {
         cx.notify();
     }
 
+    pub fn send(&mut self) {
+        self.sent = true;
+        self.write(b"\r");
+    }
+
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.drafted = true;
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let bytes = if self.takes_a_paste() {
             format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
@@ -617,6 +637,11 @@ impl Terminal {
                 };
                 if keystroke.key == "enter" && !self.in_full_screen() {
                     self.note_command();
+                }
+                if *bytes == *b"\r" {
+                    self.sent |= std::mem::take(&mut self.drafted) || self.unsent().is_some();
+                } else if self.has_prompt() {
+                    self.drafted = false;
                 }
                 self.type_text(bytes, cx);
             }
@@ -957,6 +982,7 @@ impl EntityInputHandler for Terminal {
     ) {
         self.marked = None;
         if !text.is_empty() {
+            self.drafted = true;
             let typed = self.erase_chosen() + text;
             self.type_text(typed.into_bytes(), cx);
         }

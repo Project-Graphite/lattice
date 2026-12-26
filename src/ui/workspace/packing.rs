@@ -9,6 +9,7 @@ use crate::panes::Tree;
 use crate::scopes::{homes, lead};
 use crate::settings::{SavedPane, SavedTab, WindowPlace};
 use crate::ui::changes::What;
+use crate::ui::parts::plural;
 use crate::ui::session::SessionTab;
 use crate::ui::windows::{self, Contents, Screen, next_to};
 use crate::ui::{Open, web};
@@ -66,6 +67,7 @@ pub(super) struct Risks {
     pub busy: usize,
     pub downloading: bool,
     pub note: bool,
+    pub unkept: usize,
 }
 
 impl View {
@@ -734,7 +736,8 @@ impl Workspace {
             match &tab.view {
                 View::Session(view) if view.read(cx).is_busy(cx) => risks.busy += 1,
                 View::File(view) => {
-                    view.update(cx, |view, cx| view.keep_draft_now(cx));
+                    let is_kept = view.update(cx, |view, cx| view.keep_draft_now(cx));
+                    risks.unkept += usize::from(!is_kept);
                 }
                 View::Web(view) | View::Strata(view) => {
                     risks.downloading |= view.read(cx).is_downloading();
@@ -807,6 +810,7 @@ impl Risks {
             busy: self.busy + other.busy,
             downloading: self.downloading || other.downloading,
             note: self.note || other.note,
+            unkept: self.unkept + other.unkept,
         }
     }
 
@@ -822,6 +826,12 @@ impl Risks {
                 .then(|| "A download is still running and stops.".to_owned()),
             self.note
                 .then(|| "A note has text that is not in Strata yet.".to_owned()),
+            (self.unkept > 0).then(|| {
+                format!(
+                    "The unsaved text in {} could not be kept and is lost.",
+                    plural(self.unkept, "file")
+                )
+            }),
         ]
         .into_iter()
         .flatten()

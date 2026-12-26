@@ -2,7 +2,7 @@ use super::brackets::{coloured, nested};
 use super::minimap::Sketch;
 use super::text::{apply, line_end, new_editor};
 use crate::settings::Settings;
-use crate::theme::ink;
+use crate::theme::{corner, ink};
 use crate::ui::Hub;
 use gpui_kit::component::Theme;
 use gpui_kit::component::input::{
@@ -130,7 +130,7 @@ impl Render for Sample {
         div()
             .flex()
             .h(px(236.))
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .border_1()
             .border_color(ink.outline_strong)
             .overflow_hidden()

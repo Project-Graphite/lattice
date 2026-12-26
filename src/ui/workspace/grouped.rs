@@ -46,7 +46,7 @@ impl View {
 impl Workspace {
     pub(super) fn tab_member(&self, id: u64, cx: &App) -> Option<Member> {
         let hub = self.hub.read(cx);
-        let shown = self.view(id)?.member(hub, cx)?;
+        let shown = self.entry(id).face.member.clone()?;
         let kept = hub.grouping.opened.iter().find(|opened| {
             opened.tab == id
                 && matches!(opened.member, Member::Terminal { .. })
@@ -76,6 +76,7 @@ impl Workspace {
             view,
             subscription,
             None,
+            cx,
         )
     }
 

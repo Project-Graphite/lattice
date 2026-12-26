@@ -5,7 +5,7 @@ use crate::away::{self, Service};
 use crate::beacon::{self, Source};
 use crate::live::Live;
 use crate::settings::Settings;
-use crate::theme::{MONO_FONT, ink};
+use crate::theme::{corner, ink, mono};
 use beacon_cli::doctor::{self, HooksState, HooksStatus};
 use beacon_cli::integrations::Integration;
 use beacon_cli::{accounts, installer};
@@ -339,7 +339,7 @@ impl BeaconSettings {
         v_flex()
             .gap_3()
             .p_3()
-            .rounded(px(8.))
+            .rounded(corner(8.))
             .border_1()
             .border_color(ink.outline_strong)
             .child(quiet(
@@ -352,7 +352,7 @@ impl BeaconSettings {
                     .id("plan")
                     .max_h(px(220.))
                     .overflow_y_scroll()
-                    .font_family(MONO_FONT)
+                    .font_family(mono(cx))
                     .text_size(px(11.5))
                     .child(text.to_owned()),
             )

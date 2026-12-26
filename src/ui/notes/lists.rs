@@ -247,7 +247,7 @@ impl NotesPanel {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(chevron(open, 12.).text_color(ink.muted))
+                    .child(chevron(format!("{branch:?}"), open, 12.).text_color(ink.muted))
                     .on_click(cx.listener({
                         let branch = branch.clone();
                         move |this, _, _, cx| {

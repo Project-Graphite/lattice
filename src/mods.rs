@@ -109,6 +109,7 @@ pub struct Look {
     pub size: Option<u32>,
     pub compact: Option<bool>,
     pub radius: Option<u32>,
+    pub code_font: Option<String>,
     pub hide: Vec<String>,
 }
 
@@ -339,6 +340,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                     }
                 },
                 radius: look.number("radius", 0, 16)?.map(|radius| radius as u32),
+                code_font: None,
                 hide,
             }
         }
