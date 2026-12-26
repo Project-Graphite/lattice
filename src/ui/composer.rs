@@ -781,7 +781,6 @@ impl Composer {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let focused = self.is_focused(window, cx);
         let is_empty = self.is_empty(cx);
         let composer = cx.weak_entity();
         let pasted = cx.weak_entity();
@@ -855,19 +854,10 @@ impl Render for Composer {
                 v_flex()
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(if focused {
-                        ink.mark
+                    .border_color(if self.is_focused(window, cx) {
+                        ink.muted
                     } else {
                         ink.outline_strong
-                    })
-                    .when(focused, |this| {
-                        this.shadow(vec![BoxShadow {
-                            color: ink.mark.opacity(0.45),
-                            offset: Point::default(),
-                            blur_radius: px(0.),
-                            spread_radius: px(1.),
-                            inset: false,
-                        }])
                     })
                     .bg(ink.background)
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(ink.overlay))
