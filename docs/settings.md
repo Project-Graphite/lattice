@@ -7,7 +7,9 @@ Open the settings file**.
 Lattice uses the file as soon as you save it in Lattice. If you change it in another program, Lattice
 reads it when you come back to its window. When the file has a mistake, Lattice says where and keeps the
 settings it had. If you then change something on the Settings page, the file with the mistake is renamed
-to `settings.json.bad` and a new one is written.
+to `settings.json.bad` and a new one is written. When the mistake is there as Lattice starts, it says
+where, renames the file in the same way and starts with the copy it kept at the last update, or with the
+usual settings when there is none.
 
 A line you leave out has its usual value, and Lattice adds it again the next time it saves the file.
 
