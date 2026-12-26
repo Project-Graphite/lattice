@@ -278,7 +278,7 @@ pub trait Pressed: StatefulInteractiveElement {
             .inset();
         self.named(name)
             .tab_index(0)
-            .focus_visible(|style| style.shadow(vec![line]))
+            .focus_visible(|style| style.border_color(ink.text).shadow(vec![line]))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
     }
 }
