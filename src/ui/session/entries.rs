@@ -10,6 +10,7 @@ use crate::ui::links::open_link;
 use crate::ui::parts::{HubExt, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
+use crate::ui::viewer::media::linked;
 use crate::ui::{Open, icon, motion, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
@@ -440,6 +441,7 @@ impl SessionTab {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
             let code = StyleRefinement::default().text_size(self.small());
             TextView::markdown(("entry", index), text.clone())
+                .image_source(|link| linked(link, None))
                 .style(TextViewStyle::default().code_block(code))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_working)
@@ -582,6 +584,7 @@ impl SessionTab {
                 .text_size(self.small())
                 .child(
                     TextView::markdown(("thinking", index), text.to_owned())
+                        .image_source(|link| linked(link, None))
                         .selectable(true)
                         .text_color(ink.muted),
                 );

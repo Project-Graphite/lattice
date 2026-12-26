@@ -2,6 +2,7 @@ use super::links::open_link;
 use super::motion::arriving;
 use super::parts::{HubExt, button, spawn_then};
 use super::request_body::{Body, facts, has_secrets, hide, small};
+use super::viewer::media::linked;
 use super::{Hub, icon, now_ms, tool};
 use crate::agents::Agent;
 use crate::beacon::ask;
@@ -495,6 +496,7 @@ impl RequestCard {
                                 "plan-text",
                                 self.readable(self.request.plan.as_deref().unwrap_or_default()),
                             )
+                            .image_source(|link| linked(link, None))
                             .on_link_click(move |link, _, _, cx| {
                                 hub.open(open_link(link, folder.as_deref()), cx);
                             }),
