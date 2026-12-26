@@ -4,6 +4,7 @@ use crate::ui::parts::HubExt;
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
 use crate::agents::{Agent, codex, launch, options};
+use crate::alerts::risky_script;
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::{
@@ -187,9 +188,11 @@ impl SessionTab {
     }
 
     fn read_question(&mut self, cx: &mut Context<Self>) {
-        let terminal = self.terminal.as_ref();
+        let terminal = self.terminal.as_ref().zip(self.agent);
         let terminal = terminal.filter(|_| self.asks_in_terminal(cx));
-        let question = terminal.and_then(|terminal| terminal.read(cx).question());
+        let question = terminal
+            .and_then(|(terminal, agent)| terminal.read(cx).question(agent))
+            .filter(|question| !risky_script(&question.text));
         let is_the_same = |text: &str| {
             let question = question.as_ref();
             question.is_some_and(|question| question.text == text)

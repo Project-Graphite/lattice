@@ -33,6 +33,15 @@ pub fn hashed(of: impl Hash) -> u64 {
     BuildHasherDefault::<DefaultHasher>::new().hash_one(of)
 }
 
+pub fn real(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|known| {
+            let rest = path.strip_prefix(known).ok()?;
+            Some(fs::canonicalize(known).ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_owned())
+}
+
 pub fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> + use<> {
     fs::read_dir(folder).into_iter().flatten().flatten()
 }

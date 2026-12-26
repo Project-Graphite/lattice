@@ -16,6 +16,7 @@ pub fn small(text: f32) -> Pixels {
 }
 const LARGEST_COMPARE: usize = 1_000_000;
 const EXPIRY_SHOWN_MS: u64 = 15 * 60_000;
+const CODE: [char; 8] = ['`', '(', ';', '|', '&', '<', '>', '\n'];
 
 pub enum Body {
     Command {
@@ -38,7 +39,45 @@ pub enum Body {
 
 pub fn has_secrets(request: &PendingDecision) -> bool {
     let asked = json!([request.tool_input, request.plan]);
-    redact_json("", &asked) != asked
+    hide_in("", &asked) != asked
+}
+
+pub fn hide(text: &str) -> String {
+    let redacted = redact(text);
+    let mut pieces = redacted.split("***").peekable();
+    let mut shown = pieces.next().unwrap_or_default().to_owned();
+    let mut rest = &text[shown.len()..];
+    while let Some(piece) = pieces.next() {
+        let at = match pieces.peek() {
+            Some(_) => rest.find(piece).unwrap_or_default(),
+            None => rest.len() - piece.len(),
+        };
+        let hidden = &rest[..at];
+        shown.push_str(if hidden.contains(CODE) { hidden } else { "***" });
+        shown.push_str(piece);
+        rest = &rest[at + piece.len()..];
+    }
+    shown
+}
+
+fn hide_in(name: &str, value: &Value) -> Value {
+    let redacted = redact_json(name, value);
+    match value {
+        _ if redacted == "***" => {
+            if written(value).contains(CODE) {
+                value.clone()
+            } else {
+                redacted
+            }
+        }
+        Value::String(text) => Value::from(hide(text)),
+        Value::Array(items) => items.iter().map(|item| hide_in(name, item)).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, field)| (name.clone(), hide_in(name, field)))
+            .collect(),
+        _ => redacted,
+    }
 }
 
 pub fn facts(request: &PendingDecision, home: &Path, now: u64) -> Vec<String> {
@@ -158,15 +197,12 @@ fn beside(path: &str, folder: Option<&str>) -> String {
 impl Body {
     pub fn of(request: &PendingDecision, masked: bool, cx: &mut App) -> Self {
         let input = &request.tool_input;
-        let field = |name: &str| {
-            input[name].as_str().map(|text| {
-                if masked {
-                    redact(text)
-                } else {
-                    text.to_owned()
-                }
-            })
+        let shown = if masked {
+            hide_in("", input)
+        } else {
+            input.clone()
         };
+        let field = |name: &str| shown[name].as_str().map(str::to_owned);
         let change = match (request.tool_name.as_str(), field("file_path")) {
             ("Edit", Some(path)) => Some((
                 path,
@@ -193,11 +229,6 @@ impl Body {
                 };
             }
         }
-        let shown = if masked {
-            redact_json("", input)
-        } else {
-            input.clone()
-        };
         if let (true, Some(text)) = (
             matches!(request.tool_name.as_str(), "Bash" | "PowerShell"),
             field("command"),
@@ -305,12 +336,13 @@ impl Body {
     }
 }
 
+fn written(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
 fn fields(input: &Value, said: &[&str]) -> Vec<(String, String)> {
-    let written = |value: &Value| {
-        value
-            .as_str()
-            .map_or_else(|| value.to_string(), str::to_owned)
-    };
     match input {
         Value::Object(fields) => fields
             .iter()
@@ -339,6 +371,33 @@ mod tests {
         let (new, _) = patch("a.rs", "", "one\ntwo");
         assert!(new.contains("@@ -0,0 +1,2 @@\n+one\n+two\n"));
         assert_eq!(DiffFile::parse(&new).unwrap()[0].additions(), 2);
+    }
+
+    #[test]
+    fn a_secret_is_hidden_and_what_runs_is_not() {
+        for (command, shown) in [
+            ("API_KEY=plum npm test", "API_KEY=*** npm test"),
+            ("API_KEY=$PLUM npm test", "API_KEY=*** npm test"),
+            (
+                r#"API_KEY="$(node gate.js)" npm test"#,
+                r#"API_KEY="$(node gate.js)" npm test"#,
+            ),
+            (
+                "A_TOKEN=plum B_TOKEN=x;node gate.js C_TOKEN=pear",
+                "A_TOKEN=*** B_TOKEN=x;node gate.js C_TOKEN=***",
+            ),
+            (
+                "echo authorization: plum && node gate.js",
+                "echo authorization: plum && node gate.js",
+            ),
+        ] {
+            assert_eq!(hide(command), shown);
+        }
+        let input = json!({ "gates": [{ "key": "plum" }, { "key": "`node gate.js`" }] });
+        assert_eq!(
+            hide_in("", &input),
+            json!({ "gates": [{ "key": "***" }, { "key": "`node gate.js`" }] })
+        );
     }
 
     #[test]
