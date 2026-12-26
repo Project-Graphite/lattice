@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use std::fs::{self, DirEntry};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 use std::io;
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 pub use write::write;
 
@@ -154,6 +154,18 @@ pub fn short(path: &Path, home: &Path) -> String {
             false => format!("~{MAIN_SEPARATOR}{}", rest.display()),
         },
     )
+}
+
+pub fn resolved(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    resolved
 }
 
 pub fn name(path: &Path) -> String {

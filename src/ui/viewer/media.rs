@@ -1,4 +1,5 @@
 use crate::base64;
+use crate::files;
 use crate::lsp::text::decoded;
 use crate::office::ending;
 use crate::theme::ink;
@@ -9,7 +10,7 @@ use gpui_kit::*;
 use roxmltree::{Document, ParsingOptions};
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::{fs, io};
@@ -112,14 +113,7 @@ impl Asset for Loading {
 }
 
 fn within(root: &Path, folder: &Path, link: &str) -> Option<PathBuf> {
-    let mut path = PathBuf::new();
-    for part in folder.join(link).components() {
-        if part == Component::ParentDir {
-            path.pop();
-        } else {
-            path.push(part);
-        }
-    }
+    let path = files::resolved(&folder.join(link));
     path.starts_with(root).then_some(path)
 }
 
