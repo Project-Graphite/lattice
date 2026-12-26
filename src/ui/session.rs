@@ -42,6 +42,7 @@ mod link;
 mod sleep;
 mod talk;
 
+pub use entries::image_of;
 pub use link::Notice;
 
 use entries::{Row, Unfolded};

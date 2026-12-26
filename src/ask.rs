@@ -1,10 +1,12 @@
 use crate::agents::{Agent, launch};
+use crate::files;
 use crate::system::Quietly;
 use crate::versions::PROGRAM;
 use beacon_core::now_ms;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const MOD_BRIEF: &str = include_str!("../assets/briefs/mod.md");
@@ -12,6 +14,7 @@ const APP_BRIEF: &str = include_str!("../assets/briefs/app.md");
 const FORMAT: &str = include_str!("../docs/mods.md");
 const BRANCH: &str = "custom-";
 const LONGEST_ARGUMENT: usize = 8_000;
+const BRIEFS_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
@@ -45,12 +48,18 @@ fn quoted(request: &str) -> String {
     request.trim().lines().collect::<Vec<_>>().join("\n> ")
 }
 
-pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
+pub fn save(data: &Path, name: &str, brief: &str) -> Result<PathBuf, String> {
     let folder = data.join("briefs");
-    let file = folder.join(format!("{}.md", now_ms()));
+    files::forget_older(&folder, BRIEFS_KEPT);
+    let file = folder.join(name);
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&file, brief))
         .map_err(|error| format!("The brief could not be written: {error}"))?;
+    Ok(file)
+}
+
+pub fn prompt(data: &Path, brief: &str) -> Result<String, String> {
+    let file = save(data, &format!("{}.md", now_ms()), brief)?;
     Ok(format!(
         "Read the file {} and do what it says.",
         file.display()

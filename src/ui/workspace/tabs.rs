@@ -5,6 +5,7 @@ use crate::panes::{GAP, Side};
 use crate::system::WINDOW_BUTTONS;
 use crate::theme::{corner, ink};
 use crate::ui::groups::add_menu;
+use crate::ui::handover::continue_elsewhere;
 use crate::ui::motion::{fade, glide};
 use crate::ui::parts::{cross, entry, menu_item};
 use crate::ui::session::SessionTab;
@@ -252,6 +253,8 @@ impl Workspace {
         };
         let asleep = tab.face.asleep;
         let can_sleep = |view: &Entity<SessionTab>| view.read(cx).can_sleep(cx);
+        let own = session.as_ref().and_then(|view| view.read(cx).id.clone());
+        let hands_over = own.filter(|id| hub.read(cx).can_hand_over(id));
         let rests = session.filter(|view| asleep || can_sleep(view));
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let item = |label: &'static str, glyph, act: DeedOn| {
@@ -280,6 +283,9 @@ impl Workspace {
                             view.sleep(cx);
                         })
                     })
+                })
+                .when_some(hands_over, |menu, id| {
+                    menu.item(continue_elsewhere(&hub, id))
                 })
                 .separator()
                 .item(if below {

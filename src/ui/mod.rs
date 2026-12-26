@@ -24,6 +24,7 @@ mod explorer;
 mod file_history;
 mod gathered;
 mod groups;
+mod handover;
 mod home;
 mod kinds;
 mod launcher;
@@ -195,6 +196,7 @@ pub enum Open {
     },
     Workspace(PathBuf),
     About(asker::About),
+    HandOver(String),
     Script(Box<Script>),
     Place(PathBuf),
     Handed(Handed),
