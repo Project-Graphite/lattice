@@ -337,7 +337,7 @@ impl Welcome {
                     .child(quiet(12., about, cx)),
             )
             .when(stage == Stage::Unread, |row| {
-                row.child(working(ink.muted, cx))
+                row.child(working(ink.muted))
             })
             .when(stage == Stage::Ready, |row| {
                 row.child(
