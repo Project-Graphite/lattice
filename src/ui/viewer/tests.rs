@@ -14,7 +14,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Position, Undo};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, KeyBinding, Modifiers, MouseButton,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, WindowVisibility, point, px,
 };
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -1225,4 +1225,31 @@ fn the_settings_file_counts_when_it_is_saved_and_is_never_overwritten(cx: &mut T
     fs::write(&path, r#"{"terminal_history": 2, "sounds": true}"#).unwrap();
     assert_eq!(sounds(false), 2);
     opened.done();
+}
+
+#[gpui_kit::test]
+fn a_file_that_changes_behind_another_window_is_read_again(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "behind.txt", "one plum");
+    opened.cx.update(|window, _| window.activate_window());
+    opened.cx.deactivate_window();
+    let path = opened.folder.join("behind.txt");
+    let looks = |opened: &mut Opened| {
+        for _ in 0..20 {
+            opened.cx.executor().advance_clock(Duration::from_secs(1));
+            opened.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        opened.text()
+    };
+    fs::write(&path, "two ripe plums").unwrap();
+    assert_eq!(looks(&mut opened), "two ripe plums");
+    opened
+        .cx
+        .simulate_visibility_change(WindowVisibility::Hidden);
+    fs::write(&path, "three very ripe plums").unwrap();
+    assert_eq!(looks(&mut opened), "two ripe plums");
+    opened
+        .cx
+        .simulate_visibility_change(WindowVisibility::Visible);
+    assert_eq!(looks(&mut opened), "three very ripe plums");
 }

@@ -3,6 +3,7 @@ mod element;
 mod find;
 pub use find::{Find, NextCommand, PreviousCommand};
 mod held;
+mod history;
 mod keys;
 mod links;
 mod marks;
@@ -25,6 +26,8 @@ pub use shells::tagged;
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
 use crate::ui::asker::About;
+use crate::ui::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
+use crate::ui::controls::scroll_bar;
 use crate::ui::list::List;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -143,6 +146,8 @@ pub struct Terminal {
     chosen: Option<draft::Chosen>,
     selecting: bool,
     scroll_pixels: Pixels,
+    history: history::History,
+    autoscroll: Option<Autoscroll>,
     pressed: Option<MouseButton>,
     pointed: Option<GridPoint>,
     in_front: bool,
@@ -249,7 +254,6 @@ fn text_of<T>(term: &Term<T>, first: Line, last: Line) -> String {
 
 fn code(button: MouseButton) -> u8 {
     match button {
-        MouseButton::Middle => 1,
         MouseButton::Right => 2,
         _ => 0,
     }
@@ -341,6 +345,8 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            history: history::History::new(term.clone()),
+            autoscroll: None,
             term,
             sender: None,
             #[cfg(test)]
@@ -615,7 +621,11 @@ impl Terminal {
         let title = self.title().unwrap_or_default();
         let spins = |letter: char| ('\u{2800}'..='\u{28ff}').contains(&letter);
         match agent {
-            Agent::Claude => None,
+            Agent::Claude => {
+                let bottom = self.last_lines(BOTTOM_LINES).to_lowercase();
+                let waits = |line: &str| line.contains("esc to ") && !line.contains("interrupt");
+                bottom.lines().any(waits).then_some(Activity::NeedsYou)
+            }
             _ if title.starts_with("[ ! ]") || title.starts_with("[ . ]") => {
                 Some(Activity::NeedsYou)
             }
@@ -786,6 +796,14 @@ impl Terminal {
             });
             return;
         }
+        if event.button == MouseButton::Middle {
+            let turns = TermMode::MOUSE_MODE | TermMode::ALT_SCREEN;
+            if self.mode().intersects(turns) || !self.history.is_empty() {
+                self.autoscroll = Some(Autoscroll::new(event.position, window, cx));
+                cx.notify();
+            }
+            return;
+        }
         if self.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
             self.pressed = Some(event.button);
             self.report_mouse(code(event.button), true, event.position, event.modifiers);
@@ -939,6 +957,26 @@ impl Terminal {
         }
     }
 
+    fn autoscroll_by(&mut self, moved: Pixels, cx: &mut Context<Self>) {
+        let Some(position) = self.autoscroll.as_ref().map(|autoscroll| autoscroll.from) else {
+            return;
+        };
+        let lines_a_turn = if self.mode().intersects(TermMode::MOUSE_MODE) {
+            3.
+        } else {
+            1.
+        };
+        let delta = ScrollDelta::Pixels(point(px(0.), -moved / lines_a_turn));
+        self.scroll(
+            &ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
     fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let text = paths
             .paths()
@@ -1072,9 +1110,19 @@ impl EntityInputHandler for Terminal {
     }
 }
 
+impl Autoscrolls for Terminal {
+    fn autoscroll(&mut self) -> &mut Option<Autoscroll> {
+        &mut self.autoscroll
+    }
+}
+
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.watch_focus(window, cx);
+        let autoscroll = autoscrolled(self, window, cx).map(|(moved, mark)| {
+            self.autoscroll_by(moved, cx);
+            mark
+        });
         let screen = div()
             .id("terminal")
             .key_context(if self.exit_code.is_none() {
@@ -1093,6 +1141,7 @@ impl Render for Terminal {
             } else {
                 CursorStyle::IBeam
             })
+            .capture_key_down(cx.listener(autoscroll::key_pressed))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
@@ -1130,9 +1179,11 @@ impl Render for Terminal {
             }))
             .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
             .child(screen)
+            .child(scroll_bar(&self.history, cx))
             .children(self.command_marks(cx))
             .children(self.find_bar(cx))
             .children(self.problem_list())
+            .children(autoscroll)
     }
 }
 

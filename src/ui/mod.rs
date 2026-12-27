@@ -2,6 +2,7 @@ mod alert_settings;
 pub mod asker;
 mod asleep;
 mod at_work;
+pub mod autoscroll;
 mod background;
 mod beacon_settings;
 mod browser_links;
@@ -12,7 +13,7 @@ mod companions;
 mod composer;
 mod connect;
 mod context;
-mod controls;
+pub mod controls;
 mod copies;
 mod customise;
 mod customised;
@@ -1362,7 +1363,7 @@ pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
         Activity::Stalled => {
             frame().child(icon(IconName::CirclePause, 12.).text_color(ink.warning))
         }
-        Activity::Working => frame().child(motion::working(ink.text, cx)),
+        Activity::Working => frame().child(motion::working(ink.text)),
         Activity::Finished => frame().child(motion::popping(
             icon(IconName::Check, 12.).text_color(ink.positive),
         )),

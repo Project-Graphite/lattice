@@ -1,14 +1,16 @@
-use super::{Download, START, WebTab};
+use super::{Download, START, Strip, WebTab};
 use crate::browsers::is_web;
 use crate::engine::{self, TAKES_PICTURES};
 use crate::theme::ink;
 use crate::ui::browser_links::{labelled, targets};
-use crate::ui::parts::{HubExt, one_line};
-use crate::ui::{Open, tool};
+use crate::ui::parts::{HubExt, entry, one_line};
+use crate::ui::{Open, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Sizable, h_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 fn bar(cx: &App) -> Div {
@@ -20,6 +22,29 @@ fn bar(cx: &App) -> Div {
         .flex_wrap()
         .text_size(px(12.5))
         .border_color(ink(cx).outline)
+}
+
+fn zoom_row(tab: &Entity<WebTab>, cx: &App) -> Div {
+    let turns = |by: f64| {
+        let tab = tab.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            tab.update(cx, |tab, cx| tab.set_zoom(tab.zoom + by, cx));
+            window.refresh();
+        }
+    };
+    h_flex()
+        .flex_1()
+        .gap_1()
+        .child(div().flex_1().child("Zoom"))
+        .child(tool("web-smaller", IconName::Minus, "Zoom out").on_click(turns(-0.1)))
+        .child(
+            div()
+                .w(px(40.))
+                .text_center()
+                .child(format!("{}%", (tab.read(cx).zoom * 100.).round())),
+        )
+        .child(tool("web-larger", IconName::Plus, "Zoom in").on_click(turns(0.1)))
 }
 
 impl WebTab {
@@ -80,16 +105,18 @@ impl WebTab {
         });
     }
 
-    pub(super) fn tools_strip(&self, cx: &mut Context<Self>) -> Div {
-        let blank = self.view.is_none();
-        let small = |id: &'static str, label: &'static str, glyph: IconName| {
-            Button::new(id).small().icon(glyph).label(label)
-        };
+    pub(super) fn find_strip(&self, cx: &mut Context<Self>) -> Div {
         bar(cx)
             .border_b_1()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.show_strip(Strip::Find, cx);
+                }
+            }))
             .child(
                 div()
-                    .w(px(200.))
+                    .w(px(280.))
                     .child(Input::new(&self.find).small().text_size(px(12.5))),
             )
             .child(
@@ -102,37 +129,75 @@ impl WebTab {
             )
             .child(div().flex_1())
             .child(
-                tool("web-smaller", IconName::Minus, "Zoom out")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_zoom(this.zoom - 0.1, cx))),
+                tool("find-close", IconName::X, "Close")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_strip(Strip::Find, cx))),
             )
-            .child(format!("{}%", (self.zoom * 100.).round()))
-            .child(
-                tool("web-larger", IconName::Plus, "Zoom in")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_zoom(this.zoom + 0.1, cx))),
-            )
-            .children(TAKES_PICTURES.then(|| {
-                small("web-picture", "Screenshot", IconName::Camera)
-                    .disabled(blank)
-                    .on_click(cx.listener(|this, _, _, cx| this.screenshot(cx)))
-            }))
-            .child(
-                small("web-print", "Print", IconName::Printer)
-                    .disabled(blank)
-                    .on_click(cx.listener(|this, _, _, cx| {
+    }
+
+    pub(super) fn page_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        tool("web-more", IconName::EllipsisVertical, "Page tools").dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |menu, _, cx| {
+                let (blank, has_tools) = {
+                    let tab = this.read(cx);
+                    (tab.view.is_none(), tab.has_tools())
+                };
+                let zoomed = this.clone();
+                menu.item(
+                    entry(
+                        &this,
+                        "Find in page",
+                        IconName::Search,
+                        |this, window, cx| {
+                            this.strip = Some(Strip::Find);
+                            this.find.update(cx, |find, cx| {
+                                find.focus(window, cx);
+                                find.select_all(window, cx);
+                            });
+                            cx.notify();
+                        },
+                    )
+                    .disabled(blank),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, cx| zoom_row(&zoomed, cx))
+                        .icon(icon(IconName::ZoomIn, 14.))
+                        .accessibility_label("Zoom"),
+                )
+                .separator()
+                .when(TAKES_PICTURES, |menu| {
+                    menu.item(
+                        entry(&this, "Screenshot", IconName::Camera, |this, _, cx| {
+                            this.screenshot(cx);
+                        })
+                        .disabled(blank),
+                    )
+                })
+                .item(
+                    entry(&this, "Print", IconName::Printer, |this, _, cx| {
                         this.with_view(cx, |view| view.raw().print());
-                    })),
-            )
-            .child(
-                small("web-developer", "Developer tools", IconName::Code)
-                    .disabled(blank)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.with_view(cx, |view| engine::open_tools(view.raw()));
-                    })),
-            )
-            .child(
-                small("web-private", "New private tab", IconName::EyeOff).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.strip = None;
+                    })
+                    .disabled(blank),
+                )
+                .item(
+                    entry(
+                        &this,
+                        "Developer tools",
+                        IconName::Code,
+                        |this, window, cx| {
+                            this.toggle_tools(window, cx);
+                        },
+                    )
+                    .checked(has_tools)
+                    .disabled(blank),
+                )
+                .separator()
+                .item(entry(
+                    &this,
+                    "New private tab",
+                    IconName::EyeOff,
+                    |this, _, cx| {
                         this.hub.open(
                             Open::Tab {
                                 url: START.to_owned(),
@@ -140,10 +205,10 @@ impl WebTab {
                             },
                             cx,
                         );
-                        cx.notify();
                     },
-                )),
-            )
+                ))
+            },
+        )
     }
 
     pub(super) fn download_bar(&self, cx: &mut Context<Self>) -> Option<Div> {

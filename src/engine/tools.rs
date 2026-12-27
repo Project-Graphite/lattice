@@ -1,0 +1,480 @@
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, ICoreWebView2, ICoreWebView2_11,
+    ICoreWebView2DevToolsProtocolEventReceivedEventArgs2,
+    ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Environment9,
+};
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
+    DevToolsProtocolEventReceivedEventHandler, take_pwstr,
+};
+use windows_core::{HSTRING, Interface, PWSTR};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F12, VK_SHIFT};
+use wry::{WebView, WebViewExtWindows};
+
+const PAGE: &str = "devtools://devtools/bundled/devtools_app.html?ws=lattice&panel=elements";
+const SAYS: &str = "latticeSay";
+const UNDONE_BY: [(&str, &str, &str); 7] = [
+    (
+        "Target.setAutoAttach",
+        "Target.setAutoAttach",
+        r#"{"autoAttach":false,"waitForDebuggerOnStart":false,"flatten":true}"#,
+    ),
+    (
+        "Emulation.setDeviceMetricsOverride",
+        "Emulation.clearDeviceMetricsOverride",
+        "{}",
+    ),
+    (
+        "Emulation.setGeolocationOverride",
+        "Emulation.clearGeolocationOverride",
+        "{}",
+    ),
+    (
+        "Emulation.setIdleOverride",
+        "Emulation.clearIdleOverride",
+        "{}",
+    ),
+    (
+        "Emulation.setEmulatedMedia",
+        "Emulation.setEmulatedMedia",
+        r#"{"media":"","features":[]}"#,
+    ),
+    (
+        "Emulation.setCPUThrottlingRate",
+        "Emulation.setCPUThrottlingRate",
+        r#"{"rate":1}"#,
+    ),
+    (
+        "Emulation.setTouchEmulationEnabled",
+        "Emulation.setTouchEmulationEnabled",
+        r#"{"enabled":false}"#,
+    ),
+];
+
+type Answered = Result<String, String>;
+
+struct Link {
+    page: ICoreWebView2,
+    tools: ICoreWebView2,
+    receivers: RefCell<Vec<(ICoreWebView2DevToolsProtocolEventReceiver, i64)>>,
+    called: RefCell<BTreeSet<String>>,
+    has_document: Cell<bool>,
+    wanted: Cell<Option<(i32, i32)>>,
+    ready: Box<dyn Fn()>,
+    focused: Box<dyn Fn()>,
+}
+
+pub struct Tools(Rc<Link>);
+
+pub(super) fn said(
+    read: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>,
+) -> windows_core::Result<String> {
+    let mut text = PWSTR::null();
+    read(&mut text)?;
+    Ok(take_pwstr(text))
+}
+
+fn call(
+    view: &ICoreWebView2,
+    session: &str,
+    method: &str,
+    params: &str,
+    done: impl FnOnce(Answered) + 'static,
+) -> windows_core::Result<()> {
+    let answered = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |result: windows_core::Result<()>, answer: String| {
+            done(match result {
+                Ok(()) => Ok(answer),
+                Err(error) if answer.is_empty() => Err(error.message()),
+                Err(_) => Err(answer),
+            });
+            Ok(())
+        },
+    ));
+    let (method, params) = (HSTRING::from(method), HSTRING::from(params));
+    unsafe {
+        if session.is_empty() {
+            view.CallDevToolsProtocolMethod(&method, &params, &answered)
+        } else {
+            view.cast::<ICoreWebView2_11>()?
+                .CallDevToolsProtocolMethodForSession(
+                    &HSTRING::from(session),
+                    &method,
+                    &params,
+                    &answered,
+                )
+        }
+    }
+}
+
+fn hear(
+    view: &ICoreWebView2,
+    event: &str,
+    mut heard: impl FnMut(&str, String) + 'static,
+) -> windows_core::Result<(ICoreWebView2DevToolsProtocolEventReceiver, i64)> {
+    let mut token = 0;
+    unsafe {
+        let receiver = view.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?;
+        receiver.add_DevToolsProtocolEventReceived(
+            &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, event| {
+                if let Some(event) = event {
+                    let params = said(|text| event.ParameterObjectAsJson(text))?;
+                    let session = match event
+                        .cast::<ICoreWebView2DevToolsProtocolEventReceivedEventArgs2>()
+                    {
+                        Ok(event) => said(|text| event.SessionId(text))?,
+                        Err(_) => String::new(),
+                    };
+                    heard(&session, params);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        Ok((receiver, token))
+    }
+}
+
+fn message(session: &str, rest: &str) -> String {
+    if session.is_empty() {
+        format!("{{{rest}}}")
+    } else {
+        format!(r#"{{{rest},"sessionId":{}}}"#, json!(session))
+    }
+}
+
+fn answer(id: &Value, session: &str, answered: &Answered) -> String {
+    let rest = match answered {
+        Ok(result) if result.is_empty() => format!(r#""id":{id},"result":{{}}"#),
+        Ok(result) => format!(r#""id":{id},"result":{result}"#),
+        Err(problem) => {
+            let problem = serde_json::from_str::<Value>(problem)
+                .ok()
+                .filter(|problem| problem["message"].is_string())
+                .unwrap_or_else(|| json!({"code": -32000, "message": problem}));
+            format!(r#""id":{id},"error":{problem}"#)
+        }
+    };
+    message(session, &rest)
+}
+
+fn endings(called: &BTreeSet<String>) -> Vec<(String, &'static str)> {
+    let undone = UNDONE_BY
+        .iter()
+        .filter(|(done, ..)| called.contains(*done))
+        .map(|(_, undoes, params)| ((*undoes).to_owned(), *params));
+    let turned_off = called
+        .iter()
+        .filter_map(|method| method.strip_suffix(".enable"))
+        .map(|domain| (format!("{domain}.disable"), "{}"));
+    undone.chain(turned_off).collect()
+}
+
+impl Link {
+    fn tell(&self, message: &str) {
+        let script = HSTRING::from(format!("latticeHear({})", json!(message)));
+        if let Err(error) = unsafe { self.tools.ExecuteScript(&script, None) } {
+            eprintln!("The developer tools were not told: {error}");
+        }
+    }
+
+    fn told(self: &Rc<Self>, asked: &str) {
+        let Ok(asked) = serde_json::from_str::<Value>(asked) else {
+            return;
+        };
+        if let Some(events) = asked["events"].as_array() {
+            self.follow(events.iter().filter_map(Value::as_str));
+            (self.ready)();
+        } else if asked["focus"] == true {
+            (self.focused)();
+        } else if let Some(method) = asked["method"].as_str() {
+            self.pass_on(method, &asked);
+        }
+    }
+
+    fn follow<'a>(self: &Rc<Self>, events: impl Iterator<Item = &'a str>) {
+        for event in events {
+            let (link, name) = (Rc::downgrade(self), event.to_owned());
+            let receiver = hear(&self.page, event, move |session, params| {
+                if let Some(link) = link.upgrade() {
+                    let rest = format!(r#""method":"{name}","params":{params}"#);
+                    link.tell(&message(session, &rest));
+                }
+            });
+            match receiver {
+                Ok(receiver) => self.receivers.borrow_mut().push(receiver),
+                Err(error) => eprintln!("{event} is not followed: {error}"),
+            }
+        }
+    }
+
+    fn pass_on(self: &Rc<Self>, method: &str, asked: &Value) {
+        let session = asked["sessionId"].as_str().unwrap_or_default().to_owned();
+        if session.is_empty() {
+            self.called.borrow_mut().insert(method.to_owned());
+        }
+        let params = match &asked["params"] {
+            Value::Null => "{}".to_owned(),
+            params => params.to_string(),
+        };
+        let (link, id, of) = (Rc::downgrade(self), asked["id"].clone(), session.clone());
+        let is_document = method == "DOM.getDocument" && session.is_empty();
+        let called = call(&self.page, &session, method, &params, move |answered| {
+            if let Some(link) = link.upgrade() {
+                link.tell(&answer(&id, &of, &answered));
+                if is_document {
+                    link.has_document.set(true);
+                    link.show_wanted();
+                }
+            }
+        });
+        if let Err(error) = called {
+            self.tell(&answer(&asked["id"], &session, &Err(error.message())));
+        }
+    }
+
+    fn show_wanted(self: &Rc<Self>) {
+        if !self.has_document.get() {
+            return;
+        }
+        let Some((x, y)) = self.wanted.take() else {
+            return;
+        };
+        let found =
+            format!("document.elementFromPoint({x} / devicePixelRatio, {y} / devicePixelRatio)");
+        let link = Rc::downgrade(self);
+        ask(
+            &self.page,
+            "Runtime.evaluate",
+            &json!({ "expression": found }),
+            move |found| {
+                let Some(link) = link.upgrade() else { return };
+                let shown = Rc::downgrade(&link);
+                ask(
+                    &link.page,
+                    "DOM.describeNode",
+                    &json!({ "objectId": found["result"]["objectId"] }),
+                    move |found| {
+                        if let Some(link) = shown.upgrade() {
+                            link.tell(
+                                &json!({
+                                    "method": "Overlay.inspectNodeRequested",
+                                    "params": { "backendNodeId": found["node"]["backendNodeId"] },
+                                })
+                                .to_string(),
+                            );
+                        }
+                    },
+                );
+            },
+        );
+    }
+}
+
+fn ask(view: &ICoreWebView2, method: &str, params: &Value, done: impl FnOnce(Value) + 'static) {
+    let asked = call(view, "", method, &params.to_string(), |answered| {
+        if let Some(found) = answered
+            .ok()
+            .and_then(|found| serde_json::from_str(&found).ok())
+        {
+            done(found);
+        }
+    });
+    if let Err(error) = asked {
+        eprintln!("{method} was not asked: {error}");
+    }
+}
+
+impl Tools {
+    pub fn link(
+        page: &WebView,
+        tools: &WebView,
+        ready: impl Fn() + 'static,
+        focused: impl Fn() + 'static,
+    ) -> Result<Self, String> {
+        let link = Rc::new(Link {
+            page: page.webview(),
+            tools: tools.webview(),
+            receivers: RefCell::default(),
+            called: RefCell::default(),
+            has_document: Cell::new(false),
+            wanted: Cell::new(None),
+            ready: Box::new(ready),
+            focused: Box::new(focused),
+        });
+        let says = Rc::downgrade(&link);
+        let start = || {
+            hear(&link.tools, "Runtime.bindingCalled", move |_, called| {
+                if let Some(link) = says.upgrade()
+                    && let Ok(called) = serde_json::from_str::<Value>(&called)
+                    && called["name"] == SAYS
+                    && let Some(asked) = called["payload"].as_str()
+                {
+                    link.told(asked);
+                }
+            })?;
+            let script = json!({ "source": include_str!("tools.js") }).to_string();
+            let binding = json!({ "name": SAYS }).to_string();
+            for (method, params) in [
+                ("Runtime.enable", "{}"),
+                ("Page.enable", "{}"),
+                ("Runtime.addBinding", &binding),
+            ] {
+                call(&link.tools, "", method, params, |_| ())?;
+            }
+            let tools = link.tools.clone();
+            let method = "Page.addScriptToEvaluateOnNewDocument";
+            call(&link.tools, "", method, &script, move |_| {
+                if let Err(error) = unsafe { tools.Navigate(&HSTRING::from(PAGE)) } {
+                    eprintln!("The developer tools did not load: {error}");
+                }
+            })
+        };
+        start().map_err(|error: windows_core::Error| error.to_string())?;
+        Ok(Self(link))
+    }
+
+    pub fn inspect(&self, at: (i32, i32)) {
+        self.0.wanted.set(Some(at));
+        self.0.show_wanted();
+    }
+}
+
+impl Drop for Tools {
+    fn drop(&mut self) {
+        for (receiver, token) in self.0.receivers.take() {
+            let _ = unsafe { receiver.remove_DevToolsProtocolEventReceived(token) };
+        }
+        for (method, params) in endings(&self.0.called.take()) {
+            let _ = call(&self.0.page, "", &method, params, |_| ());
+        }
+    }
+}
+
+pub fn on_tools_key(
+    view: &WebView,
+    letters: &'static str,
+    pressed: impl Fn() + 'static,
+) -> Result<(), String> {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, event| {
+        let Some(event) = event else { return Ok(()) };
+        let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
+        unsafe {
+            event.KeyEventKind(&mut kind)?;
+            event.VirtualKey(&mut key)?;
+            let held = |key: u16| GetKeyState(key.into()) < 0;
+            let is_letter =
+                char::from_u32(key).is_some_and(|key| letters.contains(key)) && held(VK_SHIFT);
+            let is_asked = key == u32::from(VK_F12) && !held(VK_CONTROL) && !held(VK_SHIFT)
+                || is_letter && held(VK_CONTROL);
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && is_asked {
+                event.SetHandled(true)?;
+                pressed();
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        view.controller()
+            .add_AcceleratorKeyPressed(&handler, &mut 0)
+    }
+    .map_err(|error| error.to_string())
+}
+
+pub fn on_inspect(view: &WebView, asked: impl Fn((i32, i32)) + 'static) -> Result<(), String> {
+    let environment = view.environment();
+    let asked = Rc::new(asked);
+    let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, menu| {
+        let Some(menu) = menu else { return Ok(()) };
+        unsafe {
+            let items = menu.MenuItems()?;
+            let mut count = 0;
+            items.Count(&mut count)?;
+            for at in 0..count {
+                let item = items.GetValueAtIndex(at)?;
+                if said(|name| item.Name(name))? != "inspectElement" {
+                    continue;
+                }
+                let mut place = Default::default();
+                menu.Location(&mut place)?;
+                let ours = environment
+                    .cast::<ICoreWebView2Environment9>()?
+                    .CreateContextMenuItem(
+                        &HSTRING::from(said(|label| item.Label(label))?),
+                        None,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                    )?;
+                let asked = asked.clone();
+                ours.add_CustomItemSelected(
+                    &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                        asked((place.x, place.y));
+                        Ok(())
+                    })),
+                    &mut 0,
+                )?;
+                items.RemoveValueAtIndex(at)?;
+                items.InsertValueAtIndex(at, &ours)?;
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        view.webview()
+            .cast::<ICoreWebView2_11>()
+            .and_then(|page| page.add_ContextMenuRequested(&handler, &mut 0))
+    }
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn answers_go_back_to_the_session_that_asked() {
+        let id = json!(7);
+        assert_eq!(
+            answer(&id, "", &Ok(String::new())),
+            r#"{"id":7,"result":{}}"#
+        );
+        assert_eq!(
+            answer(&id, "frame", &Ok(r#"{"root":1}"#.to_owned())),
+            r#"{"id":7,"result":{"root":1},"sessionId":"frame"}"#
+        );
+        for (problem, code) in [
+            (r#"{"code":-32601,"message":"no such method"}"#, -32601),
+            ("Class not registered", -32000),
+        ] {
+            let told = answer(&id, "", &Err(problem.to_owned()));
+            let told = serde_json::from_str::<Value>(&told).unwrap();
+            assert_eq!(told["error"]["code"], code);
+        }
+    }
+
+    #[test]
+    fn closing_the_tools_undoes_what_they_did_to_the_page() {
+        let called = [
+            "CSS.enable",
+            "DOM.getDocument",
+            "Debugger.enable",
+            "Emulation.setCPUThrottlingRate",
+        ];
+        let ended = endings(&called.map(str::to_owned).into());
+        let ended = ended.iter().map(|(method, _)| method.as_str());
+        assert_eq!(
+            ended.collect::<Vec<_>>(),
+            [
+                "Emulation.setCPUThrottlingRate",
+                "CSS.disable",
+                "Debugger.disable"
+            ]
+        );
+    }
+}

@@ -24,6 +24,7 @@ mod docks;
 mod engine;
 #[cfg(windows)]
 mod explorer_menu;
+mod extensions;
 mod features;
 mod files;
 mod finder;

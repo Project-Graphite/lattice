@@ -1,6 +1,6 @@
 # Lattice privacy policy
 
-Last updated: 26 December 2026
+Last updated: 27 December 2026
 
 This policy covers Lattice for Windows and Linux, published by Project Graphite at
 <https://github.com/Project-Graphite/lattice>.
@@ -60,12 +60,14 @@ not add to it. When you continue a session in another agent, that agent reads th
   conversation to put it in the notification.
 - The bookmarks and history of your other browsers, only if you turn on their suggestions. They are
   used on the PC and are not sent anywhere.
+- Which extensions those browsers have, when you open the settings. The ones you switch on are copied.
+  What they do in a web tab, and what they send, is up to them, as in any browser.
 
 ## What Lattice keeps
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, pictures you paste into a message, a copy of a conversation you continue in another agent, messages to an agent that had to go in a file because they were too long for a command and the instructions for an agent you ask to change Lattice (7 days each), the last 50 alerts with the title of the session and the start of what it asked, the model and mode of open Antigravity terminals, with a copy of a settings file you start them with (7 days), an index of your sessions and of the words said in them, the web tabs' cookies and history, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, pictures you paste into a message, a copy of a conversation you continue in another agent, messages to an agent that had to go in a file because they were too long for a command and the instructions for an agent you ask to change Lattice (7 days each), the last 50 alerts with the title of the session and the start of what it asked, the model and mode of open Antigravity terminals, with a copy of a settings file you start them with (7 days), an index of your sessions and of the words said in them, the web tabs' cookies and history, a copy of each browser extension you switch on and what it saves, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager, or your keyring on Linux | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Agents** |

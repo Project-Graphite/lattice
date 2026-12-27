@@ -1197,7 +1197,10 @@ impl Workspace {
                 this.show_menu(*at, menu.clone(), window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| this.woke(window, cx)),
-            cx.observe_window_visibility(window, |this, _, window, cx| this.settle(window, cx)),
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.watch_agents(window, cx);
+                this.settle(window, cx);
+            }),
             cx.observe_window_bounds(window, |this, window, cx| this.keep_zoom(window, cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::system_changed(window.appearance(), cx);
@@ -2216,20 +2219,32 @@ impl Workspace {
         self.palette.is_some() || self.menu.is_some() || window.has_active_dialog(cx)
     }
 
+    fn watch_agents(&self, window: &Window, cx: &mut Context<Self>) {
+        let screens = self.hub.read(cx).screens.all().iter();
+        let others = screens.map(|screen| screen.window).collect::<Vec<_>>();
+        let is_visible = window.is_visible()
+            || others.into_iter().any(|other| {
+                let is_visible = other.update(cx, |_, window, _| window.is_visible());
+                is_visible.unwrap_or_default()
+            });
+        self.hub.read(cx).watcher.set_active(is_visible);
+        wsl::set_away(!is_visible);
+    }
+
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let awake = window.is_window_active();
+        let is_visible = window.is_visible();
         let panels = self.shown_panels(window, cx);
         let shows = |panel: Panel| panels.iter().any(|key| key == panel.key());
         self.source.update(cx, |source, cx| {
-            source.set_watching(awake && shows(Panel::Git), cx);
-            source.hide(!shows(Panel::Git) || !window.is_visible(), cx);
+            source.set_watching(is_visible && shows(Panel::Git), cx);
+            source.hide(!shows(Panel::Git) || !is_visible, cx);
         });
         self.scripts.update(cx, |scripts, cx| {
-            scripts.set_watching(awake && shows(Panel::Scripts), cx);
+            scripts.set_watching(is_visible && shows(Panel::Scripts), cx);
         });
-        self.watch_mod_panels(&panels, awake, window.is_visible(), cx);
+        self.watch_mod_panels(&panels, is_visible, cx);
         self.explorer.update(cx, |explorer, cx| {
-            explorer.set_watching(awake && shows(Panel::Files), cx);
+            explorer.set_watching(is_visible && shows(Panel::Files), cx);
         });
     }
 
@@ -2733,7 +2748,7 @@ impl Workspace {
         {
             self.desk.update(cx, |desk, cx| desk.set_folder(folder, cx));
         }
-        if window.is_window_active() {
+        if window.is_visible() {
             self.hub.update(cx, |hub, cx| {
                 hub.ask_for_limits(LIMITS_EVERY_MS, cx);
                 let mut live = hub.live.sessions.iter();
@@ -2754,28 +2769,18 @@ impl Workspace {
             crossing::stop(window, cx);
             self.put_tab_back(cx);
         }
-        let handle = self.window;
-        let active = cx.active_window();
-        self.hub.update(cx, |hub, cx| {
-            let lattice = hub
-                .screens
-                .all()
-                .iter()
-                .any(|screen| Some(screen.window) == active);
-            hub.watcher.set_active(awake || lattice);
-            wsl::set_away(!awake && !lattice);
-            if awake {
+        self.notifier
+            .update(cx, |notifier, cx| notifier.set_in_front(awake, cx));
+        if awake {
+            let handle = self.window;
+            self.hub.update(cx, |hub, cx| {
                 hub.came_forward(handle);
                 hub.reread_settings(cx);
                 hub.indexer.refresh();
                 hub.look_for_groups(cx);
                 hub.look_for_agents(cx);
                 hub.reload_mods(cx);
-            }
-        });
-        self.notifier
-            .update(cx, |notifier, cx| notifier.set_in_front(awake, cx));
-        if awake {
+            });
             self.see(cx);
             self.open_waiting(cx);
             self.source.update(cx, |source, cx| source.refresh(cx));
@@ -3440,7 +3445,7 @@ impl Workspace {
                                 }))
                         })
                         .when(working_now > 0, |this| {
-                            this.child(working(ink.muted, cx))
+                            this.child(working(ink.muted))
                                 .child(format!("{working_now} working"))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {

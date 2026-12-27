@@ -1,5 +1,7 @@
 mod bars;
+mod extensions;
 mod pages;
+mod tools;
 
 use super::parts::HubExt;
 use super::web_state::{Browsing, browsing};
@@ -21,6 +23,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tools::Beside;
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder};
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
@@ -53,7 +56,10 @@ pub fn with_engine<T>(
         cx.set_global(Engine(WebContext::new(Some(folder))));
     }
     cx.update_global::<Engine, _>(|engine, cx| {
-        build(WebViewBuilder::new_with_web_context(&mut engine.0), cx)
+        build(
+            engine::extensible(WebViewBuilder::new_with_web_context(&mut engine.0)),
+            cx,
+        )
     })
 }
 
@@ -67,6 +73,11 @@ enum Said {
     Icon(String),
     Key(String),
     Moved,
+    Tools,
+    Inspect((i32, i32)),
+    ToolsReady,
+    CloseExtension,
+    Extended(Vec<String>, Result<bool, String>),
 }
 
 pub enum WebEvent {
@@ -77,7 +88,7 @@ pub enum WebEvent {
 #[derive(Clone, Copy, PartialEq)]
 enum Strip {
     OpenIn,
-    More,
+    Find,
 }
 
 enum Download {
@@ -89,6 +100,9 @@ pub struct WebTab {
     hub: Entity<Hub>,
     browsing: Entity<Browsing>,
     view: Option<Entity<WebView>>,
+    beside: Option<Beside>,
+    tools_share: f32,
+    extension_share: f32,
     address: Entity<InputState>,
     find: Entity<InputState>,
     pub url: String,
@@ -157,7 +171,8 @@ impl WebTab {
                         this.find(false, cx);
                     }
                 }),
-                cx.observe(&browsing, |_, _, cx| {
+                cx.observe(&browsing, |this, _, cx| {
+                    this.extend(cx);
                     cx.emit(WebEvent::Changed);
                     cx.notify();
                 }),
@@ -178,6 +193,9 @@ impl WebTab {
             hub,
             browsing,
             view: None,
+            beside: None,
+            tools_share: tools::SHARE,
+            extension_share: extensions::SHARE,
             address,
             find,
             url,
@@ -265,6 +283,15 @@ impl WebTab {
                         .update(cx, |browsing, cx| browsing.want_icon(&page, address, cx));
                 }
             }
+            Said::Tools => self.toggle_tools(window, cx),
+            Said::Inspect(at) => self.inspect(at, window, cx),
+            Said::ToolsReady => {
+                if let Some(tools) = &mut self.beside {
+                    tools.starting = None;
+                }
+            }
+            Said::CloseExtension => self.close_extension(cx),
+            Said::Extended(off, result) => self.extended(off, result, cx),
             Said::Key(_) if !self.shown => return,
             Said::Key(key) => {
                 if key == "address" {
@@ -312,6 +339,7 @@ impl WebTab {
             }
         });
         self.url = url;
+        self.tell_extension(cx);
     }
 
     pub fn go(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -343,7 +371,8 @@ impl WebTab {
 
     fn cover(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown && self.suggestions.is_none();
-        if let Some(view) = &self.view {
+        let beside = self.beside.as_ref().map(|beside| &beside.view);
+        for view in self.view.iter().chain(beside) {
             let view = view.read(cx);
             if view.visible() != shown {
                 if let Err(error) = view
@@ -370,6 +399,11 @@ impl WebTab {
     pub fn restyle(&mut self, cx: &mut Context<Self>) {
         let theme = theme(cx);
         self.with_view(cx, |view| view.set_theme(theme));
+        if let Some(beside) = &self.beside
+            && let Err(error) = beside.view.read(cx).set_theme(theme)
+        {
+            self.hub.fail(error.to_string(), cx);
+        }
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,8 +466,15 @@ impl WebTab {
         });
         match built {
             Ok(view) => {
+                let (keys, menus) = (self.said.clone(), self.said.clone());
+                engine::on_tools_key(view.raw(), "IJC", move || keys.send(Said::Tools))
+                    .and_then(|()| {
+                        engine::on_inspect(view.raw(), move |at| menus.send(Said::Inspect(at)))
+                    })
+                    .unwrap_or_else(|error| eprintln!("Inspect opens a window: {error}"));
                 self.view = Some(cx.new(|_| view));
                 self.loading = true;
+                self.extend(cx);
                 if cfg!(unix) {
                     self.restyle(cx);
                 }
@@ -577,17 +618,12 @@ impl Render for WebTab {
                                 this.show_strip(Strip::OpenIn, cx);
                             })),
                     )
-                    .child(
-                        tool("web-more", IconName::EllipsisVertical, "Page tools")
-                            .selected(self.strip == Some(Strip::More))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_strip(Strip::More, cx);
-                            })),
-                    ),
+                    .children(self.extensions_menu(cx))
+                    .child(self.page_menu(cx)),
             )
             .children(self.strip.map(|strip| match strip {
                 Strip::OpenIn => self.open_in_strip(cx),
-                Strip::More => self.tools_strip(cx),
+                Strip::Find => self.find_strip(cx),
             }))
             .map(|this| {
                 if let Some(problem) = &self.problem {
@@ -604,7 +640,7 @@ impl Render for WebTab {
                         |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
                     )))
                 } else if let Some(view) = &self.view {
-                    this.child(page(view, cx))
+                    this.child(self.with_beside(page(view, cx), cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
                 } else {

@@ -234,7 +234,7 @@ impl SessionTab {
                         h_flex()
                             .gap_2()
                             .text_color(ink.muted)
-                            .child(motion::working(ink.muted, cx))
+                            .child(motion::working(ink.muted))
                             .child("Thinking"),
                     )
                 })

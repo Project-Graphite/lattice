@@ -68,7 +68,51 @@ fn question(lines: &[String], has_gaps: bool, is_whole: bool) -> Option<Question
     if is_answered || choices.iter().any(|choice| choice.words.starts_with('[')) {
         return None;
     }
-    let above = &lines[..first];
+    Some(Question {
+        text: text_above(&lines[..first], has_gaps, is_whole)?,
+        choices,
+        marked: marked?,
+    })
+}
+
+fn pointed(lines: &[String]) -> Option<Question> {
+    let is_empty = |line: &String| line.trim().is_empty();
+    let says = lines.iter().rposition(|line| !is_empty(line))?;
+    if !lines[says].to_lowercase().contains("enter to ") {
+        return None;
+    }
+    let last = lines[..says].iter().rposition(|line| !is_empty(line))?;
+    let first = lines[..last].iter().rposition(is_empty)? + 1;
+    let rows = &lines[first..=last];
+    let pointed = |line: &String| Some(line.trim_start().strip_prefix('❯')?.trim().to_owned());
+    let marked = rows.iter().position(|line| pointed(line).is_some())?;
+    let column = |line: &str| {
+        line.chars()
+            .take_while(|letter| " ❯".contains(*letter))
+            .count()
+    };
+    let is_level = |line: &String| column(line) == column(&rows[marked]);
+    let words = |line: &String| pointed(line).unwrap_or_else(|| line.trim().to_owned());
+    let is_other = |words: &String| {
+        words.starts_with(|letter: char| letter.is_ascii_digit() || "[◯◉☐☒".contains(letter))
+    };
+    let choices = rows.iter().map(words).collect::<Vec<_>>();
+    if choices.len() < 2 || !rows.iter().all(is_level) || choices.iter().any(is_other) {
+        return None;
+    }
+    let choices = choices.into_iter().map(|words| Choice {
+        words,
+        more: String::new(),
+    });
+    Some(Question {
+        text: text_above(&lines[..first], false, false)?,
+        choices: choices.collect(),
+        marked,
+    })
+}
+
+fn text_above(above: &[String], has_gaps: bool, is_whole: bool) -> Option<String> {
+    let first = above.len();
     let ends = above.iter().rposition(|line| !line.trim().is_empty());
     let above = &above[..ends.map_or(0, |at| at + 1)];
     let is_rule =
@@ -97,11 +141,7 @@ fn question(lines: &[String], has_gaps: bool, is_whole: bool) -> Option<Question
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Some(Question {
-        text: text.trim_matches('\n').to_owned(),
-        choices,
-        marked: marked?,
-    })
+    Some(text.trim_matches('\n').to_owned())
 }
 
 fn without_inset(line: String) -> String {
@@ -112,7 +152,7 @@ fn without_inset(line: String) -> String {
 }
 
 impl Terminal {
-    pub fn question(&self, agent: Agent, is_plan_known: bool) -> Option<Question> {
+    fn lines_read(&self) -> (Vec<String>, bool) {
         let term = self.term.lock();
         let (top, last) = (term.topmost_line(), term.bottommost_line());
         let first = top.max(last - LINES_READ);
@@ -122,12 +162,19 @@ impl Terminal {
                 .trim_end_matches('\n')
                 .to_owned()
         });
-        let lines = if is_plan_known {
-            lines.map(without_inset).collect::<Vec<_>>()
-        } else {
-            lines.collect()
-        };
-        question(&lines, agent == Agent::Codex, is_whole)
+        (lines.collect(), is_whole)
+    }
+
+    pub fn question(&self, agent: Agent, is_plan_known: bool) -> Option<Question> {
+        let (mut lines, is_whole) = self.lines_read();
+        if is_plan_known {
+            lines = lines.into_iter().map(without_inset).collect();
+        }
+        pointed(&lines).or_else(|| question(&lines, agent == Agent::Codex, is_whole))
+    }
+
+    pub fn is_pointed_at(&self) -> bool {
+        pointed(&self.lines_read().0).is_some()
     }
 }
 
@@ -245,6 +292,51 @@ mod tests {
             question.text,
             "Would you like to run the following command?\n\n$ echo hinge"
         );
+    }
+
+    #[test]
+    fn a_question_without_numbers_is_read_with_the_choice_it_points_at() {
+        let screen = "
+──────────────────────
+ Trust this folder?
+
+ C:\\orchard
+
+ Files here can run code without asking.
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+
+";
+        let read = |screen: &str| {
+            let lines = screen.lines().map(str::to_owned).collect::<Vec<_>>();
+            pointed(&lines)
+        };
+        let question = read(screen).unwrap();
+        assert_eq!(
+            question.text,
+            "Trust this folder?\n\nC:\\orchard\n\nFiles here can run code without asking."
+        );
+        assert_eq!(
+            question.choices,
+            [
+                choice("No, exit", ""),
+                choice("Yes, I trust this folder", "")
+            ]
+        );
+        assert_eq!(question.marked, 0);
+        let left = [
+            screen.to_owned() + "Claude Code didn't start.",
+            screen.replace("❯ No", "  No"),
+            screen.replace("❯ No", "❯ [✔] No"),
+            screen.replace("❯ No", "❯ 1. No"),
+            screen.replace("   Yes", "     Yes"),
+        ];
+        for screen in left {
+            assert_eq!(read(&screen), None, "{screen}");
+        }
     }
 
     #[test]
