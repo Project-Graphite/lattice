@@ -2,6 +2,7 @@ use super::parts::{HubExt, plural};
 use super::{Hub, HubEvent, background, dialogs};
 use crate::agents::deleting::{self, Fate, fate};
 use crate::agents::{Agent, SessionRecord};
+use crate::board;
 use crate::live::Activity;
 use crate::system::BIN;
 use gpui_kit::*;
@@ -103,6 +104,9 @@ impl Hub {
         self.live.hidden.retain(|known| known.id != id);
         self.jobs.retain(|job| job.session_id != id);
         self.first_words.remove(id);
+        if let Err(problem) = board::forget(&self.paths.data, id) {
+            self.fail(format!("Could not delete its board: {problem}"), cx);
+        }
         let about_it = self.log.entries.iter();
         let about_it = about_it
             .filter(|entry| entry.session.as_deref() == Some(id))

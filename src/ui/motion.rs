@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const FILL: Duration = Duration::from_millis(700);
 const CALL: Duration = Duration::from_millis(3_000);
+const GLOWS: Duration = Duration::from_millis(2_400);
 const ROUND: Duration = Duration::from_millis(1_120);
 const RISES: f32 = 10.;
 const RING: [(u8, u8); 8] = [
@@ -199,9 +200,9 @@ pub fn while_here<E: IntoElement + Styled>(
         .then(|| risen(element(), sample.progress))
 }
 
-fn shown_since(since: Instant, window: &Window, cx: &App) -> f32 {
+fn shown_since(since: Instant, takes: Duration, window: &Window, cx: &App) -> f32 {
     let passed = cx.background_executor().now() - since;
-    let share = passed.as_secs_f32() / PACE.get().slow.as_secs_f32();
+    let share = passed.as_secs_f32() / takes.as_secs_f32();
     if share >= 1. || cx.reduce_motion() {
         return 1.;
     }
@@ -210,10 +211,16 @@ fn shown_since(since: Instant, window: &Window, cx: &App) -> f32 {
 }
 
 pub fn arriving<E: Styled>(element: E, since: Instant, window: &Window, cx: &App) -> E {
-    match shown_since(since, window, cx) {
+    match shown_since(since, PACE.get().slow, window, cx) {
         1. => element,
         shown => risen(element, shown),
     }
+}
+
+pub fn glow(since: Instant, window: &Window, cx: &App) -> Option<Div> {
+    let shown = shown_since(since, GLOWS, window, cx);
+    let light = ink(cx).text.opacity(0.12 * (1. - shown));
+    (shown < 1.).then(|| div().absolute().inset_0().bg(light))
 }
 
 #[derive(Default)]
