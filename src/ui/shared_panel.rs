@@ -323,7 +323,23 @@ fn diff(text: &str, cx: &App) -> Div {
         }))
 }
 
+#[derive(Default)]
+pub enum Spot {
+    #[default]
+    Side,
+    List(Option<Value>),
+    Beside,
+}
+
+pub enum Turn {
+    Opened(Value),
+    Left,
+}
+
+impl EventEmitter<Turn> for SharedPanel {}
+
 pub struct SharedPanel {
+    pub spot: Spot,
     hub: Entity<Hub>,
     shared: Entity<SharedMods>,
     mod_id: String,
@@ -354,6 +370,7 @@ impl SharedPanel {
                         .update(cx, |shared, cx| shared.show(panel, None, cx));
                 }),
             ],
+            spot: Spot::default(),
             shared,
             hub,
             mod_id: mod_id.to_owned(),
@@ -520,6 +537,11 @@ impl SharedPanel {
     }
 
     pub fn open(&mut self, with: Value, cx: &mut Context<Self>) {
+        if let Spot::List(marked) = &mut self.spot {
+            *marked = Some(with.clone());
+            cx.emit(Turn::Opened(with));
+            return cx.notify();
+        }
         self._again = None;
         self.opened += 1;
         self.sheets
@@ -528,7 +550,10 @@ impl SharedPanel {
         self.ask(with, cx);
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.spot, Spot::Beside) && self.sheets.len() == 2 {
+            return cx.emit(Turn::Left);
+        }
         self._again = None;
         if self.sheets.len() > 1 {
             self.sheets.pop();
@@ -965,7 +990,10 @@ impl SharedPanel {
             return inside.px_3().py_1p5().into_any_element();
         }
         let (key, pressed) = (key.to_owned(), line.clone());
-        row(named(&key, "row"), false, cx)
+        let is_marked = line.open.is_some()
+            && line.here.is_none()
+            && matches!(&self.spot, Spot::List(marked) if *marked == line.open);
+        row(named(&key, "row"), is_marked, cx)
             .pressable(line.title.clone(), ink)
             .py_1p5()
             .cursor_pointer()
@@ -1481,6 +1509,15 @@ impl Render for SharedPanel {
         let hub = self.hub.read(cx);
         let widget = hub.shared_widget(&self.mod_id, &self.widget);
         let name = widget.map(|widget| widget.name.clone()).unwrap_or_default();
+        let is_page = widget.is_some_and(|widget| widget.page);
+        let to_a_tab = (is_page && matches!(self.spot, Spot::Side)).then(|| {
+            tool("tab", IconName::Maximize, "Open in a tab").on_click(cx.listener(
+                |this, _, _, cx| {
+                    let key = Part::Widget.key(&this.mod_id, &this.widget);
+                    this.hub.open(Open::SharedPage(key.into()), cx);
+                },
+            ))
+        });
         let top = self.top();
         let view = top.view.as_ref();
         let title = view
@@ -1510,7 +1547,8 @@ impl Render for SharedPanel {
                             title,
                             h_flex()
                                 .gap_1()
-                                .when(is_busy, |this| this.child(motion::working(ink.muted))),
+                                .when(is_busy, |this| this.child(motion::working(ink.muted)))
+                                .children(to_a_tab),
                             cx,
                         )
                         .flex_1()

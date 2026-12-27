@@ -60,6 +60,7 @@ mod sessions;
 mod setup;
 mod shared_icons;
 mod shared_mods;
+mod shared_page;
 mod shared_panel;
 mod snapshot;
 mod source;
@@ -191,6 +192,7 @@ pub enum Open {
     Customise,
     Folder,
     Page(String),
+    SharedPage(SharedString),
     Sheet {
         key: SharedString,
         with: Option<Value>,

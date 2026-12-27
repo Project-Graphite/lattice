@@ -707,6 +707,9 @@ pub enum SavedTab {
     Strata,
     Usage,
     Table,
+    SharedPage {
+        key: String,
+    },
     Settings,
     Customise,
     History {
@@ -736,6 +739,7 @@ impl From<SavedTab> for crate::ui::Open {
             SavedTab::Strata => Self::Strata("/"),
             SavedTab::Usage => Self::Usage,
             SavedTab::Table => Self::Table,
+            SavedTab::SharedPage { key } => Self::SharedPage(key.into()),
             SavedTab::Settings => Self::Preferences,
             SavedTab::Customise => Self::Customise,
             SavedTab::History { path, lines } => Self::History { path, lines },

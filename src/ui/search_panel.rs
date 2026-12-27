@@ -1,7 +1,7 @@
 use super::asker::About;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
-use super::parts::{HubExt, Pressed, after, chevron, plural};
+use super::parts::{HubExt, Pressed, after, chevron, follow_width, plural};
 use super::{Hub, Open, empty, icon, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
@@ -9,7 +9,7 @@ use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ElementExt, Selectable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -80,16 +80,6 @@ impl Focusable for SearchPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-fn follow_width(panel: Div, wide: &Rc<Cell<bool>>, cx: &Context<SearchPanel>) -> Div {
-    let (wide, owner) = (wide.clone(), cx.entity_id());
-    panel.on_prepaint(move |bounds, _, cx| {
-        let now = bounds.size.width >= WIDE;
-        if wide.replace(now) != now {
-            cx.defer(move |cx| cx.notify(owner));
-        }
-    })
 }
 
 impl SearchPanel {
@@ -808,7 +798,7 @@ impl Render for SearchPanel {
             .size_full()
             .track_focus(&self.focus)
             .key_context("Search")
-            .map(|this| follow_width(this, &self.wide, cx))
+            .map(|this| follow_width(this, WIDE, &self.wide, cx))
             .child(header)
             .child(body)
     }
