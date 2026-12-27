@@ -1,12 +1,13 @@
 use crate::files;
+use crate::mailbox::locked;
 use gpui_kit::SharedString;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use x11rb::connection::Connection;
@@ -261,6 +262,27 @@ fn quiet(program: &str) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+pub fn stay_awake(is_needed: bool) {
+    static HELD: Mutex<Option<Child>> = Mutex::new(None);
+    let mut held = locked(&HELD);
+    if !is_needed {
+        if let Some(mut held) = held.take() {
+            thread::spawn(move || held.wait());
+        }
+    } else if held.is_none() {
+        *held = quiet("systemd-inhibit")
+            .args([
+                "--what=idle",
+                "--who=Lattice",
+                "--why=An agent is working",
+                "cat",
+            ])
+            .stdin(Stdio::piped())
+            .spawn()
+            .ok();
+    }
 }
 
 pub fn beep(waiting: bool) {

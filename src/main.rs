@@ -242,6 +242,16 @@ fn main() {
         }
         return;
     }
+    if first == Some(direct::claude::FORM) {
+        let mut told = String::new();
+        if std::io::stdin().read_to_string(&mut told).is_ok()
+            && let Ok(address) = std::env::var("LATTICE_BRIDGE")
+            && let Some(answer) = direct::claude::form_answer(&told, &address)
+        {
+            println!("{answer}");
+        }
+        return;
+    }
     if first == Some(direct::bridge::ARG) {
         let address = args.get(1).map(|arg| arg.to_string_lossy());
         std::process::exit(match direct::bridge::help(&address.unwrap_or_default()) {

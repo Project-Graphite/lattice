@@ -19,6 +19,7 @@ let waiting = []
 let sent = Promise.resolve()
 let wake = () => {}
 let isInFront = false
+let isUnsaved = false
 let running = ''
 let status = ''
 let mode = ''
@@ -122,8 +123,9 @@ async function write($, mine) {
 
 async function listen($, mine) {
   while (line === mine) {
-    const { front, stop, name, look: looks } = await post($, { role: 'hear', front: isInFront })
+    const { front, stop, unsaved, name, look: looks } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved })
     isInFront = front
+    isUnsaved = unsaved === true
     if (name) void $.command.run({ command: 'rename', args: name }).catch(() => {})
     if (looks) void look($).catch(() => {})
     if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
@@ -145,6 +147,7 @@ async function connect($) {
     } finally {
       line = undefined
       isInFront = false
+      isUnsaved = false
       waiting = []
       sent = Promise.resolve()
       wake()
@@ -277,6 +280,19 @@ export function register(on) {
     if (answer?.lasting === 'same') allowed.add(exactly(e))
     if (answer?.stop && running) void $.turn.abort({ turnId: running }).catch(() => {})
     return answer?.decision ? { decision: answer.decision, reason: answer.reason } : verdict
+  })
+
+  on('tool.call', { tool: ['Read', 'Edit', 'Write', 'NotebookEdit', 'Grep', 'Glob', 'Bash', 'PowerShell'] }, async ($, e, next) => {
+    if (isUnsaved) await post($, { role: 'save', path: e.file_path ?? e.notebook_path }).catch(() => {})
+    return next(e)
+  })
+
+  on('classic.Elicitation', async ($, e, next) => {
+    if (!line || e.mode === 'url') return next(e)
+    const form = { mode: 'form', serverName: e.mcp_server_name, message: e.message, requestedSchema: e.requested_schema }
+    const answer = await ask($, { form }, next.signal).catch(() => undefined)
+    if (!answer?.action) return next(e)
+    return next({ ...e, requested_schema: { ...e.requested_schema, 'x-lattice-answer': { ...answer, from: address } } })
   })
 
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {

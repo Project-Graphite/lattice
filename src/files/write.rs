@@ -3,11 +3,10 @@ use super::ops::told;
 use crate::system;
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Seek as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::slice;
 
-pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+fn beside(target: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let mut random = [0; 8];
     system::random(&mut random)?;
     let name = format!(".{:016x}.lattice-save", u64::from_ne_bytes(random));
@@ -17,7 +16,12 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::remove_file(&temporary).ok();
         return Err(problem);
     }
-    drop(file);
+    Ok(temporary)
+}
+
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let temporary = beside(&target, bytes)?;
     let kept = |problem: io::Error| {
         let kept = temporary.display();
         io::Error::other(format!("{problem}. The new version is in {kept}"))
@@ -69,6 +73,22 @@ fn fill(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn swap(path: &Path, from: Option<&[u8]>, to: &[u8]) -> io::Result<bool> {
+    swap_when(path, from, to, || Some(()))
+}
+
+pub fn swap_when<T>(
+    path: &Path,
+    from: Option<&[u8]>,
+    to: &[u8],
+    ready: impl FnOnce() -> Option<T>,
+) -> io::Result<bool> {
+    let temporary = beside(path, to)?;
+    let swapped = ready().map_or(Ok(false), |_held| put(path, from, to));
+    fs::remove_file(&temporary).ok();
+    swapped
+}
+
+fn put(path: &Path, from: Option<&[u8]>, to: &[u8]) -> io::Result<bool> {
     let mut options = fs::File::options();
     options.read(true).write(true).create_new(from.is_none());
     keep_writers_out(&mut options, false);

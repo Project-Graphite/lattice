@@ -146,10 +146,12 @@ pub fn save(
     path: &Path,
     bytes: &[u8],
     known: Stamp,
+    is_over: Option<&Mutex<bool>>,
     after_own: bool,
     brings_back: bool,
 ) -> io::Result<Option<Stamp>> {
     let mut last = locked(disk);
+    let held = is_over.map(|_| fs::read(path));
     let changed = match fs::metadata(path) {
         Ok(metadata) => {
             let found = Stamp::of(&metadata);
@@ -160,8 +162,61 @@ pub fn save(
     if changed {
         return Ok(None);
     }
-    files::write(path, bytes)?;
+    if let Some((is_over, held)) = is_over.zip(held.transpose()?) {
+        let is_swapped = files::swap_when(path, Some(&held), bytes, || {
+            let is_over = locked(is_over);
+            (!*is_over).then_some(is_over)
+        })?;
+        if !is_swapped {
+            return Ok(None);
+        }
+    } else {
+        files::write(path, bytes)?;
+    }
     let stamp = Stamp::of(&fs::metadata(path)?);
     *last = Some(stamp);
     Ok(Some(stamp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_save_that_comes_too_late_leaves_the_file_as_it_is() {
+        let folder = std::env::temp_dir().join(format!("lattice-late-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("gate.rs");
+        for (theirs, gives_up, left) in [
+            (None, false, "mine"),
+            (None, true, "one"),
+            (Some("theirs"), false, "theirs"),
+        ] {
+            fs::write(&path, "one").unwrap();
+            let known = Stamp::at(&path).unwrap();
+            let (disk, waiting) = (Disk::default(), Mutex::new(false));
+            let saved = thread::scope(|scope| {
+                let mut is_over = locked(&waiting);
+                let save = scope
+                    .spawn(|| save(&disk, &path, b"mine", known, Some(&waiting), false, false));
+                let since = Instant::now();
+                while fs::read_dir(&folder).unwrap().count() < 2 {
+                    assert!(since.elapsed() < Duration::from_secs(10));
+                    thread::sleep(Duration::from_millis(1));
+                }
+                if let Some(theirs) = theirs {
+                    fs::write(&path, theirs).unwrap();
+                }
+                *is_over = gives_up;
+                drop(is_over);
+                save.join().unwrap().unwrap()
+            });
+            assert_eq!(fs::read_to_string(&path).unwrap(), left);
+            assert_eq!(saved.is_some(), left == "mine");
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

@@ -251,7 +251,12 @@ fn claude(line: &Value, read: &mut Found) {
             let on_the_way = line["message"]["stop_reason"] == "tool_use";
             for block in blocks {
                 match block["type"].as_str() {
-                    Some("text") => reply(text::of(&block["text"]), on_the_way, entries),
+                    Some("text")
+                        if line["message"]["model"] != "<synthetic>"
+                            || block["text"] != "No response requested." =>
+                    {
+                        reply(text::of(&block["text"]), on_the_way, entries);
+                    }
                     Some("thinking") => {
                         thought(text::of(&block["thinking"]), entries);
                     }
@@ -421,6 +426,19 @@ mod tests {
         let (text, again, _) = read(said("Other"), to);
         assert_eq!((text.as_str(), again), ("Other", true));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_filler_of_claude_after_a_cut_turn_is_left_out() {
+        let said = |model: &str, text: &str| json!({"type":"assistant","message":{"model":model,"stop_reason":"stop_sequence","content":[{"type":"text","text":text}]}});
+        let read = |model, text| entries(Agent::Claude, &said(model, text));
+        assert!(read("<synthetic>", "No response requested.").is_empty());
+        for (model, text) in [
+            ("<synthetic>", "The server is busy"),
+            ("claude-opus-5-6", "No response requested."),
+        ] {
+            assert_eq!(read(model, text), [Entry::Reply(text.to_owned())]);
+        }
     }
 
     #[test]

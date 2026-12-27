@@ -9,6 +9,7 @@ use super::minimap::Minimap;
 use super::preview::{Preview, Rich};
 use super::safety::Stamp;
 use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
+use crate::direct::Until;
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::parts::Pressed;
@@ -38,6 +39,8 @@ pub struct Code {
     pub stamp: Stamp,
     pub writing: bool,
     pub save_again: bool,
+    pub holds: Vec<Until>,
+    pub cannot_save: bool,
     pub picked: Vec<Range<usize>>,
     pub grown: Vec<Selections>,
     pub disk: super::safety::Disk,
@@ -368,6 +371,8 @@ impl FileTab {
             stamp,
             writing: false,
             save_again: false,
+            holds: Vec::new(),
+            cannot_save: false,
             picked: Vec::new(),
             grown: Vec::new(),
             disk: Default::default(),

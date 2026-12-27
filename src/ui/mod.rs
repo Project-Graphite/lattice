@@ -1,6 +1,7 @@
 mod alert_settings;
 pub mod asker;
 mod asleep;
+mod at_work;
 mod background;
 mod beacon_settings;
 mod browser_links;
@@ -79,6 +80,7 @@ use crate::alerts::{Entry, Log};
 use crate::autostart::{self, Start};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
+use crate::direct::Until;
 use crate::discord::Discord;
 use crate::git::{self, FileChange};
 use crate::groups::Member;
@@ -103,7 +105,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use parts::{Pressed, after, on_mail};
 use preferences::wanted;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -257,6 +260,7 @@ pub enum HubEvent {
     Named(String, String),
     Wake(String),
     Folder(PathBuf),
+    Save(PathBuf, Until),
     SettingsChanged,
     Undoable(SharedString),
     FilesMoved(Vec<(PathBuf, PathBuf)>),
@@ -285,6 +289,9 @@ pub struct Hub {
     remote: Option<Remote>,
     discord: Option<(Discord, Task<()>)>,
     pub on_discord: bool,
+    is_awake: bool,
+    cut_short: BTreeSet<String>,
+    unsaved: HashSet<EntityId>,
     opened_ms: u64,
     installed: Vec<Agent>,
     pub host: Arc<Host>,
@@ -383,6 +390,7 @@ impl Hub {
             settings_mistaken: false,
             paths,
             settings,
+            cut_short: mem::take(&mut state.at_work),
             state,
             index: Index::default(),
             live: Live::default(),
@@ -395,6 +403,8 @@ impl Hub {
             remote: None,
             discord: None,
             on_discord: false,
+            is_awake: false,
+            unsaved: HashSet::new(),
             opened_ms: now_ms(),
             plain,
             mods: Vec::new(),
@@ -490,6 +500,7 @@ impl Hub {
         self.live = next;
         self.without_tab
             .retain(|_, view| view.read(cx).is_running(cx));
+        self.note_work(cx);
         self.type_held(cx);
         self.publish(cx);
         self.show_on_discord(cx);
@@ -893,6 +904,22 @@ impl Hub {
         }
     }
 
+    fn note_unsaved(&mut self, file: EntityId, is_unsaved: bool, cx: &mut Context<Self>) {
+        let had_some = !self.unsaved.is_empty();
+        if is_unsaved {
+            self.unsaved.insert(file);
+        } else {
+            self.unsaved.remove(&file);
+        }
+        if had_some == self.unsaved.is_empty() {
+            cx.notify();
+        }
+    }
+
+    fn has_unsaved_files(&self) -> bool {
+        self.settings.editor.save_before_claude && !self.unsaved.is_empty()
+    }
+
     fn keep_draft(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
         let known = self.state.drafts.get(id).map_or("", String::as_str);
         if known == text {
@@ -967,6 +994,7 @@ impl Hub {
         git::guard::trust(&self.settings.language.trusted);
         self.gather_scopes(cx);
         self.apply_custom(cx);
+        self.note_work(cx);
         cx.emit(HubEvent::SettingsChanged);
         cx.emit(HubEvent::Customised);
         cx.notify();

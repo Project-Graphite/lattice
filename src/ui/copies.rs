@@ -77,7 +77,13 @@ impl Hub {
             let mut sessions = self.index.sessions.iter();
             sessions.any(|session| session.title == name)
         });
-        let begun = copy::begin(&session, cut, title.clone(), &self.paths.home);
+        let begun = copy::begin(
+            &session,
+            cut,
+            title.clone(),
+            &self.settings,
+            &self.paths.home,
+        );
         let is_inside_wsl = session.cwd.as_deref().and_then(wsl::split).is_some();
         let copied = Copied {
             title,

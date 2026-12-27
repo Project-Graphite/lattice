@@ -227,7 +227,7 @@ impl Hub {
         let mut off = CONNECTED.map(str::to_owned).to_vec();
         off.retain(|id| !self.on(id));
         let is_wanted = off.len() < CONNECTED.len();
-        self.watcher.follow(is_wanted);
+        self.watcher.follow(is_wanted || self.settings.keep_awake);
         if !is_wanted {
             self.held.clear();
             self.remote = None;

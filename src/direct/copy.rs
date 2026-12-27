@@ -3,6 +3,7 @@ use super::{Command, Connection, Event, antigravity, codex, text};
 use crate::agents::back::Cut;
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, SessionRecord, launch};
+use crate::settings::Settings;
 use crate::wsl;
 use serde_json::{Value, json};
 use std::mem;
@@ -12,6 +13,7 @@ pub fn begin(
     session: &SessionRecord,
     cut: Option<Cut>,
     name: String,
+    settings: &Settings,
     home: &Path,
 ) -> Result<Connection, String> {
     if cut == Some(Cut::Nothing) {
@@ -38,7 +40,7 @@ pub fn begin(
                 name,
                 copy: None,
             };
-            connect(launch::serve(session, false, home)?, codex)
+            connect(launch::serve(session, false, settings, home)?, codex)
         }
         Agent::Antigravity => {
             let message = match cut {
@@ -51,7 +53,7 @@ pub fn begin(
                 message,
                 ..Antigravity::default()
             };
-            connect(launch::serve(session, false, home)?, antigravity)
+            connect(launch::serve(session, false, settings, home)?, antigravity)
         }
     };
     connected.map_err(|error| format!("{} could not start: {error}", session.agent.name()))

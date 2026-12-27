@@ -25,8 +25,10 @@ use super::desk::Desk;
 use super::parts::{HubExt, after, after_in};
 use super::saying::Piece;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
+use crate::direct::Until;
 use crate::files;
 use crate::local_history::{self, Why};
+use crate::mailbox::locked;
 use crate::office::{Office, ending, is_office};
 use crate::settings::{Autosave, EditorSettings};
 use crate::system::REVEAL;
@@ -130,7 +132,7 @@ pub struct FileTab {
     _working: Option<Task<()>>,
     _formatting: Option<Task<()>>,
     _watching: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 pub enum FileEvent {
@@ -203,10 +205,12 @@ impl FileTab {
         let hub = desk.read(cx).hub.clone();
         let drafts = Drafts::new(&hub.read(cx).paths.data, &path);
         let subscriptions = [
-            cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
-                if matches!(event, HubEvent::SettingsChanged) {
-                    this.follow_settings(window, cx);
+            cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
+                HubEvent::SettingsChanged => this.follow_settings(window, cx),
+                HubEvent::Save(path, until) if this.path.starts_with(path) => {
+                    this.save_before(until, cx);
                 }
+                _ => {}
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -219,6 +223,18 @@ impl FileTab {
             cx.on_app_quit(|this, cx| {
                 this.keep_draft_now(cx);
                 async {}
+            }),
+            cx.observe_self(|this, cx| {
+                let (file, is_unsaved) = (cx.entity_id(), this.can_save());
+                this.hub
+                    .update(cx, |hub, cx| hub.note_unsaved(file, is_unsaved, cx));
+            }),
+            cx.on_release({
+                let file = cx.entity_id();
+                move |this, cx| {
+                    this.hub
+                        .update(cx, |hub, cx| hub.note_unsaved(file, false, cx));
+                }
             }),
         ];
         let mut this = Self {
@@ -720,6 +736,9 @@ impl FileTab {
             return;
         };
         code.tidied = None;
+        if std::mem::take(&mut code.cannot_save) {
+            cx.notify();
+        }
         code.drafting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
@@ -830,7 +849,7 @@ impl FileTab {
         };
         let outgoing = code.outgoing(By::Leaving, cx)?;
         let (disk, bytes) = (&code.disk, &outgoing.bytes);
-        safety::save(disk, &self.path, bytes, code.stamp, true, false)
+        safety::save(disk, &self.path, bytes, code.stamp, None, true, false)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "the file changed on disk".to_owned())?;
         self.keep_saved(outgoing.bytes, cx);
@@ -850,6 +869,23 @@ impl FileTab {
                 }));
             }
             None => self.write(By::Hand, cx),
+        }
+    }
+
+    fn can_save(&self) -> bool {
+        let code = self
+            .code()
+            .filter(|_| self.unsaved && !self.gone && self.conflict.is_none());
+        code.is_some_and(|code| code.tidied.is_none() && !code.cannot_save)
+    }
+
+    fn save_before(&mut self, until: &Until, cx: &mut Context<Self>) {
+        if self.can_save()
+            && !*locked(&until.is_over)
+            && let Some(code) = self.code_mut()
+        {
+            code.holds.push(until.clone());
+            self.write(By::Pause, cx);
         }
     }
 
@@ -876,13 +912,20 @@ impl FileTab {
             bytes,
         } = match code.outgoing(by, cx) {
             Ok(outgoing) => outgoing,
-            Err(problem) => return self.fail(format!("Not saved: {problem}"), cx),
+            Err(problem) => {
+                code.cannot_save = true;
+                code.holds.clear();
+                cx.notify();
+                return self.fail(format!("Not saved: {problem}"), cx);
+            }
         };
         code.writing = true;
+        let is_over = code.holds.first().map(|until| until.is_over.clone());
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
         let writing = cx.background_spawn(async move {
-            let written = safety::save(&disk, &path, &bytes, known, false, by == By::Hand);
+            let is_over = is_over.as_deref();
+            let written = safety::save(&disk, &path, &bytes, known, is_over, false, by == By::Hand);
             let kept = match written {
                 Ok(Some(_)) => local_history::keep_bytes(&data, &path, &bytes, Why::Saved),
                 _ => Ok(()),
@@ -896,6 +939,8 @@ impl FileTab {
                 return;
             };
             code.writing = false;
+            code.cannot_save = written.is_err();
+            code.holds.clear();
             let again = std::mem::take(&mut code.save_again);
             match written {
                 Ok(Some(stamp)) => {

@@ -245,7 +245,7 @@ impl SessionTab {
             .children(cost)
     }
 
-    fn filling(&self, cx: &App) -> Div {
+    fn filling(&self, cx: &mut Context<Self>) -> Div {
         let Some(fill) = self.fill(cx) else {
             return quiet(12.5, "Nothing is in its context yet", cx);
         };
@@ -253,7 +253,12 @@ impl SessionTab {
         let kinds = Some(kinds).filter(|kinds| !kinds.is_empty());
         v_flex()
             .gap_3()
-            .child(fill.words())
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(div().flex_1().child(fill.words()))
+                    .children(self.compact(cx)),
+            )
             .children(fill.percent().map(|full| context::bar(fill, full, cx)))
             .children(kinds.map(|kinds| facts("glance-context", kinds, cx)))
     }

@@ -1,4 +1,4 @@
-use super::{Answer, Asked, Event, Offer, Offers, Status, list, offer, text};
+use super::{Answer, Asked, Event, Offer, Offers, Status, codex, list, offer, text};
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
 use crate::ui::now_ms;
@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, io};
 
 pub const ACCEPT_EDITS: &str = "acceptEdits";
+pub const FORM: &str = "--form";
 const FILES: [(&str, &str); 3] = [
     (
         ".claude-plugin/plugin.json",
@@ -69,14 +70,6 @@ pub const SAY_ONE_LINE: [&str; 10] = [
 const REFUSED: &str = "The user refused this in Lattice";
 
 pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> {
-    let folder = data.join("claude-mod");
-    for (name, text) in FILES {
-        let path = folder.join(name);
-        if fs::read_to_string(&path).ok().as_deref() != Some(text) {
-            fs::create_dir_all(path.parent().unwrap_or(&folder))?;
-            fs::write(path, text)?;
-        }
-    }
     let is_inside = launch.program == "wsl.exe";
     let seen = |path: &Path| {
         if is_inside {
@@ -85,6 +78,20 @@ pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> 
             path.to_string_lossy().into_owned()
         }
     };
+    let program = seen(&program()?);
+    let folder = data.join(if is_inside {
+        "claude-mod-wsl"
+    } else {
+        "claude-mod"
+    });
+    for (name, text) in FILES {
+        let path = folder.join(name);
+        let text = text.replace("\"LATTICE_PROGRAM\"", &json!(program).to_string());
+        if fs::read_to_string(&path).ok().as_ref() != Some(&text) {
+            fs::create_dir_all(path.parent().unwrap_or(&folder))?;
+            fs::write(path, text)?;
+        }
+    }
     launch.env.extend([
         ("LATTICE_BRIDGE".to_owned(), address.to_owned()),
         ("CLAUDE_CODE_PLUGIN_DIRS".to_owned(), seen(&folder)),
@@ -93,7 +100,7 @@ pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> 
         let names = "LATTICE_BRIDGE:LATTICE_PROGRAM:CLAUDE_CODE_PLUGIN_DIRS".to_owned();
         let names = std::env::var("WSLENV").into_iter().chain([names]);
         launch.env.extend([
-            ("LATTICE_PROGRAM".to_owned(), seen(&program()?)),
+            ("LATTICE_PROGRAM".to_owned(), program),
             ("WSLENV".to_owned(), names.collect::<Vec<_>>().join(":")),
         ]);
     }
@@ -267,13 +274,23 @@ fn lasting(key: &str, name: &str) -> Vec<(String, String)> {
 
 pub fn asked(said: &Value) -> Asked {
     static ASKED: AtomicU64 = AtomicU64::new(0);
+    let key = ASKED.fetch_add(1, Ordering::Relaxed).to_string();
+    if let Some((tool, input, why, reply)) = codex::form(&said["form"]) {
+        let kind = match reply {
+            codex::Reply::Form(_) => PermissionKind::Question,
+            _ => PermissionKind::Tool,
+        };
+        return Asked {
+            why,
+            ..Asked::new(&key, kind, &tool, input)
+        };
+    }
     let tool = said["tool"].as_str().unwrap_or_default();
     let kind = if tool == "AskUserQuestion" {
         PermissionKind::Question
     } else {
         PermissionKind::Tool
     };
-    let key = ASKED.fetch_add(1, Ordering::Relaxed).to_string();
     Asked {
         why: said["why"].as_str().map(str::to_owned),
         lasting: match tool {
@@ -301,11 +318,35 @@ pub fn reply(answer: Answer) -> Value {
     }
 }
 
+pub fn fill(form: &Value, answer: Answer) -> Value {
+    let accepted = |content: Value| json!({"action": "accept", "content": content});
+    match answer {
+        Answer::Answers(given) => {
+            let fields = form["requestedSchema"]["properties"].as_object();
+            accepted(codex::filled_in(fields.into_iter().flatten(), &given))
+        }
+        Answer::Allow | Answer::Lasting(_) => accepted(json!({})),
+        Answer::Deny { stop: true, .. } => json!({"action": "cancel"}),
+        Answer::Deny { .. } => json!({"action": "decline"}),
+    }
+}
+
+pub fn form_answer(told: &str, address: &str) -> Option<String> {
+    let told = serde_json::from_str::<Value>(told).ok()?;
+    let mut answer = told["requested_schema"]["x-lattice-answer"]
+        .as_object()?
+        .clone();
+    answer.remove("from").filter(|from| from == address)?;
+    answer.insert("hookEventName".to_owned(), "Elicitation".into());
+    Some(json!({"hookSpecificOutput": answer}).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::conversation::Conversation;
     use crate::agents::transcript::Entry;
+    use crate::files;
     use std::collections::HashMap;
 
     #[test]
@@ -445,6 +486,58 @@ mod tests {
     }
 
     #[test]
+    fn a_form_of_a_server_is_asked_and_its_answer_reaches_claude() {
+        let form = json!({"mode": "form", "serverName": "orchard", "message": "Which tree?",
+        "requestedSchema": {"type": "object", "properties": {
+            "tree": {"type": "string", "enum": ["plum", "pear"]},
+            "rows": {"type": "integer", "title": "Rows"},
+            "rows_left": {"type": "integer", "title": "Rows"},
+        }}});
+        let asked = asked(&json!({"form": form}));
+        assert_eq!(asked.kind, PermissionKind::Question);
+        assert_eq!(asked.why.as_deref(), Some("Which tree?"));
+        assert_eq!(asked.input["questions"][1]["question"], "Rows");
+        let given = json!({"tree": "pear", "Rows": "3"});
+        let filled = fill(&form, Answer::Answers(given.as_object().unwrap().clone()));
+        assert_eq!(
+            filled,
+            json!({"action": "accept", "content": {"tree": "pear", "rows": 3}})
+        );
+        let told = |from: &str| {
+            let mut answer = filled.clone();
+            answer["from"] = from.into();
+            json!({"requested_schema": {"x-lattice-answer": answer}}).to_string()
+        };
+        let answer = form_answer(&told("there"), "there").unwrap();
+        let answer = serde_json::from_str::<Value>(&answer).unwrap();
+        assert_eq!(
+            answer["hookSpecificOutput"],
+            json!({"hookEventName": "Elicitation", "action": "accept",
+                "content": {"tree": "pear", "rows": 3}})
+        );
+        assert_eq!(form_answer(&told("the server"), "there"), None);
+        let own = json!({"requested_schema": {"x-lattice-answer": filled}}).to_string();
+        assert_eq!(form_answer(&own, "there"), None);
+        assert_eq!(form_answer(r#"{"requested_schema": {}}"#, "there"), None);
+        let given = json!({"Rows": "3", "Rows (rows_left)": "4"});
+        assert_eq!(
+            fill(&form, Answer::Answers(given.as_object().unwrap().clone())),
+            json!({"action": "accept", "content": {"rows": 3, "rows_left": 4}})
+        );
+        let refuse = |stop| {
+            fill(
+                &form,
+                Answer::Deny {
+                    message: None,
+                    stop,
+                },
+            )
+        };
+        assert_eq!(refuse(false), json!({"action": "decline"}));
+        assert_eq!(refuse(true), json!({"action": "cancel"}));
+    }
+
+    #[test]
     fn a_terminal_gets_the_mod_and_its_address() {
         let data = std::env::temp_dir().join(format!("lattice-mod-address-{}", std::process::id()));
         let mut launch = Launch {
@@ -464,6 +557,18 @@ mod tests {
         assert!(!launch.env.contains_key("WSLENV"));
         let module = folder.join("hooks").join("register.js");
         assert_eq!(fs::read_to_string(&module).unwrap(), FILES[2].1);
+        let hooks = files::json::<Value>(&folder.join("hooks").join("hooks.json")).unwrap();
+        let form = &hooks["hooks"]["Elicitation"][0]["hooks"][0];
+        assert_eq!(
+            form["command"],
+            program().unwrap().to_string_lossy().as_ref()
+        );
+        assert_eq!(form["args"], json!([FORM]));
+        let module = data
+            .join("claude-mod-wsl")
+            .join("hooks")
+            .join("register.js");
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
         fs::write(&module, "old").unwrap();
         launch.program = "wsl.exe".to_owned();
         equip(&mut launch, &data, "there").unwrap();

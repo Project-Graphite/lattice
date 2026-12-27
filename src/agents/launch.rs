@@ -233,6 +233,19 @@ fn resume_args(session: &SessionRecord) -> [&str; 2] {
     [flag, &session.id]
 }
 
+fn served_args(given: &[String]) -> Vec<&str> {
+    let mut given = given.iter().map(String::as_str);
+    let mut kept = Vec::new();
+    while let Some(arg) = given.next() {
+        let name = arg.split('=').next().unwrap_or_default();
+        if ["--add-dir", "--agent", "--sandbox"].contains(&name) {
+            let value = (name == arg && name != "--sandbox").then(|| given.next());
+            kept.extend([arg].into_iter().chain(value.flatten()));
+        }
+    }
+    kept
+}
+
 fn started_beside(session: &SessionRecord, args: Vec<&str>, home: &Path) -> Result<Launch, String> {
     if let Some(cwd) = session.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
         return Err(format!("{} no longer exists", cwd.display()));
@@ -264,11 +277,20 @@ pub fn branch(session: &SessionRecord, more: &[&str], home: &Path) -> Result<Lau
     started_beside(session, args, home)
 }
 
-pub fn serve(session: &SessionRecord, is_unchecked: bool, home: &Path) -> Result<Launch, String> {
+pub fn serve(
+    session: &SessionRecord,
+    is_unchecked: bool,
+    settings: &Settings,
+    home: &Path,
+) -> Result<Launch, String> {
+    let given = settings.agent_args.get(session.agent.key());
     let args = match session.agent {
         Agent::Codex => vec!["app-server"],
-        _ if is_unchecked => vec!["acp", "--dangerously-skip-permissions"],
-        _ => vec!["acp"],
+        _ => ["acp"]
+            .into_iter()
+            .chain(is_unchecked.then_some("--dangerously-skip-permissions"))
+            .chain(served_args(given.map(Vec::as_slice).unwrap_or_default()))
+            .collect(),
     };
     started_beside(session, args, home)
 }
@@ -632,6 +654,32 @@ mod tests {
             ["--conversation", "abc", "--prompt-interactive", "Go on"]
         );
         assert!(resume(&session(Agent::Antigravity, Origin::App), &settings, &home).is_err());
+        let own =
+            "--model fast --add-dir ../lantern --add-dir=../tidepool --sandbox --agent gardener"
+                .split(' ')
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+        for agent in ["codex", "antigravity"] {
+            settings.agent_args.insert(agent.to_owned(), own.clone());
+        }
+        let served = |agent, is_unchecked| {
+            let mut record = session(agent, Origin::Terminal);
+            record.cwd = Some(home.clone());
+            serve(&record, is_unchecked, &settings, &home).unwrap().args
+        };
+        assert_eq!(served(Agent::Codex, false), ["app-server"]);
+        assert_eq!(
+            served(Agent::Antigravity, true),
+            [
+                &[
+                    "acp".to_owned(),
+                    "--dangerously-skip-permissions".to_owned()
+                ],
+                &own[2..]
+            ]
+            .concat()
+        );
+        settings.agent_args.retain(|agent, _| agent == "claude");
         let asked = |agent| {
             ask(agent, "Read it", home.clone(), &settings, &home)
                 .unwrap()

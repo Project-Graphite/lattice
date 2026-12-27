@@ -836,6 +836,7 @@ impl SessionsPanel {
         let idle = job.is_none() && live.is_none();
         let asleep = hub.read(cx).is_asleep(&id);
         let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
+        let remote = tab.clone().filter(|tab| tab.read(cx).can_go_remote(cx));
         let tab = tab.filter(|tab| tab.read(cx).can_sleep(cx));
         let hands_over = hub.read(cx).can_hand_over(&id);
         let can_copy = hub.read(cx).can_copy(&id);
@@ -862,6 +863,14 @@ impl SessionsPanel {
                 menu = menu.item(entry(&tab, "Put to sleep", IconName::Moon, |tab, _, cx| {
                     tab.sleep(cx);
                 }));
+            }
+            if let Some(tab) = remote {
+                menu = menu.item(entry(
+                    &tab,
+                    "Turn on Remote Control",
+                    IconName::Smartphone,
+                    |tab, window, cx| tab.go_remote(window, cx),
+                ));
             }
             if hands_over {
                 menu = menu.item(continue_elsewhere(&hub, id.clone()));

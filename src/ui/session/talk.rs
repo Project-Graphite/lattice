@@ -149,7 +149,7 @@ impl SessionTab {
             })
     }
 
-    fn go_on(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_on(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_take_over(cx) {
             self.clear_box(window, cx);
             return self.take_over(message, window, cx);
@@ -468,7 +468,13 @@ impl SessionTab {
         })
     }
 
-    pub(super) fn bar(&self, id: &'static str, glyph: IconName, color: Hsla, text: String) -> Div {
+    pub(super) fn bar(
+        &self,
+        id: impl Into<ElementId>,
+        glyph: IconName,
+        color: Hsla,
+        text: String,
+    ) -> Div {
         h_flex()
             .min_h(px(36.))
             .gap_2()
@@ -685,6 +691,7 @@ impl SessionTab {
             let words = format!("Your last message did not arrive. {reason}");
             self.bar("undelivered", IconName::TriangleAlert, ink.danger, words)
         }));
+        rows.extend(self.around(cx));
         rows.extend(self.notice(cx));
         rows.extend(self.back_rows(cx));
         if self.direct.is_returning {

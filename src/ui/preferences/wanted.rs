@@ -106,6 +106,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Sticky headers: editor scroll function class name stays top: editor.sticky_headers",
             "Line numbers: editor gutter: editor.line_numbers",
             "Close brackets and quotes: editor auto closing pairs typing: editor.auto_close",
+            "Save before Claude reads: editor autosave unsaved file agent: editor.save_before_claude",
             "Coloured brackets: editor bracket pair colors rainbow: editor.brackets",
             "Without the app: beacon inside lattice closed: beacon_inside",
             "Call it stalled after: beacon minutes stuck quiet: stall_minutes in Beacon's config.json",
@@ -142,6 +143,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Started elsewhere: open tab automatically session vs code terminal",
             "Closing its tab: close tab keep running stop agent ask",
             "Put idle sessions to sleep: sleep wake memory hour claude end program",
+            "Keep the PC awake: sleep standby power computer working",
         ],
     ),
     (

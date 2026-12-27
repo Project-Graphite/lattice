@@ -489,6 +489,7 @@ pub struct EditorSettings {
     pub line_numbers: bool,
     pub auto_close: bool,
     pub autosave: Autosave,
+    pub save_before_claude: bool,
     pub blame: bool,
     pub brackets: bool,
     pub minimap: bool,
@@ -525,6 +526,7 @@ impl Default for EditorSettings {
             line_numbers: true,
             auto_close: true,
             autosave: Autosave::Off,
+            save_before_claude: true,
             blame: false,
             brackets: true,
             minimap: false,
@@ -565,6 +567,7 @@ pub struct Settings {
     pub open_started: bool,
     pub keep_closed: bool,
     pub sleep_after: SleepAfter,
+    pub keep_awake: bool,
     pub companions: Companions,
     pub beacon_inside: bool,
     pub notify_needs_you: bool,
@@ -653,6 +656,7 @@ impl Default for Settings {
             open_started: false,
             keep_closed: false,
             sleep_after: SleepAfter::Hour,
+            keep_awake: false,
             companions: Companions::Nobody,
             beacon_inside: true,
             notify_needs_you: true,
@@ -807,6 +811,8 @@ pub struct State {
     pub names: BTreeMap<String, Named>,
     pub unread: BTreeSet<String>,
     pub copies: BTreeMap<String, Copied>,
+    pub at_work: BTreeSet<String>,
+    pub hidden_notices: BTreeSet<String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
