@@ -438,7 +438,8 @@ impl SessionTab {
         }
         let working = to == self.said().entries.len() && self.is_at_work(from);
         let steps = match count {
-            0 => "Thinking".to_owned(),
+            0 if working => "Thinking".to_owned(),
+            0 => "Thoughts".to_owned(),
             _ => plural(count, "step"),
         };
         self.wide().py_1().child(

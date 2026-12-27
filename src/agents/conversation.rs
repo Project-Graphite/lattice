@@ -328,8 +328,12 @@ impl Conversation {
         let found = (0..pieces.len()).find(|&at| is_same(&self.live[at], &pieces[at], &entry));
         let mut left = 0;
         for _ in 0..found.unwrap_or(0) {
-            let is_over = self.live[left].state == State::Over;
-            if is_over && !matches!(pieces[left], Entry::User(_) | Entry::Step(_)) {
+            let is_past = match pieces[left] {
+                Entry::User(_) | Entry::Step(_) => false,
+                Entry::Thought(_) => true,
+                _ => self.live[left].state == State::Over,
+            };
+            if is_past {
                 self.gone.insert(self.live.remove(left).key);
                 self.keep(pieces.remove(left), NOT_SAVED);
             } else {
@@ -455,6 +459,7 @@ impl Conversation {
                 text.push_str(piece);
             }
             Some(_) => {}
+            None if piece.trim().is_empty() => {}
             None => self.push(at, new(piece.to_owned()), State::Open),
         }
     }
@@ -870,6 +875,37 @@ mod tests {
         );
         talk.take(read(vec![reply("Done")], false));
         assert_eq!((talk.entries.len(), talk.is_live()), (4, false));
+    }
+
+    #[test]
+    fn a_thought_that_is_not_saved_never_ends_up_below_the_answer() {
+        let thought = |at: &str, piece: &str| Event::Thought {
+            at: at.to_owned(),
+            piece: piece.to_owned(),
+        };
+        let mut talk = Conversation::default();
+        talk.take(read(vec![user("Go")], true));
+        for event in [
+            thought("a", ""),
+            Event::Step(step("s1")),
+            thought("b", "The hinge"),
+            thought("b", " squeaks"),
+            text("c", "Done"),
+            wrote("c", false),
+            Event::Over(Ending::Done),
+        ] {
+            talk.hear(event);
+        }
+        let saved = || Entry::Step(Box::new(ended(step("s1"), "ok")));
+        talk.take(read(vec![saved(), reply("Done")], false));
+        let kept = [
+            user("Go"),
+            saved(),
+            Entry::Thought("The hinge squeaks".to_owned()),
+            reply("Done"),
+        ];
+        assert_eq!(talk.entries, kept);
+        assert!(!talk.is_live());
     }
 
     #[test]
