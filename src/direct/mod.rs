@@ -51,6 +51,10 @@ pub enum Event {
         key: String,
         surrounding: Surrounding,
     },
+    Draws {
+        key: String,
+        said: Value,
+    },
     Asks(Asked),
     Shown(Asked),
     Settled(String),

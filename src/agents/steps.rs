@@ -129,6 +129,10 @@ impl Step {
             name: named(name),
             detail: match doing.or(todos.last()) {
                 Some(todo) => todo.text.clone(),
+                None if name == "mcp__lattice__board" => {
+                    let said = input["title"].as_str().or(input["action"].as_str());
+                    said.unwrap_or_default().to_owned()
+                }
                 None => detail(input),
             },
             todos,
@@ -909,6 +913,23 @@ mod tests {
         step.end(passed);
         assert_eq!(step.name, "files: read");
         assert_eq!(step.outcome.unwrap().took_ms, Some(2000));
+    }
+
+    #[test]
+    fn a_board_is_told_by_its_title() {
+        for (input, told) in [
+            (
+                json!({"action": "show", "title": "Harvest", "parts": []}),
+                "Harvest",
+            ),
+            (json!({"action": "remove"}), "remove"),
+        ] {
+            let step = Step::new("a", "mcp__lattice__board", &input);
+            assert_eq!(
+                (step.name.as_str(), &*step.detail),
+                ("lattice: board", told)
+            );
+        }
     }
 
     #[test]

@@ -46,6 +46,7 @@ mod answers;
 mod around;
 mod aside;
 mod back;
+mod board;
 mod cards;
 mod code;
 mod diagram;
@@ -68,6 +69,7 @@ pub use link::Notice;
 use answers::Answers;
 use aside::Aside;
 use back::Back;
+use board::BoardView;
 use diagram::Diagrams;
 use entries::{Row, Unfolded};
 use finding::Search;
@@ -159,6 +161,8 @@ pub struct SessionTab {
     composer: Entity<Composer>,
     sending: bool,
     details: Option<Entity<SessionDetails>>,
+    board: Option<Entity<BoardView>>,
+    pulls_edge: bool,
     _reading: Option<Task<()>>,
     _keeping_up: Option<Task<()>>,
     _ticking: Option<Task<()>>,
@@ -207,6 +211,8 @@ impl SessionTab {
             composer,
             sending: false,
             details: None,
+            board: None,
+            pulls_edge: false,
             _observation: App::observe(cx, &hub, move |_, cx| {
                 Self::in_its_window(&observer, cx, Self::follow);
             }),
@@ -520,6 +526,7 @@ impl SessionTab {
         hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
         let mut this = Self::new(hub, agent, cwd, window, cx);
         this.id = Some(id);
+        this.fetch_board(cx);
         this.reading = true;
         this.bring_draft(window, cx);
         this
@@ -1189,6 +1196,7 @@ impl SessionTab {
         if let Some(id) = found.map(|(id, ..)| id.clone()) {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
             self.id = Some(id);
+            self.fetch_board(cx);
             self.offer(cx);
             cx.emit(SessionEvent::Changed);
         }
@@ -1470,6 +1478,7 @@ impl SessionTab {
                     .filter(|_| !self.reading)
                     .map(|read| read.xsmall().label("Read the plan")),
             )
+            .children(self.board_button(cx))
             .when(self.turns(cx), |this| {
                 this.child(
                     tool(
@@ -1874,17 +1883,9 @@ impl Render for SessionTab {
                     .flex_1()
                     .min_h_0()
                     .items_start()
+                    .on_drag_move(cx.listener(Self::pull_edge))
                     .child(main)
-                    .children(self.details.clone().map(|details| {
-                        div()
-                            .w(px(300.))
-                            .h_full()
-                            .flex_shrink_0()
-                            .border_l_1()
-                            .border_color(ink.outline)
-                            .bg(ink.surface)
-                            .child(details)
-                    }))
+                    .children(self.side(cx))
             })
             .when_some(asking.first(), |this, card| {
                 let more = asking.len() - 1;
