@@ -191,12 +191,18 @@ impl Tags {
         let next = (prompt..end)
             .find(|line| at(line).is_some_and(|other| other > number))
             .unwrap_or(end);
-        let typed = (prompt..next).rfind(|line| self.is_tagged(term, Line(*line)))?;
+        let typed = (prompt..next).rfind(|&line| {
+            let end = Point::new(Line(line + 1), Column(0));
+            let mut cells = self.cells(term, Line(line), end);
+            at(&line).is_some() || cells.any(|at| term.grid()[at].c != ' ')
+        })?;
         Some((prompt, typed, next))
     }
 
     pub fn latest<T>(&self, term: &Term<T>) -> Option<u32> {
-        let running = self.newest > 0 && !self.is_tagged(term, term.grid().cursor.point.line);
+        let at = term.grid().cursor.point.line.0;
+        let typed = self.lines(term, self.newest).map(|(_, typed, _)| typed);
+        let running = self.newest > 0 && typed.is_none_or(|typed| at > typed);
         running.then_some(self.newest).or_else(|| self.last())
     }
 
@@ -410,6 +416,23 @@ mod tests {
             told(1, 80, cx),
             format!("{failed}first\nsecond\n\n$ npm start\nStill running\nready")
         );
+    }
+
+    #[gpui_kit::test]
+    fn what_was_printed_over_a_cleared_draft_is_told(cx: &mut TestAppContext) {
+        let cleared = "\x1b[2;1H     \x1b[1;6H";
+        let printed = [prompt(1, "/one", ";;"), cleared.to_owned(), ran("ls", "")];
+        let terminal = shown(&printed, cx);
+        let told = |cx: &TestAppContext| {
+            terminal.read_with(cx, |terminal, _| terminal.what_ran(1, 80).unwrap())
+        };
+        assert_eq!(told(cx), "$ ls\nStill running\n");
+        feed(&terminal, "fig\r\n", cx);
+        feed(&terminal, &prompt(2, "/one", "0;5;ls"), cx);
+        assert_eq!(told(cx), "$ ls\nFinished\nfig");
+        feed(&terminal, &ran("", ""), cx);
+        feed(&terminal, &prompt(3, "/one\r\n", ";;"), cx);
+        assert_eq!(told(cx), "$ ls\nFinished\nfig");
     }
 
     #[gpui_kit::test]
