@@ -43,7 +43,7 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = [
     "tree-sitter-yaml",
 ] }
 gpui-webview = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
-graphite-mods = { git = "https://github.com/Project-Graphite/modules", rev = "0739c027b9c626950ce6b3af6d6036b51d4a9865" }
+graphite-mods = { git = "https://github.com/Project-Graphite/modules", rev = "d99f9a73ce8e83d56fc40036522c61da1c1e275d" }
 graphite-usage-limits = { git = "https://github.com/Project-Graphite/modules", rev = "cbfd34db6abfc1d719c1a24b58dc518ca6e5d5e1" }
 lsp-types = "0.97"
 merman = { version = "=0.14.0", default-features = false, features = [
