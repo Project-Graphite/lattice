@@ -1,3 +1,5 @@
+mod added;
+
 use super::controls::{columns, ticks, toggle};
 use super::customised::{Item, ModPart, mod_icon};
 use super::parts::{
@@ -22,9 +24,10 @@ use crate::live::Activity;
 use crate::mods::{self, Mod, Run};
 use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
-use crate::theme::{corner, ink, mono};
+use crate::theme::{corner, ink};
 use crate::versions::{self, Install};
 use crate::{beacon, settings, system};
+use added::{Added, Card, boxed, mod_card, runs};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -148,7 +151,9 @@ pub struct Customise {
     installing: bool,
     custom_running: bool,
     original_kept: bool,
-    _subscriptions: [Subscription; 3],
+    is_shown: bool,
+    added: Entity<Added>,
+    _subscriptions: [Subscription; 4],
 }
 
 fn install() -> Result<Install, String> {
@@ -205,18 +210,22 @@ impl Customise {
         });
         let find =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find a shortcut by name or keys"));
+        let added = cx.new(|cx| Added::new(hub.clone(), window, cx));
         let mut this = Self {
             _subscriptions: [
                 cx.observe(&find, |_, _, cx| cx.notify()),
                 cx.observe(&hub, |_, _, cx| cx.notify()),
+                cx.observe(&added, |_, _, cx| cx.notify()),
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
                         this.look_around(cx);
                     } else {
-                        this.show(false, cx);
+                        this.stop_capturing(cx);
                     }
                 }),
             ],
+            is_shown: false,
+            added,
             look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             hub,
             section: Section::Look,
@@ -241,9 +250,31 @@ impl Customise {
     }
 
     pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if !shown && self.capturing.take().is_some() {
+        if !shown {
+            self.stop_capturing(cx);
+        }
+        self.is_shown = shown;
+        self.follow_shared(cx);
+    }
+
+    fn stop_capturing(&mut self, cx: &mut Context<Self>) {
+        if self.capturing.take().is_some() {
             cx.notify();
         }
+    }
+
+    fn follow_shared(&mut self, cx: &mut Context<Self>) {
+        let (page, is_shown) = (cx.entity_id(), self.is_shown);
+        let shared = self.hub.read(cx).shared.clone();
+        let wanted = shared.update(cx, |shared, _| shared.wanted.take_if(|_| is_shown));
+        if let Some(wanted) = wanted {
+            self.section = Section::Mods;
+            self.added.update(cx, |added, cx| added.unfold(wanted, cx));
+        }
+        let reads = is_shown && self.section == Section::Mods;
+        cx.defer(move |cx| {
+            shared.update(cx, |shared, cx| shared.read_list(page, reads, cx));
+        });
     }
 
     fn look_around(&mut self, cx: &mut Context<Self>) {
@@ -757,7 +788,11 @@ impl Customise {
                 )
             })
         });
-        built_in.chain(added).collect()
+        let shared = hub.shared_shortcuts().map(|(key, title)| {
+            let keys = custom.shortcuts.get(key.as_ref()).cloned();
+            (key, title, keys.into_iter().collect())
+        });
+        built_in.chain(added).chain(shared).collect()
     }
 
     fn capture(&mut self, action: SharedString, cx: &mut Context<Self>) {
@@ -1137,121 +1172,91 @@ impl Customise {
             found.folder.clone(),
             found.clone(),
         );
-        card(cx)
-            .p_4()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        icon(
-                            mod_icon(manifest.and_then(|manifest| manifest.icon.as_deref())),
-                            17.,
-                        )
-                        .text_color(if on { ink.text } else { ink.muted }),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_medium()
-                                    .child(found.name().to_owned()),
-                            )
-                            .children(
-                                manifest
-                                    .filter(|manifest| !manifest.about.is_empty())
-                                    .map(|manifest| note(manifest.about.clone(), cx)),
-                            ),
-                    )
-                    .when(on, |this| {
-                        this.child(
-                            tool(("mod-what", at), IconName::Info, "What it may run").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if !this.open.remove(&toggle) {
-                                        this.open.insert(toggle.clone());
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
-                    .child(
-                        tool(("mod-edit", at), IconName::SquarePen, "Edit mod.json").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.hub.open(Open::File(edited.clone()), cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        tool(("mod-folder", at), IconName::FolderOpen, "Open its folder").on_click(
-                            move |_, _, cx| cx.open_with_system(&opened),
-                        ),
-                    )
-                    .child(
-                        tool(("mod-remove", at), IconName::Trash, "Remove").on_click(cx.listener(
-                            move |this, _, window, cx| this.remove(&removed, window, cx),
-                        )),
-                    )
-                    .child(
-                        Switch::new(("mod-on", at))
-                            .checked(on)
-                            .disabled(manifest.is_none())
-                            .on_click(cx.listener(move |this, &on, _, cx| {
-                                this.hub.change_custom(
-                                    |custom| {
-                                        if on {
-                                            custom.mods.insert(id.clone(), fingerprint.clone());
-                                        } else {
-                                            custom.mods.remove(&id);
-                                        }
-                                    },
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .children(found.manifest.as_ref().err().map(|problem| {
-                tinted(12., ink.danger, problem.clone())
-            }))
-            .when(changed, |this| {
-                this.child(
-                    tinted(12., ink.warning, "What it runs has changed since you turned it on. Read it again, then turn it back on."),
-                )
-            })
-            .children(lines.map(|lines| {
-                v_flex()
-                    .p_3()
-                    .gap_2()
-                    .rounded(corner(8.))
-                    .bg(ink.raised)
-                    .when(lines.is_empty(), |this| {
-                        this.child(note("It runs and opens nothing. It only changes how Lattice looks.", cx))
-                    })
-                    .children(lines.into_iter().map(|(when, what)| {
-                        v_flex()
-                            .gap_0p5()
-                            .child(note(when, cx))
-                            .child(
-                                div()
-                                    .font_family(mono(cx))
-                                    .text_size(px(12.))
-                                    .child(what),
-                            )
+        let mut tools = Vec::new();
+        if on {
+            tools.push(
+                tool(("mod-what", at), IconName::Info, "What it may run")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.open.remove(&toggle) {
+                            this.open.insert(toggle.clone());
+                        }
+                        cx.notify();
                     }))
-            }))
+                    .into_any_element(),
+            );
+        }
+        tools.extend([
+            tool(("mod-edit", at), IconName::SquarePen, "Edit mod.json")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.hub.open(Open::File(edited.clone()), cx);
+                }))
+                .into_any_element(),
+            tool(("mod-folder", at), IconName::FolderOpen, "Open its folder")
+                .on_click(move |_, _, cx| cx.open_with_system(&opened))
+                .into_any_element(),
+            tool(("mod-remove", at), IconName::Trash, "Remove")
+                .on_click(cx.listener(move |this, _, window, cx| this.remove(&removed, window, cx)))
+                .into_any_element(),
+            Switch::new(("mod-on", at))
+                .small()
+                .checked(on)
+                .disabled(manifest.is_none())
+                .on_click(cx.listener(move |this, &on, _, cx| {
+                    this.hub.change_custom(
+                        |custom| {
+                            if on {
+                                custom.mods.insert(id.clone(), fingerprint.clone());
+                            } else {
+                                custom.mods.remove(&id);
+                            }
+                        },
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+        ]);
+        let problem = found.manifest.as_ref().err();
+        let changed = changed.then_some(
+            "What it runs has changed since you turned it on. Read it again, then turn it back on.",
+        );
+        let inside = problem
+            .map(|problem| tinted(12., ink.danger, problem.clone()))
+            .into_iter()
+            .chain(changed.map(|changed| tinted(12., ink.warning, changed)))
+            .chain(lines.map(|lines| {
+                boxed(cx)
+                    .when(lines.is_empty(), |this| {
+                        this.child(note(
+                            "It runs and opens nothing. It only changes how Lattice looks.",
+                            cx,
+                        ))
+                    })
+                    .children(lines.into_iter().map(|line| runs(line, cx)))
+            }));
+        let shown = Card {
+            icon: mod_icon(manifest.and_then(|manifest| manifest.icon.as_deref())),
+            name: found.name().to_owned(),
+            about: manifest
+                .map(|manifest| manifest.about.clone())
+                .unwrap_or_default(),
+            on,
+            tools,
+            inside: inside.map(IntoElement::into_any_element).collect(),
+        };
+        mod_card(shown, cx)
     }
 
     fn mods(&self, cx: &mut Context<Self>) -> Div {
         let found = self.hub.read(cx).mods.clone();
         let folder = self.hub.read(cx).mods_folder();
-        let cards = found
-            .iter()
-            .enumerate()
-            .map(|(at, found)| self.one_mod(at, found, cx))
-            .collect::<Vec<_>>();
+        let mut cards = self.added.update(cx, |added, cx| added.cards(cx));
+        cards.extend(
+            found
+                .iter()
+                .enumerate()
+                .map(|(at, found)| self.one_mod(at, found, cx)),
+        );
+        let is_shared = self.hub.read(cx).shared.read(cx).is_there();
         let add = |id: &'static str, label: &'static str, adding, cx: &mut Context<Self>| {
             button(id, label).on_click(cx.listener(move |this, _, window, cx| {
                 this.start_form(adding, window, cx);
@@ -1276,10 +1281,32 @@ impl Customise {
                 cx,
             ))
             .child(self.rows(true, cx))
+            .when(!cards.is_empty(), |this| {
+                this.child(
+                    title_block(
+                        "Added",
+                        "Nothing in these runs until you turn it on. Each one says first what it may do.",
+                        cx,
+                    )
+                    .pt_3(),
+                )
+                .child(columns("own-mods", 480., CARDS, cards))
+            })
+            .when(is_shared, |this| {
+                this.child(
+                    title_block(
+                        "Add a mod",
+                        "It runs in every Graphite app that knows it, and each app asks you separately.",
+                        cx,
+                    )
+                    .pt_3(),
+                )
+                .child(self.added.update(cx, |added, cx| added.more(cx)))
+            })
             .child(
                 title_block(
                     "Your own",
-                    "A folder with a mod.json file. It adds pages, commands, panels, tables at the round table, shortcuts to folders, or changes the look. Nothing in it runs until you turn it on.",
+                    "A folder with a mod.json file. It adds pages, commands, panels, tables at the round table, shortcuts to folders, or changes the look.",
                     cx,
                 )
                 .pt_3(),
@@ -1299,9 +1326,6 @@ impl Customise {
                     ),
             )
             .children(self.form.as_ref().map(|form| self.form(form, cx).max_w(px(760.))))
-            .when(!cards.is_empty(), |this| {
-                this.child(columns("own-mods", 480., CARDS, cards))
-            })
             .when(!examples.is_empty(), |this| {
                 this.child(
                     h_flex()
@@ -1686,9 +1710,12 @@ fn written(adding: Adding, title: &str, value: &str, folder: &str, quietly: bool
 }
 
 impl Render for Customise {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let plain = self.hub.read(cx).plain;
+        if self.section == Section::Mods {
+            self.added.update(cx, |added, cx| added.prepare(window, cx));
+        }
         wanted::show_everything(cx);
         let body = match self.section {
             Section::Look => div().child(self.look.clone()),
@@ -1764,6 +1791,7 @@ impl Render for Customise {
                             if section == Section::Ask {
                                 this.look_around(cx);
                             }
+                            this.follow_shared(cx);
                             cx.notify();
                         }),
                     )))

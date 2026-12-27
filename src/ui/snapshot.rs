@@ -13,7 +13,7 @@ const MODELS: usize = 8;
 const DAYS: i64 = 30;
 
 impl Hub {
-    pub fn snapshot(&self, cx: &App) -> Value {
+    pub fn known_sessions(&self, cx: &App) -> Vec<Value> {
         let running = self.live.sessions.iter().filter(|live| !live.headless);
         let known = self
             .live
@@ -33,7 +33,7 @@ impl Hub {
             })
             .collect::<Vec<_>>();
         past.sort_by_key(|session| !self.state.pinned.contains(&session.id));
-        let sessions = running
+        running
             .map(|live| {
                 json!({
                     "id": live.id,
@@ -62,7 +62,10 @@ impl Hub {
                 })
             }))
             .take(SESSIONS)
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    pub fn snapshot(&self, cx: &App) -> Value {
         let mut folders = Vec::<&PathBuf>::new();
         for folder in self.settings.folders.iter().chain(
             self.index
@@ -87,7 +90,7 @@ impl Hub {
         let now = now_ms();
         json!({
             "takes": ["text", "say", "interrupt"],
-            "sessions": sessions,
+            "sessions": self.known_sessions(cx),
             "folders": folders,
             "agents": self.agents().map(Agent::key).collect::<Vec<_>>(),
             "days": used.bars.iter().map(|(_, tokens)| tokens).collect::<Vec<_>>(),

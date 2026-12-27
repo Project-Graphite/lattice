@@ -14,20 +14,21 @@ pub fn after_menu(
 }
 
 pub fn confirm(
-    title: &'static str,
+    title: impl Into<SharedString>,
     told: String,
-    ok: &'static str,
+    ok: impl Into<SharedString>,
     then: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let then = Rc::new(then);
+    let (title, ok) = (title.into(), ok.into());
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let then = then.clone();
         dialog
-            .title(title)
+            .title(title.clone())
             .description(told.clone())
-            .ok_text(ok)
+            .ok_text(ok.clone())
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 then(window, cx);

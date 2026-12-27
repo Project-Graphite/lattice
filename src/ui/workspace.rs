@@ -66,6 +66,7 @@ use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
 use super::session::{SessionEvent, SessionTab};
 use super::sessions::{SessionsEvent, SessionsPanel};
+use super::shared_panel::SharedPanel;
 use super::source::{SourceEvent, SourcePanel};
 use super::table::TableTab;
 use super::updater;
@@ -90,6 +91,7 @@ use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
 use crate::settings::{SavedPane, SavedTab, Shared, WindowPlace};
+use crate::shared_mods::Part;
 use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
@@ -517,6 +519,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         | Open::Kept(_)
         | Open::Folder
         | Open::Page(_)
+        | Open::Sheet { .. }
         | Open::Member(_)
         | Open::Group(_)
         | Open::GroupHere { .. }
@@ -565,9 +568,9 @@ impl Panel {
 
     fn of(key: &str) -> Option<Self> {
         Self::from_key(key).or_else(|| {
-            ModPart::read(key)
-                .is_some_and(|(_, part, _)| part == ModPart::Panel)
-                .then_some(Self::Mods)
+            let own = ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel);
+            let shared = Part::read(key).is_some_and(|(_, part, _)| part == Part::Widget);
+            (own || shared).then_some(Self::Mods)
         })
     }
 
@@ -945,6 +948,7 @@ pub struct Workspace {
     scripts: Entity<ScriptsPanel>,
     notes: Entity<NotesPanel>,
     mod_panels: BTreeMap<SharedString, Entity<ModPanel>>,
+    shared_panels: BTreeMap<SharedString, Entity<SharedPanel>>,
     zoomed: u32,
     notifier: Entity<Notifier>,
     company: Entity<Company>,
@@ -1206,6 +1210,7 @@ impl Workspace {
             scripts,
             notes,
             mod_panels: BTreeMap::new(),
+            shared_panels: BTreeMap::new(),
             zoomed: 100,
             notifier,
             company,
@@ -1625,6 +1630,14 @@ impl Workspace {
                 Some(self.fetch(Open::Kept(Box::new(open)), target, window, cx))
             }
             Open::Page(url) => Some(self.page_tab(url, target, window, cx)),
+            Open::Sheet { key, with } => {
+                self.show_key(&key, window, cx);
+                if let Some(with) = with {
+                    self.shared_panel(&key, cx)
+                        .update(cx, |panel, cx| panel.open(with, cx));
+                }
+                None
+            }
             Open::Member(member) => self.member_tab(member, target, window, cx),
             Open::Group(id) => {
                 self.show_group(id, window, cx);
@@ -2177,7 +2190,7 @@ impl Workspace {
         self.scripts.update(cx, |scripts, cx| {
             scripts.set_watching(awake && shows(Panel::Scripts), cx);
         });
-        self.watch_mod_panels(&panels, awake, cx);
+        self.watch_mod_panels(&panels, awake, window.is_visible(), cx);
         self.explorer.update(cx, |explorer, cx| {
             explorer.set_watching(awake && shows(Panel::Files), cx);
         });
@@ -2899,6 +2912,12 @@ impl Workspace {
             cx.new(|cx| Palette::new(desk, mode, choices, open_files, current, window, cx));
         self.raise(palette, false, window, cx);
         self.searching = Some(mode);
+        self.search_shared_mods(true, cx);
+    }
+
+    fn search_shared_mods(&self, is_open: bool, cx: &mut Context<Self>) {
+        let shared = self.hub.read(cx).shared.clone();
+        shared.update(cx, |shared, _| shared.search(is_open));
     }
 
     fn show_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2928,8 +2947,10 @@ impl Workspace {
         .into_iter()
         .flat_map(|part| self.offered(hub.mod_items(part), cx))
         .map(|item| {
+            let now = hub.shared.read(cx).title_of(&item.key);
             let run = Act::Dispatch(Box::new(RunMod(item.key)));
-            Choice::action(item.icon, item.title.to_string(), run)
+            let title = now.unwrap_or_else(|| item.title.to_string());
+            Choice::action(item.icon, title, run)
         });
         let tabs = self
             .tabs
@@ -3130,6 +3151,7 @@ impl Workspace {
             self.closing = Some((palette, gone));
         }
         self.searching = None;
+        self.search_shared_mods(false, cx);
         self.settle(window, cx);
         self.focus_active(window, cx);
         cx.notify();

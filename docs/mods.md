@@ -1,15 +1,85 @@
 # Lattice mods
 
-A mod adds to Lattice without rebuilding it. It is a folder with one file, `mod.json`, in
-`%LOCALAPPDATA%\Lattice\mods\<folder name>\` (or `%LATTICE_DATA%\mods\` when that variable is set).
+A mod adds to Lattice without rebuilding it. It is a folder with one file, `mod.json`, and there are two kinds:
+
+- [**A mod for every Graphite app**](#mods-for-every-graphite-app) is a program, or an app that is already on your PC. The
+  same folder runs in every app that knows [the mods standard](https://github.com/Project-Graphite/modules/tree/main/mods),
+  without a change.
+- [**A mod for Lattice alone**](#mods-for-lattice-alone) adds pages, commands, panels, tables and places, or changes the look.
+
+Both are on one page, **Customise > Mods**. A new mod is **off**, and nothing in it runs until you turn it on there.
+
+## Mods for every Graphite app
+
+They are in `%LOCALAPPDATA%\Graphite\mods`, on Linux in `$XDG_DATA_HOME/graphite/mods` or
+`~/.local/share/graphite/mods`, or where the variable `GRAPHITE_MODS` points. Every app shares that folder. Whether a mod is
+on, and what you agreed to, is kept for each app separately.
+
+Add one from the list under **Add a mod**, from GitHub with its address or `owner/name`, or by putting its folder there
+yourself. Before you turn it on, its card says what it runs, what it may read and do in Lattice, and which passwords or keys
+it asks for. When that changes, or any file of a mod you put there yourself, it is off until you agree again. Its settings,
+its newer version and **Remove** are on the same card. Nothing updates by itself.
+
+| In the mod | In Lattice |
+|---|---|
+| `keys` | Commands in search (`Ctrl+K`), with the title for what is on now. Give one a shortcut under **Customise > Shortcuts** |
+| `widgets`, also with `page` | Side panels. **Customise > Side bar** says where each one is |
+| Views | Rows, texts, conversations, bars, choices and text fields in the panel. A row Lattice does not know is left out. Pictures are not loaded, and a link in a text opens only when it leads to a web page |
+| Notices | Lattice's own notification cards. One about what is open in front of you is not shown. When a mod changes one, its card changes without a sound, and one you closed stays closed. A button that has to be held or asks first is in the panel only. On Linux, so is a button with a text field, and Lattice cannot tell there when nobody uses the PC or that you closed a card: a notice for when nobody uses the PC is not shown, and a closed one comes back when the mod changes it |
+
+A text that a mod cannot take yet stays in the panel as **Waiting** with the reason, also after a restart. Lattice tries it
+again when the mod shows something new, but waits at least 5 seconds between two tries. When nobody can tell whether it
+arrived, or it failed, you choose **Send again** or **Take back**.
+
+### What a mod can read
+
+| Topic | Value |
+|---|---|
+| `workspace` | `{"name", "folders"}` of the workspace in the front window, or `null` without a window |
+| `sessions` | A list of `{"id", "title", "agent", "state"}`: the running ones, then the latest others, 60 at most. `state` is `null` for a session that does not run |
+
+### What a mod can do
+
+| Act | With | What happens |
+|---|---|---|
+| `session.start` | `agent` (`claude`, `codex` or `antigravity`), `folder` and, when it should start with a message, `text` | A session opens in Lattice. The answer comes when it is asked for, not when the agent is done |
+| `session.say` | `id`, `text` | The message goes to a session that runs in Lattice. While the agent works, Lattice keeps it until the turn ends and answers `{"at_turn_end": true}` |
+| `session.show` | `id` | Lattice comes to the front with that session |
+| `terminal.open` | `folder`, or nothing for the folder you work in | A terminal opens in Lattice |
+| `open` | `link`, `https` only | The page opens in your browser |
+| `notify` | `title`, `text` | A notification card |
+
+Starting and messaging an agent goes by [the rules for other programs](connection.md). A message has at most 8,000
+characters, and one that starts with `!` is refused, because it would run as a command.
+
+### More for Lattice
+
+`for.lattice` in `mod.json` takes the fields of [a mod for Lattice alone](#the-file), except `name`, `about` and `icon`:
+
+```json
+{
+  "name": "Dice",
+  "about": "Throws a die and shows what fell",
+  "run": "dice.py",
+  "with": "python",
+  "for": { "lattice": { "pages": [{ "title": "Rules", "url": "https://example.com/dice" }] } }
+}
+```
+
+What it may run and open is on the same card, and a change to it asks again. `only_in` then holds for the mod's keys and
+panels too.
+
+## Mods for Lattice alone
+
+They are in `%LOCALAPPDATA%\Lattice\mods\<folder name>\` (or `%LATTICE_DATA%\mods\` when that variable is set).
 Scripts and other files the mod needs sit beside `mod.json`.
 
 Lattice reads the mods folder when it starts and again whenever something in it changes. A new mod is
-**off**. Nothing in it runs until you turn it on under **Your own** in **Customise > Mods**, where Lattice first lists
+**off**. Nothing in it runs until you turn it on in **Customise > Mods**, where Lattice first lists
 every program it may run and every address and path it may open. If a later change alters what it
 runs or opens, which title goes with which, or any file beside `mod.json`, it turns off and asks again.
 
-## Check a mod
+### Check a mod
 
 ```powershell
 & "C:\path\to\lattice.exe" --check-mod "C:\path\to\the\mod\folder" | Out-String
@@ -18,7 +88,7 @@ runs or opens, which title goes with which, or any file beside `mod.json`, it tu
 It prints either what the mod may run, or the problem with the file and field, such as
 `my-mod/mod.json: panels[0].every: needs to be a whole number from 10 to 86400`.
 
-## The file
+### The file
 
 ```json
 {
@@ -44,7 +114,7 @@ Its `tables` and `look` always count for the whole of Lattice.
 Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `package`,
 `pull-request`, `puzzle`, `sparkles`, `star`, `table`, `terminal`, `zap`.
 
-### `pages`: a web page with its own button
+#### `pages`: a web page with its own button
 
 ```json
 { "title": "DevDocs", "url": "https://devdocs.io", "icon": "book" }
@@ -52,7 +122,7 @@ Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `
 
 `url` starts with `https://` or `http://`. The page opens in a web tab.
 
-### `commands`: a program you start yourself
+#### `commands`: a program you start yourself
 
 ```json
 { "title": "Fetch", "run": ["git", "fetch"], "folder": "current", "in": "quietly", "keys": "ctrl-shift-u" }
@@ -66,7 +136,7 @@ Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `
 | `in` | `terminal` (the default) opens a terminal tab. `quietly` shows the first line it prints, or its problem, in the message bar, and stops it after a minute |
 | `keys` | An optional shortcut, such as `ctrl-shift-u` or `alt-f5` |
 
-### `panels`: a side panel of rows
+#### `panels`: a side panel of rows
 
 ```json
 { "title": "My pull requests", "run": ["pwsh", "-File", "list.ps1"], "every": 300, "allows": ["gh"] }
@@ -100,7 +170,7 @@ Only `title` is required. `state` is `good`, `busy`, `warning` or `bad`. An acti
 one of `run`, `url`, `path` or `session`. A `run` action whose program is not in `allows` is refused.
 Its result shows in the message bar.
 
-### `tables`: who sits together
+#### `tables`: who sits together
 
 ```json
 { "title": "Reviews", "run": ["pwsh", "-File", "seats.ps1"], "every": 15 }
@@ -139,7 +209,7 @@ It prints JSON, either a list of tables or `{ "tables": [...] }`:
 Lattice knows is drawn with its own model, state and helpers, and a click opens it. `title` is what
 it does at this table. `model`, `account` and `folder` fill in what Lattice does not know.
 
-### `places`: a folder or file you open often
+#### `places`: a folder or file you open often
 
 ```json
 { "title": "Notes", "path": "~/notes" }
@@ -147,7 +217,7 @@ it does at this table. `model`, `account` and `folder` fill in what Lattice does
 
 A folder becomes the folder you work in; a file opens in a tab. They appear in search.
 
-### `look`: colours and size
+#### `look`: colours and size
 
 ```json
 {
@@ -174,6 +244,6 @@ a mod; **Usual** there leaves it to the mods.
 
 ## What a mod cannot do
 
-A mod cannot change how Lattice works inside: views of its own design, new agents, changes to the
+A mod cannot change how Lattice works inside: a look of its own for its panels, new agents, changes to the
 session list or the terminal. For those, use **Customise > Ask an agent > The app itself**, which changes a
 copy of Lattice's source.

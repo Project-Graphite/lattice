@@ -55,6 +55,9 @@ pub const PARTS: [&str; 8] = [
     "overview-recent",
     "overview-limits",
 ];
+const BRINGS: [&str; 7] = [
+    "only_in", "pages", "commands", "panels", "tables", "places", "look",
+];
 const SHORTEST_INTERVAL: u64 = 10;
 const LONGEST_RUN: Duration = Duration::from_secs(60);
 const MOST_FILES: usize = 200;
@@ -305,18 +308,28 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     let top = Reader::new(
         &value,
         String::new(),
-        &[
-            "name", "about", "icon", "only_in", "pages", "commands", "panels", "tables", "places",
-            "look",
-        ],
+        &[&["name", "about", "icon"][..], &BRINGS].concat(),
     )
     .map_err(|problem| problem.trim_start_matches(": ").to_owned())?;
+    Ok(Manifest {
+        name: top.text("name")?,
+        about: top.optional("about")?.unwrap_or_default(),
+        icon: top.icon()?,
+        ..brought(&top)?
+    })
+}
+
+pub fn extras(value: &Value) -> Result<Manifest, String> {
+    brought(&Reader::new(value, "for.lattice".to_owned(), &BRINGS)?)
+}
+
+fn brought(top: &Reader) -> Result<Manifest, String> {
     let look = match top.object.get("look") {
         None => Look::default(),
         Some(value) => {
             let look = Reader::new(
                 value,
-                "look".to_owned(),
+                top.path("look"),
                 &["dark", "light", "size", "density", "radius", "hide"],
             )?;
             let hide = look.texts("hide")?;
@@ -345,10 +358,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             }
         }
     };
-    let manifest = Manifest {
-        name: top.text("name")?,
-        about: top.optional("about")?.unwrap_or_default(),
-        icon: top.icon()?,
+    Ok(Manifest {
         only_in: top.texts("only_in")?,
         pages: top.list("pages", &["title", "url", "icon"], |page| {
             let url = page.text("url")?;
@@ -413,8 +423,8 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             })
         })?,
         look,
-    };
-    Ok(manifest)
+        ..Manifest::default()
+    })
 }
 
 fn gather(root: &Path, folder: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {

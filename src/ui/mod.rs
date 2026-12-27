@@ -53,6 +53,9 @@ mod session;
 mod session_details;
 mod sessions;
 mod setup;
+mod shared_icons;
+mod shared_mods;
+mod shared_panel;
 mod snapshot;
 mod source;
 mod table;
@@ -93,6 +96,7 @@ use crate::scopes::{Scope, Sight};
 use crate::scripts::Script;
 use crate::settings::{self, Settings, Shared, State};
 use crate::setup::{Kind, Place};
+use crate::shared_mods::Brought;
 use crate::system;
 use crate::terminal::{Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, corner, ink};
@@ -106,6 +110,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use parts::{Pressed, after, on_mail};
 use preferences::wanted;
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -173,6 +178,10 @@ pub enum Open {
     Customise,
     Folder,
     Page(String),
+    Sheet {
+        key: SharedString,
+        with: Option<Value>,
+    },
     Run {
         title: String,
         launch: Launch,
@@ -321,6 +330,8 @@ pub struct Hub {
     pub grouping: groups::Grouping,
     pub plain: bool,
     pub mods: Vec<Mod>,
+    pub shared: Entity<shared_mods::SharedMods>,
+    brought: Vec<Brought>,
     gathered: Vec<gathered::Gathered>,
     pub update: updater::Update,
     left: Left,
@@ -370,6 +381,7 @@ impl Hub {
             left.clone(),
         );
         indexer.refresh();
+        let (hub, texts) = (cx.weak_entity(), state.mod_texts.clone());
         let mut this = Self {
             log: Log::load(&paths.data),
             runs: HashMap::new(),
@@ -409,6 +421,8 @@ impl Hub {
             opened_ms: now_ms(),
             plain,
             mods: Vec::new(),
+            shared: cx.new(|cx| shared_mods::SharedMods::new(hub, texts, cx)),
+            brought: Vec::new(),
             gathered: Vec::new(),
             update: Default::default(),
             left,

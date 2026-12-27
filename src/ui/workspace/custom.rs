@@ -148,6 +148,10 @@ pub fn mod_keys(hub: &Hub) -> Vec<(SharedString, String)> {
                     Some((key, keys))
                 })
         })
+        .chain(hub.shared_shortcuts().filter_map(|(key, _)| {
+            let keys = hub.custom().shortcuts.get(key.as_ref())?.clone();
+            Some((key, keys))
+        }))
         .collect()
 }
 
@@ -294,7 +298,7 @@ impl Workspace {
         let space = self.desk.read(cx).space;
         if !self.hub.read(cx).offers(key, space) {
             self.say("That mod is for other workspaces".into(), false, cx);
-        } else if ModPart::read(key).is_some_and(|(_, part, _)| part == ModPart::Panel) {
+        } else if Panel::of(key).is_some() {
             self.show_key(&key.to_owned().into(), window, cx);
         } else {
             self.hub.update(cx, |hub, cx| hub.run_item(key, cx));
