@@ -48,6 +48,11 @@ not add to it. When you continue a session in another agent, that agent reads th
 
 - The session files that Claude Code, Codex and Antigravity keep on your PC, and what Claude Code
   notes about its background sessions, to list and show them.
+- The command, folder and start time of the Claude Code, Codex and Antigravity programs that run on
+  your PC, and the session id those agents give to what they start, to seat an agent beside the one
+  that started it. For that id Lattice reads the environment of the agent and of the programs above it,
+  and keeps nothing else of it. It looks every 3 seconds while Lattice is in front and an agent works,
+  and when you open the round table. Switch **Round table** off in **Customise** to stop it.
 - The folders you open.
 - The names of the Claude Code and Codex extensions of VS Code and the editors built on it, to use the agent
   inside them when you haven't installed it on its own.

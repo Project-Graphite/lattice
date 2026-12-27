@@ -12,6 +12,7 @@ mod browsers;
 mod build_output;
 mod cards;
 mod connecting;
+mod councils;
 #[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod custom;

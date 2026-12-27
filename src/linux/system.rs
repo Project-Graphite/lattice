@@ -202,6 +202,13 @@ pub fn lineage(pid: u32) -> Vec<(u32, String)> {
     lineage
 }
 
+pub fn lineages(named: impl Fn(&str) -> bool) -> Vec<Vec<(u32, String)>> {
+    processes()
+        .filter(|pid| stat(*pid).is_some_and(|stat| named(&stat.name)))
+        .map(lineage)
+        .collect()
+}
+
 pub fn has_children(pid: u32) -> bool {
     processes().any(|other| stat(other).is_some_and(|stat| stat.parent == pid && !stat.ended))
 }

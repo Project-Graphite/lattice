@@ -528,6 +528,14 @@ pub fn claude_pids(home: &Path) -> Vec<u32> {
     running(home).map(|running| running.pid).collect()
 }
 
+pub fn session_of(home: &Path, pid: u32) -> Option<String> {
+    accounts::claude_places(home, "sessions")
+        .iter()
+        .filter_map(|sessions| files::json::<Running>(&sessions.join(format!("{pid}.json"))))
+        .max_by_key(|running| running.status_updated_at)
+        .map(|running| running.session_id)
+}
+
 fn running(home: &Path) -> impl Iterator<Item = Running> {
     recorded(home).filter(|running| is_running(running.pid))
 }
@@ -701,6 +709,26 @@ mod tests {
         assert_eq!(last(Activity::NeedsYou), "Bash: npm test");
         let result = first_line("\n## **Done**\nThe `gate` opens again.");
         assert_eq!(result.as_deref(), Some("Done"));
+    }
+
+    #[test]
+    fn a_program_is_known_in_the_account_that_ran_it_last() {
+        let home = std::env::temp_dir().join(format!("lattice-ran-it-{}", std::process::id()));
+        for (folder, pid, id, at) in [
+            (".claude", 7, "before", 1),
+            (".claude-profiles/Spare", 7, "now", 2),
+            (".claude-profiles/Spare", 8, "spare", 1),
+        ] {
+            let sessions = home.join(folder).join("sessions");
+            std::fs::create_dir_all(home.join(folder).join("projects")).unwrap();
+            std::fs::create_dir_all(&sessions).unwrap();
+            let text = format!(r#"{{"pid":{pid},"sessionId":"{id}","statusUpdatedAt":{at}}}"#);
+            std::fs::write(sessions.join(format!("{pid}.json")), text).unwrap();
+        }
+        assert_eq!(session_of(&home, 7).as_deref(), Some("now"));
+        assert_eq!(session_of(&home, 8).as_deref(), Some("spare"));
+        assert_eq!(session_of(&home, 9), None);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

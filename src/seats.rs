@@ -214,6 +214,9 @@ fn invited(
     seat.model = seat.model.or_else(|| sitter.model.clone());
     seat.account = seat.account.or_else(|| sitter.account.clone());
     seat.folder = seat.folder.or_else(|| sitter.folder.clone());
+    if sitter.done && seat.mood.busy() {
+        seat.mood = Mood::LeaningBack;
+    }
     seat
 }
 
@@ -387,7 +390,10 @@ mod tests {
                     sitter(Some("lead"), None),
                     vec![
                         sitter(Some("fresh"), Some("Read it")),
-                        sitter(None, Some("Try it")),
+                        Sitter {
+                            done: true,
+                            ..sitter(None, Some("Try it"))
+                        },
                     ],
                     false,
                 ),
@@ -403,7 +409,10 @@ mod tests {
             (Some(Agent::Claude), Mood::Calling)
         );
         assert_eq!(ids(&party.guests), [Some("fresh".to_owned()), None]);
-        assert_eq!(party.guests[1].agent, Some(Agent::Codex));
+        assert_eq!(
+            (party.guests[1].agent, party.guests[1].mood),
+            (Some(Agent::Codex), Mood::LeaningBack)
+        );
         assert_eq!(
             party
                 .guests

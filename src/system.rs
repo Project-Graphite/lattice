@@ -280,16 +280,33 @@ fn processes() -> Vec<PROCESSENTRY32W> {
     processes
 }
 
+fn name(entry: &PROCESSENTRY32W) -> String {
+    let name = entry.szExeFile.split(|&unit| unit == 0).next();
+    String::from_utf16_lossy(name.unwrap_or_default())
+}
+
 pub fn lineage(pid: u32) -> Vec<(u32, String)> {
-    let mut processes = processes()
+    climbed(pid, processes())
+}
+
+pub fn lineages(named: impl Fn(&str) -> bool) -> Vec<Vec<(u32, String)>> {
+    let processes = processes();
+    processes
+        .iter()
+        .filter(|entry| named(&name(entry)))
+        .map(|entry| climbed(entry.th32ProcessID, processes.clone()))
+        .collect()
+}
+
+fn climbed(pid: u32, processes: Vec<PROCESSENTRY32W>) -> Vec<(u32, String)> {
+    let mut processes = processes
         .into_iter()
         .map(|entry| (entry.th32ProcessID, entry))
         .collect::<HashMap<_, _>>();
     let mut lineage = Vec::new();
     let mut child = pid;
     while let Some(entry) = processes.remove(&child) {
-        let name = entry.szExeFile.split(|&unit| unit == 0).next();
-        lineage.push((child, String::from_utf16_lossy(name.unwrap_or_default())));
+        lineage.push((child, name(&entry)));
         let parent = entry.th32ParentProcessID;
         if created(parent) > created(child) {
             break;
