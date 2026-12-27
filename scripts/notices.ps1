@@ -40,6 +40,8 @@ $list = foreach ($name in $sorted.Keys) {
     if (-not $texts) { $texts = @(Join-Path $repository "assets\licences\$($package['repository'] -replace '/tree/.*|\.git$' -replace '.*/').txt") }
     $mit = @($texts -match '[-_.]MIT[^\\]*$')
     if ($mit -and $package['license'] -match 'MIT' -and $package['license'] -notmatch 'AND') { $texts = $mit }
+    $inside = Join-Path $folder 'THIRD_PARTY_LICENSES'
+    if (Test-Path $inside) { $texts += Get-ChildItem $inside -Recurse -File | ForEach-Object FullName }
     foreach ($path in $texts) { Add-Text $name $path }
     $place = $package['repository']
     if (-not $place) { $place = "https://crates.io/crates/$($package['name'])" }
