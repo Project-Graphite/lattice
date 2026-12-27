@@ -3,6 +3,30 @@ use wry::{Theme, WebView, WebViewBuilder};
 
 pub const OFFICE: &str = "office://localhost/";
 pub const TAKES_PICTURES: bool = false;
+pub const DOCKS_TOOLS: bool = false;
+
+pub struct Tools;
+
+impl Tools {
+    pub fn link(
+        _: &WebView,
+        _: &WebView,
+        _: impl Fn() + 'static,
+        _: impl Fn() + 'static,
+    ) -> Result<Self, String> {
+        Err(io::ErrorKind::Unsupported.to_string())
+    }
+
+    pub fn inspect(&self, _: (i32, i32)) {}
+}
+
+pub fn on_tools_key(_: &WebView, _: &'static str, _: impl Fn() + 'static) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn on_inspect(_: &WebView, _: impl Fn((i32, i32)) + 'static) -> Result<(), String> {
+    Ok(())
+}
 
 pub fn begin() {
     if !gtk::is_initialized_main_thread() {

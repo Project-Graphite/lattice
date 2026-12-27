@@ -1,5 +1,6 @@
 mod bars;
 mod pages;
+mod tools;
 
 use super::parts::HubExt;
 use super::web_state::{Browsing, browsing};
@@ -21,6 +22,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tools::Beside;
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder};
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
@@ -67,6 +69,9 @@ enum Said {
     Icon(String),
     Key(String),
     Moved,
+    Tools,
+    Inspect((i32, i32)),
+    ToolsReady,
 }
 
 pub enum WebEvent {
@@ -77,7 +82,7 @@ pub enum WebEvent {
 #[derive(Clone, Copy, PartialEq)]
 enum Strip {
     OpenIn,
-    More,
+    Find,
 }
 
 enum Download {
@@ -89,6 +94,8 @@ pub struct WebTab {
     hub: Entity<Hub>,
     browsing: Entity<Browsing>,
     view: Option<Entity<WebView>>,
+    tools: Option<Beside>,
+    tools_share: f32,
     address: Entity<InputState>,
     find: Entity<InputState>,
     pub url: String,
@@ -178,6 +185,8 @@ impl WebTab {
             hub,
             browsing,
             view: None,
+            tools: None,
+            tools_share: tools::SHARE,
             address,
             find,
             url,
@@ -265,6 +274,13 @@ impl WebTab {
                         .update(cx, |browsing, cx| browsing.want_icon(&page, address, cx));
                 }
             }
+            Said::Tools => self.toggle_tools(window, cx),
+            Said::Inspect(at) => self.inspect(at, window, cx),
+            Said::ToolsReady => {
+                if let Some(tools) = &mut self.tools {
+                    tools.starting = None;
+                }
+            }
             Said::Key(_) if !self.shown => return,
             Said::Key(key) => {
                 if key == "address" {
@@ -343,7 +359,8 @@ impl WebTab {
 
     fn cover(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown && self.suggestions.is_none();
-        if let Some(view) = &self.view {
+        let tools = self.tools.as_ref().map(|tools| &tools.view);
+        for view in self.view.iter().chain(tools) {
             let view = view.read(cx);
             if view.visible() != shown {
                 if let Err(error) = view
@@ -370,6 +387,11 @@ impl WebTab {
     pub fn restyle(&mut self, cx: &mut Context<Self>) {
         let theme = theme(cx);
         self.with_view(cx, |view| view.set_theme(theme));
+        if let Some(tools) = &self.tools
+            && let Err(error) = tools.view.read(cx).set_theme(theme)
+        {
+            self.hub.fail(error.to_string(), cx);
+        }
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,6 +454,12 @@ impl WebTab {
         });
         match built {
             Ok(view) => {
+                let (keys, menus) = (self.said.clone(), self.said.clone());
+                engine::on_tools_key(view.raw(), "IJC", move || keys.send(Said::Tools))
+                    .and_then(|()| {
+                        engine::on_inspect(view.raw(), move |at| menus.send(Said::Inspect(at)))
+                    })
+                    .unwrap_or_else(|error| eprintln!("Inspect opens a window: {error}"));
                 self.view = Some(cx.new(|_| view));
                 self.loading = true;
                 if cfg!(unix) {
@@ -577,17 +605,11 @@ impl Render for WebTab {
                                 this.show_strip(Strip::OpenIn, cx);
                             })),
                     )
-                    .child(
-                        tool("web-more", IconName::EllipsisVertical, "Page tools")
-                            .selected(self.strip == Some(Strip::More))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_strip(Strip::More, cx);
-                            })),
-                    ),
+                    .child(self.page_menu(cx)),
             )
             .children(self.strip.map(|strip| match strip {
                 Strip::OpenIn => self.open_in_strip(cx),
-                Strip::More => self.tools_strip(cx),
+                Strip::Find => self.find_strip(cx),
             }))
             .map(|this| {
                 if let Some(problem) = &self.problem {
@@ -604,7 +626,7 @@ impl Render for WebTab {
                         |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
                     )))
                 } else if let Some(view) = &self.view {
-                    this.child(page(view, cx))
+                    this.child(self.with_tools(page(view, cx), cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
                 } else {
