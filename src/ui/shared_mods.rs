@@ -44,7 +44,7 @@ pub struct SharedMods {
     place: Option<PathBuf>,
     host: Option<Host>,
     is_opening: bool,
-    is_listed: bool,
+    pub is_listed: bool,
     pub mods: Arc<[Listed]>,
     pub offers: Arc<[Offer]>,
     brought: Vec<Brought>,
@@ -397,6 +397,19 @@ impl SharedMods {
                 Act::Terminal(folder) => {
                     cx.emit(HubEvent::Raise);
                     hub.open(Open::Shell(folder), cx);
+                }
+                Act::Run {
+                    title,
+                    program,
+                    args,
+                    folder,
+                } => {
+                    cx.emit(HubEvent::Raise);
+                    hub.run_in_terminal(&title, &program, args, folder, cx);
+                }
+                Act::Link(link) if link.starts_with("http://") => {
+                    cx.emit(HubEvent::Raise);
+                    hub.open(Open::Web(link), cx);
                 }
                 Act::Link(link) => hub.open_outside(&link, cx),
                 Act::Notify { title, text } => {

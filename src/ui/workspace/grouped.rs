@@ -40,7 +40,8 @@ impl View {
             | Self::Usage(_)
             | Self::Table(_)
             | Self::Preferences(_)
-            | Self::Customise(_) => None,
+            | Self::Customise(_)
+            | Self::SharedPage(_) => None,
         }
     }
 }

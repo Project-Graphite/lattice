@@ -8,11 +8,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex};
+use gpui_kit::component::{ElementExt, Icon, Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub fn on_mail<T: 'static, V: 'static>(
     mailbox: Mailbox<T>,
@@ -50,6 +52,21 @@ pub fn after_in<T: 'static, V: 'static>(
         let done = work.await;
         this.update_in(cx, |this, window, cx| then(this, done, window, cx))
             .ok();
+    })
+}
+
+pub fn follow_width<V: 'static>(
+    panel: Div,
+    least: Pixels,
+    wide: &Rc<Cell<bool>>,
+    cx: &Context<V>,
+) -> Div {
+    let (wide, owner) = (wide.clone(), cx.entity_id());
+    panel.on_prepaint(move |bounds, _, cx| {
+        let now = bounds.size.width >= least;
+        if wide.replace(now) != now {
+            cx.defer(move |cx| cx.notify(owner));
+        }
     })
 }
 

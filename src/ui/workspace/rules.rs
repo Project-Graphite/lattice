@@ -1,6 +1,6 @@
 use crate::ui::changes::What;
 use crate::ui::plan;
-use gpui_kit::WeakEntity;
+use gpui_kit::{SharedString, WeakEntity};
 use std::path::PathBuf;
 
 #[derive(Clone, PartialEq)]
@@ -11,6 +11,7 @@ pub enum Subject {
     Strata,
     Usage,
     Table,
+    SharedPage(SharedString),
     Settings,
     Customise,
     Diff(PathBuf, What),
@@ -30,6 +31,7 @@ pub enum Sort {
     Strata,
     Usage,
     Table,
+    SharedPage,
     Settings,
 }
 
@@ -46,7 +48,7 @@ impl Sort {
             Self::Terminal | Self::Conversation => Some(Kin::Running),
             Self::File | Self::Diff => Some(Kin::Documents),
             Self::Web | Self::Strata => Some(Kin::Pages),
-            Self::Usage | Self::Table | Self::Settings => None,
+            Self::Usage | Self::Table | Self::SharedPage | Self::Settings => None,
         }
     }
 

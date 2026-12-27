@@ -20,11 +20,12 @@ const TOPICS: [(&str, &str); 2] = [
     ),
     (SESSIONS, "your agents' sessions: title, agent and state"),
 ];
-const ACTS: [(&str, &str); 4] = [
+const ACTS: [(&str, &str); 5] = [
     (START, "start an agent in a folder, also with a message"),
     (SAY, "send messages to your agents"),
     (SHOW, "show one of your sessions"),
     (TERMINAL, "open a terminal"),
+    (RUN, "run commands in a terminal tab"),
 ];
 const COMMON: [(&str, &str); 2] = [
     (OPEN, "open web pages in your browser"),
@@ -36,6 +37,7 @@ const START: &str = "session.start";
 const SAY: &str = "session.say";
 const SHOW: &str = "session.show";
 const TERMINAL: &str = "terminal.open";
+const RUN: &str = "terminal.run";
 const OPEN: &str = "open";
 const NOTIFY: &str = "notify";
 
@@ -231,8 +233,17 @@ pub fn card_of(mod_id: &str) -> String {
 pub enum Act {
     Ask(Ask),
     Terminal(Option<PathBuf>),
+    Run {
+        title: String,
+        program: String,
+        args: Vec<String>,
+        folder: PathBuf,
+    },
     Link(String),
-    Notify { title: String, text: String },
+    Notify {
+        title: String,
+        text: String,
+    },
 }
 
 impl Act {
@@ -260,6 +271,17 @@ impl Act {
                     Some(folder) => Err(remote::not_there(folder)),
                     None => Ok(Self::Terminal(folder)),
                 }
+            }
+            RUN => {
+                let run = rest.get("run").map(Vec::<String>::deserialize);
+                let mut run = run.and_then(Result::ok).unwrap_or_default().into_iter();
+                let program = run.next().ok_or("a program is needed")?;
+                Ok(Self::Run {
+                    title: said("title").unwrap_or_else(|| program.clone()),
+                    program,
+                    args: run.collect(),
+                    folder: said("folder").ok_or("a folder is needed")?.into(),
+                })
             }
             OPEN => Ok(Self::Link(said("link").ok_or("a link is needed")?)),
             NOTIFY => Ok(Self::Notify {
@@ -1040,6 +1062,17 @@ mod tests {
                 .unwrap_err()
                 .ends_with("is not there any more")
         );
+        assert_eq!(
+            read(RUN, json!({"folder": here, "run": ["git", "log"]})),
+            Ok(Act::Run {
+                title: "git".to_owned(),
+                program: "git".to_owned(),
+                args: vec!["log".to_owned()],
+                folder: here.clone(),
+            })
+        );
+        assert!(read(RUN, json!({"folder": here, "run": []})).is_err());
+        assert!(read(RUN, json!({"run": ["git"]})).is_err());
         assert!(read("session.stop", json!({})).is_err());
         let about = app();
         for (id, _) in ACTS {

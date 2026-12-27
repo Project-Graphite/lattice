@@ -879,7 +879,7 @@ granit-parser 3.1.1
     MIT OR Apache-2.0
     https://github.com/bourumir-wyngs/granit-parser
 
-graphite-mods 0.1.0
+graphite-mods 0.2.0
     MIT
     https://github.com/Project-Graphite/modules/tree/main/mods
 
@@ -4097,7 +4097,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-beacon-cli 0.2.4, beacon-core 0.2.4, beacon-protocol 0.2.4, graphite-mods 0.1.0, graphite-notifications 0.2.0, graphite-usage-limits 0.1.0
+beacon-cli 0.2.4, beacon-core 0.2.4, beacon-protocol 0.2.4, graphite-mods 0.2.0, graphite-notifications 0.2.0, graphite-usage-limits 0.1.0
 --------------------------------------------------------------------------------
 
 MIT License

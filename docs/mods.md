@@ -23,7 +23,8 @@ its newer version and **Remove** are on the same card. Nothing updates by itself
 | In the mod | In Lattice |
 |---|---|
 | `keys` | Commands in search (`Ctrl+K`), with the title for what is on now. Give one a shortcut under **Customise > Shortcuts** |
-| `widgets`, also with `page` | Side panels. **Customise > Side bar** says where each one is |
+| `widgets` | Side panels. **Customise > Side bar** says where each one is |
+| `widgets` with `page` | A side panel too, with a button in its header that opens it as a tab. In a wide tab, what you open in the list stays beside it |
 | Views | Rows, texts, conversations, bars, choices and text fields in the panel. A row Lattice does not know is left out. Pictures are not loaded, and a link in a text opens only when it leads to a web page |
 | Notices | Lattice's own notification cards. One about what is open in front of you is not shown. When a mod changes one, its card changes without a sound, and one you closed stays closed. A button that has to be held or asks first is in the panel only. On Linux, so is a button with a text field, and Lattice cannot tell there when nobody uses the PC or that you closed a card: a notice for when nobody uses the PC is not shown, and a closed one comes back when the mod changes it |
 
@@ -46,7 +47,8 @@ arrived, or it failed, you choose **Send again** or **Take back**.
 | `session.say` | `id`, `text` | The message goes to a session that runs in Lattice. While the agent works, Lattice keeps it until the turn ends and answers `{"at_turn_end": true}` |
 | `session.show` | `id` | Lattice comes to the front with that session |
 | `terminal.open` | `folder`, or nothing for the folder you work in | A terminal opens in Lattice |
-| `open` | `link`, `https` only | The page opens in your browser |
+| `terminal.run` | `folder`, `run` (a list with the program and its arguments) and `title` | The program runs in a terminal tab with that name |
+| `open` | `link`: `https://`, or `http://localhost:` or `http://127.0.0.1:` and a port | The page opens in your browser, one on this PC in a web tab |
 | `notify` | `title`, `text` | A notification card |
 
 Starting and messaging an agent goes by [the rules for other programs](connection.md). A message has at most 8,000

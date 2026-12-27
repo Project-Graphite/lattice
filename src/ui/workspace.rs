@@ -69,6 +69,7 @@ use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
 use super::session::{SessionEvent, SessionTab};
 use super::sessions::{SessionsEvent, SessionsPanel};
+use super::shared_page::SharedPage;
 use super::shared_panel::SharedPanel;
 use super::source::{SourceEvent, SourcePanel};
 use super::table::TableTab;
@@ -489,6 +490,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         Open::Strata(_) | Open::StrataPage(_) => (Subject::Strata, Sort::Strata),
         Open::Usage => (Subject::Usage, Sort::Usage),
         Open::Table => (Subject::Table, Sort::Table),
+        Open::SharedPage(key) => (Subject::SharedPage(key.clone()), Sort::SharedPage),
         Open::Preferences | Open::Setup { .. } => (Subject::Settings, Sort::Settings),
         Open::Customise => (Subject::Customise, Sort::Settings),
         Open::Diff { root, file, staged } => diff(
@@ -603,6 +605,7 @@ enum View {
     Plan(Entity<PlanTab>),
     Usage(Entity<UsageTab>),
     Table(Entity<TableTab>),
+    SharedPage(Entity<SharedPage>),
     Preferences(Entity<Preferences>),
     Customise(Entity<Customise>),
 }
@@ -618,6 +621,7 @@ impl View {
             Self::Plan(view) => view.clone().into_any_element(),
             Self::Usage(view) => view.clone().into_any_element(),
             Self::Table(view) => view.clone().into_any_element(),
+            Self::SharedPage(view) => view.clone().into_any_element(),
             Self::Preferences(view) => view.clone().into_any_element(),
             Self::Customise(view) => view.clone().into_any_element(),
         }
@@ -637,6 +641,7 @@ impl View {
             Self::Plan(_) => IconName::ListTodo,
             Self::Usage(_) => IconName::ChartColumn,
             Self::Table(_) => IconName::Users,
+            Self::SharedPage(view) => view.read(cx).icon(cx),
             Self::Preferences(_) => IconName::Settings,
             Self::Customise(_) => IconName::Blocks,
         })
@@ -675,6 +680,7 @@ impl View {
             Self::Plan(view) => each(view, id, cx),
             Self::Usage(view) => each(view, id, cx),
             Self::Table(view) => each(view, id, cx),
+            Self::SharedPage(view) => each(view, id, cx),
             Self::Preferences(view) => each(view, id, cx),
             Self::Customise(view) => each(view, id, cx),
         }
@@ -758,6 +764,7 @@ impl View {
             Self::Plan(view) => view.read(cx).title.clone(),
             Self::Usage(_) => "Usage".to_owned(),
             Self::Table(_) => "Round table".to_owned(),
+            Self::SharedPage(view) => view.read(cx).title(cx),
             Self::Preferences(_) => "Settings".to_owned(),
             Self::Customise(_) => "Customise".to_owned(),
         }
@@ -788,6 +795,9 @@ impl View {
             Self::Strata(_) => Some(SavedTab::Strata),
             Self::Usage(_) => Some(SavedTab::Usage),
             Self::Table(_) => Some(SavedTab::Table),
+            Self::SharedPage(view) => Some(SavedTab::SharedPage {
+                key: view.read(cx).key.to_string(),
+            }),
             Self::Preferences(_) => Some(SavedTab::Settings),
             Self::Customise(_) => Some(SavedTab::Customise),
             Self::Plan(_) => None,
@@ -830,6 +840,10 @@ impl View {
             Self::History(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Table(view) => view.update(cx, |view, cx| view.show(shown, window, cx)),
             Self::Customise(view) => view.update(cx, |view, cx| view.show(shown, cx)),
+            Self::SharedPage(view) => {
+                let shown = shown && window.is_visible();
+                view.update(cx, |view, cx| view.show(shown, cx));
+            }
             Self::Changes(view) => {
                 let shown = shown && window.is_visible();
                 view.update(cx, |view, cx| view.show(shown, cx));
@@ -869,6 +883,7 @@ impl View {
             Self::Plan(view) => Subject::Plan(view.read(cx).plan.clone()),
             Self::Usage(_) => Subject::Usage,
             Self::Table(_) => Subject::Table,
+            Self::SharedPage(view) => Subject::SharedPage(view.read(cx).key.clone()),
             Self::Preferences(_) => Subject::Settings,
             Self::Customise(_) => Subject::Customise,
         }
@@ -890,6 +905,7 @@ impl View {
             Self::Changes(_) | Self::History(_) | Self::Plan(_) => Sort::Diff,
             Self::Usage(_) => Sort::Usage,
             Self::Table(_) => Sort::Table,
+            Self::SharedPage(_) => Sort::SharedPage,
             Self::Preferences(_) | Self::Customise(_) => Sort::Settings,
         }
     }
@@ -1453,6 +1469,10 @@ impl Workspace {
                 let view = cx.new(|cx| TableTab::new(desk, window, cx));
                 (View::Table(view), None)
             }
+            Open::SharedPage(key) => {
+                let view = cx.new(|cx| SharedPage::new(hub, key, cx));
+                (View::SharedPage(view), None)
+            }
             Open::Preferences | Open::Setup { .. } => {
                 let notes = self.notes.clone();
                 let view = cx.new(|cx| Preferences::new(hub, notes, window, cx));
@@ -1716,6 +1736,18 @@ impl Workspace {
             }
             Open::Page(url) => Some(self.page_tab(url, target, window, cx)),
             Open::Sheet { key, with } => {
+                let page = self.tabs.iter().find_map(|tab| match &tab.view {
+                    View::SharedPage(page) if page.read(cx).key == key => {
+                        self.holder(tab.id).map(|_| (tab.id, page.clone()))
+                    }
+                    _ => None,
+                });
+                if let Some((id, page)) = page {
+                    if let Some(with) = with {
+                        page.update(cx, |page, cx| page.open(with, cx));
+                    }
+                    return Some(id);
+                }
                 self.show_key(&key, window, cx);
                 if let Some(with) = with {
                     self.shared_panel(&key, cx)

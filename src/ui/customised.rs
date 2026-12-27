@@ -114,6 +114,13 @@ impl Hub {
         widgets.find(|widget| widget.id == id)
     }
 
+    pub fn shared_icon_of(&self, mod_id: &str, id: &str) -> IconName {
+        let own = self.shared_widget(mod_id, id).map(|widget| &widget.icon);
+        let brought = self.brought(mod_id).map(|brought| &brought.icon);
+        let name = own.filter(|own| !own.is_empty()).or(brought);
+        shared_icon(name.map_or("", String::as_str))
+    }
+
     pub fn shared_keys(&self, mod_id: &str) -> &[Key] {
         self.brought(mod_id)
             .map_or(&[], |brought| brought.keys.as_slice())
@@ -391,33 +398,7 @@ impl Hub {
     ) {
         let folder = mods::working_folder(run, &own, self.folder(cx).as_deref(), &self.paths.home);
         if !quietly {
-            let program = mods::program(&run.program, &folder, std::env::var_os("PATH").as_deref());
-            let script = program
-                .extension()
-                .is_some_and(|end| end == "cmd" || end == "bat");
-            let program = program.to_string_lossy().into_owned();
-            let mut args = run.args.clone();
-            let program = if script {
-                args.splice(0..0, ["/c".to_owned(), program]);
-                "cmd.exe".to_owned()
-            } else {
-                program
-            };
-            let launch = Launch {
-                program,
-                args,
-                cwd: Some(folder),
-                image_paste: b"\x16",
-                ..Launch::default()
-            };
-            self.open(
-                Open::Run {
-                    title: title.to_owned(),
-                    launch,
-                },
-                cx,
-            );
-            return;
+            return self.run_in_terminal(title, &run.program, run.args.clone(), folder, cx);
         }
         let (run, title) = (run.clone(), title.to_owned());
         let running = async move { mods::run_quietly(&run, &folder) };
@@ -429,6 +410,41 @@ impl Hub {
             Err(problem) => this.fail(format!("{title}: {problem}"), cx),
         })
         .detach();
+    }
+
+    pub fn run_in_terminal(
+        &mut self,
+        title: &str,
+        program: &str,
+        mut args: Vec<String>,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let program = mods::program(program, &folder, std::env::var_os("PATH").as_deref());
+        let script = program
+            .extension()
+            .is_some_and(|end| end == "cmd" || end == "bat");
+        let program = program.to_string_lossy().into_owned();
+        let program = if script {
+            args.splice(0..0, ["/c".to_owned(), program]);
+            "cmd.exe".to_owned()
+        } else {
+            program
+        };
+        let launch = Launch {
+            program,
+            args,
+            cwd: Some(folder),
+            image_paste: b"\x16",
+            ..Launch::default()
+        };
+        self.open(
+            Open::Run {
+                title: title.to_owned(),
+                launch,
+            },
+            cx,
+        );
     }
 }
 

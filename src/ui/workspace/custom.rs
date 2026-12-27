@@ -171,7 +171,7 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::History(_) => "files",
         View::Usage(_) => "usage",
         View::Table(_) => "table",
-        View::Preferences(_) | View::Customise(_) => return None,
+        View::SharedPage(_) | View::Preferences(_) | View::Customise(_) => return None,
     })
 }
 
@@ -185,6 +185,7 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
         SavedTab::Table => "table",
         SavedTab::Session { .. }
         | SavedTab::Shell { .. }
+        | SavedTab::SharedPage { .. }
         | SavedTab::Settings
         | SavedTab::Customise
         | SavedTab::Unknown => return None,
@@ -268,7 +269,10 @@ impl Workspace {
         let gone = self
             .tabs
             .iter()
-            .filter(|tab| tab_feature(&tab.view, cx).is_some_and(|feature| !custom.on(feature)))
+            .filter(|tab| match &tab.view {
+                View::SharedPage(page) => page.read(cx).is_gone(cx),
+                view => tab_feature(view, cx).is_some_and(|feature| !custom.on(feature)),
+            })
             .filter_map(|tab| {
                 let busy = match &tab.view {
                     View::Session(view) => view.read(cx).is_running(cx),
