@@ -127,7 +127,7 @@ impl Company {
                     }
                     cx.notify();
                 }),
-                cx.observe_window_activation(window, |this, window, cx| this.pace(window, cx)),
+                cx.observe_window_visibility(window, |this, _, window, cx| this.pace(window, cx)),
             ],
             hub,
             desk,
@@ -156,7 +156,7 @@ impl Company {
     }
 
     fn pace(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let goes = window.is_window_active() && self.is_out(cx);
+        let goes = window.is_visible() && self.is_out(cx);
         self.ticking = goes.then(|| {
             cx.spawn(async move |this, cx| {
                 let mut waited = Duration::ZERO;

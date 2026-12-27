@@ -227,7 +227,7 @@ impl SessionTab {
             .cursor_pointer()
             .text_color(ink.muted)
             .child(match self._waking {
-                Some(_) => motion::working(ink.muted, cx).into_any_element(),
+                Some(_) => motion::working(ink.muted).into_any_element(),
                 None => asleep_mark(cx),
             })
             .child(div().min_w_0().truncate().child(nap))

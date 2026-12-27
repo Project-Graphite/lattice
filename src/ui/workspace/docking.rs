@@ -244,8 +244,7 @@ impl Workspace {
     pub(super) fn watch_mod_panels(
         &mut self,
         shown: &[SharedString],
-        awake: bool,
-        visible: bool,
+        is_visible: bool,
         cx: &mut Context<Self>,
     ) {
         for key in shown {
@@ -257,12 +256,12 @@ impl Workspace {
         }
         for (key, panel) in &self.shared_panels {
             panel.update(cx, |panel, cx| {
-                panel.set_watching(visible && shown.contains(key), cx);
+                panel.set_watching(is_visible && shown.contains(key), cx);
             });
         }
         for (key, panel) in &self.mod_panels {
             panel.update(cx, |panel, cx| {
-                panel.set_watching(awake && shown.contains(key), cx);
+                panel.set_watching(is_visible && shown.contains(key), cx);
             });
         }
     }

@@ -318,7 +318,7 @@ impl SessionTab {
         }
     }
 
-    fn standing_of(&self, helper: &Helper, ink: &Ink, cx: &App) -> AnyElement {
+    fn standing_of(&self, helper: &Helper, ink: &Ink) -> AnyElement {
         let mark = |name: IconName, color: Hsla| {
             icon(name, 12.)
                 .mt(px(3.))
@@ -328,7 +328,7 @@ impl SessionTab {
         match helper.ended {
             None => div()
                 .mt(px(3.))
-                .child(motion::working(ink.text, cx))
+                .child(motion::working(ink.text))
                 .into_any_element(),
             Some(Ending::Done) => mark(IconName::Check, ink.positive),
             Some(Ending::Failed) => mark(IconName::TriangleAlert, ink.danger),
@@ -353,7 +353,7 @@ impl SessionTab {
                     tool("back", IconName::ArrowLeft, "Back to the conversation")
                         .on_click(cx.listener(|this, _, window, cx| this.close_helper(window, cx))),
                 )
-                .child(self.standing_of(helper, ink, cx))
+                .child(self.standing_of(helper, ink))
                 .child(div().flex_shrink_0().child(helper.name.clone()))
                 .child(one_line(helper.task.clone()).text_color(ink.muted)),
         )
@@ -401,7 +401,7 @@ impl SessionTab {
                 .cursor_pointer()
                 .when(read == Some(&helper.id), |this| this.bg(ink.raised))
                 .hover(|style| style.bg(ink.raised))
-                .child(self.standing_of(helper, ink, cx))
+                .child(self.standing_of(helper, ink))
                 .child(
                     v_flex()
                         .flex_1()
@@ -458,7 +458,7 @@ impl SessionTab {
                             .rounded(corner(6.))
                             .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
-                            .child(motion::working(ink.text, cx))
+                            .child(motion::working(ink.text))
                             .child(
                                 one_line(step.detail.lines().next().unwrap_or_default().to_owned())
                                     .font_family(mono(cx)),

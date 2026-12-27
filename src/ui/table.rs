@@ -274,7 +274,7 @@ impl TableTab {
         Self {
             _subscriptions: [
                 cx.observe(&hub, |_, _, cx| cx.notify()),
-                cx.observe_window_activation(window, |this, window, cx| this.pace(window, cx)),
+                cx.observe_window_visibility(window, |this, _, window, cx| this.pace(window, cx)),
             ],
             hub,
             desk,
@@ -300,7 +300,7 @@ impl TableTab {
     }
 
     fn pace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ticking = (self.shown && window.is_window_active()).then(|| {
+        self.ticking = (self.shown && window.is_visible()).then(|| {
             self.look(cx);
             cx.spawn(async move |this, cx| {
                 let mut looked = Duration::ZERO;
@@ -977,7 +977,43 @@ impl Render for TableTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::{TestAppContext, WindowVisibility};
     use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn the_table_goes_on_behind_another_window_and_rests_when_it_is_minimized(
+        cx: &mut TestAppContext,
+    ) {
+        let mut told = Told::new("table-behind", cx);
+        let hub = told.hub.clone();
+        let table = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub));
+            cx.new(|cx| TableTab::new(desk, window, cx))
+        });
+        told.show(&table);
+        told.cx.update(|window, cx| {
+            window.activate_window();
+            table.update(cx, |table, cx| table.show(true, window, cx));
+        });
+        told.cx.deactivate_window();
+        let moves = |told: &mut Told| {
+            let before = table.read_with(told.cx, |table, _| table.time);
+            for _ in 0..3 {
+                told.cx.executor().advance_clock(QUIET_FRAME);
+                told.cx.run_until_parked();
+            }
+            table.read_with(told.cx, |table, _| table.time) > before
+        };
+        assert!(moves(&mut told));
+        told.cx.simulate_visibility_change(WindowVisibility::Hidden);
+        assert!(!moves(&mut told));
+        told.cx
+            .simulate_visibility_change(WindowVisibility::Visible);
+        assert!(moves(&mut told));
+        drop(table);
+        told.end();
+    }
 
     #[test]
     fn the_head_sits_highest_and_everyone_fits_at_any_width() {

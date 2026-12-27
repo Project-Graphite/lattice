@@ -31,7 +31,6 @@ pub struct Frame {
     stretches: Vec<Stretch>,
     cursor: Option<Cursor>,
     marked: Option<(Point<Pixels>, ShapedLine)>,
-    thumb: Option<Bounds<Pixels>>,
 }
 
 struct Style {
@@ -207,6 +206,9 @@ impl Element for TerminalElement {
         self.terminal.update(cx, |terminal, _| {
             terminal.bounds = bounds;
             terminal.resize(grid);
+            let edge = size(window.rem_size() * 0.75, px(0.));
+            let shown = Bounds::new(bounds.origin, bounds.size + edge);
+            terminal.history.show(shown, cell.height);
         });
 
         let terminal = self.terminal.read(cx);
@@ -375,16 +377,6 @@ impl Element for TerminalElement {
             );
             (at(place.line, place.column.0), line)
         });
-        let history = term.history_size();
-        let thumb = (offset > 0).then(|| {
-            let total = (history + grid.lines) as f32;
-            let height = (bounds.size.height * (grid.lines as f32 / total)).max(px(24.));
-            let top = (bounds.size.height - height) * (1. - offset as f32 / history as f32);
-            Bounds::new(
-                point(bounds.right() + px(4.), bounds.top() + top),
-                size(px(4.), height),
-            )
-        });
         Frame {
             origin: bounds.origin,
             cell,
@@ -393,7 +385,6 @@ impl Element for TerminalElement {
             stretches,
             cursor,
             marked,
-            thumb,
         }
     }
 
@@ -457,9 +448,6 @@ impl Element for TerminalElement {
         }
         if let Some((origin, line)) = &frame.marked {
             paint(line, *origin, window, cx);
-        }
-        if let Some(thumb) = frame.thumb {
-            window.paint_quad(fill(thumb, ink.outline_strong).corner_radii(px(2.)));
         }
         let terminal = self.terminal.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {

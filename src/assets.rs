@@ -134,6 +134,7 @@ icon_assets!(
         Link,
         Monitor,
         MousePointer,
+        MoveVertical,
         Music,
         Phone,
         PhoneOff,

@@ -373,7 +373,7 @@ impl SessionTab {
             let words = "Going back".to_owned();
             return vec![
                 self.bar("going-back", IconName::CornerUpLeft, ink.muted, words)
-                    .child(motion::working(ink.muted, cx)),
+                    .child(motion::working(ink.muted)),
             ];
         }
         let Some(from) = self.back.from.clone() else {

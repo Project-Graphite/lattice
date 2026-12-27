@@ -1,6 +1,8 @@
 use super::asker::{About, LINES_SENT};
+use super::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use super::changes::review;
 use super::composer::Composer;
+use super::controls::scroll_bar;
 use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
@@ -134,6 +136,7 @@ pub struct SessionTab {
     read_to: Option<(PathBuf, u64)>,
     heading: Option<String>,
     list: ListState,
+    autoscroll: Option<Autoscroll>,
     look: (f32, f32),
     opened: HashSet<usize>,
     unfolded: Unfolded,
@@ -178,6 +181,12 @@ pub enum SessionEvent {
 
 impl EventEmitter<SessionEvent> for SessionTab {}
 
+impl Autoscrolls for SessionTab {
+    fn autoscroll(&mut self) -> &mut Option<Autoscroll> {
+        &mut self.autoscroll
+    }
+}
+
 impl SessionTab {
     fn new(
         hub: Entity<Hub>,
@@ -186,7 +195,8 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let list = ListState::new(0, ListAlignment::Top, px(600.));
+        let list =
+            ListState::new(0, ListAlignment::Top, px(600.)).with_uniform_item_height(px(80.));
         list.set_follow_mode(FollowMode::Tail);
         let (composer, writing) = Self::message_box(&hub, window, cx);
         let look = look(&hub.read(cx).settings);
@@ -241,6 +251,7 @@ impl SessionTab {
             read_to: None,
             heading: None,
             list,
+            autoscroll: None,
             look,
             opened: HashSet::new(),
             unfolded: Unfolded::default(),
@@ -1671,6 +1682,10 @@ fn running(title: &str) -> Option<&str> {
 impl Render for SessionTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.notice_arrivals(cx);
+        let autoscroll = autoscrolled(self, window, cx).map(|(moved, mark)| {
+            self.list.scroll_by(moved);
+            mark
+        });
         let way_down = self.way_down(window, cx);
         let ink = ink(cx);
         let asking = self.asking();
@@ -1713,6 +1728,7 @@ impl Render for SessionTab {
                     this.type_into_box(event, window, cx);
                 }
             }))
+            .capture_key_down(cx.listener(autoscroll::key_pressed))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let is_covered = this.composer.read(cx).is_choosing() || this.gallery.is_some();
                 let key = match event.keystroke.key.as_str() {
@@ -1811,6 +1827,19 @@ impl Render for SessionTab {
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
+                                    .on_mouse_down(
+                                        MouseButton::Middle,
+                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                            if this.list.max_offset_for_scrollbar().y > px(0.) {
+                                                this.autoscroll = Some(Autoscroll::new(
+                                                    event.position,
+                                                    window,
+                                                    cx,
+                                                ));
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
                                     .child(
                                         list(
                                             self.list.clone(),
@@ -1820,7 +1849,9 @@ impl Render for SessionTab {
                                         )
                                         .size_full(),
                                     )
-                                    .children(way_down),
+                                    .child(scroll_bar(&self.list, cx))
+                                    .children(way_down)
+                                    .children(autoscroll),
                             );
                     }
                     this.when_some(self.terminal.clone(), |this, terminal| {
@@ -2034,6 +2065,50 @@ pub(super) mod tests {
         assert!(after(0, &mut told).is_empty());
         assert_eq!(after(2, &mut told), [121, 122]);
         assert_eq!(after(ARRIVING + 1, &mut told), [121, 122]);
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_middle_click_scrolls_the_conversation_until_escape(cx: &mut TestAppContext) {
+        let mut told = Told::new("autoscroll", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.seen == Some(121)));
+        let passes = |told: &mut Told| {
+            for _ in 0..20 {
+                told.cx.executor().advance_clock(Duration::from_millis(16));
+                told.cx.update(|window, cx| window.simulate_next_frame(cx));
+                told.cx.run_until_parked();
+            }
+            tab.read_with(told.cx, |tab, _| {
+                let top = tab.list.logical_scroll_top();
+                (top.item_ix, top.offset_in_item)
+            })
+        };
+        let start = passes(&mut told);
+        let at = tab.read_with(told.cx, |tab, _| tab.list.viewport_bounds().center());
+        let (middle, none) = (MouseButton::Middle, Modifiers::none());
+        told.cx.simulate_mouse_down(at, middle, none);
+        told.cx.simulate_mouse_up(at, middle, none);
+        assert_eq!(passes(&mut told), start);
+        told.cx
+            .simulate_mouse_move(at - point(px(0.), px(150.)), None, none);
+        let moved = passes(&mut told);
+        assert!(moved.0 < start.0);
+        told.cx.update(|window, cx| {
+            let focus = tab.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        told.cx.simulate_keystrokes("escape");
+        let stopped = passes(&mut told);
+        assert!(stopped.0 <= moved.0);
+        assert_eq!(passes(&mut told), stopped);
         drop((tab, hub));
         told.end();
     }

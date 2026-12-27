@@ -475,7 +475,7 @@ impl SessionTab {
                         .filter(|_| !working)
                         .map(|took| div().flex_shrink_0().child(took)),
                 )
-                .when(working, |this| this.child(motion::working(ink.muted, cx)))
+                .when(working, |this| this.child(motion::working(ink.muted)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.opened.remove(&from) {
                         this.opened.insert(from);
@@ -745,7 +745,7 @@ impl SessionTab {
         let this = h_flex().flex_shrink_0().gap_2().ml_auto();
         let Some(outcome) = &step.outcome else {
             return this.when(self.is_at_work(index), |this| {
-                this.child("running").child(motion::working(ink.muted, cx))
+                this.child("running").child(motion::working(ink.muted))
             });
         };
         if step.is_in_background() {
