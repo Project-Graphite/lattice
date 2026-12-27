@@ -3779,6 +3779,7 @@ dependencies = [
 [[package]]
 name = "graphite-mods"
 version = "0.1.0"
+source = "git+https://github.com/Project-Graphite/modules?rev=63b56484ad510df016a06ac584e3cd5d74e766ae#63b56484ad510df016a06ac584e3cd5d74e766ae"
 dependencies = [
  "flate2",
  "libc",
