@@ -3,6 +3,7 @@ use super::preferences::wanted;
 use crate::theme::{Ink, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Toggle, ToggleVariants};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -42,6 +43,18 @@ pub fn tick(
 
 pub fn ticks(ticks: impl IntoIterator<Item = Toggle>) -> Div {
     h_flex().flex_wrap().gap_2().children(ticks)
+}
+
+pub fn scroll_bar(scrolled: &(impl ScrollbarHandle + Clone), cx: &App) -> Scrollbar {
+    let ink = ink(cx);
+    Scrollbar::vertical(scrolled)
+        .mode(ScrollbarMode::Always)
+        .styles(|styles| {
+            styles
+                .thumb(|thumb| thumb.bg(ink.outline_strong))
+                .thumb_hover(|thumb| thumb.bg(ink.muted))
+                .thumb_active(|thumb| thumb.bg(ink.muted))
+        })
 }
 
 #[derive(IntoElement)]

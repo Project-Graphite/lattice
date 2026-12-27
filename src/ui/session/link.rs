@@ -40,6 +40,9 @@ const MODE_TURNS_WITHIN: Duration = Duration::from_secs(3);
 const MODES_TRIED: u8 = 6;
 const NEXT_MODE: &[u8] = b"\x1b[Z";
 const BACK_UP: &[u8] = b"\x1b[A";
+const DOWN: &[u8] = b"\x1b[B";
+const POINTS_EVERY: Duration = Duration::from_millis(50);
+const POINTS_WITHIN: usize = 40;
 
 pub struct Link {
     connection: Connection,
@@ -98,6 +101,7 @@ pub struct Direct {
     pub paper: Option<Entity<Plan>>,
     pub question: Option<Question>,
     chose: Option<(usize, String)>,
+    _pointing: Option<Task<()>>,
     seems: Option<Activity>,
     pub is_returning: bool,
     pub is_stale: bool,
@@ -401,11 +405,51 @@ impl SessionTab {
             && self.direct.question.as_ref() == Some(&asked)
             && !self.takes_words()
         {
+            if terminal.read(cx).is_pointed_at() {
+                return self.point_at(at, asked, cx);
+            }
             terminal.read(cx).write(format!("{}", at + 1).into_bytes());
             self.direct.question = None;
             self.direct.chose = Some((at, asked.text));
             cx.notify();
         }
+    }
+
+    fn point_at(&mut self, at: usize, asked: Question, cx: &mut Context<Self>) {
+        let (key, steps) = if at < asked.marked {
+            (BACK_UP, asked.marked - at)
+        } else {
+            (DOWN, at - asked.marked)
+        };
+        if let Some(terminal) = &self.terminal {
+            terminal.read(cx).write(key.repeat(steps));
+        }
+        self.direct._pointing = Some(cx.spawn(async move |this, cx| {
+            for _ in 0..POINTS_WITHIN {
+                let is_done = this.update(cx, |this, cx| {
+                    this.read_question(cx);
+                    let now = this.direct.question.as_ref();
+                    let is_the_same =
+                        |now: &&Question| now.text == asked.text && now.choices == asked.choices;
+                    let Some(now) = now.filter(is_the_same) else {
+                        return true;
+                    };
+                    if now.marked != at {
+                        return false;
+                    }
+                    if let Some(terminal) = &this.terminal {
+                        terminal.read(cx).write(&b"\r"[..]);
+                    }
+                    this.direct.question = None;
+                    cx.notify();
+                    true
+                });
+                if is_done.unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor().timer(POINTS_EVERY).await;
+            }
+        }));
     }
 
     pub(super) fn can_take_over(&self, cx: &App) -> bool {

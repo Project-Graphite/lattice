@@ -957,7 +957,7 @@ impl SessionTab {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .children(at_work.map(|color| motion::working(color, cx)))
+                    .children(at_work.map(motion::working))
                     .child(div().min_w_0().truncate().child(words))
                     .when(self.is_asleep(cx), |this| {
                         this.pressable("Wake this session", ink)

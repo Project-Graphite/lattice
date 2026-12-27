@@ -366,16 +366,8 @@ impl Render for Veil {
     }
 }
 
-pub fn working(color: Hsla, cx: &App) -> AnyElement {
-    let working = Working {
-        color,
-        mark: MARK.get(),
-        size: 11.,
-    };
-    if cx.active_window().is_none() {
-        return working.drawn(0.).into_any_element();
-    }
-    working.into_any_element()
+pub fn working(color: Hsla) -> impl IntoElement {
+    working_as(MARK.get(), 11., color)
 }
 
 pub fn working_as(mark: WorkingMark, size: f32, color: Hsla) -> impl IntoElement {
@@ -488,9 +480,9 @@ mod tests {
     struct Around(usize);
 
     impl Render for Around {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.0 += 1;
-            div().id("around").child(working(black(), cx))
+            div().id("around").child(working(black()))
         }
     }
 
@@ -506,6 +498,23 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(around.read_with(cx, |around, _| around.0), drawn);
+        let built = cx.update(|window, _| window.layout_stats().views_built);
+        assert!(built >= RING.len() as u64, "{built}");
+    }
+
+    #[gpui_kit::test]
+    fn a_working_mark_still_turns_behind_another_window(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Around(0));
+        cx.update(|window, _| window.activate_window());
+        cx.deactivate_window();
+        cx.update(|window, _| {
+            assert!(!window.is_window_active());
+            window.reset_layout_stats();
+        });
+        for _ in 0..RING.len() {
+            cx.executor().advance_clock(ROUND / RING.len() as u32);
+            cx.run_until_parked();
+        }
         let built = cx.update(|window, _| window.layout_stats().views_built);
         assert!(built >= RING.len() as u64, "{built}");
     }

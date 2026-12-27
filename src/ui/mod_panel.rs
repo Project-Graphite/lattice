@@ -237,7 +237,7 @@ impl Render for ModPanel {
                 h_flex()
                     .gap_1()
                     .when(self.running, |this| {
-                        this.child(super::motion::working(ink.muted, cx))
+                        this.child(super::motion::working(ink.muted))
                     })
                     .child(
                         tool("mod-refresh", IconName::RefreshCw, "Run it again")

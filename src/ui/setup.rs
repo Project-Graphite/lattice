@@ -791,7 +791,7 @@ impl SetupPage {
                     }),
             )
             .children(state.map(|state| quiet(12., state, cx).flex_shrink_0()))
-            .children(is_doing.then(|| motion::working(ink.muted, cx)))
+            .children(is_doing.then(|| motion::working(ink.muted)))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -997,7 +997,7 @@ impl Render for SetupPage {
                 return page.child(
                     h_flex()
                         .gap_2()
-                        .child(motion::working(ink(cx).muted, cx))
+                        .child(motion::working(ink(cx).muted))
                         .child(quiet(13., format!("Asking {name}"), cx)),
                 );
             }

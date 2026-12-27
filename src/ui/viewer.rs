@@ -140,7 +140,7 @@ pub struct FileTab {
     _watching: Option<Task<()>>,
     remarks: Remarks,
     pointed: Option<usize>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 pub enum FileEvent {
@@ -226,8 +226,14 @@ impl FileTab {
                 if window.is_window_active() {
                     this.watch(window, cx);
                 } else {
-                    this._watching = None;
                     this.leave(cx);
+                }
+            }),
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                if visibility.is_visible() {
+                    this.watch(window, cx);
+                } else {
+                    this._watching = None;
                 }
             }),
             cx.on_app_quit(|this, cx| {

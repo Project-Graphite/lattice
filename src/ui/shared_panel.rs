@@ -1510,7 +1510,7 @@ impl Render for SharedPanel {
                             title,
                             h_flex()
                                 .gap_1()
-                                .when(is_busy, |this| this.child(motion::working(ink.muted, cx))),
+                                .when(is_busy, |this| this.child(motion::working(ink.muted))),
                             cx,
                         )
                         .flex_1()
