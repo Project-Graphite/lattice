@@ -2,34 +2,29 @@ use super::browser_links::{Target, labelled, targets};
 use super::controls::{ticks, toggle};
 use super::parts::{HubExt, Pressed};
 use super::web_state::{Browsing, browsing};
-use super::{Hub, segments, setting, settings_section};
+use super::{Hub, Setting, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
 use crate::theme::{corner, ink};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
 pub struct BrowserSettings {
     hub: Entity<Hub>,
     browsing: Entity<Browsing>,
-    _subscriptions: [Subscription; 2],
+    _changed: Subscription,
 }
 
 impl BrowserSettings {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
         let browsing = browsing(&hub, cx);
         Self {
-            _subscriptions: [
-                cx.observe(&hub, |_, _, cx| cx.notify()),
-                cx.observe(&browsing, |_, _, cx| cx.notify()),
-            ],
+            _changed: cx.observe(&browsing, |_, _, cx| cx.notify()),
             hub,
             browsing,
         }
     }
-}
 
-impl Render for BrowserSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn section(&self, home_page: Option<Setting>, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let settings = self.hub.read(cx).settings.clone();
         let found = self.browsing.read(cx).browsers.clone();
@@ -67,11 +62,10 @@ impl Render for BrowserSettings {
                 })
         });
         let start = self.hub.clone();
-        let mut section = settings_section("Browser", cx)
+        let section = settings_section("Browser", cx)
             .child(
-                setting("Open links in").items_start().child(
+                setting("Open links in").below().child(
                     h_flex()
-                        .flex_1()
                         .gap_2()
                         .flex_wrap()
                         .text_size(px(12.5))
@@ -87,7 +81,8 @@ impl Render for BrowserSettings {
                         hub.change_settings(|settings| settings.start_page = shown, cx)
                     });
                 },
-            )));
+            )))
+            .children(home_page);
         let profiles = found.iter().flat_map(|browser| {
             browser
                 .installed
@@ -127,16 +122,11 @@ impl Render for BrowserSettings {
                 .child(labelled(&target))
                 .tooltip(target.label)
             });
-        section = section.child(
-            setting("Suggest addresses from").items_start().child(
-                v_flex().flex_1().gap_2().child(ticks(profiles)).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(ink.muted)
-                        .child("Reads bookmarks and history only, and keeps no copy."),
-                ),
-            ),
-        );
-        section
+        section.child(
+            setting("Suggest addresses from")
+                .about("Reads bookmarks and history only, and keeps no copy.")
+                .below()
+                .child(ticks(profiles)),
+        )
     }
 }

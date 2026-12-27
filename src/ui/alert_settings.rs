@@ -1,9 +1,9 @@
 use super::controls::ticks;
-use super::parts::{HubExt, Pressed, button, quiet, tip};
+use super::parts::{HubExt, Pressed, button, tip};
 use super::preferences::{SettingsExt, wanted};
 use super::{Hub, Setting, setting, settings_section};
 #[cfg(windows)]
-use super::{controls::tick, parts::picks, segments};
+use super::{parts::picks, segments};
 use crate::autostart::Start;
 use crate::beacon::Source;
 use crate::settings::{AlertsFrom, PillOpens, PillPlace, PillSize, Settings, ShowPill};
@@ -32,17 +32,14 @@ pub struct AlertSettings {
     hub: Entity<Hub>,
     recording: bool,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _unfocused: Subscription,
 }
 
 impl AlertSettings {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         Self {
-            _subscriptions: [
-                cx.observe(&hub, |_, _, cx| cx.notify()),
-                cx.on_blur(&focus, window, |this, _, cx| this.record(false, cx)),
-            ],
+            _unfocused: cx.on_blur(&focus, window, |this, _, cx| this.record(false, cx)),
             hub,
             recording: false,
             focus,
@@ -162,16 +159,13 @@ impl AlertSettings {
         let here = PillPlace::ON_SCREEN
             .iter()
             .position(|(_, place)| *place == now);
-        let name = here.map_or("Where you dragged it", |index| {
-            PillPlace::ON_SCREEN[index].0
-        });
         let look = match settings.pill_size {
             PillSize::Small => (46., 12., 6.),
             PillSize::Medium => (56., 15., 7.5),
             PillSize::Large => (66., 18., 9.),
         };
         setting("Its place")
-            .items_start()
+            .about("Click a place, or drag the pill itself anywhere on any screen.")
             .child(
                 self.spots("pill places", here, look, cx, |this, index, cx| {
                     this.hub.change_settings(
@@ -180,11 +174,6 @@ impl AlertSettings {
                     );
                 }),
             )
-            .child(v_flex().flex_1().min_w_0().gap_1().child(name).child(quiet(
-                12.5,
-                "Click a place, or drag the pill itself anywhere on any screen.",
-                cx,
-            )))
     }
 
     #[cfg(windows)]
@@ -199,7 +188,7 @@ impl AlertSettings {
     }
 
     #[cfg(windows)]
-    fn cards(&self, cx: &mut Context<Self>) -> [Setting; 2] {
+    fn cards(&self, cx: &mut Context<Self>) -> [Setting; 3] {
         let settings = CardSettings::load();
         let mut home = settings.clone();
         home.move_to(settings.place);
@@ -212,7 +201,7 @@ impl AlertSettings {
             .flatten();
         [
             setting("They show")
-                .items_start()
+                .about("Click a place, or drag a notification anywhere on any screen. Beacon, Duet and Slate show theirs in the same place.")
                 .child(self.spots(
                     "card places",
                     here,
@@ -222,27 +211,9 @@ impl AlertSettings {
                         this.share(|settings| settings.move_to(CARD_PLACES[index]), cx);
                         graphite_notifications::example();
                     },
-                ))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(here.map_or("Where you dragged them", |index| {
-                            PillPlace::ON_SCREEN[index].0
-                        }))
-                        .child(quiet(12.5,
-                            "Click a place, or drag a notification anywhere on any screen. Beacon, Duet and Slate show theirs in the same place.", cx))
-                        .child(tick(
-                            "Over full-screen games and videos",
-                            settings.games,
-                            cx,
-                            picks(cx, |this: &mut Self, on, cx| {
-                                this.share(|settings| settings.games = on, cx);
-                            }),
-                        )),
-                ),
+                )),
             setting("They stay at least")
+                .about("Longer when there is more to read, and a permission request until you answer it")
                 .child(segments(
                     &[("2 s", 2), ("4 s", 4), ("8 s", 8), ("15 s", 15)],
                     settings.seconds,
@@ -250,10 +221,15 @@ impl AlertSettings {
                     picks(cx, |this: &mut Self, seconds, cx| {
                         this.share(|settings| settings.seconds = seconds, cx);
                     }),
-                ))
-                .child(
-                    quiet(12.5, "Longer when there is more to read, and a permission request until you answer it", cx).flex_1().min_w_0(),
-                ),
+                )),
+            setting("Over full-screen games and videos").child(
+                Switch::new("over-games")
+                    .small()
+                    .checked(settings.games)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.share(|settings| settings.games = *on, cx);
+                    })),
+            ),
         ]
     }
 
@@ -278,6 +254,17 @@ impl AlertSettings {
             .as_deref()
             .and_then(|keys| Keystroke::parse_with_os(keys, OperatingSystem::Windows).ok());
         setting("Shortcut everywhere")
+            .about(about)
+            .when(settings.shortcut.is_some(), |this| {
+                this.child(
+                    button("no-shortcut", "Turn it off")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.hub
+                                .change_settings(|settings| settings.shortcut = None, cx);
+                        })),
+                )
+            })
             .child(
                 h_flex()
                     .id("shortcut")
@@ -305,26 +292,13 @@ impl AlertSettings {
                         this.record(true, cx);
                     })),
             )
-            .when(settings.shortcut.is_some(), |this| {
-                this.child(
-                    button("no-shortcut", "Turn it off")
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.hub
-                                .change_settings(|settings| settings.shortcut = None, cx);
-                        })),
-                )
-            })
-            .child(quiet(12.5, about, cx).flex_1().min_w_0())
     }
-}
 
-impl Render for AlertSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn sections(&self, cx: &mut Context<Self>) -> [Div; 2] {
         let hub = self.hub.read(cx);
         let settings = hub.settings.clone();
         let when_closed = settings.keep_running && hub.starts != Start::ByHand;
-        settings_section("Alerts and the pill", cx)
+        let notifications = settings_section("Notifications", cx)
             .child(
                 setting("Notify me").child(ticks([
                     self.hub
@@ -333,26 +307,6 @@ impl Render for AlertSettings {
                         .tick("When one finishes", |now| &mut now.notify_finished, cx),
                     self.hub.tick("With a sound", |now| &mut now.sounds, cx),
                 ])),
-            )
-            .children(self.cards(cx))
-            .child(
-                setting("With Lattice closed").child(
-                    Switch::new("when-closed")
-                        .small()
-                        .label("Keep telling me, from the tray and after signing in")
-                        .checked(when_closed)
-                        .on_click(cx.listener(|this, on: &bool, _, cx| {
-                            let on = *on;
-                            this.hub.update(cx, |hub, cx| {
-                                hub.change_settings(|now| now.keep_running = on, cx);
-                                match (on, hub.starts) {
-                                    (true, Start::ByHand) => hub.choose_start(Start::AtSignIn, cx),
-                                    (false, _) => hub.choose_start(Start::ByHand, cx),
-                                    _ => {}
-                                }
-                            });
-                        })),
-                ),
             )
             .when(
                 settings.workspaces.keep_apart || wanted::searching(cx),
@@ -368,6 +322,30 @@ impl Render for AlertSettings {
                     )))
                 },
             )
+            .child(
+                setting("With Lattice closed")
+                    .about("Keep telling me, from the tray and after signing in")
+                    .child(
+                        Switch::new("when-closed")
+                            .small()
+                            .checked(when_closed)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let on = *on;
+                                this.hub.update(cx, |hub, cx| {
+                                    hub.change_settings(|now| now.keep_running = on, cx);
+                                    match (on, hub.starts) {
+                                        (true, Start::ByHand) => {
+                                            hub.choose_start(Start::AtSignIn, cx)
+                                        }
+                                        (false, _) => hub.choose_start(Start::ByHand, cx),
+                                        _ => {}
+                                    }
+                                });
+                            })),
+                    ),
+            )
+            .children(self.cards(cx));
+        let pill = settings_section("The pill", cx)
             .child(setting("Show the pill").child(self.hub.choice(
                 &[
                     ("While agents work", ShowPill::WhileWorking),
@@ -399,6 +377,7 @@ impl Render for AlertSettings {
                         cx,
                     )))
             })
-            .child(self.shortcut(&settings, cx))
+            .child(self.shortcut(&settings, cx));
+        [notifications, pill]
     }
 }

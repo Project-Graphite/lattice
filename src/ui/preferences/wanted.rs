@@ -14,11 +14,15 @@ impl Known {
     fn is_here(&self, off: &[&str]) -> bool {
         let feature = match (self.section, self.name) {
             (_, "Open with Lattice") => return cfg!(windows),
-            (ALERTS, "They show" | "They stay at least") if !cfg!(windows) => return false,
-            ("Beacon" | "Without a window" | ALERTS, _)
-            | (_, "Start Lattice" | "When I close Lattice") => "beacon",
+            (_, "They show" | "They stay at least" | "Over full-screen games and videos")
+                if !cfg!(windows) =>
+            {
+                return false;
+            }
+            ("Beacon" | "Notifications" | "The pill" | "Away from the PC", _)
+            | (_, "Start Lattice" | "When I close Lattice" | "Headless sessions") => "beacon",
             (_, "Status line") => "claude",
-            ("Browser" | "Web tabs", _) => "web",
+            ("Browser", _) => "web",
             ("Strata", _) => "strata",
             _ => return true,
         };
@@ -26,15 +30,51 @@ impl Known {
     }
 }
 
-const ALERTS: &str = "Alerts and the pill";
-
 const SETTINGS: &[(Page, &str, &[&str])] = &[
+    (
+        Page::General,
+        "Starting and closing",
+        &[
+            "Start Lattice: startup sign in login launch boot close unused",
+            "When I close Lattice: tray background keep running quit exit",
+            "Open with Lattice: windows explorer right click context menu files folders",
+        ],
+    ),
+    (
+        Page::General,
+        "Terminal",
+        &["Program: shell powershell bash command prompt"],
+    ),
+    (
+        Page::General,
+        "Settings file",
+        &[
+            "Settings file: json config advanced more every option",
+            "Reuse preview tabs: tabs open files diffs links share: reuse_preview_tabs",
+            "Lines kept: terminal scrollback history memory: terminal_history",
+            "Indent guides: editor indentation vertical lines: editor.indent_guides",
+            "Sticky headers: editor scroll function class name stays top: editor.sticky_headers",
+            "Line numbers: editor gutter: editor.line_numbers",
+            "Close brackets and quotes: editor auto closing pairs typing: editor.auto_close",
+            "Save before Claude reads: editor autosave unsaved file agent: editor.save_before_claude",
+            "Coloured brackets: editor bracket pair colors rainbow: editor.brackets",
+            "Without the app: beacon inside lattice closed: beacon_inside",
+            "Call it stalled after: beacon minutes stuck quiet: stall_minutes in Beacon's config.json",
+            "Clear finished after: beacon minutes remove done sessions: clear_finished_minutes in Beacon's config.json",
+        ],
+    ),
     (
         Page::Look,
         "Themes",
         &[
-            "Appearance: dark light colours colors mode",
             "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort black oled",
+        ],
+    ),
+    (
+        Page::Look,
+        "Colours",
+        &[
+            "Appearance: dark light colours colors mode",
             "Your own theme: colours colors background accent custom make",
             "Accent: colour color highlight buttons links tint frost sage steel iris rose clay amber",
             "Your messages: colour color band background conversation sent chat bubble",
@@ -61,64 +101,34 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         ],
     ),
     (
-        Page::Look,
-        "Code",
-        &["Code font: typeface monospace letters family editor cascadia consolas jetbrains"],
-    ),
-    (
-        Page::General,
-        "Terminal",
+        Page::Text,
+        "Terminal text",
         &[
-            "Program: shell powershell bash command prompt",
             "Text size: font bigger smaller zoom",
             "Row spacing: line height apart gap reading",
             "Cursor: caret block bar underline shape",
         ],
     ),
     (
-        Page::General,
-        "Conversations",
+        Page::Text,
+        "Conversation text",
         &[
-            "Show conversations first: session view chat reading instead of terminal",
-            "Live conversations: live view connect stream words approve requests direct connection",
-            "Tell the agent which file is open: selection lines editor context beside send along",
-            "Ctrl+Enter sends a message: enter key new line return shift submit keyboard",
             "Size of messages: font text bigger smaller reading",
             "Space between lines: line height spacing apart reading",
         ],
     ),
     (
-        Page::General,
-        "Starting and closing",
+        Page::Text,
+        "Code",
         &[
-            "Start Lattice: startup sign in login launch boot close unused",
-            "When I close Lattice: tray background keep running quit exit",
-            "Open with Lattice: windows explorer right click context menu files folders",
-        ],
-    ),
-    (
-        Page::General,
-        "Settings file",
-        &[
-            "Settings file: json config advanced more every option",
-            "Reuse preview tabs: tabs open files diffs links share: reuse_preview_tabs",
-            "Lines kept: terminal scrollback history memory: terminal_history",
-            "Indent guides: editor indentation vertical lines: editor.indent_guides",
-            "Sticky headers: editor scroll function class name stays top: editor.sticky_headers",
-            "Line numbers: editor gutter: editor.line_numbers",
-            "Close brackets and quotes: editor auto closing pairs typing: editor.auto_close",
-            "Save before Claude reads: editor autosave unsaved file agent: editor.save_before_claude",
-            "Coloured brackets: editor bracket pair colors rainbow: editor.brackets",
-            "Without the app: beacon inside lattice closed: beacon_inside",
-            "Call it stalled after: beacon minutes stuck quiet: stall_minutes in Beacon's config.json",
-            "Clear finished after: beacon minutes remove done sessions: clear_finished_minutes in Beacon's config.json",
+            "Size of the text: editor files font bigger smaller zoom",
+            "Code font: typeface monospace letters family editor cascadia consolas jetbrains",
         ],
     ),
     (
         Page::Editor,
         "Text in files",
         &[
-            "Size of the text: font bigger smaller zoom",
             "Word wrap: long lines soft wrapping",
             "Whitespace: spaces tabs dots invisible characters",
             "Who changed the line: git blame author commit",
@@ -138,6 +148,25 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     ),
     (
         Page::Agents,
+        "Beacon",
+        &[
+            "Beacon runs: where engine status running",
+            "Connected agents: connect disconnect repair hooks claude codex antigravity copilot",
+            "Another Claude folder: account config directory add",
+        ],
+    ),
+    (
+        Page::Agents,
+        "Conversations",
+        &[
+            "Show conversations first: session view chat reading instead of terminal",
+            "Live conversations: live view connect stream words approve requests direct connection",
+            "Tell the agent which file is open: selection lines editor context beside send along",
+            "Ctrl+Enter sends a message: enter key new line return shift submit keyboard",
+        ],
+    ),
+    (
+        Page::Agents,
         "Sessions",
         &[
             "Status line: claude terminal model context limits percent",
@@ -145,6 +174,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Closing its tab: close tab keep running stop agent ask",
             "Put idle sessions to sleep: sleep wake memory hour claude end program",
             "Keep the PC awake: sleep standby power computer working",
+            "Headless sessions: beacon hold requests answer unattended without a window",
         ],
     ),
     (
@@ -155,24 +185,6 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Codex: arguments command line flags",
             "Antigravity: arguments command line flags",
         ],
-    ),
-    (
-        Page::Agents,
-        "Beacon",
-        &[
-            "Beacon runs: where engine status running",
-            "Connected agents: connect disconnect repair hooks claude codex antigravity copilot",
-            "Another Claude folder: account config directory add",
-            "When I am away: phone push notifications alerts",
-            "Send it through: phone away ntfy webhook address",
-            "Access token: phone away ntfy webhook password",
-            "Away means idle for: phone minutes test",
-        ],
-    ),
-    (
-        Page::Agents,
-        "Without a window",
-        &["Headless sessions: beacon hold requests answer unattended"],
     ),
     (
         Page::Setup,
@@ -191,40 +203,35 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     ),
     (
         Page::Alerts,
-        ALERTS,
+        "Notifications",
         &[
             "Notify me: notifications sound finishes needs me",
-            "They show: notifications cards position location corner screen top bottom left right games full screen",
-            "They stay at least: notifications cards seconds time long",
             "From other workspaces: notifications pill needs me all none",
             "With Lattice closed: notifications background tray start by itself sign in",
+            "They show: notifications cards position location corner screen top bottom left right",
+            "They stay at least: notifications cards seconds time long",
+            "Over full-screen games and videos: notifications cards gaming film",
+        ],
+    ),
+    (
+        Page::Alerts,
+        "The pill",
+        &[
             "Show the pill: opens size overlay",
-            "It opens: pill click hover point",
-            "Its size: pill small medium large",
             "Its place: pill position location corner screen top bottom left right notification",
+            "Its size: pill small medium large",
+            "It opens: pill click hover point",
             "Shortcut everywhere: global hotkey keys keyboard",
         ],
     ),
     (
-        Page::Web,
-        "Browser",
+        Page::Alerts,
+        "Away from the PC",
         &[
-            "Open links in: web edge chrome firefox default",
-            "New web tab shows: start page home page",
-            "Suggest addresses from: bookmarks history profile privacy",
-        ],
-    ),
-    (
-        Page::Web,
-        "Web tabs",
-        &["Home page: address start web browser"],
-    ),
-    (
-        Page::Web,
-        "Strata",
-        &[
-            "Address: server url notes",
-            "Notes: account connect disconnect sign out",
+            "When I am away: phone push notifications alerts beacon",
+            "Send it through: phone away ntfy webhook address beacon",
+            "Access token: phone away ntfy webhook password beacon",
+            "Away means idle for: phone minutes test beacon",
         ],
     ),
     (
@@ -246,10 +253,21 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         &["Folders: projects list add remove first"],
     ),
     (
-        Page::Customise,
-        "Customise",
+        Page::Web,
+        "Browser",
         &[
-            "Customise Lattice: look features integrations shortcuts keys keyboard side bar rail icons hide move mods",
+            "Open links in: web edge chrome firefox default",
+            "New web tab shows: start page home page",
+            "Home page: address start web browser tabs",
+            "Suggest addresses from: bookmarks history profile privacy",
+        ],
+    ),
+    (
+        Page::Web,
+        "Strata",
+        &[
+            "Address: server url notes",
+            "Notes: account connect disconnect sign out",
         ],
     ),
     (
@@ -259,6 +277,13 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Version: update look install",
             "Look by itself: automatic updates check github",
             "Licence: license third-party notices privacy source code open",
+        ],
+    ),
+    (
+        Page::Customise,
+        "Customise",
+        &[
+            "Customise Lattice: look features integrations shortcuts keys keyboard side bar rail icons hide move mods",
         ],
     ),
 ];
@@ -371,9 +396,10 @@ pub mod tests {
         look_for(typed, &[], cx);
     }
 
-    const PAGES: [&str; 6] = [
+    const PAGES: [&str; 7] = [
         include_str!("../preferences.rs"),
         include_str!("look.rs"),
+        include_str!("text.rs"),
         include_str!("../beacon_settings.rs"),
         include_str!("../alert_settings.rs"),
         include_str!("../browser_settings.rs"),
