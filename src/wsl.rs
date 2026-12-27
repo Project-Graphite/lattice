@@ -191,6 +191,12 @@ pub fn is_on_this_pc(path: &Path) -> bool {
     cfg!(not(windows)) || is_on_a_drive || split(path).is_some()
 }
 
+pub fn is_near(path: &Path, own: &Path) -> bool {
+    let is_beside = path.components().next() == own.components().next();
+    let is_on_a_disk = is_on_this_pc(path) && split(path).is_none() && !system::is_remote(path);
+    path.is_absolute() && (is_beside || is_on_a_disk)
+}
+
 pub fn unc(distro: &str, inside: &str) -> PathBuf {
     let inside = inside.replace('\\', "/");
     let mut parts = inside.split('/').filter(|part| !part.is_empty()).peekable();

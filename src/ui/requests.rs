@@ -1,6 +1,6 @@
 use super::links::open_link;
 use super::motion::arriving;
-use super::parts::{HubExt, Pressed, button, spawn_then};
+use super::parts::{HubExt, Pressed, spawn_then};
 use super::request_body::{Body, facts, has_secrets, small};
 use super::viewer::media::linked;
 use super::{Hub, icon, now_ms, tool};
@@ -26,36 +26,66 @@ use std::time::{Duration, Instant};
 const SETTLE: Duration = Duration::from_millis(400);
 const ARMED: Duration = Duration::from_secs(4);
 
-const SCOPES: [(&str, &str); 4] = [
-    ("session", "This session"),
-    ("localSettings", "This project, only me"),
-    ("projectSettings", "This project, shared"),
-    ("userSettings", "All my projects"),
+const SCOPES: [(&str, &str, &str); 4] = [
+    ("session", "This session", "Kept until the session ends"),
+    (
+        "localSettings",
+        "This project, only me",
+        "Saved in .claude/settings.local.json in the project",
+    ),
+    (
+        "projectSettings",
+        "This project, shared",
+        "Saved in .claude/settings.json in the project",
+    ),
+    (
+        "userSettings",
+        "All my projects",
+        "Saved in settings.json in the folder of Claude Code",
+    ),
 ];
 
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn offered<'a>(request: &'a PendingDecision, kind: &str) -> impl Iterator<Item = &'a Value> {
+    list(&request.permission_suggestions).filter(move |entry| entry["type"] == *kind)
+}
+
+fn written(rule: &Value) -> String {
+    let name = rule["toolName"].as_str().unwrap_or_default();
+    match rule["ruleContent"].as_str() {
+        Some(content) => format!("{name}({content})"),
+        None => name.to_owned(),
+    }
+}
+
 fn suggested(request: &PendingDecision) -> (String, usize) {
-    let rule = request
-        .permission_suggestions
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["type"] == "addRules" && entry["rules"][0]["toolName"].is_string());
-    let Some(suggestion) = rule else {
+    let Some(suggestion) = offered(request, "addRules").next() else {
         return (request.tool_name.clone(), 0);
     };
-    let name = suggestion["rules"][0]["toolName"]
-        .as_str()
-        .unwrap_or_default();
     (
-        match suggestion["rules"][0]["ruleContent"].as_str() {
-            Some(content) => format!("{name}({content})"),
-            None => name.to_owned(),
-        },
+        written(&suggestion["rules"][0]),
         SCOPES
             .iter()
-            .position(|(scope, _)| suggestion["destination"] == *scope)
+            .position(|(scope, ..)| suggestion["destination"] == *scope)
             .unwrap_or(0),
     )
+}
+
+fn further(request: &PendingDecision) -> Vec<(String, Value)> {
+    let rules = offered(request, "addRules").flat_map(|entry| list(&entry["rules"]));
+    let rules = rules.skip(1).map(|rule| {
+        let update = json!({"type": "addRules", "rules": [rule], "behavior": "allow"});
+        (written(rule), update)
+    });
+    let folders = offered(request, "addDirectories").flat_map(|entry| list(&entry["directories"]));
+    let folders = folders.filter_map(Value::as_str).map(|folder| {
+        let update = json!({"type": "addDirectories", "directories": [folder]});
+        (format!("Access to {folder}"), update)
+    });
+    rules.chain(folders).collect()
 }
 
 fn rule(text: &str, scope: usize) -> Option<Value> {
@@ -89,6 +119,7 @@ struct Here {
     agent: Agent,
     why: Option<String>,
     lasting: Vec<(String, String)>,
+    kept: Option<&'static str>,
     answer: Answering,
 }
 
@@ -104,7 +135,10 @@ pub struct RequestCard {
     feedback: Entity<InputState>,
     rule: Entity<InputState>,
     scope: usize,
+    has_rule: bool,
+    further: Vec<(String, Value)>,
     choosing: bool,
+    is_only_shown: bool,
     sending: bool,
     body: Option<Body>,
     secrets: bool,
@@ -175,7 +209,10 @@ impl RequestCard {
             hub,
             rule: cx.new(|cx| InputState::new(window, cx).default_value(rule)),
             scope,
+            has_rule: true,
+            further: further(&request),
             choosing: false,
+            is_only_shown: false,
             picked,
             other,
             pointed: None,
@@ -200,7 +237,7 @@ impl RequestCard {
             agent_id: None,
             tool_name: asked.tool,
             tool_input: asked.input,
-            permission_suggestions: Value::Null,
+            permission_suggestions: asked.offers,
             kind: asked.kind,
             created_ms: now_ms(),
             tool_use_id: None,
@@ -211,14 +248,24 @@ impl RequestCard {
             expires_ms: 0,
             plan: asked.plan,
         };
+        let has_rule = offered(&request, "addRules").next().is_some();
         Self {
+            has_rule,
             here: Some(Here {
                 agent,
                 why: asked.why.filter(|why| !why.trim().is_empty()),
                 lasting: asked.lasting,
+                kept: asked.kept,
                 answer,
             }),
             ..Self::new(hub, request, window, cx)
+        }
+    }
+
+    pub fn only_shown(self) -> Self {
+        Self {
+            is_only_shown: true,
+            ..self
         }
     }
 
@@ -277,6 +324,7 @@ impl RequestCard {
                         stop: true,
                     },
                     Decision::Answer { answers } => Answer::Answers(answers),
+                    Decision::AllowAlways { permissions } => Answer::Rules(permissions),
                     _ => Answer::Allow,
                 },
                 cx,
@@ -470,22 +518,49 @@ impl RequestCard {
         );
     }
 
+    fn permissions(&self, cx: &App) -> Option<Vec<Value>> {
+        let rule = match self.has_rule {
+            true => Some(rule(&self.rule.read(cx).value(), self.scope)?),
+            false => None,
+        };
+        let further = self.further.iter().map(|(_, update)| {
+            let mut update = update.clone();
+            update["destination"] = SCOPES[self.scope].0.into();
+            update
+        });
+        Some(rule.into_iter().chain(further).collect())
+    }
+
     fn always(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let rule = rule(&self.rule.read(cx).value(), self.scope);
+        let permissions = self.permissions(cx);
         v_flex()
             .gap_2()
             .p_3()
             .rounded(corner(8.))
             .border_1()
             .border_color(ink.outline_strong)
-            .child(self.quiet("Always allow what matches", cx))
-            .child(Input::new(&self.rule).small().font_family(mono(cx)))
+            .child(self.quiet(
+                match self.has_rule {
+                    true => "Always allow what matches",
+                    false => "Always allow",
+                },
+                cx,
+            ))
+            .when(self.has_rule, |this| {
+                this.child(Input::new(&self.rule).small().font_family(mono(cx)))
+            })
+            .children(self.further.iter().map(|(words, _)| {
+                div()
+                    .text_size(self.small())
+                    .font_family(mono(cx))
+                    .child(words.clone())
+            }))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .children(SCOPES.iter().enumerate().map(|(at, (_, label))| {
+                    .children(SCOPES.iter().enumerate().map(|(at, (_, label, _))| {
                         let on = self.scope == at;
                         div()
                             .id(*label)
@@ -509,31 +584,33 @@ impl RequestCard {
                             }))
                     })),
             )
+            .child(self.quiet(SCOPES[self.scope].2, cx))
             .child(
                 h_flex()
                     .gap_2()
                     .child(
-                        button("always-allow", "Always allow")
+                        Button::new("always-allow")
+                            .label("Always allow")
+                            .with_size(self.size())
                             .primary()
                             .loading(self.sending)
-                            .disabled(rule.is_none())
+                            .disabled(permissions.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(rule) = rule.clone() {
-                                    this.decide(
-                                        Decision::AllowAlways {
-                                            permissions: vec![rule],
-                                        },
-                                        cx,
-                                    );
+                                if let Some(permissions) = permissions.clone() {
+                                    this.decide(Decision::AllowAlways { permissions }, cx);
                                 }
                             })),
                     )
-                    .child(button("not-always", "Back").ghost().on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.choosing = false;
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        Button::new("not-always")
+                            .label("Back")
+                            .with_size(self.size())
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choosing = false;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -712,6 +789,8 @@ impl Render for RequestCard {
             PermissionKind::Plan => format!("{agent} has a plan ready"),
         };
         let why = self.here.as_ref().and_then(|here| here.why.clone());
+        let kept = self.here.as_ref().and_then(|here| here.kept);
+        let kept = kept.filter(|_| self.danger.is_none());
         let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
         arriving(v_flex(), self.came, window, cx)
             .min_h_0()
@@ -770,6 +849,9 @@ impl Render for RequestCard {
                     .child(format!("This can destroy something: {reason}"))
             }))
             .map(|this| {
+                if self.is_only_shown {
+                    return this;
+                }
                 if self.choosing {
                     return this.child(self.always(cx));
                 }
@@ -777,6 +859,7 @@ impl Render for RequestCard {
                     this.child(Input::new(&self.feedback).with_size(self.size()))
                 })
                 .child(self.buttons(kind, is_answered, cx))
+                .children(kept.map(|kept| self.quiet(kept, cx)))
             })
     }
 }
@@ -844,10 +927,12 @@ impl RequestCard {
                     .when(
                         kind == PermissionKind::Tool
                             && self.danger.is_none()
-                            && self.here.is_none(),
+                            && (self.has_rule || !self.further.is_empty()),
                         |this| {
                             this.child(
-                                button("always", "Always allow…")
+                                Button::new("always")
+                                    .with_size(self.size())
+                                    .label("Always allow…")
                                     .disabled(self.sending)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choosing = true;
@@ -1022,6 +1107,8 @@ pub mod tests {
                 why: None,
                 plan: None,
                 lasting: Vec::new(),
+                offers: Value::Null,
+                kept: None,
             };
             let (hub, heard) = (told.hub.clone(), answers.clone());
             let answer: Answering = Rc::new(move |answer, _| heard.borrow_mut().push(answer));
@@ -1140,5 +1227,75 @@ pub mod tests {
         for wrong in ["", "Bash(", "Bash()", "two words", "Bash(x"] {
             assert_eq!(rule(wrong, 0), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn everything_else_an_offer_would_allow_is_written_out() {
+        let mut asked = request("Bash", json!({}));
+        assert!(further(&asked).is_empty());
+        asked.permission_suggestions = json!([
+            {
+                "type": "addRules",
+                "rules": [
+                    { "toolName": "Bash", "ruleContent": "npm test:*" },
+                    { "toolName": "Bash", "ruleContent": "git add:*" },
+                ],
+                "behavior": "allow",
+                "destination": "localSettings",
+            },
+            { "type": "addDirectories", "directories": ["C:/shed"], "destination": "session" },
+            { "type": "setMode", "mode": "acceptEdits", "destination": "session" },
+        ]);
+        let words = further(&asked).into_iter().map(|(words, _)| words);
+        assert_eq!(
+            words.collect::<Vec<_>>(),
+            ["Bash(git add:*)", "Access to C:/shed"]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn what_is_always_allowed_goes_back_with_its_place(cx: &mut TestAppContext) {
+        let told = Told::new("always", cx);
+        let answers = Rc::<RefCell<Vec<Answer>>>::default();
+        let rule = json!({ "toolName": "Bash", "ruleContent": "npm test:*" });
+        let asked = Asked {
+            key: "1".to_owned(),
+            kind: PermissionKind::Tool,
+            tool: "Bash".to_owned(),
+            input: json!({ "command": "npm test > ../shed/log" }),
+            why: None,
+            plan: None,
+            lasting: Vec::new(),
+            offers: json!([
+                { "type": "addRules", "rules": [rule], "behavior": "allow", "destination": "localSettings" },
+                { "type": "addDirectories", "directories": ["C:/shed"], "destination": "session" },
+            ]),
+            kept: None,
+        };
+        let (hub, heard) = (told.hub.clone(), answers.clone());
+        let answer: Answering = Rc::new(move |answer, _| heard.borrow_mut().push(answer));
+        let card = told.cx.update(|window, cx| {
+            let about = (Agent::Claude, "gate".to_owned(), None);
+            cx.new(|cx| RequestCard::here(hub, asked, about, answer, window, cx))
+        });
+        let permissions = card.update(told.cx, |card, cx| {
+            assert_eq!((card.scope, card.has_rule), (1, true));
+            card.scope = 2;
+            card.permissions(cx)
+        });
+        let place = "projectSettings";
+        let expected = vec![
+            json!({ "type": "addRules", "rules": [rule], "behavior": "allow", "destination": place }),
+            json!({ "type": "addDirectories", "directories": ["C:/shed"], "destination": place }),
+        ];
+        assert_eq!(permissions.as_ref(), Some(&expected));
+        std::thread::sleep(SETTLE + Duration::from_millis(50));
+        card.update(told.cx, |card, cx| {
+            let permissions = permissions.unwrap();
+            card.decide(Decision::AllowAlways { permissions }, cx);
+        });
+        assert_eq!(answers.borrow_mut().pop(), Some(Answer::Rules(expected)));
+        drop(card);
+        told.end();
     }
 }

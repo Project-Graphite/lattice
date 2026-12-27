@@ -777,7 +777,7 @@ impl Preferences {
             .child(
                 self.hub
                     .switch("Closing its tab", |now| &mut now.keep_closed, cx)
-                    .child("Keep an agent at work running, without asking"),
+                    .child("Keep an agent at work, or what it started, running without asking"),
             )
             .children(claude.then(|| {
                 setting("Put idle sessions to sleep").child(self.hub.choice(
@@ -789,7 +789,7 @@ impl Preferences {
             .child(
                 self.hub
                     .switch("Keep the PC awake", |now| &mut now.keep_awake, cx)
-                    .child("While an agent works"),
+                    .child("While an agent works or something it started still runs"),
             );
         if !beacon {
             return vec![sessions.into_any_element(), arguments.into_any_element()];

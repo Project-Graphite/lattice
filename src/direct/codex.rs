@@ -4,14 +4,14 @@ use super::{
     refused, text, unnamed,
 };
 use crate::agents::edits::Kind;
-use crate::agents::steps::{self, Ending};
-use crate::agents::{Agent, options, prompts};
+use crate::agents::steps::{self, Ending, Step};
+use crate::agents::{Agent, options, prompts, work};
 use crate::risk;
 use crate::wsl;
 use beacon_core::PermissionKind;
 use regex::{Captures, Regex};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -79,12 +79,18 @@ enum Asking {
     Resume,
     Models,
     Skills,
-    Background,
+    Background(Option<String>),
     Sandbox,
     Setup,
     Message(Option<String>),
-    Order { id: String, begins: bool },
+    Order {
+        id: String,
+        begins: bool,
+        stops: Vec<String>,
+    },
     Change,
+    StopTask(String),
+    Retry(String, Value),
 }
 
 pub(super) enum Reply {
@@ -118,6 +124,12 @@ pub struct Codex {
     skills: Option<Vec<(String, String)>>,
     later: VecDeque<Command>,
     background: usize,
+    running: Vec<(String, String)>,
+    helpers: HashMap<String, String>,
+    stopped: HashSet<String>,
+    ends: HashMap<String, Step>,
+    commands: HashSet<String>,
+    denied: HashMap<String, Value>,
     turn: Option<String>,
     is_busy: bool,
     is_stopping: bool,
@@ -192,6 +204,26 @@ pub(super) fn complaint(error: &Value) -> String {
     match error["additionalDetails"].as_str() {
         Some(more) => format!("{said}: {more}"),
         None => said.to_owned(),
+    }
+}
+
+fn snake(name: &str) -> String {
+    let letters = name.chars().flat_map(|letter| {
+        let gap = letter.is_ascii_uppercase().then_some('_');
+        gap.into_iter().chain([letter.to_ascii_lowercase()])
+    });
+    letters.collect()
+}
+
+fn in_snake_case(name: &str, value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, field)| (snake(name), in_snake_case(name, field)))
+            .collect(),
+        Value::Array(items) => items.iter().map(|item| in_snake_case(name, item)).collect(),
+        Value::String(word) if ["type", "source", "protocol"].contains(&name) => snake(word).into(),
+        other => other.clone(),
     }
 }
 
@@ -479,10 +511,10 @@ impl Codex {
         self.ask(Asking::Skills, "skills/list", folder, out);
     }
 
-    fn ask_background(&mut self, out: &mut Out) {
+    fn ask_background(&mut self, stops: Option<String>, out: &mut Out) {
         let thread = json!({"threadId": self.id});
         self.ask(
-            Asking::Background,
+            Asking::Background(stops),
             "thread/backgroundTerminals/list",
             thread,
             out,
@@ -609,7 +641,7 @@ impl Codex {
                 }));
                 self.go_on(out);
             }
-            Asking::Background => {
+            Asking::Background(stops) => {
                 let count = list(&result["data"]).count();
                 if mem::replace(&mut self.background, count) != count {
                     out.tell(Event::Status(Status {
@@ -617,20 +649,47 @@ impl Codex {
                         ..Status::default()
                     }));
                 }
+                let running = list(&result["data"]).filter_map(|one| {
+                    Some((one["itemId"].as_str()?.to_owned(), text(&one["processId"])))
+                });
+                let running = running.collect::<Vec<_>>();
+                let mut known = running.iter();
+                let known = known.find(|(item, _)| Some(item) == stops.as_ref());
+                let known = known.cloned();
+                if self.running != running || stops.is_some() {
+                    self.running.clone_from(&running);
+                    out.tell(Event::Background(running));
+                }
+                if let Some((item, process)) = known {
+                    let params = json!({"threadId": self.id, "processId": process});
+                    let method = "thread/backgroundTerminals/terminate";
+                    self.ask(Asking::StopTask(item), method, params, out);
+                }
             }
             Asking::Sandbox => out.tell(Event::Sandbox(match result["status"].as_str() {
                 Some("notConfigured") => Some(Sandbox::Missing),
                 Some("updateRequired") => Some(Sandbox::Outdated),
                 _ => None,
             })),
+            Asking::StopTask(id) => {
+                self.end(id, result["terminated"] == true, out);
+                self.ask_background(None, out);
+            }
+            Asking::Retry(id, _) => out.tell(Event::Allowed(id)),
             Asking::Message(_) => {
                 self.over.take_if(|(turn, _)| *turn != result["turn"]["id"]);
                 self.rest(out);
             }
-            Asking::Order { id, begins } => {
+            Asking::Order { id, begins, stops } => {
                 out.tell(Event::Taken(id));
                 if !begins {
                     self.no_turn(Ending::Done, out);
+                }
+                if !stops.is_empty() {
+                    self.ask_background(None, out);
+                }
+                for id in stops {
+                    self.end(id, true, out);
                 }
             }
             Asking::Setup | Asking::Change => {}
@@ -659,7 +718,10 @@ impl Codex {
                 out.events.extend(id.map(Event::Refused));
                 self.no_turn(Ending::Failed, out);
             }
-            Asking::Order { id, .. } => {
+            Asking::Order { id, stops, .. } => {
+                for id in stops {
+                    self.end(id, false, out);
+                }
                 out.tell(Event::Problem(format!("This did not work: {problem}")));
                 out.tell(Event::Refused(id));
                 self.no_turn(Ending::Failed, out);
@@ -680,8 +742,28 @@ impl Codex {
                 self.go_on(out);
             }
             Asking::Models => self.go_on(out),
+            Asking::StopTask(id) | Asking::Background(Some(id)) => {
+                self.end(id, false, out);
+                out.tell(Event::Problem(format!(
+                    "It could not be stopped: {problem}"
+                )));
+            }
+            Asking::Retry(id, event) => {
+                self.denied.insert(id, event);
+                out.tell(Event::Problem(format!(
+                    "It could not be allowed: {problem}"
+                )));
+            }
             Asking::Setup => self.not_set_up(problem, out),
-            Asking::Background | Asking::Sandbox => {}
+            Asking::Background(None) | Asking::Sandbox => {}
+        }
+    }
+
+    fn end(&mut self, id: String, is_stopped: bool, out: &mut Out) {
+        if let Some(step) = self.ends.remove(&id) {
+            tell_step(step, is_stopped, out);
+        } else if is_stopped {
+            self.stopped.insert(id);
         }
     }
 
@@ -715,6 +797,9 @@ impl Codex {
             }
             Command::Answer { .. }
             | Command::Stop
+            | Command::StopTask(_)
+            | Command::Retry { .. }
+            | Command::Seen { .. }
             | Command::Look
             | Command::Front(_)
             | Command::FrontForForms(_)
@@ -830,10 +915,16 @@ impl Codex {
                 out.tell(Event::Settled(key));
             }
         }
-        if params["threadId"]
-            .as_str()
-            .is_some_and(|thread| thread != self.id)
+        if let Some(thread) = params["threadId"].as_str()
+            && thread != self.id
         {
+            if method == "turn/started" {
+                let turn = text(&params["turn"]["id"]);
+                self.helpers.insert(thread.to_owned(), turn);
+            } else if method == "turn/completed" {
+                self.helpers.remove(thread);
+                out.tell(Event::StillRuns(self.helpers.len()));
+            }
             return;
         }
         let goes_on = method.starts_with("item/") || method == "turn/completed";
@@ -873,6 +964,7 @@ impl Codex {
                 });
             }
             "item/commandExecution/outputDelta" => out.tell(Event::Printed { id: at, piece }),
+            "turn/plan/updated" => out.tell(Event::Todos(work::todos(&params["plan"]))),
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
                 out.tell(Event::Status(Status {
@@ -926,8 +1018,41 @@ impl Codex {
                 let problem = params["error"].as_str().unwrap_or("Codex did not say why");
                 self.not_set_up(problem, out);
             }
+            "item/autoApprovalReview/completed" => {
+                let why = text(&params["review"]["rationale"]);
+                let is_told = match params["review"]["status"].as_str() {
+                    Some("approved") => true,
+                    Some("denied") => self.blocked(params, out),
+                    _ => false,
+                };
+                let is_said = |said: &mut String| !why.is_empty() && said.contains(&why);
+                if is_told && self.said.take_if(is_said).is_some() {
+                    out.tell(Event::Problem(String::new()));
+                }
+            }
             _ => {}
         }
+    }
+
+    fn blocked(&mut self, params: &Value, out: &mut Out) -> bool {
+        let mut event = params["review"].clone();
+        for name in ["turnId", "targetItemId", "startedAtMs", "completedAtMs"] {
+            event[name] = params[name].clone();
+        }
+        event["id"] = params["reviewId"].clone();
+        event["decisionSource"] = params["decisionSource"].clone();
+        event["action"] = params["action"].clone();
+        let mut running = self.commands.iter().cloned();
+        let only = running.next().filter(|_| running.next().is_none());
+        let Some(id) = params["targetItemId"].as_str().map(str::to_owned).or(only) else {
+            return false;
+        };
+        self.denied.insert(id.clone(), in_snake_case("", &event));
+        out.tell(Event::Blocked {
+            id,
+            why: text(&event["rationale"]),
+        });
+        true
     }
 
     fn complain(&mut self, error: &Value, out: &mut Out) {
@@ -950,8 +1075,11 @@ impl Codex {
             _ => Ending::Done,
         };
         self.over = Some((turn["id"].clone(), ending));
+        if !self.helpers.is_empty() {
+            out.tell(Event::StillRuns(self.helpers.len()));
+        }
         self.rest(out);
-        self.ask_background(out);
+        self.ask_background(None, out);
     }
 
     fn is_sending(&self) -> bool {
@@ -1035,10 +1163,26 @@ impl Codex {
             (kind, _) => {
                 if let Some(mut step) = steps::codex_item(item) {
                     step.at_ms = item["startedAtMs"].as_u64();
-                    out.tell(Event::Step(step));
+                    let mut asked = self.asked.values();
+                    let is_ending = asked.any(|what| match what {
+                        Asking::StopTask(id) => *id == step.id,
+                        Asking::Order { stops, .. } => stops.contains(&step.id),
+                        _ => false,
+                    });
+                    if is_over && is_ending {
+                        self.ends.insert(step.id.clone(), step);
+                    } else {
+                        let is_stopped = is_over && self.stopped.remove(&step.id);
+                        tell_step(step, is_stopped, out);
+                    }
                 }
-                if kind == Some("commandExecution") && is_over && !self.is_busy {
-                    self.ask_background(out);
+                if kind == Some("commandExecution") && !is_over {
+                    self.commands.insert(at);
+                } else if kind == Some("commandExecution") {
+                    self.commands.remove(&at);
+                    if !self.is_busy {
+                        self.ask_background(None, out);
+                    }
                 }
             }
         }
@@ -1076,10 +1220,19 @@ impl Codex {
             Reply::Choice { lasting, .. } => (PermissionKind::Tool, lasting.as_slice()),
             _ => (PermissionKind::Question, &[][..]),
         };
-        let lasting = lasting.iter();
+        let is_kept = lasting
+            .iter()
+            .any(|(key, ..)| ["always", "host"].contains(&key.as_str()));
         out.tell(Event::Asks(Asked {
             why,
+            kept: is_kept.then_some(match method {
+                "mcpServer/elicitation/request" => {
+                    "Always allowed is kept in config.toml, the settings of Codex"
+                }
+                _ => "Always allowed is kept in rules/default.rules of Codex, for every project",
+            }),
             lasting: lasting
+                .iter()
                 .map(|(key, label, _)| (key.clone(), label.clone()))
                 .collect(),
             ..Asked::new(&id.to_string(), kind, &tool, input)
@@ -1295,8 +1448,13 @@ impl Codex {
             }
             self.is_stopping = false;
             params["threadId"] = self.id.as_str().into();
-            let begins = !["thread/name/set", "thread/backgroundTerminals/clean"].contains(&method);
-            self.ask(Asking::Order { id, begins }, method, params, out);
+            let stops = self.running.iter().map(|(item, _)| item.clone());
+            let order = Asking::Order {
+                id,
+                begins: !["thread/name/set", "thread/backgroundTerminals/clean"].contains(&method),
+                stops: stops.filter(|_| first == "/stop").collect(),
+            };
+            self.ask(order, method, params, out);
             return;
         }
         let mut input = pictures
@@ -1335,6 +1493,14 @@ fn reviewed(what: &str) -> Value {
         }
         _ => json!({"type": "custom", "instructions": what}),
     }
+}
+
+fn tell_step(mut step: Step, is_stopped: bool, out: &mut Out) {
+    if is_stopped && let Some(outcome) = &mut step.outcome {
+        (outcome.ending, outcome.code) = (Ending::Stopped, None);
+        outcome.is_final = true;
+    }
+    out.tell(Event::Step(step));
 }
 
 fn applied(wanted: &Status, is_applied: bool, out: &mut Out) {
@@ -1390,13 +1556,32 @@ impl Protocol for Codex {
                     self.ask(Asking::Change, "thread/settings/update", params, out);
                 }
             }
+            Command::StopTask(id) => match self.helpers.get(&id) {
+                Some(turn) => {
+                    let params = json!({"threadId": id, "turnId": turn});
+                    self.ask(Asking::StopTask(id), "turn/interrupt", params, out);
+                }
+                None => self.ask_background(Some(id), out),
+            },
+            Command::Retry { id, .. } => {
+                if let Some(event) = self.denied.remove(&id) {
+                    let params = json!({"threadId": self.id, "event": event});
+                    self.ask(
+                        Asking::Retry(id, event),
+                        "thread/approveGuardianDeniedAction",
+                        params,
+                        out,
+                    );
+                }
+            }
             Command::SetUpSandbox { as_admin } => {
                 let mode = if as_admin { "elevated" } else { "unelevated" };
                 let how = json!({"mode": mode, "cwd": self.folder});
                 self.ask(Asking::Setup, "windowsSandbox/setupStart", how, out);
                 out.tell(Event::Sandbox(Some(Sandbox::SettingUp)));
             }
-            Command::Look
+            Command::Seen { .. }
+            | Command::Look
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)
@@ -2657,6 +2842,298 @@ mod tests {
             talk.refuse("windowsSandbox/setupStart", "You said no"),
             failed
         );
+    }
+
+    #[test]
+    fn the_plan_and_what_runs_are_told_and_each_can_be_stopped() {
+        let mut talk = Talk::open();
+        let mut shown = Conversation::default();
+        let plan = json!({"explanation": null, "plan": [
+            {"step": "Oil the hinge", "status": "completed"},
+            {"step": "Paint the gate", "status": "inProgress"}]});
+        let running = json!({"type": "commandExecution", "id": "c1", "command": "npm run dev",
+            "commandActions": [], "status": "inProgress"});
+        for event in talk.hear(&[
+            began("a"),
+            told("turn/plan/updated", plan),
+            started(running),
+        ]) {
+            shown.hear(event);
+        }
+        assert_eq!(shown.tasks(), (1, 2));
+        talk.hear(&[done("a", "completed")]);
+        let list = "thread/backgroundTerminals/list";
+        let runs = json!({"data": [{"itemId": "c1", "processId": "7"}]});
+        for event in talk.answer(list, runs) {
+            shown.hear(event);
+        }
+        let printed = |piece: &str| {
+            told(
+                "item/commandExecution/outputDelta",
+                json!({"itemId": "c1", "delta": piece}),
+            )
+        };
+        for event in talk.hear(&[printed("ready\n")]) {
+            shown.hear(event);
+        }
+        let step = shown.steps().next().unwrap().clone();
+        assert_eq!(step.background().unwrap().id, "7");
+        assert!(step.is_in_background() && step.printed == "ready\n");
+        talk.obey(Command::StopTask("c1".to_owned()));
+        talk.answer(list, json!({"data": [{"itemId": "c1", "processId": "7"}]}));
+        assert_eq!(
+            talk.last()["method"],
+            "thread/backgroundTerminals/terminate"
+        );
+        assert_eq!(talk.last()["params"]["processId"], "7");
+        for event in talk.hear(&[told(
+            "item/completed",
+            json!({"item": {"type": "commandExecution", "id": "c1", "command": "npm start",
+                "status": "failed", "exitCode": 1}}),
+        )]) {
+            shown.hear(event);
+        }
+        for event in talk.answer(
+            "thread/backgroundTerminals/terminate",
+            json!({"terminated": true}),
+        ) {
+            shown.hear(event);
+        }
+        for event in talk.answer(list, json!({"data": []})) {
+            shown.hear(event);
+        }
+        let step = shown.steps().next().unwrap().clone();
+        assert!(!step.is_in_background() && step.ending() == Some(Ending::Stopped));
+        assert_eq!(step.outcome.unwrap().code, None);
+
+        let helper = |method: &str| json!({"method": method, "params": {"threadId": "h1", "turn": {"id": "t9"}}});
+        talk.hear(&[helper("turn/started")]);
+        talk.obey(Command::StopTask("h1".to_owned()));
+        assert_eq!(talk.last()["method"], "turn/interrupt");
+        assert_eq!(
+            talk.last()["params"],
+            json!({"threadId": "h1", "turnId": "t9"})
+        );
+        assert_eq!(
+            talk.refuse("turn/interrupt", "no turn"),
+            [Event::Problem(
+                "It could not be stopped: no turn".to_owned()
+            )]
+        );
+    }
+
+    fn command(id: &str, status: &str, code: Option<i64>) -> Value {
+        json!({"type": "commandExecution", "id": id, "command": "npm run dev",
+            "commandActions": [], "status": status, "exitCode": code})
+    }
+
+    #[test]
+    fn only_a_confirmed_stop_changes_how_a_command_ended() {
+        let (list, stop) = (
+            "thread/backgroundTerminals/list",
+            "thread/backgroundTerminals/terminate",
+        );
+        let ended = || completed(command("c1", "failed", Some(1)));
+        let ways = [
+            (json!({"result": {"terminated": true}}), Ending::Stopped),
+            (json!({"result": {"terminated": false}}), Ending::Failed),
+            (json!({"error": {"message": "gone"}}), Ending::Failed),
+        ];
+        for (answer, ending) in ways {
+            for is_early in [true, false] {
+                let mut talk = Talk::open();
+                talk.hear(&[began("a"), started(command("c1", "inProgress", None))]);
+                talk.hear(&[done("a", "completed")]);
+                let runs = json!({"data": [{"itemId": "c1", "processId": "7"}]});
+                talk.answer(list, runs.clone());
+                talk.obey(Command::StopTask("c1".to_owned()));
+                talk.answer(list, runs);
+                let told = if is_early {
+                    assert_eq!(talk.hear(&[ended()]), []);
+                    talk.back(stop, answer.clone())
+                } else {
+                    talk.back(stop, answer.clone());
+                    talk.hear(&[ended()])
+                };
+                let Event::Step(step) = &told[0] else {
+                    panic!("the end of the command is not told");
+                };
+                assert_eq!(step.ending(), Some(ending));
+                let outcome = step.outcome.as_ref().unwrap();
+                assert_eq!(outcome.code, (ending == Ending::Failed).then_some(1));
+                assert_eq!(outcome.is_final, ending == Ending::Stopped);
+            }
+        }
+    }
+
+    #[test]
+    fn a_confirmed_stop_of_all_commands_changes_how_they_ended() {
+        let list = "thread/backgroundTerminals/list";
+        let clean = "thread/backgroundTerminals/clean";
+        for (answer, ending) in [
+            (json!({"result": {}}), Ending::Stopped),
+            (json!({"error": {"message": "gone"}}), Ending::Failed),
+        ] {
+            let mut talk = Talk::open();
+            talk.hear(&[began("a"), started(command("c1", "inProgress", None))]);
+            talk.hear(&[done("a", "completed")]);
+            talk.answer(list, json!({"data": [{"itemId": "c1", "processId": "7"}]}));
+            talk.send("m1", "/stop");
+            assert_eq!(
+                talk.hear(&[completed(command("c1", "failed", Some(1)))]),
+                []
+            );
+            let told = talk.back(clean, answer);
+            let mut ends = told.iter().filter_map(|event| match event {
+                Event::Step(step) => step.ending(),
+                _ => None,
+            });
+            assert_eq!(ends.next(), Some(ending));
+        }
+    }
+
+    #[test]
+    fn helpers_that_go_on_after_the_turn_are_told() {
+        let mut talk = Talk::open();
+        let helper = |method: &str| json!({"method": method, "params": {"threadId": "h1", "turn": {"id": "t9"}}});
+        talk.hear(&[began("a"), helper("turn/started")]);
+        let told = talk.hear(&[done("a", "completed")]);
+        assert!(told.contains(&Event::StillRuns(1)));
+        assert_eq!(
+            talk.hear(&[helper("turn/completed")]),
+            [Event::StillRuns(0)]
+        );
+    }
+
+    #[test]
+    fn what_a_blocked_step_says_is_not_said_above_the_box_too() {
+        let review = |status: &str| {
+            told(
+                "item/autoApprovalReview/completed",
+                json!({"turnId": "a", "reviewId": "r1", "targetItemId": null,
+                    "review": {"status": status, "rationale": "It pushes by force"},
+                    "action": {"type": "command"}}),
+            )
+        };
+        let warning = told(
+            "guardianWarning",
+            json!({"message": "Automatic approval review denied (risk: high): It pushes by force"}),
+        );
+        for (status, has_step, is_said_once) in [
+            ("denied", true, true),
+            ("denied", false, false),
+            ("approved", false, true),
+            ("timedOut", true, false),
+        ] {
+            let mut talk = Talk::open();
+            talk.hear(&[began("a")]);
+            if has_step {
+                talk.hear(&[started(command("c1", "inProgress", None))]);
+            }
+            let events = talk.hear(&[warning.clone(), review(status)]);
+            assert_eq!(events.last() == Some(&problem("")), is_said_once);
+        }
+    }
+
+    #[test]
+    fn what_the_live_list_does_not_know_is_not_stopped() {
+        let mut talk = Talk::open();
+        let list = "thread/backgroundTerminals/list";
+        for id in ["c0", "7"] {
+            talk.obey(Command::StopTask(id.to_owned()));
+            assert_eq!(talk.last()["method"], list);
+            let runs = json!({"data": [{"itemId": "c1", "processId": "7"}]});
+            let running = vec![("c1".to_owned(), "7".to_owned())];
+            assert!(
+                talk.answer(list, runs)
+                    .contains(&Event::Background(running))
+            );
+            assert_eq!(talk.last()["method"], list);
+        }
+        talk.obey(Command::StopTask("c1".to_owned()));
+        talk.answer(list, json!({"data": [{"itemId": "c1", "processId": "8"}]}));
+        assert_eq!(talk.last()["params"]["processId"], "8");
+    }
+
+    #[test]
+    fn what_the_reviewer_refused_can_be_allowed_once_more() {
+        let mut talk = Talk::open();
+        let running = json!({"type": "commandExecution", "id": "c2", "command": "npm install",
+            "commandActions": [], "status": "inProgress"});
+        talk.hear(&[began("a"), started(running)]);
+        let review = |status: &str, item: Value, action: Value| {
+            told(
+                "item/autoApprovalReview/completed",
+                json!({"turnId": "a", "reviewId": "r1", "targetItemId": item,
+                    "startedAtMs": 1, "completedAtMs": 2, "decisionSource": "agent",
+                    "review": {"status": status, "riskLevel": "high",
+                        "userAuthorization": "low", "rationale": "It pushes by force"},
+                    "action": action}),
+            )
+        };
+        let push = json!({"type": "command", "source": "unifiedExec",
+            "command": "git push --force", "cwd": "C:\\orchard"});
+        let reach = json!({"type": "networkAccess", "target": "https://a.com:443",
+            "host": "a.com", "protocol": "socks5Tcp", "port": 443});
+        let blocked = |id: &str| Event::Blocked {
+            id: id.to_owned(),
+            why: "It pushes by force".to_owned(),
+        };
+        assert_eq!(
+            talk.hear(&[
+                review("approved", json!("c0"), push.clone()),
+                review("denied", json!("c1"), push),
+                review("denied", Value::Null, reach),
+            ]),
+            [blocked("c1"), blocked("c2")]
+        );
+        let approve = "thread/approveGuardianDeniedAction";
+        let retry = |id: &str| Command::Retry {
+            id: id.to_owned(),
+            words: "Once more".to_owned(),
+        };
+        assert_eq!(talk.obey(retry("c1")), []);
+        assert_eq!(talk.last()["method"], "thread/approveGuardianDeniedAction");
+        assert_eq!(
+            talk.last()["params"],
+            json!({"threadId": "t1", "event": {
+                "id": "r1", "turn_id": "a", "target_item_id": "c1",
+                "started_at_ms": 1, "completed_at_ms": 2, "decision_source": "agent",
+                "status": "denied", "risk_level": "high", "user_authorization": "low",
+                "rationale": "It pushes by force",
+                "action": {"type": "command", "source": "unified_exec",
+                    "command": "git push --force", "cwd": "C:\\orchard"}}})
+        );
+        assert_eq!(
+            talk.answer(approve, json!({})),
+            [Event::Allowed("c1".to_owned())]
+        );
+        talk.obey(retry("c2"));
+        let event = &talk.last()["params"]["event"];
+        assert_eq!(event["action"]["type"], "network_access");
+        assert_eq!(event["action"]["protocol"], "socks5_tcp");
+        assert_eq!(
+            talk.refuse(approve, "too late"),
+            [Event::Problem(
+                "It could not be allowed: too late".to_owned()
+            )]
+        );
+        let known = talk.sent.len();
+        talk.obey(retry("c1"));
+        assert_eq!(talk.sent.len(), known);
+        talk.obey(retry("c2"));
+        assert_eq!(
+            talk.last()["params"]["event"]["target_item_id"],
+            Value::Null
+        );
+        assert_eq!(talk.sent.len(), known + 1);
+
+        let other = || command("c3", "inProgress", None);
+        talk.hear(&[started(other())]);
+        let unsure = || review("denied", Value::Null, json!({"type": "networkAccess"}));
+        assert_eq!(talk.hear(&[unsure()]), []);
+        talk.hear(&[completed(command("c2", "completed", Some(0)))]);
+        assert_eq!(talk.hear(&[unsure()]), [blocked("c3")]);
     }
 
     #[test]

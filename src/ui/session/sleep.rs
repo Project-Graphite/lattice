@@ -51,6 +51,7 @@ impl SessionTab {
             && !hub.is_typing(id, cx)
             && !is_told
             && !runs_a_command
+            && !self.still_runs(cx)
             && self.direct.left.is_none_or(|left| left == 0)
     }
 
@@ -272,6 +273,7 @@ fn in_its_window<R>(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::agents::steps::Ending;
     use crate::direct::{Event, Status};
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::link::tests::Wire;
@@ -305,6 +307,35 @@ pub(super) mod tests {
             })
         });
         tab.read_with(told.cx, |tab, _| tab.terminal.clone().unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn what_still_runs_keeps_the_session_and_the_pc_awake(cx: &mut TestAppContext) {
+        let mut told = Told::new("still-runs", cx);
+        let hub = told.hub.clone();
+        let terminal = told.cx.update(|_, cx| {
+            let settings = hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        show_a_prompt(told.cx, &terminal, "");
+        hub.update(told.cx, |hub, _| hub.settings.keep_awake = true);
+        let mut after = |events: &[Event]| {
+            wire.say(&mut told, events.iter().cloned());
+            let can_sleep = wire.tab.read_with(told.cx, |tab, cx| tab.can_sleep(cx));
+            (can_sleep, hub.read_with(told.cx, |hub, _| hub.is_awake))
+        };
+        let over = Event::Over(Ending::Done);
+        let left = |count| Event::Left(Some(count));
+        let still = |count| Event::StillRuns(count);
+        assert_eq!(after(&[Event::Ready, Event::Began]), (false, true));
+        assert_eq!(after(&[left(2), still(1), over]), (false, true));
+        assert_eq!(after(&[Event::Ended("b1".to_owned())]), (false, false));
+        assert_eq!(after(&[left(0), still(0)]), (true, false));
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal, hub));
+        told.end();
     }
 
     #[gpui_kit::test]

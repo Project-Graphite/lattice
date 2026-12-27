@@ -38,11 +38,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(View::Session(view)) = self.view(tab) else {
+            return;
+        };
+        let stops = view.read(cx).closing_stops(cx).unwrap_or_default();
         self.ask(
             "Close this tab?",
-            "The agent is still working. It can go on without a tab until you close \
-             Lattice, or stop now and continue later."
-                .into(),
+            format!(
+                "{stops} It can go on without a tab until you close Lattice, or stop now \
+                 and continue later."
+            )
+            .into(),
             [
                 (
                     "Stop it".into(),

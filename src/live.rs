@@ -67,6 +67,14 @@ pub struct LiveSession {
     pub headless: bool,
     pub beacon: Option<InBeacon>,
     pub wsl: Option<InWsl>,
+    pub lattice: Option<InLattice>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InLattice {
+    pub needs: Option<&'static str>,
+    pub about: Option<String>,
+    pub is_alone: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -127,7 +135,8 @@ pub struct Live {
 
 impl Live {
     pub fn alerts(&self) -> bool {
-        self.config.is_some() || self.sessions.iter().any(|session| session.wsl.is_some())
+        let is_told = |session: &LiveSession| session.wsl.is_some() || session.lattice.is_some();
+        self.config.is_some() || self.sessions.iter().any(is_told)
     }
 
     pub fn asking(&self, key: &str) -> Option<&LiveSession> {
@@ -349,6 +358,7 @@ fn live_session(session: &Session) -> LiveSession {
             result: said.as_deref().and_then(first_line),
         }),
         wsl: None,
+        lattice: None,
     }
 }
 
@@ -423,6 +433,7 @@ fn from_its_file(running: Running) -> LiveSession {
             .is_some_and(|entry| entry.starts_with("sdk")),
         beacon: None,
         wsl: None,
+        lattice: None,
     }
 }
 
@@ -602,6 +613,7 @@ mod tests {
             headless: false,
             beacon: None,
             wsl: None,
+            lattice: None,
         }
     }
 

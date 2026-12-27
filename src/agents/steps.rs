@@ -1,9 +1,11 @@
 use super::edits::{self, Did, Kind, Line, Part};
 use super::text;
+use super::work::{self, Background, Progress, Settled, Todo};
 use crate::base64;
 use crate::log_text::plain;
 use serde_json::Value;
 use similar::TextDiff;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const DETAIL_CHARS: usize = 4_000;
@@ -13,6 +15,13 @@ const OUTPUT_END: usize = 16_000;
 const CHANGED_LINES: usize = 600;
 const LARGEST_PICTURE: usize = 12 * 1024 * 1024;
 const MAKES_A_PICTURE: &str = "Make an image";
+const HELPERS: [&str; 5] = [
+    "Agent",
+    "Task",
+    "Subagent",
+    "spawn_agent",
+    "invoke_subagent",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Ending {
@@ -47,7 +56,9 @@ pub struct Outcome {
     pub whole: Option<Arc<str>>,
     pub changes: Vec<Change>,
     pub pictures: Vec<Picture>,
+    pub background: Option<Background>,
     pub raw: bool,
+    pub is_final: bool,
 }
 
 impl Outcome {
@@ -80,6 +91,7 @@ pub struct Step {
     pub at_ms: Option<u64>,
     pub changes: Vec<Change>,
     pub printed: String,
+    pub todos: Vec<Todo>,
     pub outcome: Option<Outcome>,
     pub findings: Option<Vec<Finding>>,
 }
@@ -102,14 +114,57 @@ fn findings(input: &Value) -> Option<Vec<Finding>> {
 
 impl Step {
     pub fn new(id: &str, name: &str, input: &Value) -> Self {
+        let todos = match name {
+            "update_plan" => written(input).map_or_else(
+                || work::todos(&input["plan"]),
+                |input| work::todos(&input["plan"]),
+            ),
+            "update_steps" => written(&input["steps"])
+                .map_or_else(|| work::todos(&input["steps"]), |steps| work::todos(&steps)),
+            _ => Vec::new(),
+        };
+        let doing = todos.iter().find(|todo| todo.progress == Progress::Doing);
         Self {
             id: id.to_owned(),
             name: named(name),
-            detail: detail(input),
+            detail: match doing.or(todos.last()) {
+                Some(todo) => todo.text.clone(),
+                None => detail(input),
+            },
+            todos,
             findings: (name == "ReportFindings")
                 .then(|| findings(input))
                 .flatten(),
             ..Self::default()
+        }
+    }
+
+    pub fn is_helper(&self) -> bool {
+        HELPERS.contains(&self.name.as_str())
+    }
+
+    pub fn background(&self) -> Option<&Background> {
+        self.outcome.as_ref()?.background.as_ref()
+    }
+
+    pub fn is_in_background(&self) -> bool {
+        self.background().is_some_and(|task| task.is_running)
+    }
+
+    pub fn settle(&mut self, settled: &Settled) {
+        let Some(outcome) = &mut self.outcome else {
+            return;
+        };
+        let task = outcome.background.as_mut();
+        if let Some(task) = task.filter(|task| task.is_running) {
+            task.is_running = false;
+            outcome.ending = settled.ending;
+            outcome.summary = None;
+            outcome.at_ms = settled.at_ms;
+            outcome.took_ms = settled
+                .at_ms
+                .zip(self.at_ms)
+                .map(|(ended, started)| ended.saturating_sub(started));
         }
     }
 
@@ -145,6 +200,9 @@ impl Step {
             self.printed = newer.printed;
         }
         self.findings = newer.findings.or(self.findings.take());
+        if !newer.todos.is_empty() {
+            self.todos = newer.todos;
+        }
         self.at_ms = self.at_ms.or(newer.at_ms);
         if let Some(outcome) = newer.outcome {
             self.end(outcome);
@@ -152,13 +210,21 @@ impl Step {
     }
 
     pub fn end(&mut self, mut outcome: Outcome) {
-        if outcome.raw && self.outcome.is_some() {
+        let stays = |known: &Outcome| known.is_final || outcome.raw;
+        if self.outcome.as_ref().is_some_and(stays) {
             return;
         }
-        if outcome.output.is_empty() {
-            outcome = outcome.printed(&std::mem::take(&mut self.printed));
+        if outcome.background.is_some() {
+            outcome.whole = None;
+            if self.printed.is_empty() {
+                self.printed = std::mem::take(&mut outcome.output);
+            }
+        } else {
+            if outcome.output.is_empty() {
+                outcome = outcome.printed(&self.printed);
+            }
+            self.printed.clear();
         }
-        self.printed.clear();
         if !outcome.changes.is_empty() {
             self.changes = std::mem::take(&mut outcome.changes);
         }
@@ -389,7 +455,8 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
     let refused = failed
         && (result.as_str() == Some("User rejected tool use")
             || said.starts_with("The user doesn't want to proceed")
-            || said.starts_with("Permission to use"));
+            || said.starts_with("Permission to use")
+            || said.starts_with("Permission for this action was denied"));
     let code = failed.then(|| {
         let after = said.split_once("Exit code ")?.1;
         after.split_whitespace().next()?.parse().ok()
@@ -416,16 +483,25 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
     let edited = changes.iter().any(|change| !change.parts.is_empty()) && printed.is_empty();
+    let background = ["backgroundTaskId", "taskId", "agentId"]
+        .iter()
+        .find_map(|name| result[name].as_str())
+        .filter(|_| {
+            result["backgroundTaskId"].is_string()
+                || result["isAsync"] == true
+                || result["persistent"].is_boolean()
+        })
+        .map(|id| {
+            let log = result["backgroundOutputPath"].as_str();
+            Background::new(id, log.map(PathBuf::from))
+        });
     let shown = match (failed || printed.is_empty(), edited) {
         (_, true) => String::new(),
+        (true, _) if background.is_some() => String::new(),
         (true, false) => said,
         (false, false) => printed.join("\n"),
     };
-    let summary = if result["backgroundTaskId"].is_string() {
-        Some("runs in the background".to_owned())
-    } else if result["isAsync"] == true {
-        Some("works in the background".to_owned())
-    } else if let Some(lines) = result["file"]["numLines"].as_u64() {
+    let summary = if let Some(lines) = result["file"]["numLines"].as_u64() {
         Some(count(lines, "line"))
     } else if let Some(files) = result["numFiles"].as_u64().filter(|files| *files > 0) {
         Some(count(files, "file"))
@@ -452,6 +528,7 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         summary,
         changes,
         pictures: pictures(&block["content"]),
+        background,
         ..Outcome::default()
     }
     .printed(&shown)
@@ -481,9 +558,9 @@ pub fn codex_output(line: &Value) -> Outcome {
         },
         code: code.filter(|code| *code != 0),
         at_ms: text::at_ms(line),
-        summary: head
-            .contains("\nProcess running with session ID ")
-            .then(|| "runs in the background".to_owned()),
+        background: head
+            .split_once("\nProcess running with session ID ")
+            .and_then(|(_, id)| Some(Background::new(id.split_whitespace().next()?, None))),
         raw: true,
         ..Outcome::default()
     }
@@ -548,6 +625,15 @@ fn codex_change(path: &str, change: &Value) -> Option<Change> {
 pub fn codex_parts(diff: &str) -> Vec<Part> {
     let moved = diff.find("\n\nMoved to: ").unwrap_or(diff.len());
     edits::parts(&diff[..moved])
+}
+
+pub fn codex_task(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let words = name.replace('_', " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 pub fn codex_item(item: &Value) -> Option<Step> {
@@ -632,9 +718,16 @@ pub fn codex_item(item: &Value) -> Option<Step> {
             "clock.sleep" => return None,
             other => (other.to_owned(), self::detail(item), said("")),
         },
-        "CollabAgentToolCall" | "SubAgentActivity" => (
+        "SubAgentActivity" => {
+            let path = first(item, ["agent_path", "agentPath"]);
+            if item["kind"] != "started" {
+                return None;
+            }
+            ("Subagent".to_owned(), codex_task(text::of(path)), said(""))
+        }
+        "CollabAgentToolCall" => (
             "Subagent".to_owned(),
-            ["prompt", "agent_path", "agentPath", "tool"]
+            ["prompt", "tool"]
                 .iter()
                 .find_map(|key| item[key].as_str())
                 .unwrap_or_default()
@@ -720,6 +813,11 @@ pub fn antigravity_output(line: &Value) -> Outcome {
     let (started, ended) = (at("Created At:"), at("Completed At:"));
     let first = said.trim_start().lines().next().unwrap_or_default();
     let code = line["exit_code"].as_i64().filter(|code| *code != 0);
+    let background = work::antigravity_background(said);
+    let said = match &background {
+        Some(_) => said.split_once("Log output:").map_or("", |(_, said)| said),
+        None => said,
+    };
     Outcome {
         ending: match line["status"].as_str() {
             _ if first.contains("ser denied permission") => Ending::Refused,
@@ -733,6 +831,7 @@ pub fn antigravity_output(line: &Value) -> Outcome {
             .zip(started)
             .map(|(ended, started)| ended.saturating_sub(started)),
         at_ms: ended,
+        background,
         ..Outcome::default()
     }
     .printed(said)
@@ -773,6 +872,11 @@ mod tests {
             json!({"error":true,"result":"User rejected tool use"}),
         );
         assert_eq!(refused.ending, Ending::Refused);
+        let blocked = result(
+            json!("Permission for this action was denied by the Claude Code auto mode classifier."),
+            json!({"error":true,"result":"Error: Permission for this action was denied"}),
+        );
+        assert_eq!(blocked.ending, Ending::Refused);
         let mut step = Step {
             at_ms: Some(1000),
             ..Step::new("a", "mcp__files__read", &json!({"path":"a"}))

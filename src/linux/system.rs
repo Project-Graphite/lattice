@@ -79,6 +79,10 @@ pub fn shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "bash".to_owned())
 }
 
+pub fn is_remote(_: &Path) -> bool {
+    false
+}
+
 pub fn beacon_is_open() -> bool {
     false
 }

@@ -1,5 +1,6 @@
 use super::saved::Saved;
 use super::steps::{self, Outcome, Picture, Step};
+use super::work::{self, Settled};
 use super::{Agent, text};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -41,6 +42,8 @@ impl Entry {
 struct Found {
     entries: Vec<Entry>,
     outcomes: Vec<(String, Outcome)>,
+    settled: Vec<Settled>,
+    inherits: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -49,10 +52,18 @@ pub struct Transcript {
     pub places: Vec<u64>,
     pub times: Vec<(u64, u64)>,
     pub outcomes: Vec<(String, Outcome)>,
+    pub settled: Vec<(u64, Settled)>,
     pub truncated: bool,
     pub from_the_start: bool,
     pub read_to: u64,
     pub ended: bool,
+}
+
+impl Transcript {
+    pub fn has_news(&self) -> bool {
+        let is_empty = self.entries.is_empty() && self.outcomes.is_empty();
+        !is_empty || !self.settled.is_empty() || self.from_the_start
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,26 +79,43 @@ pub fn read(agent: Agent, path: &Path, from: u64) -> io::Result<Transcript> {
     if from == 0 || size < from {
         Ok(Transcript {
             from_the_start: true,
-            ..part(agent, saved, size.saturating_sub(TAIL_BYTES), size)?
+            ..part(agent, path, saved, size.saturating_sub(TAIL_BYTES), size)?
         })
     } else {
         Ok(Transcript {
             truncated: false,
-            ..part(agent, saved, from, size)?
+            ..part(agent, path, saved, from, size)?
         })
     }
 }
 
 pub fn whole(agent: Agent, path: &Path) -> io::Result<Transcript> {
-    part(agent, Saved::open(agent, path)?, 0, u64::MAX)
+    part(agent, path, Saved::open(agent, path)?, 0, u64::MAX)
 }
 
 pub fn around(agent: Agent, path: &Path, place: u64) -> io::Result<Transcript> {
     let from = place.saturating_sub(TAIL_BYTES / 2);
-    part(agent, Saved::open(agent, path)?, from, from + TAIL_BYTES)
+    part(
+        agent,
+        path,
+        Saved::open(agent, path)?,
+        from,
+        from + TAIL_BYTES,
+    )
 }
 
-fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Transcript> {
+pub fn is_helper(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|folder| folder.ends_with("subagents"))
+}
+
+fn part(
+    agent: Agent,
+    path: &Path,
+    mut saved: Saved,
+    from: u64,
+    until: u64,
+) -> io::Result<Transcript> {
     let mut read_to = from.saturating_sub(1);
     saved.go_to(read_to);
     let mut reader = BufReader::new(saved);
@@ -104,9 +132,13 @@ fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Tra
     }
     let ended = reader.fill_buf()?.is_empty();
     let (mut read, mut places, mut times) = (Found::default(), Vec::new(), Vec::new());
+    let mut notes = Vec::new();
     for text in bytes.split_inclusive(|&byte| byte == b'\n') {
-        match serde_json::from_str(&String::from_utf8_lossy(text)) {
-            Ok(line) => {
+        match serde_json::from_str::<Value>(&String::from_utf8_lossy(text)) {
+            Ok(mut line) => {
+                if let Some(line) = line.as_object_mut().filter(|_| is_helper(path)) {
+                    line.insert("isSidechain".to_owned(), false.into());
+                }
                 read_line(agent, &line, &mut read);
                 let is_said = read.entries[places.len()..].iter().any(|entry| {
                     matches!(
@@ -118,6 +150,7 @@ fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Tra
                     times.extend(text::at_ms(&line).map(|at_ms| (read_to, at_ms)));
                 }
                 places.resize(read.entries.len(), read_to);
+                notes.resize(read.settled.len(), read_to);
             }
             Err(_) if !text.ends_with(b"\n") => break,
             Err(_) => {}
@@ -130,6 +163,7 @@ fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Tra
         places,
         times,
         outcomes,
+        settled: notes.into_iter().zip(read.settled).collect(),
         truncated: from > 0,
         from_the_start: false,
         read_to,
@@ -264,6 +298,8 @@ fn claude(line: &Value, read: &mut Found) {
     if line["isMeta"] == true {
         return entries.extend(heard(&line["origin"]));
     }
+    let settled = work::claude_note(line).or_else(|| work::claude_end(line));
+    read.settled.extend(settled);
     let content = &line["message"]["content"];
     match (kind, content) {
         ("user", Value::String(text)) if line["isCompactSummary"] == true => {
@@ -322,6 +358,12 @@ fn claude(line: &Value, read: &mut Found) {
 }
 
 fn codex(line: &Value, read: &mut Found) {
+    if line["type"] == "response_item" {
+        read.inherits = line["metadata"]["inherited_user_message"] == true;
+    }
+    if read.inherits {
+        return;
+    }
     let entries = &mut read.entries;
     let item = &line["payload"];
     match (line["type"].as_str(), item["type"].as_str()) {
@@ -426,6 +468,7 @@ fn antigravity(line: &Value, read: &mut Found) {
             let outcome = steps::antigravity_output(line);
             read.outcomes.extend(at.map(|at| (at.to_string(), outcome)));
         }
+        Some("SYSTEM_MESSAGE") => read.settled.extend(work::antigravity_note(line)),
         _ => {}
     }
 }
@@ -636,6 +679,30 @@ mod tests {
         assert_eq!(
             endings(&read.entries),
             [("run_command", "one"), ("read_file", "two")]
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_helper_of_codex_begins_where_its_parent_stopped() {
+        let said = |role: &str, text: &str, inherits: bool| {
+            json!({"type":"response_item","metadata":{"inherited_user_message":inherits},
+                "payload":{"type":"message","role":role,"content":[{"text":text}]}})
+        };
+        let lines = [
+            said("user", "Mend the gate", true),
+            json!({"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}),
+            said("developer", "You help another agent", false),
+            said("assistant", "I found both hinges", false),
+            json!({"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}),
+        ];
+        let (path, read) = written("codex-helper", Agent::Codex, &lines);
+        assert_eq!(
+            read.entries,
+            [
+                Entry::Reply("I found both hinges".to_owned()),
+                Entry::Mark(STOPPED.to_owned())
+            ]
         );
         fs::remove_file(path).unwrap();
     }

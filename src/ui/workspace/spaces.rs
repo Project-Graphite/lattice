@@ -591,7 +591,7 @@ impl Workspace {
         let risky = tabs
             .filter_map(|tab| self.at_risk(tab, cx))
             .collect::<Vec<_>>();
-        let reason = match risky[..] {
+        let reason = match &risky[..] {
             [] => return self.drop_space(id, window, cx),
             [reason] => reason.to_owned(),
             _ => format!(
