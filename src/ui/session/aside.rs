@@ -167,7 +167,7 @@ impl SessionTab {
         let Some(record) = self.record(cx).cloned() else {
             return;
         };
-        let home = self.hub.read(cx).paths.home.clone();
+        let hub = self.hub.read(cx);
         let Some(aside) = &mut self.aside else {
             return;
         };
@@ -179,7 +179,13 @@ impl SessionTab {
         aside.problem = None;
         aside._hearing = None;
         aside.link = None;
-        let left = match aside::ask(&record, question.to_owned(), known.as_deref(), &home) {
+        let left = match aside::ask(
+            &record,
+            question.to_owned(),
+            known.as_deref(),
+            &hub.settings,
+            &hub.paths.home,
+        ) {
             Ok(connection) => {
                 aside.listen(connection, cx);
                 ""

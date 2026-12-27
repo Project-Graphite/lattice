@@ -126,6 +126,28 @@ impl RequestCard {
         let (rule, scope) = suggested(&request);
         let feedback = cx
             .new(|cx| InputState::new(window, cx).placeholder("Say what to do instead (optional)"));
+        let (mut picked, mut other) = (Vec::new(), Vec::new());
+        for question in &questions {
+            let (chosen, written) =
+                question
+                    .default
+                    .iter()
+                    .cloned()
+                    .partition::<Vec<_>, _>(|label| {
+                        question.options.iter().any(|(known, _)| known == label)
+                    });
+            let words = match (question.options.is_empty(), question.is_optional) {
+                (false, _) => "Another answer",
+                (true, false) => "Your answer",
+                (true, true) => "Your answer (optional)",
+            };
+            picked.push(chosen);
+            other.push(cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(words)
+                    .default_value(written.join(", "))
+            }));
+        }
         Self {
             _feedback: cx.subscribe(&feedback, |this, _, event, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -153,11 +175,8 @@ impl RequestCard {
             rule: cx.new(|cx| InputState::new(window, cx).default_value(rule)),
             scope,
             choosing: false,
-            picked: vec![Vec::new(); questions.len()],
-            other: questions
-                .iter()
-                .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Another answer")))
-                .collect(),
+            picked,
+            other,
             feedback,
             questions,
             request,
@@ -350,7 +369,9 @@ impl RequestCard {
     }
 
     fn asks_now(&self) -> usize {
-        let open = self.picked.iter().position(Vec::is_empty);
+        let mut asked = self.picked.iter().zip(&self.questions);
+        let open =
+            asked.position(|(picked, question)| picked.is_empty() && !question.options.is_empty());
         open.unwrap_or(self.picked.len().saturating_sub(1))
     }
 
@@ -570,7 +591,9 @@ impl RequestCard {
                                     }))
                             },
                         ))
-                        .child(Input::new(&self.other[at]).with_size(self.size()))
+                        .when(!question.is_fixed, |this| {
+                            this.child(Input::new(&self.other[at]).with_size(self.size()))
+                        })
                 }))
                 .into_any_element(),
             PermissionKind::Tool => self
@@ -601,9 +624,10 @@ impl Render for RequestCard {
         let kind = self.request.kind;
         let agent = self.here.as_ref().map_or(Agent::Claude, |here| here.agent);
         let agent = agent.name();
+        let asks = self.request.tool_input["from"].as_str().unwrap_or(agent);
         let title = match kind {
             PermissionKind::Tool => format!("Allow {}?", self.request.tool_name),
-            PermissionKind::Question => format!("{agent} has a question"),
+            PermissionKind::Question => format!("{asks} has a question"),
             PermissionKind::Plan => format!("{agent} has a plan ready"),
         };
         let why = self.here.as_ref().and_then(|here| here.why.clone());

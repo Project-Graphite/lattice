@@ -69,6 +69,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `editor.blame` | `false` | Shows who changed the line you are on |
 | `editor.minimap` | `false` | The whole file in small beside the text |
 | `editor.autosave` | `"off"` | `"off"`, `"after_pause"` or `"on_leave"` |
+| `editor.save_before_claude` | `true` | Saves an open file with unsaved text when a Claude Code session you started in Lattice is about to read or change it, and those in the session's folder before it searches or runs a command. It needs `live_view` |
 | `language.format_on_save` | `false` | Tidies a file when you save it |
 | `language.organise_on_save` | `false` | Sorts the imports and removes unused ones when you save |
 | `language.inlay_hints` | `false` | Shows types and parameter names in the code |
@@ -77,6 +78,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `status_line` | `false` | Claude Code sessions you start in Lattice show the model, context and plan limits under the prompt. A status line of your own, in Claude Code's or the project's settings, stays |
 | `open_started` | `false` | A Claude Code or Codex session that starts outside Lattice opens as a tab behind the one you are in |
 | `keep_closed` | `false` | Closing the tab of an agent at work keeps it running without asking, until you close Lattice |
+| `keep_awake` | `false` | Keeps the PC from going to sleep by itself while an agent works. The screen can still turn off |
 | `sleep_after` | `"hour"` | How long a Claude Code session is idle before Lattice ends its program and keeps its tab: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. It needs `live_view`, and a session with work or a wake-up of its own ahead stays awake |
 | `companions` | `"nobody"` | Who walks along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the agents of the round table, `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
 | `notify_needs_you` | `true` | A notification when a session needs you |

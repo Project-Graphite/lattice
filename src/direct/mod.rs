@@ -13,6 +13,8 @@ use beacon_core::PermissionKind;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -51,8 +53,42 @@ pub enum Event {
     Left(Option<u64>),
     Fills(Vec<(String, u64)>),
     Servers(Vec<(String, String)>),
+    Saves {
+        path: Option<String>,
+        until: Until,
+    },
+    Notice(String),
+    Sandbox(Option<Sandbox>),
     Problem(String),
     Gone(Option<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sandbox {
+    Missing,
+    Outdated,
+    SettingUp,
+}
+
+#[derive(Clone, Debug)]
+pub struct Until {
+    #[expect(dead_code)]
+    waits: Sender<()>,
+    pub is_over: Arc<Mutex<bool>>,
+}
+
+impl Until {
+    pub fn new() -> (Self, Receiver<()>) {
+        let (waits, over) = channel();
+        let is_over = Arc::default();
+        (Self { waits, is_over }, over)
+    }
+}
+
+impl PartialEq for Until {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,8 +198,13 @@ pub enum Command {
         answer: Answer,
     },
     Set(Status),
+    SetUpSandbox {
+        as_admin: bool,
+    },
     Look,
     Front(bool),
+    FrontForForms(bool),
+    Unsaved(bool),
     Name(String),
     End,
 }

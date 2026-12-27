@@ -897,7 +897,13 @@ impl Protocol for Antigravity {
             }
             Command::Stop => self.stop(out),
             Command::Answer { key, answer } => self.answer(&key, answer, out),
-            Command::Look | Command::Front(_) | Command::Name(_) | Command::End => {}
+            Command::SetUpSandbox { .. }
+            | Command::Look
+            | Command::Front(_)
+            | Command::FrontForForms(_)
+            | Command::Unsaved(_)
+            | Command::Name(_)
+            | Command::End => {}
         }
     }
 }

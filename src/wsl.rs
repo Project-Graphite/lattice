@@ -195,6 +195,15 @@ pub fn unc(distro: &str, inside: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+pub fn outside(distro: &str, inside: &str) -> PathBuf {
+    let on_windows = inside.strip_prefix("/mnt/").and_then(|rest| {
+        let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        let is_drive = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+        is_drive.then(|| format!(r"{drive}:\{}", rest.replace('/', r"\")).into())
+    });
+    on_windows.unwrap_or_else(|| unc(distro, inside))
+}
+
 pub fn shown(path: &Path) -> String {
     split(path).map_or_else(|| path.display().to_string(), |(_, inside)| inside)
 }
@@ -585,6 +594,11 @@ mod tests {
         assert_eq!(split(Path::new(r"C:\work")), None);
         assert_eq!(inside(Path::new(r"C:\work\app")), "/mnt/c/work/app");
         assert_eq!(inside(project), "/home/me/project");
+        assert_eq!(outside("Ubuntu", "/home/me/project"), project);
+        assert_eq!(outside("Ubuntu", "/mnt/wsl"), unc("Ubuntu", "/mnt/wsl"));
+        for path in ["/mnt/c/work/app", "/mnt/c/work/app/"] {
+            assert_eq!(outside("Ubuntu", path), Path::new(r"C:\work\app"));
+        }
     }
 
     #[cfg(windows)]

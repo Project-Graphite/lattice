@@ -522,11 +522,14 @@ fn recorded(home: &Path) -> impl Iterator<Item = Running> {
         .filter_map(|path| files::json(&path))
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Question {
     pub text: String,
     pub options: Vec<(String, String)>,
     pub several: bool,
+    pub is_optional: bool,
+    pub is_fixed: bool,
+    pub default: Vec<String>,
 }
 
 pub fn questions(request: &PendingDecision) -> Vec<Question> {
@@ -549,6 +552,14 @@ pub fn questions(request: &PendingDecision) -> Vec<Question> {
                 .map(|option| (text(&option["label"]), text(&option["description"])))
                 .collect(),
             several: entry["multiSelect"] == true,
+            is_optional: entry["optional"] == true,
+            is_fixed: entry["fixed"] == true,
+            default: entry["default"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(text)
+                .collect(),
         })
         .collect()
 }
@@ -557,17 +568,22 @@ pub fn answers(questions: &[Question], picked: &[Vec<String>]) -> Option<Map<Str
     questions
         .iter()
         .zip(picked)
+        .filter(|(question, picked)| !question.is_optional || !picked.is_empty())
         .map(|(question, picked)| {
             (!picked.is_empty()).then(|| (question.text.clone(), Value::from(picked.join(", "))))
         })
         .collect::<Option<Map<_, _>>>()
-        .filter(|answers| !answers.is_empty() && picked.len() == questions.len())
+        .filter(|answers| {
+            let can_be_empty = questions.iter().any(|question| question.is_optional);
+            (can_be_empty || !answers.is_empty()) && picked.len() == questions.len()
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::steps::Step;
+    use serde_json::json;
 
     fn session(id: &str, activity: Activity, since_ms: u64) -> LiveSession {
         LiveSession {
@@ -688,6 +704,7 @@ mod tests {
             text: text.to_owned(),
             options: Vec::new(),
             several: true,
+            ..Question::default()
         });
         let picks = |picks: &[&[&str]]| {
             picks
@@ -699,6 +716,21 @@ mod tests {
         let answers = answers(&questions, &picks(&[&["Red", "Blue"], &["L"]])).unwrap();
         assert_eq!(answers["Colour?"], "Red, Blue");
         assert_eq!(answers["Size?"], "L");
+    }
+
+    #[test]
+    fn an_optional_question_can_stay_open() {
+        let question = |text: &str, is_optional| Question {
+            text: text.to_owned(),
+            is_optional,
+            ..Question::default()
+        };
+        let red = vec!["Red".to_owned()];
+        let questions = [question("Colour?", false), question("Size?", true)];
+        assert!(answers(&questions, &[Vec::new(), Vec::new()]).is_none());
+        let given = answers(&questions, &[red, Vec::new()]).unwrap();
+        assert_eq!(Value::Object(given), json!({"Colour?": "Red"}));
+        assert!(answers(&questions[1..], &[Vec::new()]).unwrap().is_empty());
     }
 
     #[test]

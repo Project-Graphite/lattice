@@ -1,13 +1,15 @@
 use super::rpc::{Out, Protocol};
 use super::{
-    Answer, Asked, Command, Event, Model, Offer, Offers, Status, list, offer, questions, refused,
-    text, unnamed,
+    Answer, Asked, Command, Event, Model, Offer, Offers, Sandbox, Status, list, offer, questions,
+    refused, text, unnamed,
 };
 use crate::agents::edits::Kind;
 use crate::agents::steps::{self, Ending};
-use crate::agents::{Agent, options};
+use crate::agents::{Agent, options, prompts};
 use crate::risk;
+use crate::wsl;
 use beacon_core::PermissionKind;
+use regex::{Captures, Regex};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::mem;
@@ -52,7 +54,8 @@ const MODES: [Mode; 4] = [
     },
 ];
 const PLAN: &str = "plan";
-const COMMANDS: [(&str, &str); 4] = [
+const PROMPTS: &str = "prompts:";
+const COMMANDS: [(&str, &str); 5] = [
     (
         "compact",
         "Summarises what was said so far to make room for more",
@@ -61,9 +64,14 @@ const COMMANDS: [(&str, &str); 4] = [
         "review",
         "Reviews the changes that are not committed, or what you write after it",
     ),
+    (
+        "init",
+        "Writes a first AGENTS.md, the guide to this project",
+    ),
     ("rename", "Gives the session the name you write after it"),
     ("stop", "Ends the commands that run in the background"),
 ];
+const FIRST_GUIDE: &str = "Write AGENTS.md in this folder: what someone who has never seen this project must know before changing it. Read the code, the build files and the existing documentation first. Cover how the project is laid out, the exact commands that build, run, test and lint it, the conventions its code really follows, and what is easy to get wrong. Keep it short and about this project only, and leave out what you could not find in it.";
 
 enum Asking {
     Hello,
@@ -72,12 +80,14 @@ enum Asking {
     Models,
     Skills,
     Background,
+    Sandbox,
+    Setup,
     Message(Option<String>),
     Order { id: String, begins: bool },
     Change,
 }
 
-enum Reply {
+pub(super) enum Reply {
     Choice {
         allow: Value,
         lasting: Vec<(String, String, Value)>,
@@ -90,12 +100,15 @@ enum Reply {
     Plan,
 }
 
-type Request = (String, Value, Option<String>, Reply);
+pub(super) type Request = (String, Value, Option<String>, Reply);
 
 #[derive(Default)]
 pub struct Codex {
     id: String,
+    place: PathBuf,
     folder: String,
+    prompts: PathBuf,
+    on_windows: bool,
     now: Status,
     wants: Option<Status>,
     is_ready: bool,
@@ -305,12 +318,22 @@ fn choices(field: &Value) -> Vec<(String, Value)> {
     named.chain(plain).collect()
 }
 
-fn field_question(name: &str, field: &Value) -> String {
-    let title = field["title"].as_str().unwrap_or(name);
-    match field["description"].as_str() {
-        Some(about) => format!("{title}: {about}"),
-        None => title.to_owned(),
+fn asked_for<'a>(
+    fields: impl Iterator<Item = (&'a String, &'a Value)>,
+) -> Vec<(String, &'a String, &'a Value)> {
+    let mut asked = Vec::<(String, _, _)>::new();
+    for (name, field) in fields {
+        let title = field["title"].as_str().unwrap_or(name);
+        let mut question = match field["description"].as_str() {
+            Some(about) => format!("{title}: {about}"),
+            None => title.to_owned(),
+        };
+        while asked.iter().any(|(known, ..)| *known == question) {
+            question = format!("{question} ({name})");
+        }
+        asked.push((question, name, field));
     }
+    asked
 }
 
 fn filled(field: &Value, answer: &str) -> Value {
@@ -328,7 +351,20 @@ fn filled(field: &Value, answer: &str) -> Value {
     }
 }
 
-fn form(params: &Value) -> Option<Request> {
+pub(super) fn filled_in<'a>(
+    fields: impl Iterator<Item = (&'a String, &'a Value)>,
+    answers: &Map<String, Value>,
+) -> Value {
+    let fields = asked_for(fields)
+        .into_iter()
+        .filter_map(|(question, name, field)| {
+            let answer = answers.get(&question)?;
+            Some((name.clone(), filled(field, &text(answer))))
+        });
+    Value::Object(fields.collect())
+}
+
+pub(super) fn form(params: &Value) -> Option<Request> {
     let server = text(&params["serverName"]);
     let message = text(&params["message"]);
     let meta = &params["_meta"];
@@ -341,15 +377,43 @@ fn form(params: &Value) -> Option<Request> {
             meta["tool_description"].as_str().map(str::to_owned),
         ),
         ("form", None) if let Some(fields) = fields => {
-            let asked = questions(fields.iter().map(|(name, field)| {
-                let options = choices(field).into_iter();
-                (
-                    field_question(name, field),
-                    name.clone(),
-                    field["type"] == "array",
-                    options.map(|(label, _)| (label, String::new())).collect(),
-                )
-            }));
+            let mut asked = questions(asked_for(fields.iter()).into_iter().map(
+                |(question, name, field)| {
+                    let options = choices(field).into_iter();
+                    (
+                        question,
+                        name.clone(),
+                        field["type"] == "array",
+                        options.map(|(label, _)| (label, String::new())).collect(),
+                    )
+                },
+            ));
+            let asks = asked["questions"].as_array_mut().into_iter().flatten();
+            for (question, (name, field)) in asks.zip(fields) {
+                let choices = choices(field);
+                let label = |value: &Value| {
+                    let known = choices.iter().find(|(_, known)| known == value);
+                    match known {
+                        Some((label, _)) => Some(label.clone()),
+                        None if choices.is_empty() => Some(
+                            value
+                                .as_str()
+                                .map_or_else(|| value.to_string(), str::to_owned),
+                        ),
+                        None => None,
+                    }
+                };
+                let default = match &field["default"] {
+                    Value::Null => Vec::new(),
+                    Value::Array(values) => values.iter().filter_map(label).collect(),
+                    value => label(value).into_iter().collect(),
+                };
+                let mut required = list(&params["requestedSchema"]["required"]);
+                question["optional"] = (!required.any(|known| known == name)).into();
+                question["fixed"] = (!choices.is_empty()).into();
+                question["default"] = default.into();
+            }
+            asked["from"] = server.into();
             let reply = Reply::Form(fields.clone());
             return Some(("AskUserQuestion".to_owned(), asked, Some(message), reply));
         }
@@ -396,10 +460,12 @@ fn sides(change: &Value) -> (String, String) {
 }
 
 impl Codex {
-    pub fn new(id: String, folder: String) -> Self {
+    pub fn new(id: String, place: PathBuf, prompts: PathBuf) -> Self {
         Self {
             id,
-            folder,
+            folder: wsl::shown(&place),
+            place,
+            prompts,
             ..Self::default()
         }
     }
@@ -496,6 +562,7 @@ impl Codex {
         }
         match what {
             Asking::Hello => {
+                self.on_windows = result["platformOs"] == "windows";
                 out.notify("initialized", json!({}));
                 self.ask(Asking::Account, "account/read", json!({}), out);
             }
@@ -537,7 +604,7 @@ impl Codex {
                 }
                 self.skills = Some(paths);
                 out.tell(Event::Offers(Offers {
-                    commands: Some(commands().chain(skills).collect()),
+                    commands: Some(self.commands().chain(skills).collect()),
                     ..Offers::default()
                 }));
                 self.go_on(out);
@@ -551,6 +618,11 @@ impl Codex {
                     }));
                 }
             }
+            Asking::Sandbox => out.tell(Event::Sandbox(match result["status"].as_str() {
+                Some("notConfigured") => Some(Sandbox::Missing),
+                Some("updateRequired") => Some(Sandbox::Outdated),
+                _ => None,
+            })),
             Asking::Message(_) => {
                 self.over.take_if(|(turn, _)| *turn != result["turn"]["id"]);
                 self.rest(out);
@@ -561,7 +633,7 @@ impl Codex {
                     self.no_turn(Ending::Done, out);
                 }
             }
-            Asking::Change => {}
+            Asking::Setup | Asking::Change => {}
         }
     }
 
@@ -608,7 +680,8 @@ impl Codex {
                 self.go_on(out);
             }
             Asking::Models => self.go_on(out),
-            Asking::Background => {}
+            Asking::Setup => self.not_set_up(problem, out),
+            Asking::Background | Asking::Sandbox => {}
         }
     }
 
@@ -644,6 +717,8 @@ impl Codex {
             | Command::Stop
             | Command::Look
             | Command::Front(_)
+            | Command::FrontForForms(_)
+            | Command::Unsaved(_)
             | Command::Name(_)
             | Command::End => false,
             Command::Set(_) if self.wants.is_some() => true,
@@ -675,12 +750,67 @@ impl Codex {
                     )])
                     .collect(),
             ),
-            commands: Some(commands().collect()),
+            commands: Some(self.commands().collect()),
             ..Offers::default()
         }));
         self.ask(Asking::Models, "model/list", json!({}), out);
         self.ask_skills(out);
+        if self.on_windows && !self.has("skip") {
+            self.ask(
+                Asking::Sandbox,
+                "windowsSandbox/readiness",
+                Value::Null,
+                out,
+            );
+        }
         self.go_on(out);
+    }
+
+    fn commands(&self) -> impl Iterator<Item = Offer> {
+        let commands = COMMANDS.iter();
+        let own = prompts::of(&self.prompts).into_iter();
+        commands
+            .map(|(name, about)| offer(name, &format!("/{name}"), about))
+            .chain(own.map(|prompt| {
+                let name = format!("{PROMPTS}{}", prompt.name);
+                offer(&name, &format!("/{name}"), &prompt.about)
+            }))
+    }
+
+    fn written_out(&self, command: &str, rest: &str) -> Option<String> {
+        let command = command.strip_prefix('/')?;
+        let text = if command == "init" {
+            FIRST_GUIDE.to_owned()
+        } else {
+            let name = command.strip_prefix(PROMPTS)?;
+            let mut own = prompts::of(&self.prompts).into_iter();
+            own.find(|prompt| prompt.name == name)?.text
+        };
+        if rest.is_empty() {
+            return Some(text);
+        }
+        let mut is_filled = false;
+        let places = Regex::new(r"\$(ARGUMENTS|[1-9])").expect("the pattern is right");
+        let filled = places.replace_all(&text, |place: &Captures| {
+            let word = match place[1].parse::<usize>() {
+                Ok(at) => rest.split_whitespace().nth(at - 1),
+                Err(_) => Some(rest),
+            };
+            is_filled |= word.is_some();
+            word.unwrap_or(&place[0]).to_owned()
+        });
+        Some(if is_filled {
+            filled.into_owned()
+        } else {
+            format!("{text}\n{rest}")
+        })
+    }
+
+    fn not_set_up(&self, problem: &str, out: &mut Out) {
+        out.tell(Event::Problem(format!(
+            "The sandbox was not set up: {problem}"
+        )));
+        out.tell(Event::Sandbox(Some(Sandbox::Missing)));
     }
 
     fn told(&mut self, method: &str, params: &Value, out: &mut Out) {
@@ -771,6 +901,30 @@ impl Codex {
                 self.complain(&params["error"], out);
             }
             "guardianWarning" => self.complain(params, out),
+            "warning" => out.tell(Event::Notice(text(&params["message"]))),
+            "configWarning" | "deprecationNotice" => {
+                let details = params["details"].as_str();
+                let said = [&text(&params["summary"]), details.unwrap_or_default()].join("\n");
+                out.tell(Event::Notice(said.trim().to_owned()));
+            }
+            "model/rerouted" => {
+                let (from, to) = (text(&params["fromModel"]), text(&params["toModel"]));
+                let why = if params["reason"] == "highRiskCyberActivity" {
+                    ", because the request looks like risky security work"
+                } else {
+                    ""
+                };
+                out.tell(Event::Notice(format!(
+                    "{to} answers instead of {from}{why}"
+                )));
+            }
+            "windowsSandbox/setupCompleted" if params["success"] == true => {
+                out.tell(Event::Sandbox(None));
+            }
+            "windowsSandbox/setupCompleted" => {
+                let problem = params["error"].as_str().unwrap_or("Codex did not say why");
+                self.not_set_up(problem, out);
+            }
             _ => {}
         }
     }
@@ -1024,11 +1178,7 @@ impl Codex {
                 out.answer(&id, json!({"answers": answers}));
             }
             (Reply::Form(fields), Answer::Answers(given)) => {
-                let fields = fields.iter().map(|(name, field)| {
-                    let answer = self::given(&given, &field_question(name, field));
-                    (name.clone(), filled(field, &answer))
-                });
-                let content = fields.collect::<Map<_, _>>();
+                let content = filled_in(fields.iter(), &given);
                 out.answer(
                     &id,
                     json!({"action": "accept", "content": content, "_meta": null}),
@@ -1109,7 +1259,13 @@ impl Codex {
         let (first, rest) = line
             .split_once(char::is_whitespace)
             .map_or((line, ""), |(first, rest)| (first, rest.trim()));
+        if first == "/init" && self.place.join("AGENTS.md").exists() {
+            let problem = "AGENTS.md is already in this folder. Say what to change in it instead";
+            return self.turn_down(id, problem.to_owned(), out);
+        }
+        let own = self.written_out(first, rest);
         let order = match (first, rest) {
+            _ if own.is_some() => None,
             ("/compact" | "/review", _) if self.is_busy || self.is_sending() => {
                 out.tell(Event::Problem(format!(
                     "Wait until the answer is done, then send {first} again"
@@ -1151,9 +1307,10 @@ impl Codex {
             .map(|path| json!({"type": "localImage", "path": path}))
             .collect::<Vec<_>>();
         if !line.is_empty() {
-            input.push(json!({"type": "text", "text": said}));
+            input.push(json!({"type": "text", "text": own.as_deref().unwrap_or(said)}));
         }
-        if let Some(name) = first.strip_prefix('/')
+        if own.is_none()
+            && let Some(name) = first.strip_prefix('/')
             && !name.is_empty()
             && !name.contains('/')
         {
@@ -1176,11 +1333,6 @@ fn applied(wanted: &Status, is_applied: bool, out: &mut Out) {
     if wanted.mode.as_deref() != Some("default") {
         out.tell(Event::Applied(is_applied));
     }
-}
-
-fn commands() -> impl Iterator<Item = Offer> {
-    let commands = COMMANDS.iter();
-    commands.map(|(name, about)| offer(name, &format!("/{name}"), about))
 }
 
 impl Protocol for Codex {
@@ -1230,7 +1382,18 @@ impl Protocol for Codex {
                     self.ask(Asking::Change, "thread/settings/update", params, out);
                 }
             }
-            Command::Look | Command::Front(_) | Command::Name(_) | Command::End => {}
+            Command::SetUpSandbox { as_admin } => {
+                let mode = if as_admin { "elevated" } else { "unelevated" };
+                let how = json!({"mode": mode, "cwd": self.folder});
+                self.ask(Asking::Setup, "windowsSandbox/setupStart", how, out);
+                out.tell(Event::Sandbox(Some(Sandbox::SettingUp)));
+            }
+            Command::Look
+            | Command::Front(_)
+            | Command::FrontForForms(_)
+            | Command::Unsaved(_)
+            | Command::Name(_)
+            | Command::End => {}
         }
     }
 }
@@ -1252,13 +1415,13 @@ mod tests {
         fn new() -> Self {
             let folder = if cfg!(windows) { r"C:\work" } else { "/work" };
             let mut talk = Self {
-                codex: Codex::new("t1".to_owned(), folder.to_owned()),
+                codex: Codex::new("t1".to_owned(), folder.into(), PathBuf::new()),
                 out: Out::default(),
                 sent: Vec::new(),
             };
             talk.codex.begin(&mut talk.out);
             talk.events();
-            talk.answer("initialize", json!({}));
+            talk.answer("initialize", json!({"platformOs": "windows"}));
             talk
         }
 
@@ -1982,8 +2145,47 @@ mod tests {
             talk.say("7", given)["content"],
             json!({"count": 2, "gift": true, "size": "s", "tags": ["a", "b"]})
         );
-        talk.ask(8, ask, form);
+        talk.ask(8, ask, form.clone());
         assert_eq!(talk.say("8", deny(None, false))["action"], "decline");
+        let mut form = form;
+        form["requestedSchema"]["required"] = json!(["size"]);
+        form["requestedSchema"]["properties"]["size"]["default"] = "s".into();
+        form["requestedSchema"]["properties"]["count"]["default"] = 3.into();
+        form["requestedSchema"]["properties"]["tags"]["default"] = json!(["b", "z"]);
+        let asked = talk.ask(10, ask, form);
+        let told = ["count: How many", "Gift wrap", "size", "tags"]
+            .into_iter()
+            .zip(asked.input["questions"].as_array().unwrap())
+            .map(|(name, asked)| {
+                assert_eq!(asked["question"], name);
+                (&asked["optional"], &asked["fixed"], &asked["default"])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(asked.input["from"], "notes");
+        assert_eq!(
+            told,
+            [
+                (&json!(true), &json!(false), &json!(["3"])),
+                (&json!(true), &json!(true), &json!([])),
+                (&json!(false), &json!(true), &json!(["Small"])),
+                (&json!(true), &json!(true), &json!(["b"])),
+            ]
+        );
+        let given = answers(json!({"size": "Small"}));
+        assert_eq!(talk.say("10", given)["content"], json!({"size": "s"}));
+        let tree = json!({"type": "string", "title": "Tree"});
+        let form = json!({"serverName": "notes", "mode": "form", "message": "Which trees?",
+            "requestedSchema": {"type": "object", "properties": {
+                "a": tree, "b": tree, "c": {"type": "string", "title": "Tree (b)"}}}});
+        let asked = talk.ask(11, ask, form);
+        let asked = asked.input["questions"].as_array().unwrap().iter();
+        let given = asked.zip(["plum", "pear", "fig"]);
+        let given = given.map(|(asked, tree)| (text(&asked["question"]), tree.into()));
+        let given = answers(Value::Object(given.collect()));
+        assert_eq!(
+            talk.say("11", given)["content"],
+            json!({"a": "plum", "b": "pear", "c": "fig"})
+        );
         let url = json!({"serverName": "notes", "mode": "url", "message": "Sign in there", "url": "https://a.com"});
         let asked = talk.ask(9, ask, url);
         assert_eq!(asked.input, json!({"url": "https://a.com"}));
@@ -2309,6 +2511,119 @@ mod tests {
             json!({"type": "commandExecution", "id": "s", "status": "completed"}),
         )]);
         assert_eq!(talk.answer(list, json!({"data": []})), status(0));
+    }
+
+    #[test]
+    fn a_prompt_of_your_own_is_sent_as_its_text() {
+        let folder = std::env::temp_dir().join(format!("lattice-own-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let text = "---\ndescription: Cuts dead wood\n---\n!Prune the tree.\n";
+        fs::write(folder.join("prune.md"), text).unwrap();
+        let mut talk = Talk::open();
+        (talk.codex.prompts, talk.codex.place) = (folder.clone(), folder.clone());
+        talk.hear(&[json!({"method": "skills/changed", "params": {}})]);
+        let events =
+            talk.skills(&[json!({"name": "tidy", "path": "/s/SKILL.md", "enabled": true})]);
+        assert!(matches!(&events[..], [Event::Offers(offers)]
+            if offers.commands.as_ref().unwrap()[COMMANDS.len()..]
+                == [offer("prompts:prune", "/prompts:prune", "Cuts dead wood"),
+                    offer("tidy", "/tidy", "")]));
+        talk.send("m1", "/prompts:prune the old pear");
+        assert_eq!(talk.last()["method"], "turn/start");
+        assert_eq!(
+            talk.last()["params"]["input"],
+            json!([{"type": "text", "text": "!Prune the tree.\nthe old pear"}])
+        );
+        fs::write(folder.join("dig.md"), "Dig at $1 with $2: $ARGUMENTS").unwrap();
+        for (said, sent) in [
+            ("/prompts:dig", "Dig at $1 with $2: $ARGUMENTS"),
+            ("/prompts:dig row spade", "Dig at row with spade: row spade"),
+            ("/prompts:dig $2 $1", "Dig at $2 with $1: $2 $1"),
+        ] {
+            talk.send("m2", said);
+            assert_eq!(talk.last()["params"]["input"][0]["text"], sent);
+        }
+        assert_eq!(
+            talk.send("m2", "/prompts:water")[0],
+            problem("/prompts:water works only in the terminal")
+        );
+        talk.send("m3", "/init");
+        assert_eq!(talk.last()["params"]["input"][0]["text"], FIRST_GUIDE);
+        fs::write(folder.join("AGENTS.md"), "Here already").unwrap();
+        let sent = talk.sent.len();
+        assert_eq!(
+            talk.send("m4", "/init"),
+            [
+                problem("AGENTS.md is already in this folder. Say what to change in it instead"),
+                Event::Refused("m4".to_owned())
+            ]
+        );
+        assert_eq!(talk.sent.len(), sent);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_codex_wants_you_to_know_is_told() {
+        let mut talk = Talk::open();
+        let events = talk.hear(&[
+            json!({"method": "warning", "params": {"threadId": null, "message": "Skills were cut"}}),
+            json!({"method": "warning", "params": {"threadId": "helper", "message": "Not yours"}}),
+            json!({"method": "configWarning", "params": {"summary": "A key is unknown", "details": "colour"}}),
+            json!({"method": "deprecationNotice", "params": {"summary": "This ends soon", "details": null}}),
+            told("model/rerouted", json!({"fromModel": "gpt-a", "toModel": "gpt-b",
+                "reason": "highRiskCyberActivity"})),
+        ]);
+        let notices = [
+            "Skills were cut",
+            "A key is unknown\ncolour",
+            "This ends soon",
+            "gpt-b answers instead of gpt-a, because the request looks like risky security work",
+        ];
+        assert_eq!(events, notices.map(|said| Event::Notice(said.to_owned())));
+    }
+
+    #[test]
+    fn the_sandbox_of_windows_is_set_up_when_you_ask_for_it() {
+        let mut talk = Talk::open();
+        let readiness = "windowsSandbox/readiness";
+        for (status, sandbox) in [
+            ("ready", None),
+            ("notConfigured", Some(Sandbox::Missing)),
+            ("updateRequired", Some(Sandbox::Outdated)),
+        ] {
+            talk.codex
+                .ask(Asking::Sandbox, readiness, Value::Null, &mut talk.out);
+            talk.events();
+            assert_eq!(
+                talk.answer(readiness, json!({"status": status})),
+                [Event::Sandbox(sandbox)]
+            );
+        }
+        for (as_admin, mode) in [(true, "elevated"), (false, "unelevated")] {
+            let events = talk.obey(Command::SetUpSandbox { as_admin });
+            assert_eq!(events, [Event::Sandbox(Some(Sandbox::SettingUp))]);
+            assert_eq!(talk.last()["method"], "windowsSandbox/setupStart");
+            assert_eq!(talk.last()["params"]["mode"], mode);
+        }
+        talk.answer("windowsSandbox/setupStart", json!({"started": true}));
+        let over = |success, error: Value| {
+            json!({"method": "windowsSandbox/setupCompleted",
+                "params": {"mode": "elevated", "success": success, "error": error}})
+        };
+        let failed = [
+            problem("The sandbox was not set up: You said no"),
+            Event::Sandbox(Some(Sandbox::Missing)),
+        ];
+        assert_eq!(talk.hear(&[over(false, "You said no".into())]), failed);
+        assert_eq!(
+            talk.hear(&[over(true, Value::Null)]),
+            [Event::Sandbox(None)]
+        );
+        talk.obey(Command::SetUpSandbox { as_admin: true });
+        assert_eq!(
+            talk.refuse("windowsSandbox/setupStart", "You said no"),
+            failed
+        );
     }
 
     #[test]

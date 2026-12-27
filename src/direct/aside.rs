@@ -1,6 +1,7 @@
 use super::rpc::{Out, Protocol, connect};
 use super::{Command, Connection, Event, codex, text};
 use crate::agents::{Agent, SessionRecord, launch};
+use crate::settings::Settings;
 use crate::wsl;
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -17,6 +18,7 @@ pub fn ask(
     session: &SessionRecord,
     question: String,
     model: Option<&str>,
+    settings: &Settings,
     home: &Path,
 ) -> Result<Connection, String> {
     let connected = if session.agent == Agent::Codex {
@@ -27,7 +29,7 @@ pub fn ask(
             copy: None,
             problem: None,
         };
-        connect(launch::serve(session, false, home)?, codex)
+        connect(launch::serve(session, false, settings, home)?, codex)
     } else {
         let model = model.into_iter().flat_map(|model| ["--model", model]);
         let more = ["--no-session-persistence"].into_iter().chain(model);

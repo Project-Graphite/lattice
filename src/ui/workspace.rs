@@ -1086,6 +1086,7 @@ impl Workspace {
                 }
                 HubEvent::Staged
                 | HubEvent::PagesKept
+                | HubEvent::Save(..)
                 | HubEvent::Typed(..)
                 | HubEvent::Deliver(..)
                 | HubEvent::Interrupt(_)

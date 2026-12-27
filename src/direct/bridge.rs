@@ -1,5 +1,5 @@
-use super::claude::{Told, asked, reply};
-use super::{Answer, Command, Connection, Event, text};
+use super::claude::{Told, asked, fill, reply};
+use super::{Answer, Command, Connection, Event, Until, text};
 use crate::base64;
 use crate::files;
 use crate::mailbox::{Mailbox, locked};
@@ -19,10 +19,12 @@ use std::time::Duration;
 
 pub const ARG: &str = "--bridge";
 const ANSWERED_WITHIN: Duration = Duration::from_secs(590);
+const SAVED_WITHIN: Duration = Duration::from_secs(2);
 
 struct Asking {
     at: Value,
     is_of_turn: bool,
+    is_form: bool,
     answers: Sender<Answer>,
 }
 
@@ -39,6 +41,8 @@ struct Session {
     told: Told,
     hears: Option<Arc<Call>>,
     in_front: bool,
+    takes_forms: bool,
+    is_unsaved: bool,
     stops: bool,
     name: Option<String>,
     looks: bool,
@@ -105,6 +109,9 @@ impl Session {
         self.hears.take().map_or(Ok(()), |call| {
             let stops = std::mem::take(&mut self.stops);
             let mut told = json!({"front": self.in_front, "stop": stops});
+            if self.is_unsaved {
+                told["unsaved"] = true.into();
+            }
             if let Some(name) = self.name.take() {
                 told["name"] = name.into();
             }
@@ -141,8 +148,19 @@ impl Shared {
                 self.hear(&said["list"]);
                 call.answer(&json!({}))
             }
-            Some("hear") => self.hold(&call, said["front"] == true),
+            Some("hear") => self.hold(&call, &said),
             Some("ask") => call.answer(&self.wait(&said)),
+            Some("save") => {
+                let (until, saved) = Until::new();
+                let is_over = until.is_over.clone();
+                self.told.send(Event::Saves {
+                    path: said["path"].as_str().map(str::to_owned),
+                    until,
+                });
+                let _ = saved.recv_timeout(SAVED_WITHIN);
+                *locked(&is_over) = true;
+                call.answer(&json!({}))
+            }
             Some("unask") => {
                 locked(&self.asked).retain(|_, asking| asking.at != said["at"]);
                 call.answer(&json!({}))
@@ -168,12 +186,15 @@ impl Shared {
         }
     }
 
-    fn hold(&self, call: &Arc<Call>, known: bool) -> io::Result<()> {
+    fn hold(&self, call: &Arc<Call>, known: &Value) -> io::Result<()> {
         {
             let mut session = locked(&self.session);
             session.hears = Some(call.clone());
             let waits = session.stops || session.looks || session.name.is_some();
-            if waits || session.in_front != known {
+            if waits
+                || session.in_front != (known["front"] == true)
+                || session.is_unsaved != (known["unsaved"] == true)
+            {
                 return session.say();
             }
         }
@@ -210,6 +231,7 @@ impl Shared {
         session.stops = false;
         session.name = None;
         session.looks = false;
+        (session.in_front, session.takes_forms, session.is_unsaved) = (false, false, false);
         if let Some(call) = session.hears.take() {
             let _ = call.stream.shutdown(Shutdown::Both);
         }
@@ -224,9 +246,11 @@ impl Shared {
         let (answers, answer) = channel();
         let asked = asked(first);
         let key = asked.key.clone();
+        let is_form = first["form"].is_object();
         {
             let mut waiting = locked(&self.asked);
-            if !locked(&self.session).in_front {
+            let session = locked(&self.session);
+            if !(session.in_front || is_form && session.takes_forms) {
                 return json!({});
             }
             waiting.insert(
@@ -234,14 +258,19 @@ impl Shared {
                 Asking {
                     at: first["at"].clone(),
                     is_of_turn: first["agent"].is_null(),
+                    is_form,
                     answers,
                 },
             );
         }
         self.told.send(Event::Asks(asked));
-        let answer = answer
-            .recv_timeout(ANSWERED_WITHIN)
-            .map_or(json!({}), reply);
+        let answer =
+            answer
+                .recv_timeout(ANSWERED_WITHIN)
+                .map_or(json!({}), |answer| match &first["form"] {
+                    Value::Null => reply(answer),
+                    form => fill(form, answer),
+                });
         locked(&self.asked).remove(&key);
         self.told.send(Event::Settled(key));
         answer
@@ -257,7 +286,22 @@ impl Shared {
                     let _ = session.say();
                 }
                 if !on {
+                    waiting.retain(|_, asking| asking.is_form && session.takes_forms);
+                }
+            }
+            Command::FrontForForms(on) => {
+                let mut waiting = locked(&self.asked);
+                let mut session = locked(&self.session);
+                session.takes_forms = on;
+                if !on && !session.in_front {
                     waiting.clear();
+                }
+            }
+            Command::Unsaved(is_unsaved) => {
+                let mut session = locked(&self.session);
+                if session.is_unsaved != is_unsaved {
+                    session.is_unsaved = is_unsaved;
+                    let _ = session.say();
                 }
             }
             Command::Stop => {
@@ -404,6 +448,21 @@ mod tests {
         let told = say(json!({"role": "tell", "list": [{"k": "turn"}]}));
         assert_eq!(said(told), json!({}));
         assert_eq!(heard.next(), Event::Began);
+        let saves = say(json!({"role": "save", "path": "gate.rs"}));
+        let Event::Saves { path, until } = heard.next() else {
+            panic!("it did not ask to save");
+        };
+        assert_eq!(path.as_deref(), Some("gate.rs"));
+        assert!(!saves.is_finished());
+        drop(until);
+        assert_eq!(said(saves), json!({}));
+        let saves = say(json!({"role": "save", "path": "gate.rs"}));
+        let Event::Saves { until, .. } = heard.next() else {
+            panic!("it did not ask to save");
+        };
+        assert!(!*locked(&until.is_over));
+        assert_eq!(said(saves), json!({}));
+        assert!(*locked(&until.is_over));
         let question = json!({"role": "ask", "tool": "Bash", "input": {"command": "ls"}});
         assert_eq!(said(say(question.clone())), json!({}));
         let hearing = hears(false);
@@ -419,6 +478,11 @@ mod tests {
         connection.tell(Command::Look);
         let looks = json!({"front": true, "stop": false, "look": true});
         assert_eq!(said(hears(true)), looks);
+        let hearing = hears(true);
+        connection.tell(Command::Unsaved(true));
+        let unsaved = json!({"front": true, "stop": false, "unsaved": true});
+        assert_eq!(said(hearing), unsaved);
+        connection.tell(Command::Unsaved(false));
         let ask = |heard: &mut Heard| {
             let asks = say(question.clone());
             let Event::Asks(asked) = heard.next() else {
@@ -447,6 +511,24 @@ mod tests {
         assert_eq!(said(asks), json!({}));
         assert_eq!(heard.next(), Event::Settled(asked.key));
         connection.tell(Command::Front(false));
+        let form = json!({"role": "ask", "form": {"mode": "form", "serverName": "orchard",
+            "message": "Which tree?", "requestedSchema": {"properties": {"tree": {}}}}});
+        assert_eq!(said(say(form.clone())), json!({}));
+        connection.tell(Command::FrontForForms(true));
+        let asks = say(form);
+        let Event::Asks(asked) = heard.next() else {
+            panic!("a server did not ask");
+        };
+        connection.tell(Command::Answer {
+            key: asked.key.clone(),
+            answer: Answer::Deny {
+                message: None,
+                stop: false,
+            },
+        });
+        assert_eq!(said(asks), json!({"action": "decline"}));
+        assert_eq!(heard.next(), Event::Settled(asked.key));
+        connection.tell(Command::FrontForForms(false));
         let turn = json!({"role": "tell", "list": [{"k": "turn"}]});
         assert_eq!(said(say_as("another", turn.clone())), Value::Null);
         let leaves = socket::connect(&address).unwrap();

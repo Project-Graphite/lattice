@@ -1,3 +1,6 @@
 {
-  "modules": ["./register.js"]
+  "modules": ["./register.js"],
+  "hooks": {
+    "Elicitation": [{ "hooks": [{ "type": "command", "command": "LATTICE_PROGRAM", "args": ["--form"] }] }]
+  }
 }

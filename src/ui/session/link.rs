@@ -9,12 +9,13 @@ use crate::alerts::risky_script;
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::{
-    Answer, Asked, Command, Connection, Event, Offers, Status, bridge, claude, rpc,
+    Answer, Asked, Command, Connection, Event, Offers, Sandbox, Status, Until, bridge, claude, rpc,
 };
 use crate::live::{Activity, first_line};
 use crate::settings::Settings;
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
+use crate::ui::HubEvent;
 use crate::ui::composer::ULTRACODE;
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
@@ -43,6 +44,8 @@ pub struct Link {
     is_ready: bool,
     is_leaving: bool,
     is_in_front: bool,
+    takes_forms: bool,
+    is_unsaved: bool,
     asks: Vec<Asked>,
     pub cards: Vec<(String, Entity<RequestCard>)>,
     _hearing: Option<Task<()>>,
@@ -72,6 +75,8 @@ pub struct Direct {
     pub latest: Option<String>,
     pub failed: Option<String>,
     pub notice: Option<Notice>,
+    pub notices: Vec<(String, bool)>,
+    pub sandbox: Option<Sandbox>,
     pub asks_in_terminal: bool,
     pub plan: Option<String>,
     pub question: Option<Question>,
@@ -410,6 +415,8 @@ impl SessionTab {
             is_ready: false,
             is_leaving: false,
             is_in_front: false,
+            takes_forms: false,
+            is_unsaved: false,
             asks: Vec::new(),
             cards: Vec::new(),
             _hearing: None,
@@ -452,6 +459,8 @@ impl SessionTab {
         self.direct.began = None;
         self.direct.wants_mode = None;
         self.direct.is_returning = false;
+        self.direct.notices.clear();
+        self.direct.sandbox = None;
         if let Some(id) = self.id.clone() {
             self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
         }
@@ -496,7 +505,7 @@ impl SessionTab {
         &self.direct.servers
     }
 
-    fn tell_agent(&mut self, command: Command) {
+    pub(super) fn tell_agent(&self, command: Command) {
         if let Some(link) = &self.direct.link {
             link.connection.tell(command);
         }
@@ -528,6 +537,7 @@ impl SessionTab {
                     if self.read_to.is_none() && (!self.reading || self.transcript(cx).is_some()) {
                         self.conversation.forget();
                     }
+                    self.direct.notices.retain(|(_, is_of_turn)| !is_of_turn);
                     self.direct.began = Some(now_ms());
                     self.direct.over = None;
                     self.direct.latest = None;
@@ -596,6 +606,14 @@ impl SessionTab {
                 Event::Problem(problem) => {
                     self.direct.failed = Some(problem.clone()).filter(|said| !said.is_empty());
                 }
+                Event::Notice(words)
+                    if self.direct.notices.iter().all(|(known, _)| known != words) =>
+                {
+                    let is_of_turn = self.direct.began.is_some();
+                    self.direct.notices.push((words.clone(), is_of_turn));
+                }
+                Event::Sandbox(sandbox) => self.direct.sandbox = *sandbox,
+                Event::Saves { path, until } => self.save_files(path.as_deref(), until, cx),
                 Event::Gone(problem) => self.lost(problem.clone(), window, cx),
                 _ => {}
             }
@@ -633,10 +651,24 @@ impl SessionTab {
         self.follow(window, cx);
     }
 
+    fn save_files(&self, path: Option<&str>, until: &Until, cx: &mut Context<Self>) {
+        let Some(folder) = &self.cwd else {
+            return;
+        };
+        let path = path.unwrap_or_default();
+        let path = match wsl::split(folder) {
+            Some((distro, _)) if path.starts_with('/') => wsl::outside(&distro, path),
+            Some((distro, inside)) => wsl::outside(&distro, &format!("{inside}/{path}")),
+            None => folder.join(path),
+        };
+        self.hub
+            .update(cx, |_, cx| cx.emit(HubEvent::Save(path, until.clone())));
+    }
+
     fn ready(&mut self, cx: &mut Context<Self>) {
         if let Some(link) = &mut self.direct.link {
             link.is_ready = true;
-            link.is_in_front = false;
+            (link.is_in_front, link.takes_forms, link.is_unsaved) = (false, false, false);
         }
         if !self.direct.picked.is_empty() {
             let picked = self.direct.with_picks(Status::default());
@@ -737,13 +769,30 @@ impl SessionTab {
     pub(super) fn be_in_front(&mut self, cx: &App) {
         let live = self.live(cx);
         let by_beacon = live.is_some_and(|session| session.beacon.is_some());
-        let is_in_front = self.reading && self.shown && !by_beacon;
+        let is_shown = self.reading && self.shown;
+        let (is_in_front, takes_forms) = (is_shown && !by_beacon, is_shown && by_beacon);
+        let is_unsaved = self.hub.read(cx).has_unsaved_files();
         let link = self.direct.link.as_mut();
-        if let Some(link) = link
-            .filter(|link| link.is_ready && !link.has_taken_over && link.is_in_front != is_in_front)
-        {
-            link.is_in_front = is_in_front;
-            link.connection.tell(Command::Front(is_in_front));
+        if let Some(link) = link.filter(|link| link.is_ready && !link.has_taken_over) {
+            let mut news = Vec::new();
+            if link.is_in_front != is_in_front {
+                link.is_in_front = is_in_front;
+                news.push(Command::Front(is_in_front));
+            }
+            if link.takes_forms != takes_forms {
+                link.takes_forms = takes_forms;
+                news.push(Command::FrontForForms(takes_forms));
+            }
+            if takes_forms {
+                news.reverse();
+            }
+            for command in news {
+                link.connection.tell(command);
+            }
+            if link.is_unsaved != is_unsaved {
+                link.is_unsaved = is_unsaved;
+                link.connection.tell(Command::Unsaved(is_unsaved));
+            }
         }
     }
 
@@ -989,8 +1038,9 @@ impl SessionTab {
             .ok_or("Lattice has not read this session's history yet")?;
         let known = self.known(cx);
         let is_unchecked = known.mode.as_deref() == Some("skip");
-        let home = &self.hub.read(cx).paths.home;
-        Ok((launch::serve(session, is_unchecked, home)?, known))
+        let hub = self.hub.read(cx);
+        let launch = launch::serve(session, is_unchecked, &hub.settings, &hub.paths.home)?;
+        Ok((launch, known))
     }
 
     fn join(
@@ -1001,14 +1051,22 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let id = self.id.clone().unwrap_or_default();
-        let folder = self.cwd.as_deref().map(wsl::shown).unwrap_or_default();
+        let place = self.cwd.clone().unwrap_or_default();
         let is_unchecked = known.mode.as_deref() == Some("skip");
         let (agent, connected) = match self.agent {
-            Some(Agent::Codex) => (Agent::Codex, rpc::connect(launch, Codex::new(id, folder))),
-            _ => (
-                Agent::Antigravity,
-                rpc::connect(launch, Antigravity::new(id, folder, known)),
-            ),
+            Some(Agent::Codex) => {
+                let home = match wsl::split(&place) {
+                    Some((distro, _)) => wsl::home_of(&distro).map(|(_, home)| home),
+                    None => Some(self.hub.read(cx).paths.home.clone()),
+                };
+                let prompts = home.unwrap_or_default().join(".codex").join("prompts");
+                let codex = Codex::new(id, place, prompts);
+                (Agent::Codex, rpc::connect(launch, codex))
+            }
+            _ => {
+                let antigravity = Antigravity::new(id, wsl::shown(&place), known);
+                (Agent::Antigravity, rpc::connect(launch, antigravity))
+            }
         };
         let connection =
             connected.map_err(|error| format!("{} could not start: {error}", agent.name()))?;
@@ -1508,7 +1566,7 @@ pub(super) mod tests {
             told.cx.run_until_parked();
         }
 
-        fn sent(&self) -> Vec<String> {
+        pub fn sent(&self) -> Vec<String> {
             let commands = locked(&self.commands);
             let sent = commands.iter().filter_map(|command| match command {
                 Command::Send { text, .. } => Some(text.clone()),

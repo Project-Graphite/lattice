@@ -1,9 +1,12 @@
+use super::format::Encoding;
 use super::{Drafts, FileTab, commands, text};
+use crate::direct::Until;
 use crate::features::FEATURES;
 use crate::git::{self, tests::repository_with};
+use crate::mailbox::locked;
 use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
-use crate::ui::{Hub, Paths};
+use crate::ui::{Hub, HubEvent, Paths};
 use gpui_kit::component::input::Position;
 use gpui_kit::{
     AppContext as _, Context, Entity, KeyBinding, Modifiers, MouseButton, TestAppContext,
@@ -11,6 +14,7 @@ use gpui_kit::{
 };
 use std::fs;
 use std::path::PathBuf;
+use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 struct Opened<'a> {
@@ -369,6 +373,96 @@ fn a_save_asked_for_during_a_save_is_not_lost(cx: &mut TestAppContext) {
     opened.cx.run_until_parked();
     assert_eq!(fs::read_to_string(&path).unwrap(), "a b one\n");
     assert!(!file.read_with(opened.cx, |file, _| file.unsaved));
+    opened.done();
+}
+
+fn claude_reads(hub: &Entity<Hub>, path: PathBuf, cx: &mut VisualTestContext) {
+    let (until, saved) = Until::new();
+    hub.update(cx, |_, cx| cx.emit(HubEvent::Save(path, until)));
+    cx.run_until_parked();
+    assert_eq!(saved.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+#[gpui_kit::test]
+fn a_save_claude_no_longer_waits_for_is_left_out(cx: &mut TestAppContext) {
+    let opened = open(cx, "late.txt", "one\n");
+    let path = opened.folder.join("late.txt");
+    let file = opened.file.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    opened.cx.simulate_input("a ");
+    let (until, _saved) = Until::new();
+    for starts in [true, false] {
+        hub.update(opened.cx, |_, cx| {
+            cx.emit(HubEvent::Save(path.clone(), until.clone()));
+        });
+        file.update(opened.cx, |file, _| {
+            assert_eq!(file.code_mut().unwrap().writing, starts);
+        });
+        *locked(&until.is_over) = true;
+        opened.cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\n");
+        assert!(file.read_with(opened.cx, |file, _| file.can_save()));
+    }
+    claude_reads(&hub, path.clone(), opened.cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a one\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn what_cannot_be_saved_is_left_alone_when_claude_reads(cx: &mut TestAppContext) {
+    let opened = open(cx, "alone.txt", "one\n");
+    let path = opened.folder.join("alone.txt");
+    let file = opened.file.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let is_told = |cx: &mut VisualTestContext| hub.read_with(cx, |hub, _| hub.has_unsaved_files());
+    file.update(opened.cx, |file, _| {
+        let code = file.code_mut().unwrap();
+        code.shape.encoding = Encoding::Windows1252;
+        code.chosen = true;
+    });
+    opened.cx.simulate_input("\u{6728} ");
+    assert!(is_told(opened.cx));
+    claude_reads(&hub, path.clone(), opened.cx);
+    assert!(file.read_with(opened.cx, |file, _| file.unsaved && !file.can_save()));
+    assert!(!is_told(opened.cx));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\n");
+    opened.cx.simulate_input("mine ");
+    assert!(is_told(opened.cx));
+    fs::write(&path, "theirs\n").unwrap();
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert!(file.read_with(opened.cx, |file, _| file.conflict.is_some()));
+    assert!(!is_told(opened.cx));
+    claude_reads(&hub, path.clone(), opened.cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn unsaved_text_is_on_the_disk_before_claude_reads_it(cx: &mut TestAppContext) {
+    let opened = open(cx, "claude.txt", "one\n");
+    let (file, folder) = (opened.file.clone(), opened.folder.clone());
+    let path = folder.join("claude.txt");
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let reads = |path: PathBuf, cx: &mut VisualTestContext| claude_reads(&hub, path, cx);
+    opened.cx.simulate_input("a ");
+    let is_told = |cx: &mut VisualTestContext| hub.read_with(cx, |hub, _| hub.has_unsaved_files());
+    assert!(is_told(opened.cx));
+    reads(folder.join("other.txt"), opened.cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\n");
+    reads(path.clone(), opened.cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a one\n");
+    opened.cx.simulate_input("b ");
+    reads(folder.clone(), opened.cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a b one\n");
+    assert!(!file.read_with(opened.cx, |file, _| file.unsaved));
+    assert!(!is_told(opened.cx));
+    opened.cx.simulate_input("c ");
+    assert!(is_told(opened.cx));
+    hub.update(opened.cx, |hub, cx| {
+        hub.change_settings(|settings| settings.editor.save_before_claude = false, cx);
+    });
+    assert!(!is_told(opened.cx));
     opened.done();
 }
 

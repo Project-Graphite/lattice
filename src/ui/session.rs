@@ -38,6 +38,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod around;
 mod aside;
 mod back;
 mod entries;

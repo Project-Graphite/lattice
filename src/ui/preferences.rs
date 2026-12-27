@@ -776,13 +776,18 @@ impl Preferences {
                     |now| &mut now.sleep_after,
                     cx,
                 ))
-            }));
+            }))
+            .child(
+                self.hub
+                    .switch("Keep the PC awake", |now| &mut now.keep_awake, cx)
+                    .child("While an agent works"),
+            );
         if !beacon {
             return vec![sessions.into_any_element(), arguments.into_any_element()];
         }
         let more = fold(
             "More for agents",
-            "Status line, sessions started elsewhere, closing tabs, idle sessions, extra arguments, sessions without a window",
+            "Status line, sessions started elsewhere, closing tabs, idle sessions, keeping the PC awake, extra arguments, sessions without a window",
             v_flex()
                 .gap_8()
                 .child(sessions)

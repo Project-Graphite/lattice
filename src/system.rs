@@ -19,6 +19,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
 };
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
@@ -390,6 +393,11 @@ pub fn date_in(days: u64) -> (i64, i64, i64) {
     let later = (u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime)) + days * DAY;
     unsafe { FileTimeToSystemTime(&ticks(later), &mut now) };
     date(&now)
+}
+
+pub fn stay_awake(is_needed: bool) {
+    let needs = if is_needed { ES_SYSTEM_REQUIRED } else { 0 };
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | needs) };
 }
 
 pub fn beep(waiting: bool) {
