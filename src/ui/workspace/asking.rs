@@ -1,15 +1,18 @@
-use super::{BOTTOM, View, Workspace};
+use super::{BOTTOM, Tab, View, Workspace};
 use crate::agents::background::Start;
 use crate::files;
 use crate::ui::asker::{About, Asker, Target, To};
 use crate::ui::changes::What;
 use crate::ui::composer::{Adding, Beside};
+use crate::ui::nearby::{self as near, Nearby};
 use crate::ui::saying::Piece;
-use crate::ui::web;
+use crate::ui::session::SessionTab;
+use crate::ui::{Open, ago, web};
 use beacon_core::prompts::PromptPath;
 use gpui_kit::base::TextSelection;
 use gpui_kit::*;
 use std::path::PathBuf;
+use std::time::Duration;
 
 impl View {
     fn about(&self, cx: &App) -> About {
@@ -28,7 +31,7 @@ impl View {
                 About {
                     label: view.title(),
                     text: format!("This is about the page {}.", view.url),
-                    folder: None,
+                    ..About::default()
                 }
             }
             Self::Changes(view) => {
@@ -62,6 +65,7 @@ impl View {
                         ),
                     },
                     folder: Some(view.root.clone()),
+                    ..About::default()
                 }
             }
             _ => About::default(),
@@ -132,6 +136,47 @@ impl Workspace {
         for view in talks {
             view.update(cx, |view, cx| view.sit_beside(beside.clone(), cx));
         }
+    }
+
+    pub(super) fn around(&self, own: &Entity<SessionTab>, cx: &App) -> Vec<Nearby> {
+        let hub = self.hub.read(cx);
+        let is_here = |tab: &&Tab| self.space_of(tab.id).is_some_and(|at| self.is_here(at));
+        let tabs = self.tabs.iter().filter(is_here);
+        let open = tabs.filter_map(|tab| {
+            let what = match &tab.view {
+                View::Session(view) if view != own && view.read(cx).agent.is_none() => {
+                    near::What::Terminal(view.read(cx).terminal.as_ref()?.downgrade())
+                }
+                View::Web(view) if view.read(cx).url != web::START => {
+                    near::What::Page(view.read(cx).url.clone())
+                }
+                _ => return None,
+            };
+            Some(Nearby {
+                what,
+                title: tab.view.title(cx),
+                detail: tab.view.place(hub, cx),
+            })
+        });
+        let sight = self.desk.read(cx).sight(hub);
+        let own = own.read(cx).id.as_ref();
+        let mut sessions = hub
+            .index
+            .sessions
+            .iter()
+            .filter(|session| {
+                Some(&session.id) != own
+                    && !hub.is_archived(session)
+                    && sight.has(&session.id, session.cwd.as_deref())
+            })
+            .collect::<Vec<_>>();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_ms));
+        let sessions = sessions.into_iter().map(|session| Nearby {
+            what: near::What::Session(session.id.clone(), session.agent),
+            title: session.title.clone(),
+            detail: format!("{}, {}", session.agent.name(), ago(session.updated_ms)),
+        });
+        open.chain(sessions).collect()
     }
 
     fn talk_to_add_to(&self, cx: &App) -> Option<u64> {
@@ -268,8 +313,8 @@ impl Workspace {
         let desk = self.desk.clone();
         let about = About {
             label: session.title.clone(),
-            text: String::new(),
             folder: session.cwd.clone(),
+            ..About::default()
         };
         let asker = cx.new(|cx| Asker::new(desk, about, Vec::new(), window, cx));
         asker.update(cx, |asker, cx| asker.continues(session, window, cx));
@@ -285,14 +330,67 @@ impl Workspace {
         let desk = self.desk.clone();
         let about = About {
             label: format!("In {}", files::name(&start.cwd)),
-            text: String::new(),
             folder: Some(start.cwd),
+            ..About::default()
         };
         let asker = cx.new(|cx| Asker::new(desk, about, Vec::new(), window, cx));
         asker.update(cx, |asker, cx| {
             asker.in_background(start.name, start.account, window, cx)
         });
         self.raise(asker, false, window, cx);
+    }
+
+    pub(super) fn insert_code(
+        &mut self,
+        code: &str,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let used = |pane| self.pane(pane).used.iter().rev().flatten().copied();
+        let free = self
+            .shown_tabs(cx)
+            .into_iter()
+            .chain(self.panes_by_use().chain([BOTTOM]).flat_map(used))
+            .find(|&tab| {
+                let view = self.view(tab);
+                matches!(view, Some(View::Session(view)) if view.read(cx).waits_for_a_command(cx))
+            });
+        let Some(id) = free.or_else(|| self.place(Open::Shell(folder), None, window, cx)) else {
+            return;
+        };
+        self.activate(Some(id), window, cx);
+        let Some(View::Session(view)) = self.view(id) else {
+            return;
+        };
+        view.update(cx, |view, cx| view.begin(None, window, cx));
+        let Some(terminal) = view.read(cx).terminal.clone() else {
+            return;
+        };
+        let was_used = terminal.read(cx).typed;
+        let (terminal, code) = (terminal.downgrade(), code.to_owned());
+        cx.spawn(async move |this, cx| {
+            for _ in 0..80 {
+                let is_done = terminal.update(cx, |terminal, cx| {
+                    terminal.typed != was_used
+                        || terminal.exit_code().is_some()
+                        || terminal.insert(&code, cx)
+                });
+                if is_done.unwrap_or(true) {
+                    return;
+                }
+                if was_used {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+            let problem = "Nothing was put in, because this terminal would run the code";
+            this.update(cx, |this, cx| this.say(problem.into(), true, cx))
+                .ok();
+        })
+        .detach();
     }
 
     pub(super) fn type_into(

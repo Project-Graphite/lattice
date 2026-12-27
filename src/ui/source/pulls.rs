@@ -138,6 +138,7 @@ impl SourcePanel {
                     label,
                     text,
                     folder: Some(folder),
+                    ..About::default()
                 };
                 this.hub.open(Open::About(about), cx);
             },

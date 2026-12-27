@@ -20,7 +20,7 @@ use crate::ui::composer::ULTRACODE;
 use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
-use crate::ui::saying::{Message, type_into};
+use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::VecDeque;
@@ -46,6 +46,7 @@ pub struct Link {
     is_in_front: bool,
     takes_forms: bool,
     is_unsaved: bool,
+    beside: Option<String>,
     asks: Vec<Asked>,
     pub cards: Vec<(String, Entity<RequestCard>)>,
     _hearing: Option<Task<()>>,
@@ -72,6 +73,8 @@ pub struct Direct {
     pub offers: Offers,
     pub began: Option<u64>,
     pub over: Option<Over>,
+    asked: Vec<(Instant, Message)>,
+    pub failed_with: Option<Message>,
     pub latest: Option<String>,
     pub failed: Option<String>,
     pub notice: Option<Notice>,
@@ -125,6 +128,16 @@ impl Direct {
             known_ms: now_ms(),
             ..Self::default()
         };
+    }
+
+    fn forget_asked(&mut self) {
+        self.asked.retain(|(at, message)| {
+            let begins_within = match message.is_command() {
+                true => COMMAND_ENDS,
+                false => TAKEN_WITHIN,
+            };
+            at.elapsed() < begins_within
+        });
     }
 
     fn with_picks(&self, mut status: Status) -> Status {
@@ -417,11 +430,29 @@ impl SessionTab {
             is_in_front: false,
             takes_forms: false,
             is_unsaved: false,
+            beside: None,
             asks: Vec::new(),
             cards: Vec::new(),
             _hearing: None,
         });
+        self.tell_beside(cx);
         self.listen(window, cx);
+    }
+
+    pub(super) fn tell_beside(&mut self, cx: &App) {
+        let beside = self.composer.read(cx).tells();
+        let link = self.direct.link.as_mut();
+        if let Some(link) = link.filter(|link| !link.has_taken_over && link.beside != beside) {
+            link.beside.clone_from(&beside);
+            link.connection.tell(Command::Beside(beside));
+        }
+    }
+
+    pub(super) fn goes_along(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        (!self.reading && self.is_linked() && self.is_running(cx)).then(|| {
+            self.composer
+                .update(cx, |composer, cx| composer.goes_along(false, cx))
+        })?
     }
 
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,7 +562,12 @@ impl SessionTab {
                 Event::Left(left) => self.direct.left = *left,
                 Event::Fills(fills) => self.direct.fills.clone_from(fills),
                 Event::Servers(servers) => self.direct.servers.clone_from(servers),
-                Event::Taken(id) => self.direct.outgoing.retain(|(sent, _)| sent != id),
+                Event::Taken(id) => {
+                    let direct = &mut self.direct;
+                    let taken = direct.outgoing.extract_if(.., |(sent, _)| sent == id);
+                    let taken = taken.map(|(_, message)| (Instant::now(), message));
+                    direct.asked.extend(taken);
+                }
                 Event::Refused(id) => refused.push(id.clone()),
                 Event::Began => {
                     if self.read_to.is_none() && (!self.reading || self.transcript(cx).is_some()) {
@@ -540,14 +576,24 @@ impl SessionTab {
                     self.direct.notices.retain(|(_, is_of_turn)| !is_of_turn);
                     self.direct.began = Some(now_ms());
                     self.direct.over = None;
+                    self.direct.forget_asked();
                     self.direct.latest = None;
                     self.direct.failed = None;
                     self.direct.left = None;
+                    self.composer
+                        .update(cx, |composer, cx| composer.propose(None, cx));
                     self.adopt_meant(cx);
+                }
+                Event::Suggested(words) => {
+                    self.composer
+                        .update(cx, |composer, cx| composer.propose(Some(words), cx));
                 }
                 Event::Over(ending) => {
                     is_saved = true;
                     gives_back = matches!(ending, Ending::Failed | Ending::Stopped);
+                    let asked = self.direct.asked.pop().map(|(_, message)| message);
+                    self.direct.failed_with = asked.filter(|_| self.direct.asked.is_empty());
+                    self.direct.asked.clear();
                     let began = self.direct.began.take();
                     let result = self.conversation.last_reply();
                     let result = result.filter(|_| *ending == Ending::Done);
@@ -556,6 +602,11 @@ impl SessionTab {
                     if *ending == Ending::Refused {
                         (self.direct.over, self.direct.told) = (None, None);
                         continue;
+                    }
+                    if *ending == Ending::Failed {
+                        self.direct
+                            .failed
+                            .get_or_insert_with(|| "This turn failed".to_owned());
                     }
                     self.direct.over = Some(Over {
                         at: Instant::now(),
@@ -707,7 +758,8 @@ impl SessionTab {
         if old.is_some() {
             self.direct.over = None;
             self.direct.left = None;
-            self.start_over();
+            self.direct.failed = None;
+            self.start_over(cx);
         }
         self.offer(cx);
         cx.emit(SessionEvent::Changed);
@@ -951,14 +1003,23 @@ impl SessionTab {
             .update(cx, |composer, cx| composer.give_back(messages, window, cx));
     }
 
-    pub(super) fn show_said(&mut self, text: &str) {
-        if self.direct.link.is_none() || text.starts_with('/') || text.is_empty() {
+    pub(super) fn show_said(&mut self, message: &Message) {
+        if self.direct.link.is_none() {
+            return;
+        }
+        self.direct.forget_asked();
+        match self.direct.began {
+            Some(_) => self.direct.asked.clear(),
+            None => self.direct.asked.push((Instant::now(), message.clone())),
+        }
+        let text = message.shown();
+        if text.starts_with('/') || text.is_empty() {
             return;
         }
         self.direct.sent += 1;
         self.direct.said_at = Some(Instant::now());
         let key = format!("said-{}", self.direct.sent);
-        self.conversation.say(key, text.to_owned());
+        self.conversation.say(key, text);
         self.arrange();
     }
 
@@ -1006,7 +1067,7 @@ impl SessionTab {
                 type_into(&terminal, &message, cx)
             };
             match typed {
-                Ok(()) => self.show_said(&message.shown()),
+                Ok(()) => self.show_said(&message),
                 Err(problem) => {
                     self.take_back(message, window, cx);
                     self.hub.fail(problem, cx);
@@ -1504,6 +1565,7 @@ pub(super) mod tests {
     use crate::ui::asker::About;
     use crate::ui::composer::{Adding, Beside};
     use crate::ui::saying::tests::{echoing, live};
+    use crate::ui::session::READ_OUT_FOR;
     use crate::ui::session::tests::Told;
     use beacon_core::PermissionKind;
     use gpui_kit::{Empty, TestAppContext};
@@ -1564,6 +1626,15 @@ pub(super) mod tests {
                 });
             });
             told.cx.run_until_parked();
+        }
+
+        pub fn press(&self, told: &mut Told, keys: &str) -> String {
+            told.cx.update(|window, cx| {
+                let composer = self.tab.read(cx).composer.clone();
+                composer.update(cx, |composer, cx| composer.focus(window, cx));
+            });
+            told.cx.simulate_keystrokes(keys);
+            self.written(told)
         }
 
         pub fn sent(&self) -> Vec<String> {
@@ -1647,6 +1718,106 @@ pub(super) mod tests {
             .tab
             .read_with(told.cx, |tab, cx| tab.message(cx).pieces);
         assert_eq!(pieces[0].text, long);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_terminal_is_told_what_is_open_beside_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("told-beside", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wire.say(&mut told, [Event::Ready]);
+        let sit = |told: &mut Told, name: Option<&str>| {
+            let beside = name.map(PathBuf::from).map(|path| Beside {
+                about: About::file(&path, None),
+                path,
+            });
+            wire.tab
+                .update(told.cx, |tab, cx| tab.sit_beside(beside, cx));
+            told.cx.run_until_parked();
+            let commands = locked(&wire.commands);
+            let told = commands.iter().filter_map(|command| match command {
+                Command::Beside(words) => Some(words.clone()),
+                _ => None,
+            });
+            told.collect::<Vec<_>>()
+        };
+        let gate = "<open_file>\nOpen beside this conversation: gate.rs.\n</open_file>";
+        let gate = Some(gate.to_owned());
+        assert_eq!(sit(&mut told, Some("gate.rs")), std::slice::from_ref(&gate));
+        assert_eq!(sit(&mut told, Some("gate.rs")), std::slice::from_ref(&gate));
+        assert_eq!(sit(&mut told, None), [gate, None]);
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_the_agent_proposes_waits_in_the_empty_box(cx: &mut TestAppContext) {
+        let mut told = Told::new("proposes", cx);
+        let wire = Wire::new(&mut told, None);
+        let proposed = || Event::Suggested("Oil the hinge too\n".to_owned());
+        wire.say(&mut told, [Event::Ready, proposed()]);
+        assert_eq!(wire.written(&mut told), "");
+        assert_eq!(wire.press(&mut told, "tab"), "Oil the hinge too");
+        assert_eq!(wire.press(&mut told, "ctrl-a backspace"), "");
+        assert_eq!(wire.press(&mut told, "tab"), "");
+        wire.say(&mut told, [proposed()]);
+        assert_eq!(wire.press(&mut told, "p backspace"), "");
+        assert_eq!(wire.press(&mut told, "tab"), "");
+        wire.say(&mut told, [proposed(), Event::Began]);
+        assert_eq!(wire.press(&mut told, "tab"), "");
+        wire.say(&mut told, [Event::Over(Ending::Failed), proposed()]);
+        wire.say(&mut told, [Event::Session("other".to_owned())]);
+        assert_eq!(wire.press(&mut told, "tab"), "");
+        let failed = |tab: &SessionTab, _: &App| tab.direct.failed.clone();
+        assert_eq!(wire.tab.read_with(told.cx, failed), None);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn enter_adds_a_line_when_ctrl_enter_sends(cx: &mut TestAppContext) {
+        let mut told = Told::new("which-key", cx);
+        told.hub
+            .update(told.cx, |hub, _| hub.settings.ctrl_enter_sends = true);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        assert_eq!(wire.press(&mut told, "o i l enter i t"), "oil\nit");
+        assert!(wire.sent().is_empty());
+        assert_eq!(wire.press(&mut told, "ctrl-enter"), "");
+        assert_eq!(wire.sent(), ["oil\nit"]);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_is_read_out_once_its_turn_is_over(cx: &mut TestAppContext) {
+        let mut told = Told::new("read-out", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        wire.send(&mut told, "Oil the hinge");
+        let reply = Event::Text {
+            at: "a".to_owned(),
+            piece: "It opens again.".to_owned(),
+        };
+        let taken = Event::Taken("said-1".to_owned());
+        wire.say(&mut told, [Event::Began, taken, reply]);
+        let read_out = |told: &mut Told| {
+            wire.tab
+                .read_with(told.cx, |tab, cx| tab.read_out(cx).clone())
+        };
+        assert_eq!(read_out(&mut told), "");
+        wire.say(&mut told, [Event::Over(Ending::Done)]);
+        assert_eq!(read_out(&mut told), "It opens again.");
+        wire.tab.update(told.cx, |tab, _| {
+            tab.rested = Some(Instant::now() - READ_OUT_FOR)
+        });
+        assert_eq!(read_out(&mut told), "");
         drop(wire);
         told.end();
     }
@@ -2292,6 +2463,53 @@ pub(super) mod tests {
             });
         });
         wait_for(&mut told, &terminal, "Oil the hinge");
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn only_the_message_lattice_typed_for_a_turn_counts_as_its_own(cx: &mut TestAppContext) {
+        let mut told = Told::new("typed-for-it", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wire.say(&mut told, [Event::Ready]);
+        wait_for(&mut told, &terminal, "");
+        let types = |told: &mut Told, text: &str| {
+            told.cx.update(|window, cx| {
+                wire.tab.update(cx, |tab, cx| {
+                    tab.reading = false;
+                    let message = Message::new(text.to_owned(), Vec::new());
+                    tab.receive(message, window, cx);
+                });
+            });
+        };
+        let fails = |told: &mut Told| {
+            wire.say(told, [Event::Began, Event::Over(Ending::Failed)]);
+            wire.tab.read_with(told.cx, |tab, _| {
+                let failed = tab.direct.failed_with.as_ref();
+                failed.map(|message| message.text.clone())
+            })
+        };
+        types(&mut told, "Oil the hinge");
+        assert_eq!(fails(&mut told).as_deref(), Some("Oil the hinge"));
+        assert_eq!(fails(&mut told), None);
+        types(&mut told, "/review");
+        wire.tab
+            .update(told.cx, |tab, _| tab.direct.asked[0].0 += COMMAND_ENDS);
+        assert_eq!(fails(&mut told).as_deref(), Some("/review"));
+        types(&mut told, "/model opus");
+        wire.tab
+            .update(told.cx, |tab, _| tab.direct.asked[0].0 -= COMMAND_ENDS);
+        assert_eq!(fails(&mut told), None);
+        types(&mut told, "Oil the hinge");
+        wire.say(&mut told, [Event::Began]);
+        types(&mut told, "And the post");
+        wire.say(&mut told, [Event::Over(Ending::Failed)]);
+        assert_eq!(fails(&mut told), None);
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
         told.end();

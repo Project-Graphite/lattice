@@ -18,13 +18,22 @@ pub enum Entry {
     Thought(String),
     Mark(String),
     Summary(String),
+    Heard { from: String, text: String },
     Picture(Picture),
     Step(Box<Step>),
 }
 
 impl Entry {
     pub fn is_work(&self) -> bool {
-        matches!(self, Self::Note(_) | Self::Thought(_) | Self::Step(_))
+        match self {
+            Self::Note(_) | Self::Thought(_) => true,
+            Self::Step(step) => !step.stands_alone(),
+            _ => false,
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        matches!(self, Self::Thought(_) | Self::Step(_))
     }
 }
 
@@ -38,6 +47,7 @@ struct Found {
 pub struct Transcript {
     pub entries: Vec<Entry>,
     pub places: Vec<u64>,
+    pub times: Vec<(u64, u64)>,
     pub outcomes: Vec<(String, Outcome)>,
     pub truncated: bool,
     pub from_the_start: bool,
@@ -93,11 +103,20 @@ fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Tra
         reader.read_until(b'\n', &mut bytes)?;
     }
     let ended = reader.fill_buf()?.is_empty();
-    let (mut read, mut places) = (Found::default(), Vec::new());
+    let (mut read, mut places, mut times) = (Found::default(), Vec::new(), Vec::new());
     for text in bytes.split_inclusive(|&byte| byte == b'\n') {
         match serde_json::from_str(&String::from_utf8_lossy(text)) {
             Ok(line) => {
                 read_line(agent, &line, &mut read);
+                let is_said = read.entries[places.len()..].iter().any(|entry| {
+                    matches!(
+                        entry,
+                        Entry::User(_) | Entry::Reply(_) | Entry::Heard { .. }
+                    )
+                });
+                if is_said {
+                    times.extend(text::at_ms(&line).map(|at_ms| (read_to, at_ms)));
+                }
                 places.resize(read.entries.len(), read_to);
             }
             Err(_) if !text.ends_with(b"\n") => break,
@@ -109,6 +128,7 @@ fn part(agent: Agent, mut saved: Saved, from: u64, until: u64) -> io::Result<Tra
     Ok(Transcript {
         entries: read.entries,
         places,
+        times,
         outcomes,
         truncated: from > 0,
         from_the_start: false,
@@ -226,12 +246,24 @@ fn step(step: Step, line: &Value, entries: &mut Vec<Entry>) {
     })));
 }
 
+fn heard(origin: &Value) -> Option<Entry> {
+    let is_a_session = origin["kind"] == "peer" && origin["senderTaskId"].is_null();
+    is_a_session.then_some(())?;
+    Some(Entry::Heard {
+        from: origin["name"].as_str()?.to_owned(),
+        text: origin["body"].as_str()?.trim().to_owned(),
+    })
+}
+
 fn claude(line: &Value, read: &mut Found) {
     let kind = text::of(&line["type"]);
-    if line["isSidechain"] == true || line["isMeta"] == true {
+    let entries = &mut read.entries;
+    if line["isSidechain"] == true {
         return;
     }
-    let entries = &mut read.entries;
+    if line["isMeta"] == true {
+        return entries.extend(heard(&line["origin"]));
+    }
     let content = &line["message"]["content"];
     match (kind, content) {
         ("user", Value::String(text)) if line["isCompactSummary"] == true => {
@@ -275,8 +307,11 @@ fn claude(line: &Value, read: &mut Found) {
         }
         ("attachment", _) => {
             let said = &line["attachment"];
-            if said["type"] == "queued_command" && said["origin"]["kind"] == "human" {
-                told(&said["prompt"], entries);
+            if said["type"] == "queued_command" {
+                match said["origin"]["kind"].as_str() {
+                    Some("human") => told(&said["prompt"], entries),
+                    _ => entries.extend(heard(&said["origin"])),
+                }
             }
         }
         ("system", _) if line["subtype"] == "compact_boundary" => {
@@ -615,6 +650,59 @@ mod tests {
             ),
             [Entry::User("Mend the gate".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_message_from_another_session_says_who_sent_it() {
+        let origin = |more: Value| {
+            let mut origin =
+                json!({"kind":"peer","from":"pipe-1","name":"Paint the gate","body":"It is dry\n"});
+            origin
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            origin
+        };
+        let read = |line: Value| entries(Agent::Claude, &line);
+        let met = Entry::Heard {
+            from: "Paint the gate".to_owned(),
+            text: "It is dry".to_owned(),
+        };
+        let started = |origin: Value| json!({"type":"user","isMeta":true,"origin":origin,"message":{"content":"<cross-session-message>It is dry</cross-session-message>"}});
+        let queued = |origin: Value| json!({"type":"attachment","attachment":{"type":"queued_command","origin":origin}});
+        for line in [started(origin(json!({}))), queued(origin(json!({})))] {
+            assert_eq!(read(line), std::slice::from_ref(&met));
+        }
+        for other in [
+            json!({"senderTaskId":"t1"}),
+            json!({"name":null}),
+            json!({"kind":"task"}),
+        ] {
+            assert_eq!(read(started(origin(other.clone()))), []);
+            assert_eq!(read(queued(origin(other))), []);
+        }
+    }
+
+    #[test]
+    fn what_is_said_keeps_its_time() {
+        let at = |kind: &str, content: Value| json!({"type":kind,"timestamp":"2026-03-01T10:00:00Z","message":{"content":content}});
+        let lines = [
+            at("user", json!("Mend the gate")),
+            at(
+                "assistant",
+                json!([{"type":"tool_use","id":"a","name":"Bash","input":{}}]),
+            ),
+            at("assistant", json!([{"type":"text","text":"Done"}])),
+            json!({"type":"user","message":{"content":"Thanks"}}),
+        ];
+        let (path, read) = written("times", Agent::Claude, &lines);
+        assert_eq!(read.entries.len(), 4);
+        let at_ms = 1_772_359_200_000;
+        assert_eq!(
+            read.times,
+            [(read.places[0], at_ms), (read.places[2], at_ms)]
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

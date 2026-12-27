@@ -525,7 +525,7 @@ fn recorded(home: &Path) -> impl Iterator<Item = Running> {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Question {
     pub text: String,
-    pub options: Vec<(String, String)>,
+    pub options: Vec<[String; 3]>,
     pub several: bool,
     pub is_optional: bool,
     pub is_fixed: bool,
@@ -549,7 +549,7 @@ pub fn questions(request: &PendingDecision) -> Vec<Question> {
                 .into_iter()
                 .flatten()
                 .filter(|option| option["label"].is_string())
-                .map(|option| (text(&option["label"]), text(&option["description"])))
+                .map(|option| ["label", "description", "preview"].map(|part| text(&option[part])))
                 .collect(),
             several: entry["multiSelect"] == true,
             is_optional: entry["optional"] == true,
@@ -731,6 +731,23 @@ mod tests {
         let given = answers(&questions, &[red, Vec::new()]).unwrap();
         assert_eq!(Value::Object(given), json!({"Colour?": "Red"}));
         assert!(answers(&questions[1..], &[Vec::new()]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_question_brings_the_preview_of_each_choice() {
+        let request = serde_json::from_value::<PendingDecision>(json!({
+            "id": 1, "session_id": "a", "agent_id": null, "tool_name": "AskUserQuestion",
+            "tool_input": { "questions": [{ "question": "Which gate?", "options": [
+                { "label": "Wide", "description": "For carts", "preview": "|    |\n|    |" },
+                { "label": "Narrow" },
+            ] }] },
+            "permission_suggestions": null, "kind": "question", "created_ms": 0,
+            "tool_use_id": null,
+        }));
+        assert_eq!(
+            questions(&request.unwrap())[0].options,
+            [["Wide", "For carts", "|    |\n|    |"], ["Narrow", "", ""]]
+        );
     }
 
     #[test]

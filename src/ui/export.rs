@@ -32,6 +32,7 @@ fn written(session: &SessionRecord, read: &Transcript) -> String {
         Entry::Picture(_) => Some(("User", "*A picture*".to_owned())),
         Entry::Reply(text) | Entry::Note(text) => Some((agent, text.clone())),
         Entry::Mark(text) => Some((agent, format!("*{text}*"))),
+        Entry::Heard { text, .. } => Some(("Another session", text.clone())),
         Entry::Step(step) => Some((agent, line_of(step))),
         Entry::Thought(_) | Entry::Summary(_) => None,
     });
@@ -137,6 +138,29 @@ mod tests {
         );
         assert_eq!(file_name("???"), "Conversation.md");
         assert_eq!(file_name(&"pear ".repeat(40)).chars().count(), 62);
+    }
+
+    #[gpui_kit::test]
+    fn what_another_session_said_is_saved_too(cx: &mut TestAppContext) {
+        let told = Told::new("export-heard", cx);
+        let session = told
+            .hub
+            .read_with(told.cx, |hub, _| hub.session("gate").cloned());
+        let read = Transcript {
+            entries: vec![
+                Entry::Heard {
+                    from: "fence".to_owned(),
+                    text: "The hinge is bent".to_owned(),
+                },
+                Entry::Reply("Mended".to_owned()),
+            ],
+            ..Transcript::default()
+        };
+        let text = written(&session.unwrap(), &read);
+        assert!(text.ends_with(
+            "\n\n## Another session\n\nThe hinge is bent\n\n## Claude Code\n\nMended\n"
+        ));
+        told.end();
     }
 
     #[gpui_kit::test]

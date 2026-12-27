@@ -330,15 +330,18 @@ impl SourcePanel {
 mod tests {
     use super::*;
     use crate::settings::{Settings, State};
+    use crate::ui::asker::About;
     use crate::ui::desk::Desk;
     use crate::ui::source::has_moved;
-    use crate::ui::{Hub, Paths};
+    use crate::ui::{Hub, HubEvent, Open, Paths};
     use crate::watch;
     use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::cell::RefCell;
     use std::fs;
     use std::path::Path;
     use std::prelude::v1::test;
+    use std::rc::Rc;
 
     #[test]
     fn a_folder_tells_once_that_something_changed_and_always_when_it_cannot_be_watched() {
@@ -533,6 +536,70 @@ mod tests {
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
         remove(&folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_review_says_what_to_compare(cx: &mut TestAppContext) {
+        let folder = git::tests::repository_with("reviews", &[("gate.md", "shut")]);
+        git::run(&folder, &["switch", "-q", "-c", "paint"]).unwrap();
+        let (desk, panel, window) = open(&folder, cx);
+        let asked = Rc::<RefCell<Vec<About>>>::default();
+        let hub = desk.read_with(window, |desk, _| desk.hub.clone());
+        let heard = window.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&hub, move |_, event, _| {
+                if let HubEvent::Open(Open::About(about)) = event {
+                    asked.borrow_mut().push(about.clone());
+                }
+            })
+        });
+        panel.update_in(window, |panel, window, cx| {
+            let commit = panel.repository.as_ref().unwrap().commits[0].clone();
+            panel.review_changes(cx);
+            panel.review_commit(&commit, cx);
+            panel.review_branch(window, cx);
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        git::run(&folder, &["switch", "-q", "--detach"]).unwrap();
+        panel.update(window, |panel, cx| panel.refresh(cx));
+        window.run_until_parked();
+        panel.update_in(window, |panel, window, cx| panel.review_branch(window, cx));
+        window.run_until_parked();
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        let hash = git::run(&folder, &["rev-parse", "--short", "HEAD"]).unwrap();
+        let hash = hash.trim();
+        let asked = asked.take();
+        assert_eq!(asked.len(), 4);
+        for (about, (label, compared)) in asked.iter().zip([
+            (
+                "Uncommitted changes".to_owned(),
+                "`git diff HEAD`".to_owned(),
+            ),
+            (
+                format!("Commit {hash}"),
+                format!("`git show --first-parent {hash}`"),
+            ),
+            (
+                "paint against main".to_owned(),
+                "`git diff main...paint`".to_owned(),
+            ),
+            (
+                "HEAD against main".to_owned(),
+                "`git diff main...HEAD`".to_owned(),
+            ),
+        ]) {
+            assert_eq!(about.label, label);
+            assert!(about.text.contains(&compared), "{}", about.text);
+            assert!(about.request.starts_with("Review this."));
+            assert_eq!(about.folder.as_ref(), Some(&folder));
+        }
+        drop((desk, panel, hub, heard));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui_kit::test]

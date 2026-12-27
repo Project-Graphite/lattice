@@ -1,0 +1,312 @@
+use super::SessionTab;
+use super::entries::image_of;
+use crate::agents::steps::Picture;
+use crate::agents::transcript::Entry;
+use crate::theme::{corner, ink};
+use crate::ui::composer::ending;
+use crate::ui::parts::{HubExt, Pressed, after};
+use crate::ui::viewer::media;
+use crate::ui::{Hub, tool};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::collections::HashMap;
+use std::fs;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const SMALL: Pixels = px(88.);
+
+pub struct Gallery {
+    hub: Entity<Hub>,
+    folder: PathBuf,
+    pictures: Vec<Picture>,
+    images: HashMap<usize, Arc<Image>>,
+    at: usize,
+    large: Entity<media::Picture>,
+    pub(super) focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    _closing: Subscription,
+}
+
+impl EventEmitter<DismissEvent> for Gallery {}
+
+fn pictures(entries: &[Entry]) -> Vec<Picture> {
+    let pictures = entries.iter().flat_map(|entry| match entry {
+        Entry::Picture(picture) => std::slice::from_ref(picture),
+        Entry::Step(step) => step
+            .outcome
+            .as_ref()
+            .map(|outcome| &outcome.pictures[..])
+            .unwrap_or_default(),
+        _ => &[],
+    });
+    pictures.cloned().collect()
+}
+
+impl SessionTab {
+    pub(super) fn enlarge(
+        &mut self,
+        picture: &Picture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pictures = pictures(&self.said().entries);
+        let Some(at) = pictures.iter().position(|one| Arc::ptr_eq(one, picture)) else {
+            return;
+        };
+        let (hub, folder) = (self.hub.clone(), self.cwd.clone());
+        let folder = folder.unwrap_or_else(|| hub.read(cx).paths.home.clone());
+        let known = self.unfolded.known_pictures();
+        let image = Arc::new(image_of(picture));
+        let scroll = UniformListScrollHandle::new();
+        scroll.scroll_to_item(at, ScrollStrategy::Center);
+        let gallery = cx.new(|cx| Gallery {
+            _closing: cx.on_release(move |this: &mut Gallery, cx| {
+                for (_, image) in this.images.drain() {
+                    if !known.contains(&image.id()) {
+                        image.remove_asset(cx);
+                    }
+                }
+            }),
+            hub,
+            folder,
+            pictures,
+            images: HashMap::from([(at, image.clone())]),
+            at,
+            large: cx.new(|_| media::Picture::of(image)),
+            focus: cx.focus_handle(),
+            scroll,
+        });
+        let closing = cx.subscribe_in(&gallery, window, |this, _, _: &DismissEvent, window, cx| {
+            this.gallery = None;
+            this.focus(window, cx);
+            cx.notify();
+        });
+        window.focus(&gallery.read(cx).focus.clone(), cx);
+        self.gallery = Some((gallery, closing));
+        cx.notify();
+    }
+}
+
+impl Gallery {
+    fn image(&mut self, at: usize) -> Arc<Image> {
+        let picture = &self.pictures[at];
+        let image = self.images.entry(at);
+        image.or_insert_with(|| Arc::new(image_of(picture))).clone()
+    }
+
+    fn show(&mut self, at: usize, cx: &mut Context<Self>) {
+        let image = self.image(at);
+        self.at = at;
+        self.large = cx.new(|_| media::Picture::of(image));
+        self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at = (self.at as isize + by).rem_euclid(self.pictures.len() as isize);
+        self.show(at as usize, cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "left" | "up" => self.step(-1, cx),
+            "right" | "down" => self.step(1, cx),
+            "escape" => cx.emit(DismissEvent),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let (picture, image) = (self.pictures[self.at].clone(), self.image(self.at));
+        let name = format!("picture-{}.{}", self.at + 1, ending(image.format));
+        let chosen = cx.prompt_for_new_path(&self.folder, Some(&name));
+        let writing = cx.background_spawn(async move {
+            match chosen.await {
+                Ok(Ok(Some(path))) => fs::write(path, picture.as_slice()),
+                _ => Ok(()),
+            }
+        });
+        after(writing, cx, |this, written, cx| {
+            if let Err(problem) = written {
+                this.hub
+                    .fail(format!("The picture could not be saved: {problem}"), cx);
+            }
+        })
+        .detach();
+    }
+
+    fn others(&self, cx: &Context<Self>) -> Div {
+        let ink = ink(cx);
+        div()
+            .w(SMALL + px(16.))
+            .h_full()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(ink.outline)
+            .child(
+                uniform_list(
+                    "pictures",
+                    self.pictures.len(),
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                        range
+                            .map(|at| {
+                                let image = this.image(at);
+                                div().p_1().child(
+                                    div()
+                                        .id(("small", at))
+                                        .pressable(format!("Picture {}", at + 1), ink)
+                                        .size(SMALL)
+                                        .p_0p5()
+                                        .rounded(corner(8.))
+                                        .border_1()
+                                        .border_color(match at == this.at {
+                                            true => ink.text,
+                                            false => transparent_black(),
+                                        })
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(ink.raised))
+                                        .child(
+                                            img(image)
+                                                .size(SMALL - px(6.))
+                                                .aspect_square()
+                                                .object_fit(ObjectFit::Cover)
+                                                .rounded(corner(6.)),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.show(at, cx)),
+                                        ),
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+            )
+    }
+}
+
+impl Render for Gallery {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
+        let count = self.pictures.len();
+        v_flex()
+            .id("gallery")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(ink.background)
+            .child(
+                h_flex()
+                    .h(px(37.))
+                    .flex_shrink_0()
+                    .px_4()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(ink.outline)
+                    .text_size(px(13.))
+                    .text_color(ink.muted)
+                    .child(
+                        div()
+                            .flex_1()
+                            .children((count > 1).then(|| format!("{} of {count}", self.at + 1))),
+                    )
+                    .child(
+                        tool("save-picture", IconName::Save, "Save this picture")
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    )
+                    .child(
+                        tool("close-picture", IconName::Close, "Close it. Esc")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .child(div().flex_1().min_w_0().h_full().child(self.large.clone()))
+                    .when(count > 1, |this| this.child(self.others(cx))),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::session::glance::Glance;
+    use crate::ui::session::link::tests::Wire;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_picture_opens_large_and_the_keys_go_to_the_others(cx: &mut TestAppContext) {
+        let mut told = Told::new("gallery", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 121));
+        let pictures = [1, 2, 3].map(|end| Picture::new(vec![0x89, b'P', b'N', b'G', end]));
+        tab.update(told.cx, |tab, cx| {
+            let drawn = pictures.clone().map(Entry::Picture);
+            tab.conversation.entries.extend(drawn);
+            tab.arrange();
+            cx.notify();
+        });
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| tab.enlarge(&pictures[2], window, cx));
+        });
+        let mut press = |keys: &str| {
+            told.cx
+                .update(|window, cx| tab.update(cx, |tab, cx| tab.focus(window, cx)));
+            told.cx.simulate_keystrokes(keys);
+            tab.read_with(told.cx, |tab, cx| Some(tab.gallery.as_ref()?.0.read(cx).at))
+        };
+        assert_eq!(press("left"), Some(1));
+        assert_eq!(press("right a right"), Some(0));
+        assert_eq!(press("up"), Some(2));
+        assert_eq!(press("escape"), None);
+        let written = |tab: &SessionTab, cx: &App| tab.composer.read(cx).text(cx);
+        assert_eq!(tab.read_with(told.cx, written), "");
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_picture_before_what_is_behind_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("gallery-first", cx);
+        let wire = Wire::new(&mut told, None);
+        let picture = Picture::new(vec![0x89, b'P', b'N', b'G', 1]);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                let drawn = Entry::Picture(picture.clone());
+                tab.conversation.entries.push(drawn);
+                tab.glance_at(Glance::Usage, cx);
+                tab.enlarge(&picture, window, cx);
+            });
+        });
+        let mut open_after = |keys: &str| {
+            told.cx.simulate_keystrokes(keys);
+            wire.tab.read_with(told.cx, |tab, _| {
+                (tab.gallery.is_some(), tab.direct.glance.is_some())
+            })
+        };
+        assert_eq!(open_after("right"), (true, true));
+        assert_eq!(open_after("escape"), (false, true));
+        assert_eq!(open_after("escape"), (false, false));
+        drop(wire);
+        told.end();
+    }
+}

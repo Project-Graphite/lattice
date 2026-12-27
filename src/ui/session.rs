@@ -31,6 +31,7 @@ use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{IndentInline, SelectToEnd, SelectToStart};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -41,16 +42,20 @@ use std::time::{Duration, Instant};
 mod around;
 mod aside;
 mod back;
+mod cards;
+mod code;
 mod entries;
 mod finding;
+mod gallery;
 mod glance;
 mod heading;
 mod link;
+mod names;
 mod place;
 mod sleep;
 mod talk;
 
-pub use entries::image_of;
+pub use entries::{forget_printed, image_of};
 pub use glance::{standing, with_own};
 pub use link::Notice;
 
@@ -58,12 +63,14 @@ use aside::Aside;
 use back::Back;
 use entries::{Row, Unfolded};
 use finding::Search;
+use gallery::Gallery;
 use link::Direct;
 use place::Place;
 
 pub const PROMPT: &str = "Prompt";
 const CONVERSATION: &str = "Conversation";
 const KEEP_UP: Duration = Duration::from_secs(1);
+const READ_OUT_FOR: Duration = Duration::from_secs(10);
 const MINUTE: u64 = 60_000;
 
 pub fn bind_keys(cx: &mut App) {
@@ -112,6 +119,8 @@ pub struct SessionTab {
     reached: Option<usize>,
     tools: FocusHandle,
     is_working: bool,
+    rested: Option<Instant>,
+    gallery: Option<(Entity<Gallery>, Subscription)>,
     rows: Vec<Row>,
     search: Option<Search>,
     read_ms: Option<u64>,
@@ -153,6 +162,8 @@ pub struct SessionTab {
 
 pub enum SessionEvent {
     Changed,
+    LooksAround,
+    Insert(SharedString),
     Finished,
 }
 
@@ -212,6 +223,8 @@ impl SessionTab {
             reached: None,
             tools: cx.focus_handle(),
             is_working: false,
+            rested: None,
+            gallery: None,
             rows: Vec::new(),
             search: None,
             read_ms: None,
@@ -272,6 +285,7 @@ impl SessionTab {
         self.cards.clear();
         self.unfolded.clear();
         self.details = None;
+        self.gallery = None;
         self.listen(window, cx);
         self.go_on_moving(cx);
     }
@@ -293,8 +307,8 @@ impl SessionTab {
 
     fn told(&mut self, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            HubEvent::Typed(id, text) if self.id.as_ref() == Some(id) => {
-                self.show_said(text);
+            HubEvent::Typed(id, message) if self.id.as_ref() == Some(id) => {
+                self.show_said(message);
                 cx.notify();
             }
             HubEvent::Deliver(id, message) if self.id.as_ref() == Some(id) => {
@@ -617,6 +631,12 @@ impl SessionTab {
         self.follow(window, cx);
     }
 
+    pub fn waits_for_a_command(&self, cx: &App) -> bool {
+        let terminal = self.terminal.as_ref();
+        self.untouched_shell(cx)
+            || self.agent.is_none() && terminal.is_some_and(|known| known.read(cx).can_run())
+    }
+
     pub fn begin(&mut self, command: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_open_here() {
             return;
@@ -638,6 +658,7 @@ impl SessionTab {
         });
         if let Some(typed) = typed
             && self.reading
+            && self.gallery.is_none()
             && (self.takes_messages(cx) || self.can_go_on(cx))
             && !window.has_focused_input(cx)
         {
@@ -651,6 +672,9 @@ impl SessionTab {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some((gallery, _)) = &self.gallery {
+            return window.focus(&gallery.read(cx).focus.clone(), cx);
+        }
         if self.takes_messages(cx) {
             self.composer
                 .update(cx, |composer, cx| composer.focus(window, cx));
@@ -945,9 +969,24 @@ impl SessionTab {
             if is_working {
                 self.place.turn_began();
             }
+            self.rested = (!is_working).then(Instant::now);
             self.arrange();
             self.measure_from(self.conversation.turn());
         }
+    }
+
+    fn read_out(&self, cx: &App) -> String {
+        if !self.reading || !self.shown {
+            return String::new();
+        }
+        if !self.asking().is_empty() || self.asks_in_terminal(cx) {
+            let agent = self.agent.map_or("The agent", Agent::name);
+            return format!("{agent} waits for your answer");
+        }
+        let has_rested = |since: Instant| since.elapsed() < READ_OUT_FOR;
+        let answer = self.conversation.answer();
+        let answer = answer.filter(|_| self.rested.is_some_and(has_rested));
+        answer.unwrap_or_default().to_owned()
     }
 
     fn has_begun(&self, since: u64, cx: &App) -> bool {
@@ -1049,10 +1088,14 @@ impl SessionTab {
         self.read(cx);
     }
 
-    fn start_over(&mut self) {
+    fn start_over(&mut self, cx: &mut Context<Self>) {
         self.conversation = Conversation::default();
+        self.composer
+            .update(cx, |composer, cx| composer.propose(None, cx));
         self.part = None;
+        self.gallery = None;
         self.search = None;
+        self.rested = None;
         self.read_ms = None;
         self.read_to = None;
         self._reading = None;
@@ -1230,6 +1273,7 @@ impl SessionTab {
             return self.go_back(cx);
         }
         self.reading = !self.reading;
+        self.gallery = None;
         if self.reading {
             self.look_at_saved(cx);
         }
@@ -1239,6 +1283,7 @@ impl SessionTab {
     }
 
     fn header(&self, agent: Agent, cx: &mut Context<Self>) -> Div {
+        let goes_along = self.goes_along(cx);
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let (record, live) = (self.record(cx), self.live(cx));
@@ -1353,6 +1398,7 @@ impl SessionTab {
                         this.hub.open(Open::Web(url.clone()), cx);
                     }))
             }))
+            .children(goes_along)
             .children(fill.map(|fill| context::mark(fill, "context", cx)))
             .when(self.turns(cx), |this| {
                 this.child(
@@ -1584,6 +1630,7 @@ impl Render for SessionTab {
         let elsewhere = asks.is_none() && self.asks_in_terminal(cx);
         v_flex()
             .size_full()
+            .relative()
             .track_focus(&self.focus)
             .when(self.reading, |this| {
                 this.key_context(CONVERSATION)
@@ -1603,9 +1650,9 @@ impl Render for SessionTab {
             })
             .on_key_down(cx.listener(Self::type_into_box))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let is_choosing = this.composer.read(cx).is_choosing();
+                let is_covered = this.composer.read(cx).is_choosing() || this.gallery.is_some();
                 let key = match event.keystroke.key.as_str() {
-                    "escape" if !is_choosing && this.reading && this.direct.glance.is_some() => {
+                    "escape" if !is_covered && this.reading && this.direct.glance.is_some() => {
                         this.direct.glance = None;
                         cx.notify();
                         return cx.stop_propagation();
@@ -1767,6 +1814,13 @@ impl Render for SessionTab {
             .children(self.aside_card(window, cx))
             .children(talk)
             .children(ending)
+            .child(
+                LiveRegion::new("read-out", self.read_out(cx))
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
+            .children(self.gallery.as_ref().map(|(gallery, _)| gallery.clone()))
             .font_normal()
     }
 }
@@ -1919,7 +1973,7 @@ pub(super) mod tests {
             tab.update(cx, |tab, cx| {
                 tab.show(true, window, cx);
                 tab.look_for("gate".to_owned(), 0, window, cx);
-                assert!(tab.search.as_ref().unwrap().place().is_none());
+                assert!(tab.search.as_ref().unwrap().spot().is_none());
             });
         });
         let at_the_top = |tab: &SessionTab| {

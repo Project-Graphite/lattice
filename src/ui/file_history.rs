@@ -427,6 +427,7 @@ impl HistoryTab {
                 .root
                 .clone()
                 .or_else(|| self.path.parent().map(Path::to_path_buf)),
+            ..About::default()
         }
     }
 

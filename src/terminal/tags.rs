@@ -25,6 +25,7 @@ struct Prompt {
     number: u32,
     folder: String,
     ended: Option<Ended>,
+    adds_lines: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +35,7 @@ pub struct Tags {
     newest: u32,
     ended: HashMap<u32, Ended>,
     folder: Option<PathBuf>,
+    pub adds_lines: bool,
 }
 
 pub fn unique() -> String {
@@ -45,18 +47,19 @@ pub fn is_tag(link: &Hyperlink) -> bool {
 }
 
 fn read(fields: &str) -> Option<Prompt> {
-    let mut fields = fields.splitn(5, ';');
+    let mut fields = fields.split(';');
     Some(Prompt {
         number: fields.next()?.parse().ok()?,
         folder: decoded(fields.next()?),
-        ended: fields.next()?.parse().ok().map(|code| Ended {
-            code,
-            took: fields
-                .next()
-                .and_then(|took| took.parse().ok())
-                .map(Duration::from_millis),
-            command: fields.next().map(decoded).unwrap_or_default(),
-        }),
+        ended: {
+            let [code, took, command] = [(); 3].map(|()| fields.next().unwrap_or_default());
+            code.parse().ok().map(|code| Ended {
+                code,
+                took: took.parse().ok().map(Duration::from_millis),
+                command: decoded(command),
+            })
+        },
+        adds_lines: fields.next() == Some("lines"),
     })
 }
 
@@ -130,6 +133,7 @@ impl Tags {
             if above.is_none() {
                 self.newest = prompt.number;
                 self.folder = Some(self.outside(&prompt.folder));
+                self.adds_lines = prompt.adds_lines;
             }
             above = Some(prompt.number);
             if let Some(ended) = prompt.ended {
@@ -308,6 +312,28 @@ mod tests {
                 Some(PathBuf::from("/one"))
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn what_was_printed_is_told_with_the_last_command(cx: &mut TestAppContext) {
+        let printed = [
+            prompt(1, "/one", ";;"),
+            ran("oil hinge", "No oil left\r\n"),
+            prompt(2, "/one", "3;900;oil%20hinge"),
+        ];
+        let terminal = shown(&printed, cx);
+        let so_far = |cx: &mut TestAppContext| terminal.read_with(cx, |one, _| one.so_far());
+        assert_eq!(
+            so_far(cx),
+            "Last command, ended with code 3: oil hinge\n\n/one>oil hinge\nNo oil left\n/one>"
+        );
+        feed(&terminal, &ran("", &"éé line\r\n".repeat(9_000)), cx);
+        let so_far = so_far(cx);
+        assert!(
+            so_far.len() < 9_000 && so_far.ends_with("line"),
+            "{}",
+            so_far.len()
+        );
     }
 
     #[gpui_kit::test]

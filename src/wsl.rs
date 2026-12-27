@@ -182,6 +182,15 @@ pub fn split(path: &Path) -> Option<(String, String)> {
     Some((share.to_string_lossy().into_owned(), format!("/{inside}")))
 }
 
+pub fn is_on_this_pc(path: &Path) -> bool {
+    let is_on_a_drive = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    cfg!(not(windows)) || is_on_a_drive || split(path).is_some()
+}
+
 pub fn unc(distro: &str, inside: &str) -> PathBuf {
     let inside = inside.replace('\\', "/");
     let mut parts = inside.split('/').filter(|part| !part.is_empty()).peekable();
@@ -598,6 +607,24 @@ mod tests {
         assert_eq!(outside("Ubuntu", "/mnt/wsl"), unc("Ubuntu", "/mnt/wsl"));
         for path in ["/mnt/c/work/app", "/mnt/c/work/app/"] {
             assert_eq!(outside("Ubuntu", path), Path::new(r"C:\work\app"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_of_another_pc_is_not_on_this_one() {
+        for (folder, is_here) in [
+            (r"C:\work", true),
+            (r"\\?\C:\work", true),
+            (r"\\wsl.localhost\Ubuntu\home\me", true),
+            (r"\\?\UNC\wsl$\Ubuntu\home\me", true),
+            (r"\\orchard\share\work", false),
+            ("//orchard/share/work", false),
+            (r"\\orchard", false),
+            (r"\\?\UNC\orchard\share\work", false),
+            (r"\\.\UNC\orchard\share\work", false),
+        ] {
+            assert_eq!(is_on_this_pc(Path::new(folder)), is_here, "{folder}");
         }
     }
 

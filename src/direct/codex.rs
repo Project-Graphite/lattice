@@ -62,7 +62,7 @@ const COMMANDS: [(&str, &str); 5] = [
     ),
     (
         "review",
-        "Reviews the changes that are not committed, or what you write after it",
+        "Reviews what is not committed, or what you add: branch main, commit 1a2b3c4 or your own words",
     ),
     (
         "init",
@@ -719,6 +719,7 @@ impl Codex {
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)
+            | Command::Beside(_)
             | Command::Name(_)
             | Command::End => false,
             Command::Set(_) if self.wants.is_some() => true,
@@ -1274,13 +1275,9 @@ impl Codex {
                 return;
             }
             ("/compact", "") => Some(("thread/compact/start", json!({}))),
-            ("/review", "") => Some((
-                "review/start",
-                json!({"delivery": "inline", "target": {"type": "uncommittedChanges"}}),
-            )),
             ("/review", _) => Some((
                 "review/start",
-                json!({"delivery": "inline", "target": {"type": "custom", "instructions": rest}}),
+                json!({"delivery": "inline", "target": reviewed(rest)}),
             )),
             ("/rename", name) if !name.is_empty() => {
                 Some(("thread/name/set", json!({"name": name})))
@@ -1326,6 +1323,17 @@ impl Codex {
             input.push(json!({"type": "skill", "name": name, "path": path}));
         }
         self.say(Some(id).filter(|id| !id.is_empty()), input, out);
+    }
+}
+
+fn reviewed(what: &str) -> Value {
+    match what.split_whitespace().collect::<Vec<_>>()[..] {
+        [] => json!({"type": "uncommittedChanges"}),
+        ["branch", branch] => json!({"type": "baseBranch", "branch": branch}),
+        ["commit", sha] if sha.chars().all(|digit| digit.is_ascii_hexdigit()) => {
+            json!({"type": "commit", "sha": sha, "title": null})
+        }
+        _ => json!({"type": "custom", "instructions": what}),
     }
 }
 
@@ -1392,6 +1400,7 @@ impl Protocol for Codex {
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)
+            | Command::Beside(_)
             | Command::Name(_)
             | Command::End => {}
         }
@@ -2283,6 +2292,30 @@ mod tests {
                 "review/start",
                 json!({"threadId": "t1", "delivery": "inline",
                     "target": {"type": "custom", "instructions": "the names"}}),
+            ),
+            (
+                "/review branch  seats/new",
+                "review/start",
+                json!({"threadId": "t1", "delivery": "inline",
+                    "target": {"type": "baseBranch", "branch": "seats/new"}}),
+            ),
+            (
+                "/review commit 1a2B3c4",
+                "review/start",
+                json!({"threadId": "t1", "delivery": "inline",
+                    "target": {"type": "commit", "sha": "1a2B3c4", "title": null}}),
+            ),
+            (
+                "/review commit messages",
+                "review/start",
+                json!({"threadId": "t1", "delivery": "inline",
+                    "target": {"type": "custom", "instructions": "commit messages"}}),
+            ),
+            (
+                "/review branch names in the menu",
+                "review/start",
+                json!({"threadId": "t1", "delivery": "inline",
+                    "target": {"type": "custom", "instructions": "branch names in the menu"}}),
             ),
             (
                 "/rename Tidy up",

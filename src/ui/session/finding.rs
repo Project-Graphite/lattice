@@ -10,10 +10,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, IndentInline, Input, InputEvent, InputState, SelectAll};
 use gpui_kit::component::{Disableable, Sizable, h_flex};
 use gpui_kit::*;
+use regex::{Regex, RegexBuilder};
+
+pub type Spot = (u64, Option<usize>);
 
 pub struct Search {
     query: Entity<InputState>,
-    pub places: Vec<u64>,
+    wanted: Option<Regex>,
+    pub places: Vec<Spot>,
     at: usize,
     is_landed: bool,
     _typed: Subscription,
@@ -21,8 +25,31 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn place(&self) -> Option<u64> {
+    pub fn spot(&self) -> Option<Spot> {
         self.places.get(self.at).copied()
+    }
+}
+
+fn holds(entry: &Entry, wanted: &Regex) -> bool {
+    match entry {
+        Entry::User(text)
+        | Entry::Reply(text)
+        | Entry::Note(text)
+        | Entry::Thought(text)
+        | Entry::Heard { text, .. }
+        | Entry::Summary(text) => wanted.is_match(text),
+        Entry::Step(step) => {
+            let printed = step.outcome.as_ref().map(|outcome| &outcome.output);
+            let words = [&step.name, &step.detail, printed.unwrap_or(&step.printed)];
+            let changes = step.changes.iter();
+            words.into_iter().any(|text| wanted.is_match(text))
+                || changes.clone().any(|change| wanted.is_match(&change.path))
+                || changes
+                    .flat_map(|change| &change.parts)
+                    .flat_map(|part| &part.lines)
+                    .any(|line| wanted.is_match(&line.text))
+        }
+        Entry::Mark(_) | Entry::Picture(_) => false,
     }
 }
 
@@ -40,6 +67,7 @@ impl SessionTab {
         });
         self.search = Some(Search {
             query,
+            wanted: None,
             places: Vec::new(),
             at: 0,
             is_landed: false,
@@ -150,28 +178,55 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn holding(&self, query: &str) -> Vec<u64> {
-        let query = query.to_lowercase();
+    fn nth_there(&self, index: usize) -> usize {
+        let said = self.said();
+        let before = (0..index).rev();
+        before
+            .take_while(|&at| said.place(at) == said.place(index))
+            .count()
+    }
+
+    pub(super) fn is_at(&self, index: usize, (place, nth): Spot) -> bool {
+        self.said().place(index) == Some(place)
+            && match nth {
+                Some(nth) => self.nth_there(index) == nth,
+                None => !self.said().entries[index].is_hidden(),
+            }
+    }
+
+    pub(super) fn line_found(&self, index: usize, text: &str) -> Option<usize> {
+        let search = self.search.as_ref()?;
+        let is_here = self.is_at(index, search.spot()?);
+        let found = search.wanted.as_ref().filter(|_| is_here)?.find(text)?;
+        Some(text[..found.start()].matches('\n').count())
+    }
+
+    fn holding(&self, wanted: &Regex) -> Vec<Spot> {
         let entries = self.said().entries.iter().enumerate();
         entries
-            .filter(|(_, entry)| match entry {
-                Entry::User(text) | Entry::Reply(text) => text.to_lowercase().contains(&query),
-                _ => false,
+            .filter(|(_, entry)| holds(entry, wanted))
+            .filter_map(|(at, entry)| {
+                let nth = entry.is_hidden().then(|| self.nth_there(at));
+                Some((self.said().place(at)?, nth))
             })
-            .filter_map(|(at, _)| self.said().place(at))
             .collect()
     }
 
     fn find_again(&mut self, wanted: Option<u64>, cx: &mut Context<Self>) {
-        let Some(search) = &self.search else {
+        let Some(search) = &mut self.search else {
             return;
         };
         let query = search.query.read(cx).value().trim().to_owned();
-        let known = if query.is_empty() {
-            Vec::new()
-        } else {
-            self.holding(&query)
-        };
+        search.wanted = Some(regex::escape(&query))
+            .filter(|query| !query.is_empty())
+            .and_then(|query| {
+                RegexBuilder::new(&query)
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            });
+        let known = search.wanted.clone();
+        let known = known.map_or_else(Vec::new, |words| self.holding(&words));
         let saved = self.transcript(cx);
         let database = self.hub.read(cx).paths.index();
         let finding = cx.background_spawn(async move {
@@ -182,11 +237,12 @@ impl SessionTab {
             for part in parts {
                 let found = said::places(&database, &query, &part.path).unwrap_or_default();
                 let within = found.into_iter().map(|place| part.from + place);
-                places.extend(within.filter(|place| *place < part.until));
+                let within = within.filter(|place| *place < part.until);
+                places.extend(within.map(|place| (place, None)));
             }
             places.sort_unstable();
             places.dedup();
-            (places, wanted.map(|place| own + place))
+            (places, wanted.map(|place| (own + place, None)))
         });
         if let Some(search) = &mut self.search {
             search.finding = Some(after(finding, cx, |this, (places, wanted), cx| {
@@ -195,7 +251,7 @@ impl SessionTab {
         }
     }
 
-    fn found(&mut self, places: Vec<u64>, wanted: Option<u64>, cx: &mut Context<Self>) {
+    fn found(&mut self, places: Vec<Spot>, wanted: Option<Spot>, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
         };
@@ -218,30 +274,31 @@ impl SessionTab {
             return;
         };
         search.is_landed = true;
-        let Some(place) = search.place() else {
+        let Some(spot) = search.spot() else {
             return;
         };
-        if self.reveal(place) {
+        if self.reveal(spot) {
             return cx.notify();
         }
         let Some((agent, path, _)) = self.transcript(cx) else {
             return;
         };
         let reading =
-            cx.background_spawn(async move { (transcript::around(agent, &path, place), path) });
+            cx.background_spawn(async move { (transcript::around(agent, &path, spot.0), path) });
         self._reading = Some(after(reading, cx, move |this, (read, path), cx| {
             this._reading = None;
             this.take_part(read, path);
-            this.reveal(place);
+            this.reveal(spot);
             cx.notify();
         }));
     }
 
-    fn reveal(&mut self, place: u64) -> bool {
-        let Some(index) = (0..self.said().entries.len()).find(|&index| self.is_at(index, place))
+    fn reveal(&mut self, spot: Spot) -> bool {
+        let Some(index) = (0..self.said().entries.len()).find(|&index| self.is_at(index, spot))
         else {
             return false;
         };
+        self.unfold(index);
         let folded = self.rows.iter().find_map(|row| match *row {
             Row::Steps(from, to) => (from..to).contains(&index).then_some(from),
             Row::Entry(_) => None,
@@ -251,6 +308,7 @@ impl SessionTab {
             self.arrange();
         }
         if let Some(item_ix) = self.rows.iter().position(|&row| row == Row::Entry(index)) {
+            self.list.remeasure_items(item_ix..item_ix + 1);
             self.scroll_to_row(item_ix);
         }
         true
@@ -305,20 +363,20 @@ impl SessionTab {
                         .child(match count {
                             _ if is_blank => String::new(),
                             0 if search.finding.is_some() => String::new(),
-                            0 => "No messages".to_owned(),
+                            0 => "Nothing found".to_owned(),
                             _ => format!("{} of {count}", search.at + 1),
                         }),
                 )
                 .child(step(
                     "earlier",
                     IconName::ArrowUp,
-                    "Earlier message. Enter",
+                    "The one before. Enter",
                     -1,
                 ))
                 .child(step(
                     "later",
                     IconName::ArrowDown,
-                    "Later message. Shift+Enter",
+                    "The next one. Shift+Enter",
                     1,
                 ))
                 .child(
@@ -327,5 +385,72 @@ impl SessionTab {
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::steps::{Ending, Outcome, Step};
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+    use std::fs;
+    use std::io::Write as _;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_step_holds_what_it_ran_and_what_it_printed() {
+        let mut step = Step::new("1", "Bash", &json!({ "command": "oil hinge" }));
+        step.outcome = Some(Outcome {
+            ending: Ending::Done,
+            output: "The latch creaks".to_owned(),
+            ..Outcome::default()
+        });
+        let step = Entry::Step(Box::new(step));
+        let holds = |word: &str| holds(&step, &Regex::new(word).unwrap());
+        assert!(holds("oil hinge") && holds("latch") && !holds("gate"));
+    }
+
+    #[gpui_kit::test]
+    fn a_word_that_only_a_step_printed_is_found_and_unfolded(cx: &mut TestAppContext) {
+        let mut told = Told::new("found-step", cx);
+        let hub = told.hub.clone();
+        let path = hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
+        let path = path.join(".claude/projects/orchard/gate.jsonl");
+        let spoken = |stopped: &str, content: serde_json::Value| json!({ "type": "assistant", "message": { "stop_reason": stopped, "content": content } });
+        let mut file = fs::File::options().append(true).open(path).unwrap();
+        for (id, printed) in [("1", "The hinge\nThe latch"), ("2", "The post")] {
+            let ran = json!([{ "type": "tool_use", "id": id, "name": "Bash", "input": {} }]);
+            let printed = json!([{ "type": "tool_result", "tool_use_id": id, "content": printed }]);
+            let printed = json!({ "type": "user", "message": { "content": printed } });
+            writeln!(file, "{}\n{printed}", spoken("tool_use", ran)).unwrap();
+        }
+        let reply = json!([{ "type": "text", "text": "It creaks" }]);
+        writeln!(file, "{}", spoken("end_turn", reply)).unwrap();
+        drop(file);
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 124));
+        tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.rows.contains(&Row::Entry(121)));
+        });
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.search("LATCH".to_owned(), window, cx);
+                tab.find_again(None, cx);
+            });
+        });
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.rows.contains(&Row::Entry(121))));
+        tab.read_with(told.cx, |tab, _| {
+            assert_eq!(tab.search.as_ref().unwrap().places.len(), 1);
+            assert_eq!(tab.line_found(121, "The hinge\nThe latch"), Some(1));
+        });
+        drop((tab, hub));
+        told.end();
     }
 }

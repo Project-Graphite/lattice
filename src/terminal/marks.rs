@@ -34,7 +34,7 @@ impl Terminal {
         }
     }
 
-    fn can_run(&self) -> bool {
+    pub fn can_run(&self) -> bool {
         self.exit_code.is_none()
             && !self.in_full_screen()
             && self.tags.is_waiting(&self.term.lock())

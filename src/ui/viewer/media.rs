@@ -153,6 +153,14 @@ impl Picture {
         }
     }
 
+    pub fn of(image: Arc<Image>) -> Self {
+        Self {
+            weight: image.bytes().len(),
+            image: Some(image),
+            ..Self::default()
+        }
+    }
+
     pub fn drawing(source: &str) -> Self {
         let mut picture = Self::default();
         picture.take(source);

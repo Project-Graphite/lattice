@@ -60,6 +60,7 @@ pub struct Code {
     pub minimap: Minimap,
     cursor: usize,
     selected: Range<usize>,
+    pressed: bool,
     followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     _changes: [Subscription; 3],
@@ -345,7 +346,10 @@ impl FileTab {
         let changes = [
             cx.subscribe(&editor, |this, _, event, cx| match event {
                 InputEvent::Change => this.edited(cx),
-                InputEvent::Blur => this.leave(cx),
+                InputEvent::Blur => {
+                    this.released(cx);
+                    this.leave(cx);
+                }
                 _ => {}
             }),
             cx.observe(&editor, |this, _, cx| this.moved(cx)),
@@ -392,6 +396,7 @@ impl FileTab {
             minimap: Minimap::default(),
             cursor: usize::MAX,
             selected: 0..0,
+            pressed: false,
             followed: 0,
             area: Rc::default(),
             _changes: changes,
@@ -408,7 +413,7 @@ impl FileTab {
             return;
         };
         let selected = code.editor.read(cx).selected_range();
-        if selected != code.selected {
+        if selected != code.selected && !code.pressed {
             code.selected = selected;
             cx.emit(FileEvent::Moved);
         }
@@ -436,6 +441,15 @@ impl FileTab {
         }
         self.follow_preview(cx);
         cx.notify();
+    }
+
+    fn released(&mut self, cx: &mut Context<Self>) {
+        if self
+            .code_mut()
+            .is_some_and(|code| std::mem::take(&mut code.pressed))
+        {
+            self.moved(cx);
+        }
     }
 
     fn typed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -590,6 +604,12 @@ impl FileTab {
         let watch = canvas(
             move |bounds, _, _| area.set(bounds),
             move |bounds, _, window, _| {
+                let file = this.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() {
+                        file.update(cx, Self::released).ok();
+                    }
+                });
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture
                         || !event.modifiers.control
@@ -624,6 +644,9 @@ impl FileTab {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if let Some(code) = this.code_mut() {
+                        code.pressed = true;
+                    }
                     this.clicked_gutter(event.position, cx);
                 }),
             )

@@ -7,16 +7,17 @@ use crate::agents::{Agent, launch};
 use crate::direct::claude::SAY_ONE_LINE;
 use crate::direct::{Offer, aside};
 use crate::live::Activity;
-use crate::theme::{Ink, ink, mono};
+use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
+use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
 use crate::ui::viewer::media::linked;
-use crate::ui::{icon, motion, near_limit, now_ms, state_mark, tool};
+use crate::ui::{drag, icon, motion, near_limit, now_ms, state_mark, tool};
 use crate::worktime::dollars;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
@@ -36,6 +37,18 @@ fn note(text: impl Into<SharedString>, ink: &Ink) -> Div {
         .truncate()
         .text_color(ink.muted)
         .child(text.into())
+}
+
+#[derive(Clone)]
+struct CarriedMessage {
+    number: u64,
+    text: SharedString,
+}
+
+impl Render for CarriedMessage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        drag::chip(self.text.clone(), cx)
+    }
 }
 
 fn so_far(began: u64) -> Option<String> {
@@ -73,6 +86,11 @@ impl SessionTab {
                     }
                     this.keep_draft(cx);
                     cx.emit(SessionEvent::Changed);
+                }
+                ComposerEvent::LooksAround => cx.emit(SessionEvent::LooksAround),
+                ComposerEvent::Beside => {
+                    this.tell_beside(cx);
+                    cx.notify();
                 }
                 ComposerEvent::Send { now } => this.send(*now, window, cx),
                 ComposerEvent::Stop => this.stop_turn(window, cx),
@@ -166,7 +184,7 @@ impl SessionTab {
         self.launch(window, cx);
         if self.terminal.is_some() {
             self.clear_box(window, cx);
-            self.show_said(&message.shown());
+            self.show_said(&message);
             (self.reading, self.awaits) = (true, None);
             cx.emit(SessionEvent::Changed);
         }
@@ -193,7 +211,7 @@ impl SessionTab {
             }
             (None, Some(terminal)) | (Some(_), Some(terminal)) if now || self.id.is_none() => {
                 type_into(&terminal, &message, cx).map(|()| {
-                    self.show_said(&message.shown());
+                    self.show_said(&message);
                     false
                 })
             }
@@ -208,6 +226,7 @@ impl SessionTab {
             Ok(waits) => {
                 self.place.message_sent();
                 self.clear_box(window, cx);
+                self.direct.failed = self.direct.failed.take().filter(|_| waits);
                 self.list.set_follow_mode(FollowMode::Tail);
                 let opens_terminal = is_command
                     && !waits
@@ -271,6 +290,25 @@ impl SessionTab {
         self.put_in_box(message.into_iter().collect(), window, cx);
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    fn sends_again(&self, cx: &App) -> bool {
+        let over = self.direct.over.as_ref();
+        over.is_some_and(|over| over.ending == Ending::Failed)
+            && self.direct.failed_with.is_some()
+            && !self.is_working
+            && self.takes_messages(cx)
+            && self.composer.read(cx).is_empty(cx)
+    }
+
+    fn say_again(&mut self, at_once: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.direct.failed_with.clone();
+        self.put_in_box(message.into_iter().collect(), window, cx);
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+        if at_once {
+            self.send(false, window, cx);
+        }
     }
 
     fn send_waiting(&self, only: Option<u64>, cx: &mut Context<Self>) {
@@ -354,6 +392,11 @@ impl SessionTab {
             .update(cx, |composer, cx| composer.sit_beside(beside, cx));
     }
 
+    pub fn look_around(&self, around: Vec<Nearby>, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.look_around(around, cx));
+    }
+
     #[cfg(test)]
     pub fn message(&self, cx: &App) -> Message {
         self.composer.read(cx).message(cx)
@@ -425,7 +468,7 @@ impl SessionTab {
         let is_asking = self.activity(cx) == Some(Activity::NeedsYou);
         let is_claude = self.agent == Some(Agent::Claude);
         let is_owned = self.has_taken_over();
-        let can_send_now = self.can_send_now(cx);
+        let can_send_now = self.can_send_now(cx) && !self.hub.read(cx).settings.ctrl_enter_sends;
         let moves = self.can_take_over(cx);
         let is_steered =
             here && (is_claude || moves || is_owned) || goes_on && (moves || self.is_asleep(cx));
@@ -455,6 +498,7 @@ impl SessionTab {
             is_sending: self.sending || self.direct.is_moving(),
             can_stop: here && is_working,
             takes_pictures: is_steered,
+            takes_media: self.agent == Some(Agent::Antigravity) && (is_owned || moves),
             hears_what_is_open: here || goes_on,
             has_settings: is_steered,
             has_modes: !is_claude || self.is_linked(),
@@ -562,7 +606,7 @@ impl SessionTab {
                         this.child(
                             div()
                                 .text_size(self.small())
-                                .child("Write your answer in the box below and press Enter"),
+                                .child("Write your answer in the box below and send it"),
                         )
                     })
                     .child(
@@ -619,13 +663,19 @@ impl SessionTab {
             .flat_map(|id| self.hub.read(cx).held_for(id))
             .map(|message| (message.number, message.shown(), message.is_command()))
             .collect::<Vec<_>>();
-        let waiting = |text: String| {
+        let waiting = |glyph: IconName, text: String| {
             h_flex()
                 .min_h(px(32.))
                 .gap_2()
                 .text_size(self.small())
-                .child(icon(IconName::Clock, 13.).text_color(ink.muted))
+                .child(icon(glyph, 13.).text_color(ink.muted))
                 .child(note(text, ink))
+        };
+        let can_move = held.len() > 1;
+        let glyph = if can_move {
+            IconName::GripVertical
+        } else {
+            IconName::Clock
         };
         let can_send = self.can_send_waiting(cx);
         let can_send_all =
@@ -634,7 +684,11 @@ impl SessionTab {
             .into_iter()
             .enumerate()
             .map(|(at, (number, text, _))| {
-                waiting(text)
+                let carried = CarriedMessage {
+                    number,
+                    text: text.lines().next().unwrap_or_default().to_owned().into(),
+                };
+                let row = waiting(glyph, text)
                     .when(at == 0 && can_send_all, |this| {
                         this.child(
                             Button::new("say-all")
@@ -670,14 +724,27 @@ impl SessionTab {
                                 }
                             }),
                         ),
-                    )
+                    );
+                div().child(row.id(("waits", number)).when(can_move, |this| {
+                    this.rounded(corner(6.))
+                        .cursor_grab()
+                        .on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
+                        .drag_over::<CarriedMessage>(move |style, _, _, _| style.bg(ink.overlay))
+                        .on_drop(cx.listener(move |this, carried: &CarriedMessage, _, cx| {
+                            if let Some(id) = &this.id {
+                                this.hub.update(cx, |hub, cx| {
+                                    hub.put_in_place_of(id, carried.number, number, cx);
+                                });
+                            }
+                        }))
+                }))
             })
             .collect::<Vec<_>>();
         let beacon = self.in_beacon(cx).cloned();
         let queued = beacon.iter().flat_map(|beacon| &beacon.queued);
         rows.extend(queued.map(|(id, preview)| {
             let id = *id;
-            waiting(preview.clone()).child(
+            waiting(IconName::Clock, preview.clone()).child(
                 tool(("unqueue", id), IconName::Close, "Do not send it").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.hub.update(cx, |hub, cx| {
@@ -712,7 +779,15 @@ impl SessionTab {
             );
         }
         rows.extend(self.direct.failed.clone().map(|problem| {
+            let again = [("change-it", "Change it"), ("send-again", "Send it again")];
+            let again = again.map(|(id, label)| {
+                let say_again = cx.listener(move |this, _, window, cx| {
+                    this.say_again(id == "send-again", window, cx);
+                });
+                Button::new(id).ghost().label(label).on_click(say_again)
+            });
             self.bar("failed", IconName::TriangleAlert, ink.danger, problem)
+                .when(self.sends_again(cx), |this| this.children(again))
                 .child(
                     tool("seen", IconName::Close, "Hide this").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -935,7 +1010,152 @@ impl SessionTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::conversation::Conversation;
+    use crate::agents::transcript::{Entry, Transcript};
+    use crate::direct::Event;
+    use crate::ui::saying::Piece;
+    use crate::ui::session::link::tests::Wire;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_message_whose_turn_failed_can_be_changed_or_sent_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("again", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        wire.send(&mut told, "Oil the hinge");
+        let taken = |id: &str| [Event::Began, Event::Taken(id.to_owned())];
+        wire.say(&mut told, taken("said-1"));
+        let offered = |told: &mut Told| {
+            wire.tab.read_with(told.cx, |tab, cx| {
+                let direct = &tab.direct;
+                let failed = direct.failed.as_ref().filter(|_| tab.sends_again(cx));
+                let message = failed.and(direct.failed_with.as_ref());
+                message.map(|message| message.text.clone())
+            })
+        };
+        assert_eq!(offered(&mut told), None);
+        wire.say(&mut told, [Event::Over(Ending::Failed)]);
+        assert_eq!(offered(&mut told).as_deref(), Some("Oil the hinge"));
+        let say_again = |at_once: bool, told: &mut Told| {
+            told.cx.update(|window, cx| {
+                wire.tab.update(cx, |tab, cx| {
+                    tab.composer
+                        .update(cx, |composer, cx| composer.clear(window, cx));
+                    tab.say_again(at_once, window, cx);
+                });
+            });
+            told.cx.run_until_parked();
+            (wire.written(told), wire.sent().len())
+        };
+        let written = "Oil the hinge".to_owned();
+        assert_eq!(say_again(false, &mut told), (written, 1));
+        assert_eq!(offered(&mut told), None);
+        assert_eq!(say_again(true, &mut told), (String::new(), 2));
+        assert_eq!(offered(&mut told), None);
+        wire.say(&mut told, taken("said-2"));
+        wire.say(&mut told, [Event::Over(Ending::Done)]);
+        assert_eq!(offered(&mut told), None);
+        for said in [1, now_ms() + 60_000] {
+            wire.say(&mut told, [Event::Began]);
+            wire.tab.update(told.cx, |tab, _| {
+                tab.conversation = Conversation::default();
+                tab.conversation.take(Transcript {
+                    entries: vec![Entry::User("Oil the hinge".to_owned())],
+                    places: vec![1],
+                    times: vec![(1, said)],
+                    from_the_start: true,
+                    ..Transcript::default()
+                });
+            });
+            wire.say(&mut told, [Event::Over(Ending::Failed)]);
+            assert_eq!(offered(&mut told), None);
+        }
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_turn_is_offered_as_failed_or_as_cut_off_and_never_as_both(cx: &mut TestAppContext) {
+        let mut told = Told::new("failed-or-cut", cx);
+        let wire = Wire::new(&mut told, None);
+        told.hub
+            .update(told.cx, |hub, _| hub.installed = vec![Agent::Claude]);
+        let offered = |told: &mut Told| {
+            told.hub
+                .update(told.cx, |hub, _| hub.cut_short.insert("gate".to_owned()));
+            wire.tab.update(told.cx, |tab, cx| {
+                (tab.sends_again(cx), tab.around(cx).len())
+            })
+        };
+        wire.say(&mut told, [Event::Ready]);
+        wire.send(&mut told, "Oil the hinge");
+        let taken = Event::Taken("said-1".to_owned());
+        wire.say(
+            &mut told,
+            [Event::Began, taken, Event::Over(Ending::Failed)],
+        );
+        assert_eq!(offered(&mut told), (true, 0));
+        wire.tab.update(told.cx, |tab, cx| tab.disconnect(cx));
+        told.cx.run_until_parked();
+        assert_eq!(offered(&mut told), (false, 1));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_message_is_sent_again_with_all_that_was_in_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("again-whole", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let film = PathBuf::from("gate.mp4");
+        let paste = Piece {
+            label: "Pasted text, 2 lines".to_owned(),
+            text: "bent\nrusty".to_owned(),
+        };
+        wire.tab.update(told.cx, |tab, cx| {
+            tab.composer.update(cx, |composer, cx| {
+                composer.attach(std::slice::from_ref(&film), cx)
+            });
+        });
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.add(Adding::Piece(paste.clone()), window, cx).unwrap();
+            });
+        });
+        wire.send(&mut told, "Oil the hinge");
+        let fails = |id: &str| {
+            let taken = Event::Taken(id.to_owned());
+            [Event::Began, taken, Event::Over(Ending::Failed)]
+        };
+        wire.say(&mut told, fails("said-1"));
+        let say_again = |at_once: bool, told: &mut Told| {
+            told.cx.update(|window, cx| {
+                wire.tab.update(cx, |tab, cx| {
+                    tab.composer
+                        .update(cx, |composer, cx| composer.clear(window, cx));
+                    tab.say_again(at_once, window, cx);
+                    tab.message(cx)
+                })
+            })
+        };
+        let written = say_again(false, &mut told);
+        assert_eq!(written.text, "Oil the hinge");
+        assert_eq!(
+            (written.pieces, written.pictures),
+            (vec![paste], vec![film])
+        );
+        assert!(say_again(true, &mut told).is_empty());
+        let sent = wire.sent();
+        assert!(sent[0].contains("bent\nrusty"));
+        assert_eq!(sent, [sent[0].clone(), sent[0].clone()]);
+        wire.say(&mut told, fails("said-2"));
+        wire.say(&mut told, [Event::Began, Event::Over(Ending::Failed)]);
+        assert!(!wire.tab.read_with(told.cx, |tab, cx| tab.sends_again(cx)));
+        drop(wire);
+        told.end();
+    }
 
     #[test]
     fn a_turn_tells_its_minutes_and_not_its_seconds() {

@@ -159,11 +159,16 @@ impl SourcePanel {
                             commit.hash, commit.subject, commit.author
                         ),
                         folder: Some(root.clone()),
+                        ..About::default()
                     };
                     let (hash, from) = (commit.hash.clone(), commit.hash.clone());
+                    let reviewed = commit.clone();
                     menu.min_w(px(200.))
                         .item(show("Open the commit"))
                         .item(open("Ask an agent", Open::About(about)))
+                        .item(entry(&this, "Ask for a review", move |this, _, cx| {
+                            this.review_commit(&reviewed, cx);
+                        }))
                         .item(entry(&this, "Copy the hash", move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()));
                         }))
@@ -246,6 +251,9 @@ impl SourcePanel {
             .as_ref()
             .is_some_and(|repository| repository.underway.is_none());
         let both = self.both_sides().is_some();
+        let changed = self.repository.as_ref().is_some_and(|repository| {
+            !repository.status.staged.is_empty() || !repository.status.unstaged.is_empty()
+        });
         let fetches = self.hub.read(cx).settings.fetch_by_itself;
         let hub = self.hub.clone();
         PopupMenu::build(window, cx, move |menu, _, _| {
@@ -260,6 +268,19 @@ impl SourcePanel {
                 .item(entry(&this, "Stash changes…", |this, window, cx| {
                     this.stash(window, cx);
                 }))
+                .separator()
+                .when(changed, |menu| {
+                    menu.item(entry(
+                        &this,
+                        "Ask for a review of the changes",
+                        |this, _, cx| this.review_changes(cx),
+                    ))
+                })
+                .item(entry(
+                    &this,
+                    "Ask for a review of this branch…",
+                    |this, window, cx| this.review_branch(window, cx),
+                ))
                 .separator()
                 .when(free, |menu| {
                     menu.item(entry(

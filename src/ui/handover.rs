@@ -1,5 +1,6 @@
 use super::composer::{keep, kept_in};
 use super::parts::entry;
+use super::saying::Piece;
 use super::session::image_of;
 use super::{Hub, Open};
 use crate::agents::SessionRecord;
@@ -38,8 +39,39 @@ pub fn continue_elsewhere(hub: &Entity<Hub>, id: String) -> PopupMenuItem {
     })
 }
 
-pub fn hand_over(session: &SessionRecord, data: &Path) -> Result<String, String> {
-    let shown = |path: &Path| match session.cwd.as_deref().and_then(wsl::split) {
+pub fn hand_over(
+    session: &SessionRecord,
+    data: &Path,
+    reader: Option<&Path>,
+) -> Result<String, String> {
+    let file = write_down(session, data, reader)?;
+    Ok(format!(
+        "The conversation so far is in the file {file}. Read it first."
+    ))
+}
+
+pub fn mentioned(
+    session: &SessionRecord,
+    data: &Path,
+    reader: Option<&Path>,
+) -> Result<Piece, String> {
+    let title = redact(&session.title);
+    Ok(Piece {
+        text: format!(
+            "An earlier conversation with {}, \"{title}\", is in the file {}.",
+            session.agent.name(),
+            write_down(session, data, reader)?
+        ),
+        label: format!("Session: {title}"),
+    })
+}
+
+fn write_down(
+    session: &SessionRecord,
+    data: &Path,
+    reader: Option<&Path>,
+) -> Result<String, String> {
+    let shown = |path: &Path| match reader.and_then(wsl::split) {
         Some(_) => wsl::inside(path),
         None => path.display().to_string(),
     };
@@ -47,11 +79,7 @@ pub fn hand_over(session: &SessionRecord, data: &Path) -> Result<String, String>
         .and_then(|read| so_far(session, &read, data, shown))
         .map_err(|error| format!("The conversation could not be read: {error}"))?;
     let name = format!("{}-{}.md", now_ms(), session.agent.key());
-    let file = ask::save(data, &name, &so_far)?;
-    Ok(format!(
-        "The conversation so far is in the file {}. Read it first.",
-        shown(&file)
-    ))
+    Ok(shown(&ask::save(data, &name, &so_far)?))
 }
 
 fn so_far(
@@ -73,6 +101,7 @@ fn so_far(
             Entry::Reply(text) | Entry::Note(text) | Entry::Mark(text) | Entry::Summary(text) => {
                 (agent, redact(text))
             }
+            Entry::Heard { text, .. } => ("Another session", redact(text)),
             Entry::Step(step) => (agent, line_of(step)),
             Entry::Thought(_) => continue,
         };
@@ -203,6 +232,84 @@ mod tests {
         let text = told(&read).unwrap();
         assert!(text.contains("The oldest part is left out."));
         assert!(text.len() > LONGEST && !text.contains("It opens again"));
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn an_earlier_conversation_is_named_by_the_file_it_is_written_to() {
+        let data = env::temp_dir().join(format!("lattice-mentioned-{}", process::id()));
+        fs::create_dir_all(&data).unwrap();
+        let transcript = data.join("gate.jsonl");
+        let said = json!({ "type": "user", "message": { "content": "Oil the hinge" } });
+        fs::write(&transcript, format!("{said}\n")).unwrap();
+        let mut session = SessionRecord {
+            id: "gate".to_owned(),
+            agent: Agent::Claude,
+            title: "The garden gate".to_owned(),
+            cwd: None,
+            branch: None,
+            model: None,
+            updated_ms: 0,
+            origin: Origin::Terminal,
+            archived: false,
+            transcript,
+            tally: Default::default(),
+        };
+        let piece = mentioned(&session, &data, None).unwrap();
+        assert_eq!(piece.label, "Session: The garden gate");
+        let (about, file) = piece.text.split_once(" is in the file ").unwrap();
+        assert_eq!(
+            about,
+            "An earlier conversation with Claude Code, \"The garden gate\","
+        );
+        let written = fs::read_to_string(file.strip_suffix('.').unwrap()).unwrap();
+        assert!(written.contains("## User\n\nOil the hinge"));
+        session.transcript = data.join("gone.jsonl");
+        assert!(mentioned(&session, &data, None).is_err());
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_conversation_is_named_the_way_its_reader_finds_it() {
+        let data = env::temp_dir().join(format!("lattice-its-reader-{}", process::id()));
+        fs::create_dir_all(&data).unwrap();
+        let transcript = data.join("gate.jsonl");
+        let picture = json!({ "type": "image", "source": {
+            "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="
+        }});
+        let said = json!({ "type": "user", "message": { "content": [picture] } });
+        fs::write(&transcript, format!("{said}\n")).unwrap();
+        let inside = Path::new(r"\\wsl.localhost\Ubuntu\home\orchard");
+        for (own, reader) in [
+            (Path::new(r"C:\orchard"), inside),
+            (inside, Path::new(r"C:\orchard")),
+        ] {
+            let session = SessionRecord {
+                id: "gate".to_owned(),
+                agent: Agent::Claude,
+                title: "The garden gate".to_owned(),
+                cwd: Some(own.to_owned()),
+                branch: None,
+                model: None,
+                updated_ms: 0,
+                origin: Origin::Terminal,
+                archived: false,
+                transcript: transcript.clone(),
+                tally: Default::default(),
+            };
+            let shown = |path: &Path| match reader == inside {
+                true => wsl::inside(path),
+                false => path.display().to_string(),
+            };
+            let piece = mentioned(&session, &data, Some(reader)).unwrap();
+            let brief = files::entries(&data.join("briefs")).next().unwrap().path();
+            assert!(piece.text.ends_with(&format!("file {}.", shown(&brief))));
+            let picture = files::entries(&kept_in(&data)).next().unwrap().path();
+            let written = fs::read_to_string(&brief).unwrap();
+            assert!(written.contains(&format!("Picture: {}\n", shown(&picture))));
+            fs::remove_file(brief).unwrap();
+        }
         fs::remove_dir_all(data).unwrap();
     }
 

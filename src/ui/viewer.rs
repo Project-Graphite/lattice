@@ -61,6 +61,7 @@ use text::Code;
 const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
 const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+const LONGEST_QUOTE: usize = 4_000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
@@ -355,11 +356,17 @@ impl FileTab {
     }
 
     pub fn beside(&self, cx: &App) -> Beside {
-        let lines = self.lines(cx);
-        let chosen = self.unsaved.then(|| self.selection(cx)).flatten();
-        let about = match (lines, chosen) {
-            (Some(lines), chosen) => About::lines(&self.path, lines, chosen.as_deref()),
-            (None, _) => About::file(&self.path, None),
+        let chosen = self.editor().filter(|_| self.unsaved).map(|editor| {
+            let whole = editor.read(cx).selected_text();
+            let mut chosen = whole.chars().take(LONGEST_QUOTE).collect::<String>();
+            if chosen.len() < whole.len() {
+                chosen += "\n\n[The rest is left out]";
+            }
+            chosen
+        });
+        let about = match self.lines(cx) {
+            Some(lines) => About::lines(&self.path, lines, chosen.as_deref()),
+            None => About::file(&self.path, None),
         };
         Beside {
             path: self.path.clone(),

@@ -100,6 +100,7 @@ pub struct RequestCard {
     questions: Vec<Question>,
     picked: Vec<Vec<String>>,
     other: Vec<Entity<InputState>>,
+    pointed: Option<(usize, usize)>,
     feedback: Entity<InputState>,
     rule: Entity<InputState>,
     scope: usize,
@@ -134,7 +135,7 @@ impl RequestCard {
                     .iter()
                     .cloned()
                     .partition::<Vec<_>, _>(|label| {
-                        question.options.iter().any(|(known, _)| known == label)
+                        question.options.iter().any(|[known, ..]| known == label)
                     });
             let words = match (question.options.is_empty(), question.is_optional) {
                 (false, _) => "Another answer",
@@ -177,6 +178,7 @@ impl RequestCard {
             choosing: false,
             picked,
             other,
+            pointed: None,
             feedback,
             questions,
             request,
@@ -357,10 +359,11 @@ impl RequestCard {
                 let at = self.asks_now();
                 let option = key.parse::<usize>().ok().and_then(|number| {
                     let options = &self.questions.get(at)?.options;
-                    let (label, _) = options.get(number.checked_sub(1)?)?;
+                    let [label, ..] = options.get(number.checked_sub(1)?)?;
                     Some(label.clone())
                 });
                 if let Some(label) = option {
+                    self.pointed = None;
                     self.pick(at, label, cx);
                 }
             }
@@ -386,6 +389,66 @@ impl RequestCard {
             picked.push(label);
         }
         cx.notify();
+    }
+
+    fn markdown(&self, id: impl Into<ElementId>, text: &str) -> TextView {
+        let hub = self.hub.clone();
+        let folder = self.request.cwd.as_deref().map(PathBuf::from);
+        TextView::markdown(id, self.readable(text))
+            .image_source(|link| linked(link, None))
+            .on_link_click(move |link, _, _, cx| {
+                hub.open(open_link(link, folder.as_deref()), cx);
+            })
+    }
+
+    fn previewed(&self, at: usize) -> Option<usize> {
+        let options = &self.questions[at].options;
+        let pointed = self.pointed.filter(|(asked, _)| *asked == at);
+        let picked = self.picked[at].last();
+        pointed
+            .map(|(_, index)| index)
+            .into_iter()
+            .chain(options.iter().position(|[label, ..]| Some(label) == picked))
+            .chain(0..options.len())
+            .find(|&index| !options[index][2].trim().is_empty())
+    }
+
+    fn preview(&self, at: usize, shown: usize, cx: &App) -> Div {
+        let options = &self.questions[at].options;
+        let [label, _, preview] = &options[shown];
+        let id = at * 100 + shown;
+        let line = self.small() * 1.5;
+        let lines = options.iter().map(|[.., preview]| preview.lines().count());
+        v_flex()
+            .flex_grow(1.)
+            .flex_basis(px(340.))
+            .min_w_0()
+            .gap_1p5()
+            .child(self.quiet(label.clone(), cx).truncate())
+            .child(
+                div()
+                    .id(("preview", id))
+                    .h((line * lines.max().unwrap_or_default() as f32 + px(18.)).min(px(320.)))
+                    .p_2()
+                    .rounded(corner(6.))
+                    .border_1()
+                    .border_color(ink(cx).outline)
+                    .overflow_scroll()
+                    .text_size(self.small())
+                    .line_height(line)
+                    .map(|this| {
+                        if preview.lines().any(|line| line.starts_with("```")) {
+                            return this.child(self.markdown(("preview-text", id), preview));
+                        }
+                        this.flex().items_start().child(
+                            div()
+                                .flex_none()
+                                .font_family(mono(cx))
+                                .whitespace_nowrap()
+                                .child(self.readable(preview)),
+                        )
+                    }),
+            )
     }
 
     fn send_answers(&mut self, cx: &mut Context<Self>) {
@@ -506,24 +569,14 @@ impl RequestCard {
                     self.quiet("The plan is still loading. Read it in the session", cx)
                         .into_any_element()
                 } else {
-                    let (hub, folder) = (
-                        self.hub.clone(),
-                        self.request.cwd.as_deref().map(PathBuf::from),
-                    );
                     div()
                         .id("plan")
                         .max_h(px(320.))
                         .overflow_y_scroll()
-                        .child(
-                            TextView::markdown(
-                                "plan-text",
-                                self.readable(self.request.plan.as_deref().unwrap_or_default()),
-                            )
-                            .image_source(|link| linked(link, None))
-                            .on_link_click(move |link, _, _, cx| {
-                                hub.open(open_link(link, folder.as_deref()), cx);
-                            }),
-                        )
+                        .child(self.markdown(
+                            "plan-text",
+                            self.request.plan.as_deref().unwrap_or_default(),
+                        ))
                         .into_any_element()
                 })
                 .children(
@@ -543,6 +596,50 @@ impl RequestCard {
             PermissionKind::Question => v_flex()
                 .gap_3()
                 .children(self.questions.iter().enumerate().map(|(at, question)| {
+                    let options = question
+                        .options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, [label, about, _])| {
+                            let chosen = self.picked[at].contains(label);
+                            let label = label.clone();
+                            let has_key = self.here.is_some() && at == self.asks_now();
+                            h_flex()
+                                .id(at * 100 + index)
+                                .pressable(label.clone(), ink)
+                                .aria_selected(chosen)
+                                .items_start()
+                                .gap_2()
+                                .p_2()
+                                .rounded(corner(6.))
+                                .border_1()
+                                .border_color(if chosen { ink.text } else { ink.outline_strong })
+                                .cursor_pointer()
+                                .hover(|style| style.bg(ink.raised))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().text_size(self.words()).child(label.clone()))
+                                        .when(!about.is_empty(), |this| {
+                                            this.child(self.quiet(about.clone(), cx))
+                                        }),
+                                )
+                                .when(chosen, |this| this.child(icon(IconName::Check, 13.)))
+                                .when(has_key && index < 9, |this| {
+                                    this.child(self.hint(format!("Alt+{}", index + 1), cx))
+                                })
+                                .on_hover(cx.listener(move |this, inside, _, cx| {
+                                    if *inside {
+                                        this.pointed = Some((at, index));
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick(at, label.clone(), cx);
+                                }))
+                        })
+                        .collect::<Vec<_>>();
                     v_flex()
                         .gap_1p5()
                         .child(
@@ -550,47 +647,31 @@ impl RequestCard {
                                 .text_size(self.words())
                                 .child(self.readable(&question.text)),
                         )
-                        .children(question.options.iter().enumerate().map(
-                            |(index, (label, about))| {
-                                let chosen = self.picked[at].contains(label);
-                                let label = label.clone();
-                                let has_key = self.here.is_some() && at == self.asks_now();
+                        .map(|this| match self.previewed(at) {
+                            None => this.children(options),
+                            Some(shown) => this.child(
                                 h_flex()
-                                    .id(at * 100 + index)
-                                    .pressable(label.clone(), ink)
-                                    .aria_selected(chosen)
+                                    .id(("previewed", at))
+                                    .flex_wrap()
                                     .items_start()
-                                    .gap_2()
-                                    .p_2()
-                                    .rounded(corner(6.))
-                                    .border_1()
-                                    .border_color(if chosen {
-                                        ink.text
-                                    } else {
-                                        ink.outline_strong
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(ink.raised))
+                                    .gap_3()
+                                    .on_hover(cx.listener(|this, inside, _, cx| {
+                                        if !inside {
+                                            this.pointed = None;
+                                            cx.notify();
+                                        }
+                                    }))
                                     .child(
                                         v_flex()
-                                            .flex_1()
+                                            .flex_grow(1.)
+                                            .flex_basis(px(240.))
                                             .min_w_0()
-                                            .child(
-                                                div().text_size(self.words()).child(label.clone()),
-                                            )
-                                            .when(!about.is_empty(), |this| {
-                                                this.child(self.quiet(about.clone(), cx))
-                                            }),
+                                            .gap_1p5()
+                                            .children(options),
                                     )
-                                    .when(chosen, |this| this.child(icon(IconName::Check, 13.)))
-                                    .when(has_key && index < 9, |this| {
-                                        this.child(self.hint(format!("Alt+{}", index + 1), cx))
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pick(at, label.clone(), cx);
-                                    }))
-                            },
-                        ))
+                                    .child(self.preview(at, shown, cx)),
+                            ),
+                        })
                         .when(!question.is_fixed, |this| {
                             this.child(Input::new(&self.other[at]).with_size(self.size()))
                         })
@@ -904,7 +985,7 @@ pub fn press(
 pub mod tests {
     use super::*;
     use crate::ui::session::tests::Told;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::cell::RefCell;
     use std::prelude::v1::test;
 
@@ -975,6 +1056,55 @@ pub mod tests {
         wait();
         assert!(allows(&plan, None));
         drop((plain, risky, plan));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_preview_stands_beside_the_choices_or_below_them(cx: &mut TestAppContext) {
+        let mut told = Told::new("previews", cx);
+        let hub = told.hub.clone();
+        let card = told.cx.update(|window, cx| {
+            let choices = json!([
+                { "label": "Wide", "description": "For carts" },
+                { "label": "Narrow", "preview": "|  |\n|  |\n|  |" },
+                { "label": "Round", "preview": "```\n( )\n```" },
+            ]);
+            let mut asked = request(
+                "AskUserQuestion",
+                json!({ "questions": [
+                    { "question": "Which gate?", "options": choices },
+                    { "question": "Which colour?", "options": [{ "label": "Plum" }] },
+                ] }),
+            );
+            asked.kind = PermissionKind::Question;
+            cx.new(|cx| RequestCard::new(hub, asked, window, cx))
+        });
+        told.show(&card);
+        let shown = |cx: &VisualTestContext| card.read_with(cx, |card, _| card.previewed(0));
+        for (width, is_beside) in [(1000., true), (400., false)] {
+            told.cx.simulate_resize(size(px(width), px(900.)));
+            let mut point_at = |x: f32, y: f32| {
+                let place = point(px(x), px(y));
+                told.cx
+                    .simulate_mouse_move(place, None, Modifiers::default());
+                shown(told.cx)
+            };
+            assert_eq!(point_at(1., 1.), Some(1));
+            let mut rows = (0..90).map(|row| row as f32 * 10.);
+            let round = rows.find(|&y| point_at(60., y) == Some(2)).unwrap() + 5.;
+            assert_eq!(point_at(60., round), Some(2));
+            assert_eq!(point_at(width - 60., round), Some(2));
+            assert_eq!(point_at(1., 1.), Some(1));
+            let beside = if is_beside { 1 } else { 2 };
+            assert_eq!(point_at(width - 60., round), Some(beside));
+            point_at(1., 1.);
+        }
+        for (label, preview) in [("Round", 2), ("Wide", 1), ("Narrow", 1)] {
+            card.update(told.cx, |card, cx| card.pick(0, label.to_owned(), cx));
+            assert_eq!(shown(told.cx), Some(preview));
+        }
+        card.read_with(told.cx, |card, _| assert_eq!(card.previewed(1), None));
+        drop(card);
         told.end();
     }
 

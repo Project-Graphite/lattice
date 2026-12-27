@@ -605,7 +605,16 @@ impl Preferences {
                         |now| &mut now.tell_open_file,
                         cx,
                     )
-                    .child("A message says which file and lines are open beside the conversation"),
+                    .child("A message says which file and lines are open beside it"),
+            )
+            .child(
+                self.hub
+                    .switch(
+                        "Ctrl+Enter sends a message",
+                        |now| &mut now.ctrl_enter_sends,
+                        cx,
+                    )
+                    .child("Enter then starts a new line"),
             )
             .child(self.hub.sizes(
                 "Size of messages",

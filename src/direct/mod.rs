@@ -50,6 +50,7 @@ pub enum Event {
     Applied(bool),
     Offers(Offers),
     Over(Ending),
+    Suggested(String),
     Left(Option<u64>),
     Fills(Vec<(String, u64)>),
     Servers(Vec<(String, String)>),
@@ -206,6 +207,7 @@ pub enum Command {
     FrontForForms(bool),
     Unsaved(bool),
     Name(String),
+    Beside(Option<String>),
     End,
 }
 

@@ -12,6 +12,7 @@ const PRINTED_BYTES: usize = 32_000;
 const OUTPUT_END: usize = 16_000;
 const CHANGED_LINES: usize = 600;
 const LARGEST_PICTURE: usize = 12 * 1024 * 1024;
+const MAKES_A_PICTURE: &str = "Make an image";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Ending {
@@ -43,9 +44,32 @@ pub struct Outcome {
     pub summary: Option<String>,
     pub output: String,
     pub left_out: usize,
+    pub whole: Option<Arc<str>>,
     pub changes: Vec<Change>,
     pub pictures: Vec<Picture>,
     pub raw: bool,
+}
+
+impl Outcome {
+    fn printed(self, text: &str) -> Self {
+        let text = plain(text);
+        let (output, left_out) = output(&text);
+        Self {
+            whole: (output != bare(&text)).then(|| text.into()),
+            output,
+            left_out,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub file: String,
+    pub line: Option<u64>,
+    pub summary: String,
+    pub scenario: String,
+    pub outcome: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,6 +81,23 @@ pub struct Step {
     pub changes: Vec<Change>,
     pub printed: String,
     pub outcome: Option<Outcome>,
+    pub findings: Option<Vec<Finding>>,
+}
+
+fn findings(input: &Value) -> Option<Vec<Finding>> {
+    let found = input["findings"].as_array()?.iter().map(|one| Finding {
+        file: text::of(&one["file"]).to_owned(),
+        line: one["line"].as_u64().filter(|line| *line > 0),
+        summary: text::of(&one["summary"]).to_owned(),
+        scenario: text::of(&one["failure_scenario"]).to_owned(),
+        outcome: match one["outcome"].as_str() {
+            Some("fixed") => Some("Fixed"),
+            Some("skipped") => Some("Skipped"),
+            Some("no_change_needed") => Some("No change needed"),
+            _ => None,
+        },
+    });
+    Some(found.collect())
 }
 
 impl Step {
@@ -65,6 +106,9 @@ impl Step {
             id: id.to_owned(),
             name: named(name),
             detail: detail(input),
+            findings: (name == "ReportFindings")
+                .then(|| findings(input))
+                .flatten(),
             ..Self::default()
         }
     }
@@ -100,6 +144,7 @@ impl Step {
         if !newer.printed.is_empty() {
             self.printed = newer.printed;
         }
+        self.findings = newer.findings.or(self.findings.take());
         self.at_ms = self.at_ms.or(newer.at_ms);
         if let Some(outcome) = newer.outcome {
             self.end(outcome);
@@ -111,7 +156,7 @@ impl Step {
             return;
         }
         if outcome.output.is_empty() {
-            (outcome.output, outcome.left_out) = output(&std::mem::take(&mut self.printed));
+            outcome = outcome.printed(&std::mem::take(&mut self.printed));
         }
         self.printed.clear();
         if !outcome.changes.is_empty() {
@@ -125,6 +170,12 @@ impl Step {
                 .or(self.outcome.as_ref().and_then(|known| known.took_ms));
         }
         self.outcome = Some(outcome);
+    }
+
+    pub fn stands_alone(&self) -> bool {
+        self.findings.is_some()
+            || self.name == MAKES_A_PICTURE
+                && matches!(&self.outcome, Some(outcome) if !outcome.pictures.is_empty())
     }
 
     pub fn ending(&self) -> Option<Ending> {
@@ -255,9 +306,12 @@ pub fn detail(input: &Value) -> String {
         .collect()
 }
 
-pub fn output(text: &str) -> (String, usize) {
-    let text = plain(text);
-    let text = text.trim_end().trim_start_matches(['\r', '\n']);
+fn bare(text: &str) -> &str {
+    text.trim_end().trim_start_matches(['\r', '\n'])
+}
+
+fn output(text: &str) -> (String, usize) {
+    let text = bare(text);
     let letters = text.chars().count();
     if letters <= OUTPUT_START + OUTPUT_END {
         return (text.to_owned(), 0);
@@ -302,7 +356,12 @@ pub fn picture(block: &Value) -> Option<Picture> {
         }
         _ => None,
     };
-    base64::decode(data.filter(|data| data.len() < LARGEST_PICTURE)?).map(Arc::new)
+    data.and_then(decoded)
+}
+
+fn decoded(data: &str) -> Option<Picture> {
+    let fits = !data.is_empty() && data.len() < LARGEST_PICTURE;
+    fits.then(|| base64::decode(data))?.map(Arc::new)
 }
 
 fn pictures(content: &Value) -> Vec<Picture> {
@@ -362,7 +421,6 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         (true, false) => said,
         (false, false) => printed.join("\n"),
     };
-    let (output, left_out) = output(&shown);
     let summary = if result["backgroundTaskId"].is_string() {
         Some("runs in the background".to_owned())
     } else if result["isAsync"] == true {
@@ -392,12 +450,11 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
         took_ms: result["totalDurationMs"].as_u64(),
         at_ms: text::at_ms(line),
         summary,
-        output,
-        left_out,
         changes,
         pictures: pictures(&block["content"]),
-        raw: false,
+        ..Outcome::default()
     }
+    .printed(&shown)
 }
 
 fn hunks(patch: &Value) -> Did {
@@ -416,7 +473,6 @@ pub fn codex_output(line: &Value) -> Outcome {
         Some((head, said)) if head.starts_with("Chunk ID: ") => (head, said),
         _ => ("", said.as_str()),
     };
-    let (output, left_out) = self::output(said);
     Outcome {
         ending: if code.is_some_and(|code| code != 0) {
             Ending::Failed
@@ -428,11 +484,10 @@ pub fn codex_output(line: &Value) -> Outcome {
         summary: head
             .contains("\nProcess running with session ID ")
             .then(|| "runs in the background".to_owned()),
-        output,
-        left_out,
         raw: true,
         ..Outcome::default()
     }
+    .printed(said)
 }
 
 fn first<'a>(item: &'a Value, names: [&str; 2]) -> &'a Value {
@@ -512,14 +567,12 @@ pub fn codex_item(item: &Value) -> Option<Step> {
             Some(took["secs"].as_u64()? * 1000 + took["nanos"].as_u64()? / 1_000_000)
         });
     let said = |text: &str| {
-        let (output, left_out) = output(text);
         Outcome {
             ending,
             took_ms,
-            output,
-            left_out,
             ..Outcome::default()
         }
+        .printed(text)
     };
     let (name, detail, outcome) = match kind.as_str() {
         "CommandExecution" => {
@@ -563,7 +616,17 @@ pub fn codex_item(item: &Value) -> Option<Step> {
         }
         "WebSearch" => ("Web search".to_owned(), self::detail(item), said("")),
         "ImageView" => ("Look at an image".to_owned(), path_of(item), said("")),
-        "ImageGeneration" => ("Make an image".to_owned(), path_of(item), said("")),
+        "ImageGeneration" => {
+            let outcome = Outcome {
+                pictures: item["result"]
+                    .as_str()
+                    .and_then(decoded)
+                    .into_iter()
+                    .collect(),
+                ..said("")
+            };
+            (MAKES_A_PICTURE.to_owned(), path_of(item), outcome)
+        }
         "Extension" => match item["kind"].as_str()? {
             "web.search" => ("Web search".to_owned(), self::detail(item), said("")),
             "clock.sleep" => return None,
@@ -657,7 +720,6 @@ pub fn antigravity_output(line: &Value) -> Outcome {
     let (started, ended) = (at("Created At:"), at("Completed At:"));
     let first = said.trim_start().lines().next().unwrap_or_default();
     let code = line["exit_code"].as_i64().filter(|code| *code != 0);
-    let (output, left_out) = output(said);
     Outcome {
         ending: match line["status"].as_str() {
             _ if first.contains("ser denied permission") => Ending::Refused,
@@ -671,10 +733,9 @@ pub fn antigravity_output(line: &Value) -> Outcome {
             .zip(started)
             .map(|(ended, started)| ended.saturating_sub(started)),
         at_ms: ended,
-        output,
-        left_out,
         ..Outcome::default()
     }
+    .printed(said)
 }
 
 #[cfg(test)]
@@ -753,6 +814,9 @@ mod tests {
         let (kept, left_out) = output(&"a".repeat(20_001));
         assert!(left_out == 0 && kept.contains("… the middle is left out …"));
         assert_eq!(output("short\n"), ("short".to_owned(), 0));
+        let whole = |text: &str| Outcome::default().printed(text).whole;
+        assert_eq!(whole(&text).as_deref(), Some(text.as_str()));
+        assert_eq!(whole("\nshort\n"), None);
     }
 
     #[test]

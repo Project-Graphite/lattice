@@ -15,7 +15,7 @@ const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 const PICTURE_LANDS: Duration = Duration::from_millis(600);
 const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
-const COMMAND_ENDS: Duration = Duration::from_millis(1500);
+pub const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "This session does not run in Lattice";
 pub const NOT_READY: &str = "This agent is not ready for a message yet";
 const HAS_DRAFT: &str =
@@ -317,6 +317,25 @@ impl Hub {
         texts.remove(at)
     }
 
+    pub(super) fn put_in_place_of(
+        &mut self,
+        id: &str,
+        number: u64,
+        other: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(queue) = self.held.get_mut(id) else {
+            return;
+        };
+        let at = |number| queue.texts.iter().position(|one| one.number == number);
+        if let Some((from, to)) = at(number).zip(at(other))
+            && let Some(message) = queue.texts.remove(from)
+        {
+            queue.texts.insert(to, message);
+            cx.notify();
+        }
+    }
+
     pub(super) fn say_now(
         &mut self,
         id: &str,
@@ -353,7 +372,7 @@ impl Hub {
             }
             queue.texts.retain(stays);
             cx.emit(match terminal {
-                Some(_) => HubEvent::Typed(id.to_owned(), message.shown()),
+                Some(_) => HubEvent::Typed(id.to_owned(), message),
                 None => HubEvent::Deliver(id.to_owned(), message),
             });
         }
@@ -395,7 +414,7 @@ impl Hub {
                         if type_into(terminal, &message, cx).is_err() {
                             continue;
                         }
-                        cx.emit(HubEvent::Typed(id.clone(), message.shown()));
+                        cx.emit(HubEvent::Typed(id.clone(), message));
                     }
                     _ => cx.emit(HubEvent::Deliver(id.clone(), message)),
                 }
@@ -706,6 +725,37 @@ pub(super) mod tests {
             assert_eq!(hub.waiting_for("b").next().unwrap(), "second");
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_waiting_message_can_be_moved_before_another(cx: &mut TestAppContext) {
+        let mut told = Told::new("moved", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.terminals.insert("a".to_owned(), terminal.downgrade());
+        });
+        told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        now(&mut told, Activity::Working, 1);
+        for text in ["oil", "sand", "paint"] {
+            assert_eq!(say(&mut told, text), Ok(true));
+        }
+        let mut put = |from: usize, to: usize| {
+            told.hub.clone().update(told.cx, |hub, cx| {
+                let numbers = hub.held_for("a").map(|message| message.number);
+                let numbers = numbers.collect::<Vec<_>>();
+                hub.put_in_place_of("a", numbers[from], numbers[to], cx);
+                hub.waiting_for("a").cloned().collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(put(2, 0), ["paint", "oil", "sand"]);
+        assert_eq!(put(0, 1), ["oil", "paint", "sand"]);
+        assert_eq!(put(1, 1), ["oil", "paint", "sand"]);
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop(terminal);
+        told.end();
     }
 
     #[test]

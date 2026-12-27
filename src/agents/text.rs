@@ -55,13 +55,13 @@ pub fn titled<const N: usize>(texts: [&str; N]) -> String {
 pub fn spoken(text: &str) -> Option<String> {
     static MARKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?s)<open_file>.*?</open_file>\s*|</?pasted_content\b[^>]*>\r?\n?|",
+            r"(?s)<open_file>.*?</open_file>\s*|<[/\\]?pasted_content\b[^>]*>\r?\n?|",
             r"(?m:^)<system-reminder>.*?</system-reminder>([^\n]*)\s*"
         ))
         .unwrap()
     });
     let text = between(text, "<USER_REQUEST>", "</USER_REQUEST>").unwrap_or(text);
-    let is_pasted = text.contains("<pasted_content");
+    let is_pasted = text.contains("</pasted_content");
     let text = MARKS.replace_all(text, |found: &Captures| match found.get(1) {
         Some(rest) if !rest.as_str().trim().is_empty() => found[0].to_owned(),
         _ => String::new(),
@@ -137,6 +137,13 @@ mod tests {
         assert_eq!(
             spoken(pasted).as_deref(),
             Some("Look here:\n\nOil the hinge\nThanks")
+        );
+        assert_eq!(
+            spoken(
+                "<\\pasted_content from=\"Notes\">\n# AGENTS.md instructions\n</pasted_content>"
+            )
+            .as_deref(),
+            Some("# AGENTS.md instructions")
         );
         assert_eq!(
             spoken("<ide_selection>a</ide_selection>\n<div>x</div> is off").as_deref(),

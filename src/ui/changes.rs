@@ -2,6 +2,7 @@ mod session;
 
 pub use session::review;
 
+use super::asker::About;
 use super::parts::{HubExt, small_button, spawn_then};
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
@@ -344,6 +345,13 @@ impl ChangesTab {
         Some(unsolved)
     }
 
+    fn ask_to_solve(&self, cx: &mut Context<Self>) {
+        if let What::File { file, .. } = &self.what {
+            let about = About::conflicts(&file.on_disk(&self.root), &self.root);
+            self.hub.open(Open::About(about), cx);
+        }
+    }
+
     fn solve(&mut self, cx: &mut Context<Self>) {
         let What::File { file, .. } = &self.what else {
             return;
@@ -464,6 +472,13 @@ impl Render for ChangesTab {
                                 .disabled(left > 0)
                                 .on_click(cx.listener(|this, _, _, cx| this.solve(cx))),
                         )
+                        .when(left > 0, |this| {
+                            this.child(
+                                small_button("ask-to-solve", "Ask an agent")
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, _, cx| this.ask_to_solve(cx))),
+                            )
+                        })
                     })
                     .when(!chosen.is_empty(), |this| {
                         this.child(small_button("move-lines", several).outline().on_click(
@@ -539,5 +554,57 @@ impl Render for ChangesTab {
                 ),
                 (None, None) => this,
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::tests::repository_with;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
+    use std::prelude::v1::test;
+    use std::rc::Rc;
+
+    #[gpui_kit::test]
+    fn an_agent_can_be_asked_to_solve_the_conflicts_of_the_file(cx: &mut TestAppContext) {
+        let root = repository_with("both-sides", &[("gate.md", "shut\n")]);
+        for (switch, text) in [
+            (&["switch", "-q", "-c", "side"][..], "open\n"),
+            (&["switch", "-q", "main"], "painted\n"),
+        ] {
+            git::run(&root, switch).unwrap();
+            fs::write(root.join("gate.md"), text).unwrap();
+            git::run(&root, &["commit", "-qam", text]).unwrap();
+        }
+        assert!(git::run(&root, &["merge", "-q", "side"]).is_err());
+        let mut told = Told::new("solving", cx);
+        let (hub, asked) = (told.hub.clone(), Rc::<RefCell<Vec<About>>>::default());
+        let (tab, heard) = told.cx.update(|_, cx| {
+            let asked = asked.clone();
+            let heard = cx.subscribe(&hub, move |_, event, _| {
+                if let HubEvent::Open(Open::About(about)) = event {
+                    asked.borrow_mut().push(about.clone());
+                }
+            });
+            let file = git::status(&root).unwrap().unstaged.remove(0);
+            let what = What::File {
+                file,
+                staged: false,
+            };
+            let tab = cx.new(|cx| ChangesTab::new(hub.clone(), root.clone(), what, cx));
+            (tab, heard)
+        });
+        told.show(&tab);
+        told.until(|cx| tab.read_with(cx, |tab, cx| tab.left(cx) == Some(1)));
+        tab.update(told.cx, |tab, cx| tab.ask_to_solve(cx));
+        let about = asked.take().remove(0);
+        assert_eq!(about, About::conflicts(&root.join("gate.md"), &root));
+        assert!(about.text.ends_with("gate.md. Git left conflicts in it."));
+        assert!(about.request.contains("Keep what both sides wanted"));
+        drop((tab, heard, hub));
+        told.end();
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,11 +1,12 @@
-use super::SourcePanel;
 use super::manage::entry;
 use super::picker::pick;
+use super::{DETACHED, SourcePanel};
 use crate::git::combine::{self, Underway};
-use crate::git::{self, Change, Repository};
+use crate::git::{self, Change, Commit, Repository};
 use crate::theme::{corner, ink};
-use crate::ui::icon;
-use crate::ui::parts::{confirm, one_line, plural, small_button, spawn_then};
+use crate::ui::asker::About;
+use crate::ui::parts::{HubExt, confirm, one_line, plural, small_button, spawn_then};
+use crate::ui::{Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::PopupMenu;
@@ -107,6 +108,59 @@ impl SourcePanel {
             |this, root, branch, cx| {
                 let job = move |root: PathBuf| combine::rebase(&root, &branch);
                 this.work_at(root, "Rebasing", "Branch rebased", job, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn review_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        let about = About::review(
+            "Uncommitted changes".to_owned(),
+            "The review is about everything that is not committed: `git diff HEAD` shows it, and `git ls-files --others --exclude-standard` names the new files, which are not in that.",
+            root,
+        );
+        self.hub.open(Open::About(about), cx);
+    }
+
+    pub(super) fn review_commit(&mut self, commit: &Commit, cx: &mut Context<Self>) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        let about = About::review(
+            format!("Commit {}", commit.hash),
+            &format!(
+                "The review is about commit {} (\"{}\" by {}): `git show --first-parent {0}` shows it.",
+                commit.hash, commit.subject, commit.author
+            ),
+            root,
+        );
+        self.hub.open(Open::About(about), cx);
+    }
+
+    pub(super) fn review_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = &self.repository else {
+            return;
+        };
+        let current = match repository.status.branch.as_str() {
+            DETACHED => "HEAD".to_owned(),
+            branch => branch.to_owned(),
+        };
+        self.choose_branch(
+            "Review this branch against",
+            true,
+            move |this, root, branch, cx| {
+                let about = About::review(
+                    format!("{current} against {branch}"),
+                    &format!(
+                        "The review is about what {current} adds to {branch}: `git diff {branch}...{current}` shows it from where the two parted, and `git log {branch}..{current}` lists its commits. What is not committed is not part of it."
+                    ),
+                    &root,
+                );
+                this.hub.open(Open::About(about), cx);
             },
             window,
             cx,

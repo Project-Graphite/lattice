@@ -1,16 +1,20 @@
 use super::asker::About;
 use super::drag::Dragged;
+use super::handover::mentioned;
+use super::kinds::file_icon;
+use super::nearby::{Nearby, What as Near, mixed, rules};
 use super::parts::{HubExt, Pressed, after, tip};
-use super::picker::{self, Files, Found, Item, List, NO_FILE, mention};
+use super::picker::{self, Files, Found, Item, List, mention, named};
 use super::saying::{Message, Piece};
 use super::session::{PROMPT, with_own};
 use super::{Hub, icon, tool};
 use crate::agents::Agent;
 use crate::agents::options::{Choice, What};
 use crate::direct::{Model, Offers};
-use crate::files::forget_older;
+use crate::files::{self, forget_older};
 use crate::setup::Place;
 use crate::theme::{corner, ink};
+use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -27,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+const LARGEST_MEDIA: u64 = 20 * 1024 * 1024;
 const PICTURES_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const ULTRACODE: &str = "ultracode";
 const SPEED: &str = "speed ";
@@ -37,6 +42,8 @@ const LONG_PASTE_LINES: usize = 30;
 
 pub enum ComposerEvent {
     Changed,
+    Beside,
+    LooksAround,
     Send { now: bool },
     Stop,
     Recall(isize),
@@ -57,6 +64,7 @@ pub struct Situation {
     pub is_sending: bool,
     pub can_stop: bool,
     pub takes_pictures: bool,
+    pub takes_media: bool,
     pub hears_what_is_open: bool,
     pub has_settings: bool,
     pub has_modes: bool,
@@ -101,24 +109,45 @@ pub struct Composer {
     input: Entity<TextareaState>,
     pictures: Vec<Attached>,
     pieces: Vec<Piece>,
+    writing: usize,
+    sends: Option<bool>,
     beside: Option<Beside>,
     left_out: Option<PathBuf>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     list: Option<List<Listing>>,
     files: Entity<Files>,
+    query: String,
+    named: Option<Vec<Item>>,
+    around: Vec<Nearby>,
+    listed: Vec<Option<Nearby>>,
     situation: Situation,
     offers: Offers,
     recalled: Option<usize>,
+    proposed: Option<SharedString>,
+    prepared: Option<(SharedString, bool)>,
     _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
-fn is_picture(path: &Path) -> bool {
+fn has_ending(path: &Path, endings: &[&str]) -> bool {
     path.extension().is_some_and(|end| {
         let end = end.to_string_lossy().to_lowercase();
-        PICTURES.contains(&end.as_str())
+        endings.contains(&end.as_str())
     })
+}
+
+fn is_picture(path: &Path) -> bool {
+    has_ending(path, &PICTURES)
+}
+
+fn is_media(path: &Path) -> bool {
+    has_ending(
+        path,
+        &[
+            "aac", "flac", "m4a", "mov", "mp3", "mp4", "mpeg", "mpg", "ogg", "pdf", "wav", "webm",
+        ],
+    ) && fs::metadata(path).is_ok_and(|file| file.len() <= LARGEST_MEDIA)
 }
 
 pub fn kept_in(data: &Path) -> PathBuf {
@@ -139,15 +168,18 @@ fn loaded(path: &Path) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, fs::read(path).ok()?)))
 }
 
-pub fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
-    fs::create_dir_all(folder)?;
-    let end = match image.format {
+pub fn ending(format: ImageFormat) -> &'static str {
+    match format {
         ImageFormat::Jpeg => "jpg",
         ImageFormat::Gif => "gif",
         ImageFormat::Webp => "webp",
         _ => "png",
-    };
-    let path = folder.join(format!("{:016x}.{end}", image.id()));
+    }
+}
+
+pub fn keep(folder: &Path, image: &Image) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let path = folder.join(format!("{:016x}.{}", image.id(), ending(image.format)));
     fs::write(&path, image.bytes())?;
     Ok(path)
 }
@@ -256,7 +288,6 @@ impl Composer {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .submit_on_enter(true)
-                .placeholder("Write a message. Shift+Enter starts a new line")
         });
         let writing = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter {
@@ -268,24 +299,30 @@ impl Composer {
         });
         let files = cx.new(|_| Files::default());
         let finding = cx.subscribe(&files, |this, _, Found(items), cx| {
-            if let Some(list) = this.list.as_mut().filter(|list| list.of == Listing::Files) {
-                list.fill(items.clone(), NO_FILE, 0);
-                cx.notify();
-            }
+            this.named = Some(items.clone());
+            this.list_names(cx);
         });
         Self {
             hub,
             input,
             pictures: Vec::new(),
             pieces: Vec::new(),
+            writing: 0,
+            sends: None,
             beside: None,
             left_out: None,
             bounds: Rc::default(),
             list: None,
             files,
+            query: String::new(),
+            named: None,
+            around: Vec::new(),
+            listed: Vec::new(),
             situation: Situation::default(),
             offers: Offers::default(),
             recalled: None,
+            proposed: None,
+            prepared: None,
             _subscriptions: [writing, finding],
         }
     }
@@ -308,11 +345,15 @@ impl Composer {
     pub fn message(&self, cx: &App) -> Message {
         let mut message = Message::new(self.text(cx).trim().to_owned(), self.pictures());
         message.pieces.clone_from(&self.pieces);
-        if !message.is_command() {
-            let beside = self.heard_beside().filter(|_| !self.is_left_out());
-            message.beside = beside.map(|beside| beside.about.beside());
+        if !message.is_command() && self.situation.hears_what_is_open {
+            message.beside = self.tells();
         }
         message
+    }
+
+    pub fn tells(&self) -> Option<String> {
+        let beside = self.beside.as_ref().filter(|_| !self.is_left_out());
+        beside.map(|beside| beside.about.beside())
     }
 
     pub fn draft(&self, cx: &App) -> String {
@@ -326,18 +367,13 @@ impl Composer {
     pub fn sit_beside(&mut self, beside: Option<Beside>, cx: &mut Context<Self>) {
         if self.beside != beside {
             self.beside = beside;
+            cx.emit(ComposerEvent::Beside);
             cx.notify();
         }
     }
 
     pub fn is_at(&self, at: Point<Pixels>) -> bool {
         self.bounds.get().contains(&at)
-    }
-
-    fn heard_beside(&self) -> Option<&Beside> {
-        self.beside
-            .as_ref()
-            .filter(|_| self.situation.hears_what_is_open)
     }
 
     fn is_left_out(&self) -> bool {
@@ -360,6 +396,11 @@ impl Composer {
                 self.write(&text, window, cx);
             }
         }
+        self.changed(cx);
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.sends = None;
         cx.emit(ComposerEvent::Changed);
         cx.notify();
     }
@@ -386,7 +427,7 @@ impl Composer {
             let end = input.value().len();
             input.set_selected_range(end..end, cx);
         });
-        self.list = None;
+        (self.list, self.sends) = (None, None);
         cx.notify();
     }
 
@@ -508,6 +549,42 @@ impl Composer {
         Some(words.join(" · ")).filter(|words| !words.is_empty())
     }
 
+    pub fn propose(&mut self, words: Option<&str>, cx: &mut Context<Self>) {
+        self.proposed = words.map(|words| words.trim().to_owned().into());
+        cx.notify();
+    }
+
+    fn proposal(&self, cx: &App) -> Option<&SharedString> {
+        self.proposed.as_ref().filter(|_| self.is_empty(cx))
+    }
+
+    fn needs_ctrl(&self, cx: &App) -> bool {
+        self.hub.read(cx).settings.ctrl_enter_sends
+    }
+
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let needs_ctrl = self.needs_ctrl(cx);
+        let words = self.proposal(cx).cloned().unwrap_or_else(|| {
+            match needs_ctrl {
+                true => "Write a message. Ctrl+Enter sends it",
+                false => "Write a message. Shift+Enter starts a new line",
+            }
+            .into()
+        });
+        let list = self.list.as_ref();
+        let chooses = list.is_some_and(|list| !list.items.is_empty());
+        let prepared = Some((words, chooses || !needs_ctrl));
+        if self.prepared != prepared {
+            self.prepared.clone_from(&prepared);
+            if let Some((words, sends)) = prepared {
+                self.input.update(cx, |input, cx| {
+                    input.set_placeholder(words, window, cx);
+                    input.set_submit_on_enter(sends, cx);
+                });
+            }
+        }
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -520,6 +597,7 @@ impl Composer {
         let input = self.input.read(cx);
         let (text, cursor) = (input.value(), input.cursor());
         self.recalled = self.recalled.filter(|_| !text.is_empty());
+        self.proposed = self.proposed.take().filter(|_| text.is_empty());
         if let Some(range) = mention(&text, cursor) {
             self.find(text[range.start + 1..range.end].to_owned(), cx);
         } else if let Some(name) = command(&text, cursor)
@@ -540,26 +618,102 @@ impl Composer {
         } else {
             self.list = None;
         }
-        cx.emit(ComposerEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn find(&mut self, query: String, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let Some(folder) = self.situation.folder.clone().filter(|_| hub.on("files")) else {
+        let folder = self.situation.folder.clone();
+        let folder = folder.filter(|_| hub.on("files"));
+        let recent = hub.state.recent_files.clone();
+        let list = self.list.as_ref();
+        if list.is_none_or(|list| list.of != Listing::Files) {
+            let home = hub.paths.home.clone();
+            let place = self.situation.agent.zip(self.situation.folder.clone());
+            let mut list = List::new(Listing::Files, String::new());
+            list.finding = place.map(|(agent, folder)| {
+                let looking = cx.background_spawn(async move { rules(agent, &folder, &home) });
+                after(looking, cx, |this, rules, cx| {
+                    this.around.extend(rules);
+                    this.list_names(cx);
+                })
+            });
+            self.list = Some(list);
+            self.around.clear();
+            self.named = folder.is_none().then(Vec::new);
+            cx.emit(ComposerEvent::LooksAround);
+        }
+        self.query.clone_from(&query);
+        match folder {
+            Some(folder) => self.files.update(cx, |files, cx| {
+                files.find(query, || vec![folder], recent, cx);
+            }),
+            None => self.list_names(cx),
+        }
+    }
+
+    pub fn look_around(&mut self, around: Vec<Nearby>, cx: &mut Context<Self>) {
+        self.around.extend(around);
+        self.list_names(cx);
+    }
+
+    fn list_names(&mut self, cx: &mut Context<Self>) {
+        let list = self.list.as_mut();
+        let Some(list) = list.filter(|list| list.of == Listing::Files) else {
             return;
         };
-        if self
-            .list
-            .as_ref()
-            .is_none_or(|list| list.of != Listing::Files)
-        {
-            self.list = Some(List::new(Listing::Files, "Reading the files".to_owned()));
+        let files = self.named.as_deref();
+        let found = mixed(files.unwrap_or_default(), &self.around, &self.query);
+        let (items, listed) = found.into_iter().unzip();
+        self.listed = listed;
+        let note = match files {
+            Some(_) => "Nothing has that name",
+            None => "Reading the files",
+        };
+        list.fill(items, note, 0);
+        cx.notify();
+    }
+
+    fn mention(&mut self, near: &Nearby, window: &mut Window, cx: &mut Context<Self>) {
+        match &near.what {
+            Near::Page(url) => return self.put_in(&format!("{url} "), window, cx),
+            Near::Rules(path) => {
+                let path = wsl::shown(path).replace('\\', "/");
+                return self.put_in(&named(&path), window, cx);
+            }
+            _ => {}
         }
-        let recent = hub.state.recent_files.clone();
-        self.files.update(cx, |files, cx| {
-            files.find(query, || vec![folder], recent, cx)
-        });
+        self.pieces.extend(near.piece(cx));
+        let hub = self.hub.read(cx);
+        let session = match &near.what {
+            Near::Session(id, _) => hub.session(id).cloned(),
+            _ => None,
+        };
+        if let Some(session) = session {
+            let data = hub.paths.data.clone();
+            let reader = self.situation.folder.clone();
+            let writing =
+                cx.background_spawn(async move { mentioned(&session, &data, reader.as_deref()) });
+            self.writing += 1;
+            after(writing, cx, |this, written, cx| {
+                this.writing -= 1;
+                match written {
+                    Ok(piece) => this.pieces.push(piece),
+                    Err(problem) => {
+                        this.sends = None;
+                        this.hub.fail(problem, cx);
+                    }
+                }
+                if this.writing == 0
+                    && let Some(now) = this.sends.take()
+                {
+                    this.send(now, cx);
+                }
+                cx.emit(ComposerEvent::Changed);
+                cx.notify();
+            })
+            .detach();
+        }
     }
 
     fn offer(&mut self, of: Listing, cx: &mut Context<Self>) {
@@ -757,12 +911,17 @@ impl Composer {
         };
         let value = list.items.swap_remove(list.at).value;
         match list.of {
-            Listing::Files => self.input.update(cx, |input, cx| {
-                if let Some(range) = mention(&input.value(), input.cursor()) {
-                    input.set_selected_range(range, cx);
-                    input.replace(value, window, cx);
+            Listing::Files => {
+                self.input.update(cx, |input, cx| {
+                    if let Some(range) = mention(&input.value(), input.cursor()) {
+                        input.set_selected_range(range, cx);
+                        input.replace(value, window, cx);
+                    }
+                });
+                if let Some(near) = self.listed.swap_remove(list.at) {
+                    self.mention(&near, window, cx);
                 }
-            }),
+            }
             Listing::Commands => self.input.update(cx, |input, cx| {
                 input.set_selected_range(0..input.cursor(), cx);
                 input.replace(value, window, cx);
@@ -780,26 +939,43 @@ impl Composer {
         cx.notify();
     }
 
-    fn enter(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, with_ctrl: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let needs_ctrl = self.needs_ctrl(cx);
+        let sends = with_ctrl || !needs_ctrl;
+        let now = with_ctrl && (!needs_ctrl || self.is_empty(cx));
         match &self.list {
-            Some(list) if is_whole(list, &self.input.read(cx).value()) => {
+            Some(list) if sends && is_whole(list, &self.input.read(cx).value()) => {
                 self.list = None;
                 self.send(now, cx);
             }
             Some(list) if !list.items.is_empty() => self.choose(window, cx),
             Some(list) if !matches!(list.of, Listing::Files | Listing::Commands) => {}
-            _ => self.send(now, cx),
+            _ if sends => self.send(now, cx),
+            _ => {}
+        }
+    }
+
+    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list.as_ref();
+        if list.is_some_and(|list| !list.items.is_empty()) {
+            self.choose(window, cx);
+        } else if let Some(words) = self.proposal(cx).cloned() {
+            self.proposed = None;
+            self.write(&words, window, cx);
+            cx.emit(ComposerEvent::Changed);
         }
     }
 
     fn send(&mut self, now: bool, cx: &mut Context<Self>) {
-        if (now || !self.is_empty(cx)) && !self.situation.is_sending {
+        if self.writing > 0 {
+            self.sends = Some(now);
+        } else if (now || !self.is_empty(cx)) && !self.situation.is_sending {
             cx.emit(ComposerEvent::Send { now });
         }
     }
 
     pub fn attach(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        for path in paths.iter().filter(|path| is_picture(path)) {
+        for path in paths {
             if self.pictures.iter().any(|known| known.path == *path) {
                 continue;
             }
@@ -807,6 +983,9 @@ impl Composer {
                 path: path.clone(),
                 image: None,
             });
+            if !is_picture(path) {
+                continue;
+            }
             let read = path.clone();
             let loading = cx.background_spawn(async move { loaded(&read) });
             let path = path.clone();
@@ -815,8 +994,7 @@ impl Composer {
             })
             .detach();
         }
-        cx.emit(ComposerEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn show_picture(&mut self, path: &Path, image: Option<Arc<Image>>, cx: &mut Context<Self>) {
@@ -827,7 +1005,7 @@ impl Composer {
             self.pictures[at].image = image;
         } else {
             self.pictures.remove(at);
-            cx.emit(ComposerEvent::Changed);
+            self.changed(cx);
             self.hub
                 .fail(format!("{} could not be read", path.display()), cx);
         }
@@ -835,10 +1013,10 @@ impl Composer {
     }
 
     pub fn drop_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        let (pictures, others) = paths
-            .iter()
-            .cloned()
-            .partition::<Vec<_>, _>(|path| self.situation.takes_pictures && is_picture(path));
+        let (pictures, others) = paths.iter().cloned().partition::<Vec<_>, _>(|path| {
+            self.situation.takes_pictures && is_picture(path)
+                || self.situation.takes_media && is_media(path)
+        });
         self.attach(&pictures, cx);
         let named = others
             .iter()
@@ -996,8 +1174,7 @@ impl Composer {
         let piece = self.pieces.remove(at);
         self.input
             .update(cx, |input, cx| input.insert(piece.text, window, cx));
-        cx.emit(ComposerEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn piece(&self, at: usize, piece: &Piece, cx: &mut Context<Self>) -> Div {
@@ -1028,29 +1205,32 @@ impl Composer {
                 tool(("drop-piece", at), IconName::Close, "Leave this out").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.pieces.remove(at);
-                        cx.emit(ComposerEvent::Changed);
-                        cx.notify();
+                        this.changed(cx);
                     },
                 )),
             )
     }
 
-    fn goes_along(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub fn goes_along(&self, in_box: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let ink = ink(cx);
-        let beside = self.heard_beside()?;
+        let beside = self.beside.as_ref()?;
         let is_left_out = self.is_left_out();
+        let label = &beside.about.label;
         let (glyph, words) = match is_left_out {
-            true => (IconName::EyeOff, "Left out. Click to send it along"),
+            true => (
+                IconName::EyeOff,
+                format!("{label} is left out. Click to send it along"),
+            ),
             false => (
                 IconName::Eye,
-                "The agent is told that this is open. Click to leave it out",
+                format!("The agent is told that {label} is open. Click to leave it out"),
             ),
         };
         Some(
             h_flex()
                 .id("beside")
-                .pressable(format!("Open beside: {}", beside.about.label), ink)
-                .h(px(32.))
+                .pressable(format!("Open beside: {label}"), ink)
+                .h(px(if in_box { 32. } else { 24. }))
                 .min_w_0()
                 .px_2()
                 .gap_1p5()
@@ -1060,20 +1240,26 @@ impl Composer {
                 .text_color(if is_left_out { ink.faint } else { ink.muted })
                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                 .child(icon(glyph, 14.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .when(is_left_out, |this| this.line_through())
-                        .child(beside.about.label.clone()),
-                )
+                .when(in_box, |this| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(is_left_out, |this| this.line_through())
+                            .child(label.clone()),
+                    )
+                })
                 .tooltip(tip(words))
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.left_out = match this.is_left_out() {
                         true => None,
                         false => this.beside.as_ref().map(|beside| beside.path.clone()),
                     };
-                    this.focus(window, cx);
+                    if in_box {
+                        this.focus(window, cx);
+                    }
+                    this.sends = None;
+                    cx.emit(ComposerEvent::Beside);
                     cx.notify();
                 })),
         )
@@ -1088,19 +1274,30 @@ impl Composer {
             .pt_3()
             .children(self.pictures.iter().enumerate().map(|(at, picture)| {
                 let path = picture.path.clone();
+                let name = files::name(&path);
                 div()
                     .relative()
                     .child(
-                        div()
-                            .size(px(THUMBNAIL))
+                        h_flex()
+                            .h(px(THUMBNAIL))
                             .rounded(corner(8.))
                             .bg(ink.raised)
-                            .children(picture.image.clone().map(|image| {
-                                img(image)
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover)
-                                    .rounded(corner(8.))
-                            })),
+                            .map(|this| match is_picture(&path) {
+                                true => this.w(px(THUMBNAIL)).children(picture.image.clone().map(
+                                    |image| {
+                                        img(image)
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .rounded(corner(8.))
+                                    },
+                                )),
+                                false => this
+                                    .px_3()
+                                    .gap_2()
+                                    .text_size(px(13.))
+                                    .child(icon(file_icon(&name), 16.))
+                                    .child(name),
+                            }),
                     )
                     .child(
                         div()
@@ -1110,12 +1307,12 @@ impl Composer {
                             .rounded_full()
                             .bg(ink.overlay)
                             .child(
-                                tool(("detach", at), IconName::Close, "Leave this picture out")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                tool(("detach", at), IconName::Close, "Leave this out").on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         this.pictures.retain(|picture| picture.path != path);
-                                        cx.emit(ComposerEvent::Changed);
-                                        cx.notify();
-                                    })),
+                                        this.changed(cx);
+                                    }),
+                                ),
                             ),
                     )
             }))
@@ -1156,8 +1353,12 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare(window, cx);
         let ink = ink(cx);
-        let is_empty = self.is_empty(cx);
+        let hint = match self.is_empty(cx) {
+            true => self.proposal(cx).map(|_| "Tab takes it"),
+            false => self.situation.hint,
+        };
         let composer = cx.weak_entity();
         let pasted = cx.weak_entity();
         let bounds = self.bounds.clone();
@@ -1166,13 +1367,7 @@ impl Render for Composer {
             .w_full()
             .gap_1p5()
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this
-                    .list
-                    .as_ref()
-                    .is_some_and(|list| !list.items.is_empty())
-                {
-                    this.choose(window, cx);
-                }
+                this.tab(window, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
@@ -1306,7 +1501,9 @@ impl Render for Composer {
                             .when(self.situation.has_settings, |this| {
                                 this.child(self.settings(cx))
                             })
-                            .children(self.goes_along(cx))
+                            .when(self.situation.hears_what_is_open, |this| {
+                                this.children(self.goes_along(true, cx))
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -1316,7 +1513,7 @@ impl Render for Composer {
                                     .px_1()
                                     .text_size(px(13.))
                                     .text_color(ink.muted)
-                                    .children(self.situation.hint.filter(|_| !is_empty)),
+                                    .children(hint),
                             )
                             .child(self.buttons(cx).ml_auto()),
                     ),
@@ -1333,6 +1530,90 @@ mod tests {
     use std::cell::RefCell;
     use std::prelude::v1::test;
     use std::rc::Rc;
+
+    #[gpui_kit::test]
+    fn a_message_waits_until_the_conversation_it_names_is_written(cx: &mut TestAppContext) {
+        let mut told = Told::new("names-another", cx);
+        let hub = told.hub.clone();
+        let composer = told
+            .cx
+            .update(|window, cx| cx.new(|cx| Composer::new(hub.clone(), window, cx)));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let hears = sent.clone();
+        let hearing = told.cx.update(|_, cx| {
+            cx.subscribe(&composer, move |composer, event, cx| {
+                if let ComposerEvent::Send { now } = event {
+                    let pieces = composer.read(cx).message(cx).pieces.len();
+                    hears.borrow_mut().push((*now, pieces));
+                }
+            })
+        });
+        told.cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.write("Go on from there", window, cx);
+                let near = Nearby {
+                    what: Near::Session("gate".to_owned(), Agent::Claude),
+                    title: "Mend the gate".to_owned(),
+                    detail: String::new(),
+                };
+                composer.mention(&near, window, cx);
+                composer.send(true, cx);
+            });
+        });
+        assert!(sent.borrow().is_empty());
+        told.until(|_| !sent.borrow().is_empty());
+        assert_eq!(*sent.borrow(), [(true, 1)]);
+        drop((composer, hearing, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_that_changed_while_it_waited_is_not_sent(cx: &mut TestAppContext) {
+        type Change = fn(&mut Composer, &mut Window, &mut Context<Composer>);
+        let changes: [Change; 5] = [
+            |composer, window, cx| composer.put_in("not yet", window, cx),
+            |composer, window, cx| composer.write("Another draft", window, cx),
+            |composer, _, cx| composer.attach(&[PathBuf::from("gate.pdf")], cx),
+            |composer, window, cx| composer.put_in_text(0, window, cx),
+            |composer, window, cx| composer.clear(window, cx),
+        ];
+        let mut told = Told::new("changed-while-waiting", cx);
+        let hub = told.hub.clone();
+        let composer = told
+            .cx
+            .update(|window, cx| cx.new(|cx| Composer::new(hub.clone(), window, cx)));
+        let sent = Rc::new(Cell::new(false));
+        let hears = sent.clone();
+        let hearing = told.cx.update(|_, cx| {
+            cx.subscribe(&composer, move |_, event, _| {
+                if matches!(event, ComposerEvent::Send { .. }) {
+                    hears.set(true);
+                }
+            })
+        });
+        for change in changes {
+            told.cx.update(|window, cx| {
+                composer.update(cx, |composer, cx| {
+                    composer.clear(window, cx);
+                    let (label, text) = ("Pasted".to_owned(), "Oil".to_owned());
+                    composer.add(Adding::Piece(Piece { label, text }), window, cx);
+                    let near = Nearby {
+                        what: Near::Session("gate".to_owned(), Agent::Claude),
+                        title: "Mend the gate".to_owned(),
+                        detail: String::new(),
+                    };
+                    composer.mention(&near, window, cx);
+                    composer.send(false, cx);
+                    assert!(composer.sends.is_some());
+                    change(composer, window, cx);
+                });
+            });
+            told.until(|cx| composer.read_with(cx, |composer, _| composer.writing == 0));
+            assert!(!sent.get());
+        }
+        drop((composer, hearing, hub));
+        told.end();
+    }
 
     #[test]
     fn a_slash_at_the_start_looks_for_a_command() {
@@ -1505,5 +1786,22 @@ mod tests {
         assert!(is_picture(Path::new("a/Shot.PNG")));
         assert!(!is_picture(Path::new("a/shot.svg")));
         assert!(!is_picture(Path::new("notes")));
+    }
+
+    #[test]
+    fn a_recording_goes_along_only_when_it_is_small_enough() {
+        let folder = std::env::temp_dir().join(format!("lattice-media-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let weighing = |name: &str, bytes: u64| {
+            let path = folder.join(name);
+            fs::File::create(&path).unwrap().set_len(bytes).unwrap();
+            is_media(&path)
+        };
+        assert!(weighing("Gate.PDF", LARGEST_MEDIA));
+        assert!(weighing("creak.mp3", 10));
+        assert!(!weighing("walk.mp4", LARGEST_MEDIA + 1));
+        assert!(!weighing("notes.md", 10));
+        assert!(!is_media(&folder.join("missing.wav")));
+        fs::remove_dir_all(folder).unwrap();
     }
 }

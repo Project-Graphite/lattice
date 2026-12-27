@@ -172,6 +172,23 @@ impl Terminal {
             .filter(|folder| wsl::is_dir(folder))
     }
 
+    pub fn so_far(&self) -> String {
+        let term = self.term.lock();
+        let last = self.tags.last();
+        let last = last.filter(|last| self.tags.latest(&term) == Some(*last));
+        let command = last.and_then(|last| {
+            let code = self.tags.ended(last)?.code;
+            let command = self.tags.command(&term, last)?;
+            Some(format!("Last command, ended with code {code}: {command}\n"))
+        });
+        drop(term);
+        let folder = self.folder();
+        let folder = folder.map(|folder| format!("Folder: {}\n", self.seen(&folder)));
+        let printed = self.last_lines(usize::MAX);
+        let from = printed.ceil_char_boundary(printed.len().saturating_sub(8_000));
+        [folder, command].into_iter().flatten().collect::<String>() + "\n" + &printed[from..]
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         let mut term = self.term.lock();
         let first = GridPoint::new(term.topmost_line(), Column(0));

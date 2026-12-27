@@ -11,6 +11,7 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
             Read   = $function:PSConsoleHostReadLine
         }
         Remove-Item Env:LATTICE_TAG
+        if (!$lattice.Read) { $lattice.Number = 0 }
         $lattice.Link = { param($uri) '{0}]8;;{1}{2}' -f [char]27, $uri, [char]7 }
         $function:global:prompt = {
             $passed = $?
@@ -28,7 +29,15 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
                 }
             }
             $folder = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
-            $tag = '{0};{1};{2};{3}' -f $lattice.Tag, $lattice.Number, [uri]::EscapeDataString($folder), $lattice.Result
+            $adds = ''
+            $reads = 'Microsoft.PowerShell.PSConsoleReadLine' -as [type]
+            if ($lattice.Read -and $reads) {
+                $enter = foreach ($key in $reads::GetKeyHandlers($true, $false)) {
+                    if ($key.Key -in 'Shift+Enter', '<Shift+Enter>') { $key.Function }
+                }
+                if ($enter -and !(@($enter) -ne 'AddLine').Count) { $adds = 'lines' }
+            }
+            $tag = '{0};{1};{2};{3};{4}' -f $lattice.Tag, $lattice.Number, [uri]::EscapeDataString($folder), $lattice.Result, $adds
             if (!$passed) { Write-Error 'failed' -ErrorAction Ignore }
             $shown = [string](& $lattice.Prompt)
             if (!$shown) { $shown = 'PS>' }
