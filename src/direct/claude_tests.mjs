@@ -273,6 +273,31 @@ await edit('e3', 'ask')
 assert.deepEqual(steps, [saved, 'allow', saved, 'ran'])
 assert.equal(asks.length, 7)
 
+const rust = { file_path: 'gate.rs', old_string: 'rust', new_string: 'paint' }
+const oil = { ...rust, new_string: 'oil' }
+const ended = {}
+for (const [at, id] of ['t1', 't2', 't3'].entries()) {
+  if (id === 't3') asks[7].answer({ decision: 'allow', input: oil })
+  await until(() => id !== 't3' || ended.t1)
+  assert.equal(await check(rust, { tool: 'Edit', tool_use_id: id }), 'ask')
+  void fire('classic.PermissionRequest', { tool_name: 'Edit', tool_input: rust }, async () => ({})).then(({ decision }) => (ended[id] = decision))
+  await until(() => asks.length === at + 8)
+}
+assert.deepEqual(ended, { t1: { behavior: 'allow', updatedInput: oil, updatedPermissions: undefined } })
+
+await fire('state.set', { plugin: 'engine', key: 'mode', value: 'plan' }, async () => {})
+const plans = []
+const judge = (agent_id) =>
+  fire('classic.PermissionRequest', { tool_name: 'ExitPlanMode', tool_input: { plan: '# Gate' }, agent_id }, async () => ({})).then(({ decision }) => plans.push(decision?.message))
+await judge('h1')
+void judge()
+await until(() => asks.length === 11)
+asks[10].answer({})
+await until(() => asks.length === 12)
+asks[11].answer({ decision: 'deny', reason: 'Oil it first' })
+await until(() => plans.length === 2)
+assert.deepEqual(plans, [undefined, 'Oil it first'])
+
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
 process.exit()

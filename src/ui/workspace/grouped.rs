@@ -36,6 +36,7 @@ impl View {
             Self::Strata(_)
             | Self::Changes(_)
             | Self::History(_)
+            | Self::Plan(_)
             | Self::Usage(_)
             | Self::Table(_)
             | Self::Preferences(_)

@@ -13,6 +13,7 @@ pub mod launch;
 pub mod limits;
 pub mod options;
 pub mod prompts;
+pub mod proposal;
 pub mod review;
 pub mod said;
 pub mod saved;

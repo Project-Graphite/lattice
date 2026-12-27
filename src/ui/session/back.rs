@@ -59,10 +59,7 @@ fn look(
         return Ok(None);
     };
     let mut record = Record::default();
-    record.read_on(agent, &path)?;
-    for (from, until_ms) in earlier {
-        record.read_helpers(agent, from, *until_ms)?;
-    }
+    record.read_all(agent, &path, earlier)?;
     let files = back::files(agent, &record, point.at_ms, root);
     Ok(Some((point, files)))
 }
@@ -82,7 +79,8 @@ impl SessionTab {
     fn is_first(&self, index: usize) -> bool {
         let said = self.said();
         let mut earlier = said.entries[..index].iter();
-        !said.truncated && !earlier.any(|entry| matches!(entry, Entry::User(_) | Entry::Summary(_)))
+        !said.truncated
+            && !earlier.any(|entry| entry.begins_an_answer() || matches!(entry, Entry::Summary(_)))
     }
 
     pub(super) fn branches(&self, index: usize, cx: &mut Context<Self>) -> Vec<Button> {
@@ -360,6 +358,7 @@ impl SessionTab {
         self.back._working = Some(spawn_then(cx, putting, |this, (undone, left), cx| {
             this.back.is_bringing = false;
             (this.back.undone, this.back.left) = (undone, left);
+            this.recount(cx);
             if this.back.undone.is_empty() {
                 this.back.from = None;
             }
@@ -445,10 +444,8 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
             back::Fate::Returns => muted("deleted since then, comes back".to_owned()),
             back::Fate::Changes => plus_minus(added, removed, ink),
         };
-        let stays = (*lost > 0).then(|| {
-            let stay = if *lost == 1 { "stays" } else { "stay" };
-            muted(format!("{} {stay}", plural(*lost, "edit")))
-        });
+        let stays =
+            (*lost > 0).then(|| muted(format!("{} can't be undone", plural(*lost, "edit"))));
         line(
             file.name.clone(),
             h_flex().gap_3().children(stays).child(told),
@@ -530,10 +527,12 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::agents::back::Copied;
     use crate::alerts::tests::session;
     use crate::live::{Activity, LiveSession};
     use crate::ui::HubEvent;
     use crate::ui::saying::tests::live;
+    use crate::ui::session::answers;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
     use serde_json::{Value, json};
@@ -918,6 +917,85 @@ pub(super) mod tests {
         told.until(|cx| tab.read_with(cx, |tab, _| !tab.back.is_bringing));
         assert_eq!(yard.files(), before);
         tab.update(told.cx, |tab, cx| assert!(tab.back_rows(cx).is_empty()));
+        drop(tab);
+        yard.end(told);
+    }
+
+    #[gpui_kit::test]
+    fn the_answers_of_a_copy_follow_what_goes_back_and_what_is_brought_back(
+        cx: &mut TestAppContext,
+    ) {
+        let mut told = Told::new("copied-answers", cx);
+        let mut yard = Yard::new("yard-of-copied-answers", &mut told);
+        let mut more = [yard.lines[2].clone(), yard.lines[3].clone()];
+        for (line, [id, parent, at]) in more.iter_mut().zip([["h", "g", "03"], ["i", "h", "04"]]) {
+            line["uuid"] = id.into();
+            line["parentUuid"] = parent.into();
+            line["timestamp"] = format!("2026-12-22T10:{at}:00Z").into();
+        }
+        more[0]["message"]["content"] = "Now oil it".into();
+        more[1]["toolUseResult"]["structuredPatch"][0]["lines"] =
+            json!([" top", "-painted", "+oiled"]);
+        yard.lines.extend(more);
+        yard.holds("a.txt", "top\noiled\nmine\n");
+        let helpers = yard.talks.join("fence").join("subagents");
+        fs::create_dir_all(&helpers).unwrap();
+        let mut helped = yard.lines[4].clone();
+        helped["toolUseResult"]["filePath"] = yard.root.join("d.txt").to_str().into();
+        fs::write(helpers.join("agent-a.jsonl"), format!("{helped}\n")).unwrap();
+        yard.holds("d.txt", "tin\n");
+        yard.saves("fence", yard.lines.len(), &mut told);
+        yard.saves("copy", 7, &mut told);
+
+        let tab = yard.opens(&mut told);
+        let shows = |told: &mut Told, id: &str, wanted: &[&[&str]]| {
+            told.until(|cx| {
+                tab.read_with(cx, |tab, _| {
+                    tab.id.as_deref() == Some(id) && answers::tests::left(tab) == wanted
+                })
+            });
+        };
+        shows(
+            &mut told,
+            "fence",
+            &[&["b.txt", "c.txt", "d.txt"], &["a.txt"]],
+        );
+        let asked = yard.asked("Now oil it", &tab, &mut told);
+        let kept = told.hub.update(told.cx, |hub, cx| {
+            hub.keep_changes("fence", |kept| kept.file(&asked.1.back[0].0), cx);
+            let copied = Copied {
+                title: "Copy of the fence".to_owned(),
+                from: "fence".to_owned(),
+                until_ms: asked.0.at_ms,
+            };
+            hub.know_copy("copy".to_owned(), copied);
+            ["fence", "copy"].map(|id| hub.state.kept.get(id).cloned())
+        });
+        assert!(kept[0].is_some() && kept[0] == kept[1]);
+        tab.update(told.cx, |tab, cx| {
+            tab.go_with(copied(Ok("copy")), asked, true, cx);
+        });
+        let all: &[&str] = &["a.txt", "b.txt", "c.txt", "d.txt"];
+        shows(&mut told, "copy", &[all]);
+
+        tab.update(told.cx, |tab, cx| answers::tests::turns(tab, 0, true, cx));
+        shows(&mut told, "copy", &[&["c.txt"]]);
+        let undone = [Some("top\nplain\nmine\n"), None, Some("brush\nand mine\n")];
+        assert_eq!(yard.files(), undone.map(|text| text.map(str::to_owned)));
+        let bring = |told: &mut Told, left: usize| {
+            tab.update(told.cx, |tab, cx| tab.put_files_back(cx));
+            told.until(|cx| {
+                tab.read_with(cx, |tab, _| {
+                    !tab.back.is_bringing && tab.back.undone.len() == left
+                })
+            });
+        };
+        bring(&mut told, 1);
+        tab.update(told.cx, |tab, cx| answers::tests::turns(tab, 0, false, cx));
+        shows(&mut told, "copy", &[all]);
+        bring(&mut told, 0);
+        shows(&mut told, "copy", &[&["b.txt", "c.txt", "d.txt"]]);
+        assert_eq!(yard.files()[0].as_deref(), Some("top\noiled\nmine\n"));
         drop(tab);
         yard.end(told);
     }

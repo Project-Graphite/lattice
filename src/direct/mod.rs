@@ -7,6 +7,7 @@ pub mod copy;
 pub mod order;
 pub mod rpc;
 
+use crate::agents::proposal::Proposed;
 use crate::agents::steps::{Ending, Step};
 use crate::agents::work::Todo;
 use crate::mailbox::Mailbox;
@@ -120,6 +121,7 @@ pub struct Asked {
     pub kind: PermissionKind,
     pub tool: String,
     pub input: Value,
+    pub changes: Vec<Proposed>,
     pub why: Option<String>,
     pub plan: Option<String>,
     pub lasting: Vec<(String, String)>,
@@ -134,6 +136,7 @@ impl Asked {
             kind,
             tool: tool.to_owned(),
             input,
+            changes: Vec::new(),
             why: None,
             plan: None,
             lasting: Vec::new(),
@@ -146,6 +149,7 @@ impl Asked {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Allow,
+    Changed(Value),
     Lasting(String),
     Rules(Vec<Value>),
     Deny { message: Option<String>, stop: bool },

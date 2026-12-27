@@ -898,7 +898,7 @@ impl SessionsPanel {
                     &hub,
                     "Review its changes",
                     IconName::GitCompare,
-                    move |hub, _, cx| hub.open(review(hub, &id), cx),
+                    move |hub, _, cx| hub.open(review(hub, &id, None), cx),
                 ));
             }
             if let Some(record) = record.clone().filter(|record| idle && can_resume(record))

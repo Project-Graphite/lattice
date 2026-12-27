@@ -1,15 +1,18 @@
+use super::changes::{Proposal, Rewritten, open_proposal};
 use super::links::open_link;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, spawn_then};
+use super::plan::Plan;
 use super::request_body::{Body, facts, has_secrets, small};
 use super::viewer::media::linked;
-use super::{Hub, icon, now_ms, tool};
+use super::{Hub, Open, icon, now_ms, tool};
 use crate::agents::Agent;
 use crate::beacon::ask;
 use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{corner, ink, mono};
+use crate::wsl;
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -141,6 +144,8 @@ pub struct RequestCard {
     is_only_shown: bool,
     sending: bool,
     body: Option<Body>,
+    proposal: Option<Entity<Proposal>>,
+    plan: Option<Entity<Plan>>,
     secrets: bool,
     masked: bool,
     danger: Option<String>,
@@ -148,6 +153,7 @@ pub struct RequestCard {
     came: Instant,
     keys: Option<Keys>,
     _feedback: Subscription,
+    _altered: Option<[Subscription; 2]>,
 }
 
 impl RequestCard {
@@ -157,6 +163,29 @@ impl RequestCard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (proposal, plan) = hub.update(cx, |hub, cx| {
+            (
+                hub.proposal_of(&request, cx),
+                hub.proposed_plan(&request, cx),
+            )
+        });
+        Self::of(hub, request, (proposal, plan), window, cx)
+    }
+
+    fn of(
+        hub: Entity<Hub>,
+        request: PendingDecision,
+        (proposal, plan): (Option<Entity<Proposal>>, Option<Entity<Plan>>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let card = cx.weak_entity();
+        if let Some(proposal) = &proposal {
+            proposal.update(cx, |proposal, _| proposal.cards.push(card.clone()));
+        }
+        if let Some(plan) = &plan {
+            plan.update(cx, |plan, _| plan.join(card));
+        }
         let questions = questions(&request);
         let (rule, scope) = suggested(&request);
         let feedback = cx
@@ -183,13 +212,21 @@ impl RequestCard {
                     .default_value(written.join(", "))
             }));
         }
-        Self {
+        let mut this = Self {
             _feedback: cx.subscribe(&feedback, |this, _, event, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.deny(false, cx);
                 }
             }),
-            body: (request.kind == PermissionKind::Tool).then(|| Body::of(&request, true, cx)),
+            _altered: proposal.as_ref().map(|proposal| {
+                [
+                    cx.observe(proposal, |_, _, cx| cx.notify()),
+                    cx.subscribe(proposal, |this, _, _: &Rewritten, cx| this.read_body(cx)),
+                ]
+            }),
+            proposal,
+            plan,
+            body: None,
             secrets: has_secrets(&request),
             masked: true,
             danger: (request.kind == PermissionKind::Tool)
@@ -220,17 +257,27 @@ impl RequestCard {
             questions,
             request,
             sending: false,
-        }
+        };
+        this.read_body(cx);
+        this
     }
 
     pub fn here(
         hub: Entity<Hub>,
         asked: Asked,
-        (agent, session_id, cwd): (Agent, String, Option<String>),
+        (agent, session_id, cwd): (Agent, String, Option<PathBuf>),
         answer: Answering,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let proposal = (!asked.changes.is_empty()).then(|| {
+            let call = (asked.tool.as_str(), &asked.input);
+            cx.new(|_| Proposal::new(agent, call, asked.changes, cwd.clone()))
+        });
+        let plan = (asked.kind == PermissionKind::Plan).then(|| {
+            let text = redact(asked.plan.as_deref().unwrap_or_default());
+            cx.new(|_| Plan::asked(text, agent, cwd.clone()))
+        });
         let request = PendingDecision {
             id: 0,
             session_id,
@@ -242,7 +289,7 @@ impl RequestCard {
             created_ms: now_ms(),
             tool_use_id: None,
             preview: String::new(),
-            cwd,
+            cwd: cwd.as_deref().map(wsl::shown),
             permission_mode: None,
             agent_type: None,
             expires_ms: 0,
@@ -258,13 +305,14 @@ impl RequestCard {
                 kept: asked.kept,
                 answer,
             }),
-            ..Self::new(hub, request, window, cx)
+            ..Self::of(hub, request, (proposal, plan), window, cx)
         }
     }
 
     pub fn only_shown(self) -> Self {
         Self {
             is_only_shown: true,
+            proposal: None,
             ..self
         }
     }
@@ -302,7 +350,29 @@ impl RequestCard {
     fn take_plan(&mut self, plan: Option<String>, cx: &mut Context<Self>) {
         self.request.plan = plan;
         self.secrets = has_secrets(&self.request);
+        self.follow_plan(cx);
         cx.notify();
+    }
+
+    fn plan_text(&self) -> String {
+        self.readable(self.request.plan.as_deref().unwrap_or_default())
+    }
+
+    fn follow_plan(&self, cx: &mut Context<Self>) {
+        if let Some(plan) = &self.plan {
+            let text = self.plan_text();
+            plan.update(cx, |plan, cx| plan.say(text, cx));
+        }
+    }
+
+    pub fn keep_planning(&mut self, notes: String, cx: &mut Context<Self>) {
+        let message = Some(notes);
+        self.decide(Decision::Deny { message }, cx);
+    }
+
+    pub fn has_open_proposal(&self, cx: &App) -> bool {
+        let proposal = self.proposal.as_ref();
+        proposal.is_some_and(|proposal| proposal.read(cx).is_open)
     }
 
     fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
@@ -325,6 +395,7 @@ impl RequestCard {
                     },
                     Decision::Answer { answers } => Answer::Answers(answers),
                     Decision::AllowAlways { permissions } => Answer::Rules(permissions),
+                    Decision::AllowWithInput { input } => Answer::Changed(input),
                     _ => Answer::Allow,
                 },
                 cx,
@@ -346,8 +417,33 @@ impl RequestCard {
         .detach();
     }
 
-    fn allow(&mut self, cx: &mut Context<Self>) {
-        if !self.settled() || unread(&self.request) {
+    fn can_allow(&self, cx: &App) -> bool {
+        let proposal = self.proposal.as_ref();
+        !unread(&self.request) && proposal.is_none_or(|proposal| proposal.read(cx).can_allow())
+    }
+
+    fn allowed(&self, cx: &mut Context<Self>) -> Option<Decision> {
+        let Some(proposal) = &self.proposal else {
+            return Some(Decision::Allow);
+        };
+        let allowed = proposal.update(cx, Proposal::allowed);
+        allowed.map_err(|told| self.hub.fail(told, cx)).ok()
+    }
+
+    fn allows_as_asked(&self, cx: &mut Context<Self>) -> bool {
+        matches!(self.allowed(cx), Some(Decision::Allow))
+    }
+
+    fn altered<'a>(&self, cx: &'a App) -> Option<&'a Value> {
+        self.proposal.as_ref()?.read(cx).altered()
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    pub fn allow(&mut self, cx: &mut Context<Self>) {
+        if !self.settled() || !self.can_allow(cx) {
             return;
         }
         match self.armed {
@@ -365,12 +461,16 @@ impl RequestCard {
                 cx.notify();
             }
             Some(since) if since.elapsed() < SETTLE => {}
-            _ => self.decide(Decision::Allow, cx),
+            _ => {
+                if let Some(decision) = self.allowed(cx) {
+                    self.decide(decision, cx);
+                }
+            }
         }
     }
 
     fn allow_from_now_on(&mut self, key: String, cx: &mut Context<Self>) {
-        let is_open = !self.sending && self.settled();
+        let is_open = !self.sending && self.settled() && self.allows_as_asked(cx);
         if let Some(here) = self.here.as_ref().filter(|_| is_open) {
             let answering = here.answer.clone();
             self.sending = true;
@@ -381,10 +481,52 @@ impl RequestCard {
 
     fn turn_mask(&mut self, cx: &mut Context<Self>) {
         self.masked = !self.masked;
-        if self.body.is_some() {
-            self.body = Some(Body::of(&self.request, self.masked, cx));
+        self.follow_plan(cx);
+        self.read_body(cx);
+    }
+
+    fn read_body(&mut self, cx: &mut Context<Self>) {
+        if self.request.kind == PermissionKind::Tool {
+            let mut request = self.request.clone();
+            if let Some(input) = self.altered(cx) {
+                request.tool_input = input.clone();
+            }
+            self.body = Some(Body::of(&request, self.masked, cx));
         }
         cx.notify();
+    }
+
+    fn whole_change(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let proposal = self.proposal.clone()?;
+        Some(
+            Button::new("whole-change")
+                .with_size(self.size())
+                .label("Open the whole change")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let open = open_proposal(&proposal, cx);
+                    this.hub.open(open, cx);
+                })),
+        )
+    }
+
+    fn whole_plan(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let plan = self.plan.as_ref()?.downgrade();
+        (!unread(&self.request)).then(|| {
+            Button::new("open-plan")
+                .with_size(self.size())
+                .label("Read the plan")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.hub.open(Open::Plan(plan.clone()), cx);
+                }))
+        })
+    }
+
+    fn told_of_change(&self, cx: &App) -> Option<&'static str> {
+        let proposal = self.proposal.as_ref()?.read(cx);
+        match proposal.is_nothing() {
+            true => Some("Every part is refused"),
+            false => proposal.altered().map(|_| "Changed by you"),
+        }
     }
 
     fn readable(&self, text: &str) -> String {
@@ -395,8 +537,12 @@ impl RequestCard {
         }
     }
 
+    fn is_choosing(&self, cx: &App) -> bool {
+        self.choosing && self.altered(cx).is_none()
+    }
+
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.choosing || !self.settled() {
+        if self.sending || self.is_choosing(cx) || !self.settled() {
             return;
         }
         match key {
@@ -505,7 +651,7 @@ impl RequestCard {
         }
     }
 
-    fn deny(&mut self, stop: bool, cx: &mut Context<Self>) {
+    pub fn deny(&mut self, stop: bool, cx: &mut Context<Self>) {
         let message = Some(self.feedback.read(cx).value().trim().to_owned())
             .filter(|message| !message.is_empty());
         self.decide(
@@ -596,7 +742,9 @@ impl RequestCard {
                             .loading(self.sending)
                             .disabled(permissions.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(permissions) = permissions.clone() {
+                                if let Some(permissions) = permissions.clone()
+                                    && this.allows_as_asked(cx)
+                                {
                                     this.decide(Decision::AllowAlways { permissions }, cx);
                                 }
                             })),
@@ -810,8 +958,14 @@ impl Render for RequestCard {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_semibold().text_size(self.words()).child(title))
-                            .children(about.map(|about| self.quiet(about, cx).truncate())),
+                            .children(about.map(|about| self.quiet(about, cx).truncate()))
+                            .children(
+                                self.told_of_change(cx)
+                                    .map(|told| self.quiet(told, cx).truncate()),
+                            ),
                     )
+                    .children(self.whole_change(cx))
+                    .children(self.whole_plan(cx))
                     .when(self.secrets, |this| {
                         this.child(
                             tool(
@@ -852,7 +1006,7 @@ impl Render for RequestCard {
                 if self.is_only_shown {
                     return this;
                 }
-                if self.choosing {
+                if self.is_choosing(cx) {
                     return this.child(self.always(cx));
                 }
                 this.when(kind != PermissionKind::Question, |this| {
@@ -870,6 +1024,7 @@ impl RequestCard {
         let hint = |key: &str| self.hint(key.to_owned(), cx);
         let allow = self.keys.map(|(allow, _)| hint(allow));
         let deny = self.keys.map(|(_, deny)| hint(deny));
+        let is_altered = self.altered(cx).is_some();
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -903,13 +1058,13 @@ impl RequestCard {
                             })
                             .children(allow)
                             .loading(self.sending)
-                            .disabled(unread(&self.request))
+                            .disabled(!self.can_allow(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
                     )
                     .children(
                         self.here
                             .iter()
-                            .filter(|_| self.danger.is_none())
+                            .filter(|_| self.danger.is_none() && !is_altered)
                             .flat_map(|here| &here.lasting)
                             .map(|(key, label)| {
                                 let lasting = key.clone();
@@ -927,6 +1082,7 @@ impl RequestCard {
                     .when(
                         kind == PermissionKind::Tool
                             && self.danger.is_none()
+                            && !is_altered
                             && (self.has_rule || !self.further.is_empty()),
                         |this| {
                             this.child(
@@ -1070,6 +1226,7 @@ pub fn press(
 pub mod tests {
     use super::*;
     use crate::ui::session::tests::Told;
+    use gpui_kit::component::diff::DiffState;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::cell::RefCell;
     use std::prelude::v1::test;
@@ -1089,6 +1246,27 @@ pub mod tests {
         .unwrap()
     }
 
+    pub fn always_allow(card: &Entity<RequestCard>, cx: &mut App) {
+        card.update(cx, |card, cx| {
+            card.allow_from_now_on("acceptEdits".to_owned(), cx);
+        });
+    }
+
+    pub fn proposal_on(card: &Entity<RequestCard>, cx: &App) -> Option<Entity<Proposal>> {
+        card.read(cx).proposal.clone()
+    }
+
+    pub fn diff_on(card: &Entity<RequestCard>, cx: &App) -> Option<Entity<DiffState>> {
+        match &card.read(cx).body {
+            Some(Body::Change { diff, .. }) => Some(diff.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn plan_on(card: &Entity<RequestCard>, cx: &App) -> Option<Entity<Plan>> {
+        card.read(cx).plan.clone()
+    }
+
     #[gpui_kit::test]
     fn the_keys_allow_only_what_was_there_long_enough_to_read(cx: &mut TestAppContext) {
         let told = Told::new("allowing", cx);
@@ -1104,6 +1282,7 @@ pub mod tests {
                 kind,
                 tool: "Bash".to_owned(),
                 input: json!({ "command": command }),
+                changes: Vec::new(),
                 why: None,
                 plan: None,
                 lasting: Vec::new(),
@@ -1254,6 +1433,31 @@ pub mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_waits_in_the_terminal_has_no_whole_change_to_allow(cx: &mut TestAppContext) {
+        let told = Told::new("terminal-change", cx);
+        let oil = json!({ "file_path": "gate.rs", "old_string": "rust", "new_string": "oil" });
+        let asked = crate::direct::claude::asked(&json!({ "tool": "Edit", "input": oil }));
+        let opens = [false, true].map(|is_only_shown| {
+            told.cx.update(|window, cx| {
+                let (hub, asked) = (told.hub.clone(), asked.clone());
+                let about = (Agent::Claude, "gate".to_owned(), None);
+                let card = cx.new(|cx| {
+                    let answer = Rc::new(|_, _: &mut App| {});
+                    let card = RequestCard::here(hub, asked, about, answer, window, cx);
+                    if is_only_shown {
+                        card.only_shown()
+                    } else {
+                        card
+                    }
+                });
+                card.update(cx, |card, cx| card.whole_change(cx).is_some())
+            })
+        });
+        assert_eq!(opens, [true, false]);
+        told.end();
+    }
+
+    #[gpui_kit::test]
     fn what_is_always_allowed_goes_back_with_its_place(cx: &mut TestAppContext) {
         let told = Told::new("always", cx);
         let answers = Rc::<RefCell<Vec<Answer>>>::default();
@@ -1263,6 +1467,7 @@ pub mod tests {
             kind: PermissionKind::Tool,
             tool: "Bash".to_owned(),
             input: json!({ "command": "npm test > ../shed/log" }),
+            changes: Vec::new(),
             why: None,
             plan: None,
             lasting: Vec::new(),

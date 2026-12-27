@@ -101,6 +101,7 @@ impl FileTab {
                 code.history.base = base;
                 this.paint_changes(Vec::new(), cx);
                 this.mark_changes(cx);
+                this.look_for_changes(cx);
             }
         }));
     }

@@ -1,9 +1,13 @@
+mod proposal;
+mod remarks;
 mod session;
 
+pub use proposal::{Proposal, Rewritten, open as open_proposal};
 pub use session::review;
 
 use super::asker::About;
 use super::parts::{HubExt, small_button, spawn_then};
+use super::remarks::{Remark, Remarks};
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
 use crate::git::part::{self, Patch, Place};
@@ -43,6 +47,7 @@ pub enum What {
         message: String,
     },
     Session(String),
+    Proposal(WeakEntity<Proposal>),
 }
 
 pub struct ChangesTab {
@@ -57,10 +62,14 @@ pub struct ChangesTab {
     patch: Patch,
     parts: Vec<(DiffLinePosition, Vec<usize>)>,
     session: Option<session::Session>,
+    proposed: Option<proposal::Looked>,
+    remarks: Remarks,
+    remarked: Vec<(WeakEntity<Remark>, DiffLinePosition)>,
     seen: Option<Vec<Option<SystemTime>>>,
     _reading: Option<Task<()>>,
     _watching: Option<Task<()>>,
     _choosing: Option<Subscription>,
+    _told: Subscription,
 }
 
 fn conflicts(root: &Path, file: &FileChange) -> Option<(DiffFile, String)> {
@@ -72,6 +81,17 @@ fn conflicts(root: &Path, file: &FileChange) -> Option<(DiffFile, String)> {
 impl ChangesTab {
     pub fn new(hub: Entity<Hub>, root: PathBuf, what: What, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            _told: cx.subscribe(&hub, |this, _, event, cx| {
+                if let (HubEvent::Reviewed(id), What::Session(shown)) = (event, &this.what)
+                    && id == shown
+                {
+                    if this._watching.is_none() && this.seen.is_some() {
+                        this.seen = Some(Vec::new());
+                    } else {
+                        this.refresh(cx);
+                    }
+                }
+            }),
             mode: if hub.read(cx).state.split_diffs {
                 DiffMode::Split
             } else {
@@ -87,11 +107,15 @@ impl ChangesTab {
             patch: Patch::default(),
             parts: Vec::new(),
             session: None,
+            proposed: None,
+            remarks: Remarks::default(),
+            remarked: Vec::new(),
             seen: None,
             _reading: None,
             _watching: None,
             _choosing: None,
         };
+        this.follow_proposal(cx);
         this.refresh(cx);
         this
     }
@@ -112,6 +136,11 @@ impl ChangesTab {
                 .as_ref()
                 .map(session::Session::title)
                 .unwrap_or_default(),
+            What::Proposal(_) => self
+                .proposed
+                .as_ref()
+                .map(proposal::Looked::title)
+                .unwrap_or_default(),
         }
     }
 
@@ -128,6 +157,10 @@ impl ChangesTab {
                     .into_iter()
                     .chain(self.session.iter().flat_map(session::Session::paths))
                     .collect()
+            }
+            What::Proposal(_) => {
+                let looked = self.proposed.iter();
+                looked.flat_map(proposal::Looked::paths).collect()
             }
             What::Commit { .. } | What::Stash { .. } => Vec::new(),
         }
@@ -174,6 +207,9 @@ impl ChangesTab {
         if let What::Session(id) = &what {
             return self.look_at_session(id, cx);
         }
+        if let What::Proposal(_) = &what {
+            return self.look_at_proposal(cx);
+        }
         let reading = async move {
             if let What::File {
                 file,
@@ -188,7 +224,7 @@ impl ChangesTab {
                 What::File { file, staged } => git::diff(&root, file, *staged),
                 What::Commit { hash, .. } => git::commit_diff(&root, hash),
                 What::Stash { hash, .. } => git::manage::stash_diff(&root, hash),
-                What::Session(_) => return Ok(Default::default()),
+                What::Session(_) | What::Proposal(_) => return Ok(Default::default()),
                 What::Compare { left: None, right } => git::since_commit(right),
                 What::Compare {
                     left: Some(left),
@@ -243,6 +279,7 @@ impl ChangesTab {
         self.counts = files.iter().fold((0, 0), |(added, deleted), file| {
             (added + file.additions(), deleted + file.deletions())
         });
+        self.follow_remarks(&files, cx);
         let mode = self.mode;
         match &self.shown {
             Some(shown) => {
@@ -389,7 +426,8 @@ impl ChangesTab {
 }
 
 impl Render for ChangesTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show_proposal(window, cx);
         let ink = ink(cx);
         let (title, detail) = match &self.what {
             What::File { file, staged } => (
@@ -406,8 +444,13 @@ impl Render for ChangesTab {
                 },
             ),
             What::Session(_) => (self.title(), String::new()),
+            What::Proposal(_) => (self.title(), self.proposal_detail(cx).unwrap_or_default()),
         };
         let left = self.left(cx);
+        let is_typing = self
+            .proposed
+            .as_ref()
+            .is_some_and(proposal::Looked::is_typing);
         let chosen = self.chosen(cx);
         let staged = matches!(self.what, What::File { staged: true, .. });
         let (sign, one, several) = if staged {
@@ -432,7 +475,7 @@ impl Render for ChangesTab {
         };
         let file = match &self.what {
             What::File { file, .. } => Some(self.root.join(&file.path)),
-            What::Commit { .. } | What::Stash { .. } | What::Session(_) => None,
+            What::Commit { .. } | What::Stash { .. } | What::Session(_) | What::Proposal(_) => None,
             What::Compare { right, .. } => Some(right.clone()),
         };
         v_flex()
@@ -449,6 +492,7 @@ impl Render for ChangesTab {
                     .child(div().min_w_0().truncate().child(title))
                     .child(div().flex_1().text_color(ink.muted).child(detail))
                     .children(self.session_tools(cx))
+                    .children(self.proposal_tools(cx))
                     .child(
                         h_flex()
                             .gap_2()
@@ -489,10 +533,12 @@ impl Render for ChangesTab {
                     })
                     .child(
                         tool("diff-previous", IconName::ChevronUp, "Previous change")
+                            .disabled(is_typing)
                             .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
                     )
                     .child(
                         tool("diff-next", IconName::ChevronDown, "Next change")
+                            .disabled(is_typing)
                             .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                     )
                     .child(
@@ -505,6 +551,7 @@ impl Render for ChangesTab {
                             },
                             "Side by side or in one column",
                         )
+                        .disabled(is_typing)
                         .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
                     )
                     .when_some(file, |this, file| {
@@ -515,7 +562,9 @@ impl Render for ChangesTab {
                         ))
                     }),
             )
+            .children(self.box_without_line(cx))
             .map(|this| match (&self.problem, &self.shown) {
+                _ if is_typing => this.children(self.typed_over(cx)),
                 (Some(problem), _) => this.child(empty(
                     IconName::GitCommitHorizontal,
                     "No difference to show",
@@ -525,31 +574,37 @@ impl Render for ChangesTab {
                 )),
                 (None, Some(shown)) => this.child(
                     div().flex_1().min_h_0().child(
-                        self.session_diff(Diff::new(shown), cx)
-                            .header_visible(matches!(
-                                self.what,
-                                What::Commit { .. } | What::Stash { .. } | What::Session(_)
-                            ))
-                            .gutter_markers(markers)
-                            .render_gutter_marker(move |marker, _, _| {
-                                let (this, place) = (view.clone(), marker.position().clone());
-                                tool(marker.id().clone(), sign, one)
-                                    .with_variant(ButtonVariant::Default)
-                                    .size_4()
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| {
-                                            let lines = this
-                                                .parts
-                                                .iter()
-                                                .find(|(known, _)| *known == place)
-                                                .map(|(_, lines)| lines.clone());
-                                            if let Some(lines) = lines {
-                                                this.move_lines(lines, cx);
-                                            }
-                                        })
-                                        .ok();
+                        self.annotated(
+                            self.proposal_diff(self.session_diff(Diff::new(shown), cx)),
+                            cx,
+                        )
+                        .header_visible(matches!(
+                            self.what,
+                            What::Commit { .. }
+                                | What::Stash { .. }
+                                | What::Session(_)
+                                | What::Proposal(_)
+                        ))
+                        .gutter_markers(markers)
+                        .render_gutter_marker(move |marker, _, _| {
+                            let (this, place) = (view.clone(), marker.position().clone());
+                            tool(marker.id().clone(), sign, one)
+                                .with_variant(ButtonVariant::Default)
+                                .size_4()
+                                .on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| {
+                                        let lines = this
+                                            .parts
+                                            .iter()
+                                            .find(|(known, _)| *known == place)
+                                            .map(|(_, lines)| lines.clone());
+                                        if let Some(lines) = lines {
+                                            this.move_lines(lines, cx);
+                                        }
                                     })
-                            }),
+                                    .ok();
+                                })
+                        }),
                     ),
                 ),
                 (None, None) => this,

@@ -5,6 +5,7 @@ use crate::files;
 use crate::mailbox::{Mailbox, locked};
 use crate::socket::{self, Listener, Stream};
 use crate::system;
+use beacon_core::PermissionKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -27,6 +28,7 @@ struct Asking {
     is_of_turn: bool,
     is_form: bool,
     waits_for_front: bool,
+    is_behind: bool,
     answers: Sender<Answer>,
 }
 
@@ -272,10 +274,11 @@ impl Shared {
         let asked = asked(first);
         let key = asked.key.clone();
         let is_form = first["form"].is_object();
+        let is_behind = asked.kind == PermissionKind::Plan;
         {
             let mut waiting = locked(&self.asked);
             let session = locked(&self.session);
-            if !(session.in_front || is_form && session.takes_forms) {
+            if !(is_behind || session.in_front || is_form && session.takes_forms) {
                 return json!({});
             }
             waiting.insert(
@@ -285,6 +288,7 @@ impl Shared {
                     is_of_turn: first["agent"].is_null(),
                     is_form,
                     waits_for_front: false,
+                    is_behind,
                     answers,
                 },
             );
@@ -330,6 +334,7 @@ impl Shared {
                     is_of_turn: said["agent"].is_null(),
                     is_form: false,
                     waits_for_front,
+                    is_behind: false,
                     answers,
                 },
             );
@@ -348,7 +353,8 @@ impl Shared {
                     let _ = session.say();
                 }
                 waiting.retain(|_, asking| {
-                    !asking.waits_for_front && (on || asking.is_form && session.takes_forms)
+                    let stays = asking.is_behind || asking.is_form && session.takes_forms;
+                    !asking.waits_for_front && (on || stays)
                 });
             }
             Command::FrontForForms(on) => {
@@ -667,6 +673,22 @@ mod tests {
         assert_eq!(said(asks), json!({"action": "decline"}));
         assert_eq!(heard.next(), Event::Settled(asked.key));
         connection.tell(Command::FrontForForms(false));
+        let plan = json!({"role": "ask", "at": "8", "tool": "ExitPlanMode", "input": {}});
+        let asks = say(plan);
+        let Event::Asks(asked) = heard.next() else {
+            panic!("a plan did not ask");
+        };
+        connection.tell(Command::Front(true));
+        connection.tell(Command::Front(false));
+        connection.tell(Command::Answer {
+            key: asked.key.clone(),
+            answer: Answer::Deny {
+                message: Some("Paint it last".to_owned()),
+                stop: false,
+            },
+        });
+        assert_eq!(said(asks)["decision"], "deny");
+        assert_eq!(heard.next(), Event::Settled(asked.key));
         let turn = json!({"role": "tell", "list": [{"k": "turn"}]});
         assert_eq!(said(say_as("another", turn.clone())), Value::Null);
         let leaves = socket::connect(&address).unwrap();

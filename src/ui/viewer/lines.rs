@@ -37,7 +37,7 @@ pub fn moved(hunks: &[Hunk], line: usize) -> usize {
     }
 }
 
-pub fn patch(name: &str, old: &str, new: &str) -> String {
+pub fn patch(name: &str, to: &str, old: &str, new: &str) -> String {
     let (before, after) = (split(old), split(new));
     let changes = hunks(old, new);
     let mut body = String::new();
@@ -54,8 +54,13 @@ pub fn patch(name: &str, old: &str, new: &str) -> String {
         at = hunk.old.end;
     }
     before[at..].iter().for_each(|l| line(' ', l));
+    let moved = if name == to {
+        String::new()
+    } else {
+        format!("rename from {name}\nrename to {to}\n")
+    };
     format!(
-        "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -{},{} +{},{} @@\n{body}",
+        "diff --git a/{name} b/{to}\n{moved}--- a/{name}\n+++ b/{to}\n@@ -{},{} +{},{} @@\n{body}",
         usize::from(!before.is_empty()),
         before.len(),
         usize::from(!after.is_empty()),

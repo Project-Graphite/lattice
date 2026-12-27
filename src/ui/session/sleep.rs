@@ -45,7 +45,7 @@ impl SessionTab {
             && terminal.held().is_none()
             && terminal.has_prompt()
             && terminal.unsent().is_none()
-            && terminal.question(agent).is_none()
+            && terminal.question(agent, false).is_none()
             && self.composer.read(cx).is_empty(cx)
             && hub.waiting_for(id).next().is_none()
             && !hub.is_typing(id, cx)
@@ -195,7 +195,7 @@ impl SessionTab {
     fn comes_up(&self, cx: &App) -> Option<(Entity<Terminal>, bool)> {
         let (terminal, agent) = self.terminal.clone().zip(self.agent)?;
         let now = terminal.read(cx);
-        let is_up = now.has_prompt() && now.question(agent).is_none();
+        let is_up = now.has_prompt() && now.question(agent, false).is_none();
         let runs = now.exit_code().is_none();
         runs.then_some((terminal, is_up))
     }
@@ -353,11 +353,12 @@ pub(super) mod tests {
                 tab.update(cx, |tab, cx| tab.show(shown, window, cx));
             });
         };
-        let is_due = |told: &mut Told| {
-            told.hub.clone().update(told.cx, |hub, _| {
+        let hub = told.hub.clone();
+        let is_due = |cx: &mut VisualTestContext| {
+            hub.update(cx, |hub, _| {
                 hub.links.get_mut("gate").unwrap().since_ms = 1;
             });
-            tab.update(told.cx, |tab, cx| {
+            tab.update(cx, |tab, cx| {
                 tab.seen_ms = 1;
                 tab.is_due(cx)
             })
@@ -376,6 +377,11 @@ pub(super) mod tests {
         });
         shows(&mut told, false);
         told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        terminal.read_with(told.cx, |terminal, _| terminal.write(b"lantern\r"));
+        told.until(|cx| {
+            let screen = terminal.read_with(cx, |terminal, _| terminal.screen_text());
+            screen.matches("lantern").count() == 2
+        });
         show_a_prompt(told.cx, &terminal, "");
         wire.say(
             &mut told,
@@ -385,17 +391,25 @@ pub(super) mod tests {
                 Event::Status(status),
             ],
         );
-        assert!(!is_due(&mut told));
+        assert!(!is_due(told.cx));
         wire.say(&mut told, [Event::Left(Some(1))]);
-        assert!(!is_due(&mut told));
+        assert!(!is_due(told.cx));
         wire.say(&mut told, [Event::Left(Some(0))]);
-        assert!(is_due(&mut told));
+        told.until(|cx| {
+            show_a_prompt(cx, &terminal, "");
+            is_due(cx)
+        });
+        assert!(is_due(told.cx));
         show_a_prompt(told.cx, &terminal, "Oil");
-        assert!(!is_due(&mut told));
+        assert!(!is_due(told.cx));
         shows(&mut told, true);
         show_a_prompt(told.cx, &terminal, "");
-        assert!(!is_due(&mut told));
+        assert!(!is_due(told.cx));
 
+        told.until(|cx| {
+            show_a_prompt(cx, &terminal, "");
+            tab.read_with(cx, |tab, cx| tab.can_sleep(cx))
+        });
         tab.update(told.cx, |tab, cx| {
             assert!(tab.can_sleep(cx));
             tab.sleep(cx);
@@ -426,7 +440,6 @@ pub(super) mod tests {
             })
         });
 
-        let hub = told.hub.clone();
         let is_idle = |cx: &mut VisualTestContext, terminal: &Entity<Terminal>| {
             hub.update(cx, |hub, _| {
                 hub.live.sessions = vec![live("gate", Activity::Idle, now_ms())];

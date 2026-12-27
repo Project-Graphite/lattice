@@ -161,8 +161,13 @@ pub fn tab_feature(view: &View, cx: &App) -> Option<&'static str> {
         View::File(_) => "files",
         View::Web(_) => "web",
         View::Strata(_) => "strata",
-        View::Changes(view) if matches!(view.read(cx).what, What::Session(_)) => return None,
+        View::Changes(view)
+            if matches!(view.read(cx).what, What::Session(_) | What::Proposal(_)) =>
+        {
+            return None;
+        }
         View::Changes(_) => "git",
+        View::Plan(_) => return None,
         View::History(_) => "files",
         View::Usage(_) => "usage",
         View::Table(_) => "table",

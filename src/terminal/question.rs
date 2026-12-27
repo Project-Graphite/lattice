@@ -104,8 +104,15 @@ fn question(lines: &[String], has_gaps: bool, is_whole: bool) -> Option<Question
     })
 }
 
+fn without_inset(line: String) -> String {
+    if line.trim().trim_matches(RULES).is_empty() {
+        return line.trim().to_owned();
+    }
+    line
+}
+
 impl Terminal {
-    pub fn question(&self, agent: Agent) -> Option<Question> {
+    pub fn question(&self, agent: Agent, is_plan_known: bool) -> Option<Question> {
         let term = self.term.lock();
         let (top, last) = (term.topmost_line(), term.bottommost_line());
         let first = top.max(last - LINES_READ);
@@ -115,7 +122,11 @@ impl Terminal {
                 .trim_end_matches('\n')
                 .to_owned()
         });
-        let lines = lines.collect::<Vec<_>>();
+        let lines = if is_plan_known {
+            lines.map(without_inset).collect::<Vec<_>>()
+        } else {
+            lines.collect()
+        };
         question(&lines, agent == Agent::Codex, is_whole)
     }
 }
@@ -253,6 +264,44 @@ mod tests {
         assert_eq!(question.choices, [choice("Yes", ""), choice("No", "")]);
         assert!(question.text.starts_with("Bash command\n\n 1. Oil"));
         assert!(!question.text.contains('╌'));
+    }
+
+    #[test]
+    fn the_question_below_a_known_plan_starts_at_the_line_above_it() {
+        let rule = "─".repeat(30);
+        let screen = format!(
+            "{rule}
+  Ready to code?
+  Here is Claude's plan:
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1. Oil both hinges
+  2. Paint the gate
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+{}
+  {rule}
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Tell Claude what to change
+        shift+tab to approve with this feedback
+
+   ctrl+g to edit in Notepad",
+            "\n".repeat(LONGEST)
+        );
+        assert_eq!(asked(&screen), None);
+        let lines = screen.lines().map(str::to_owned).map(without_inset);
+        let question = question(&lines.collect::<Vec<_>>(), false, false).unwrap();
+        assert_eq!(question.text, "Would you like to proceed?");
+        assert_eq!(
+            question.choices,
+            [
+                choice("Yes, and use auto mode", ""),
+                choice(
+                    "Tell Claude what to change",
+                    "shift+tab to approve with this feedback"
+                ),
+            ]
+        );
     }
 
     #[test]

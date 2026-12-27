@@ -7,8 +7,9 @@ use super::language::{self, Language, Offered};
 use super::lines;
 use super::minimap::Minimap;
 use super::preview::{Preview, Rich};
+use super::review::Reviewing;
 use super::safety::Stamp;
-use super::{Body, Conflict, FileEvent, FileTab, Loaded, Shown};
+use super::{Body, By, Conflict, FileEvent, FileTab, Loaded, Shown};
 use crate::direct::Until;
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, corner, ink};
@@ -38,7 +39,7 @@ pub struct Code {
     pub rules: super::Rules,
     pub stamp: Stamp,
     pub writing: bool,
-    pub save_again: bool,
+    pub save_again: Option<By>,
     pub holds: Vec<Until>,
     pub cannot_save: bool,
     pub picked: Vec<Range<usize>>,
@@ -51,6 +52,7 @@ pub struct Code {
     pub comparing: Option<Entity<DiffState>>,
     pub preview: Option<Preview>,
     pub history: History,
+    pub review: Reviewing,
     pub language: &'static str,
     pub help: Entity<Language>,
     pub indent: Indent,
@@ -253,6 +255,7 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
     let menu = menu
         .menu("Ask an agent", Box::new(AskAgent))
         .menu("Add to the message", Box::new(AddToMessage))
+        .menu("Write a note to the agent", Box::new(WriteNote))
         .separator()
         .menu("Cut", Box::new(Cut))
         .menu("Copy", Box::new(Copy))
@@ -341,6 +344,7 @@ impl FileTab {
             )
         });
         let history = History::new(&editor, cx);
+        let review = Reviewing::new(&editor, cx);
         let colours = Brackets::new(&editor, cx);
         let help = language::attach(&editor, &self.path, &self.desk, window, cx);
         let changes = [
@@ -374,7 +378,7 @@ impl FileTab {
             rules,
             stamp,
             writing: false,
-            save_again: false,
+            save_again: None,
             holds: Vec::new(),
             cannot_save: false,
             picked: Vec::new(),
@@ -387,6 +391,7 @@ impl FileTab {
             comparing: None,
             preview,
             history,
+            review,
             language,
             help,
             indent,
@@ -402,6 +407,7 @@ impl FileTab {
             _changes: changes,
         }));
         self.load_history(cx);
+        self.look_for_changes(cx);
         self.colour_brackets(cx);
         self.draw_minimap(cx);
         std::mem::replace(&mut self.body, Body::Waiting)
@@ -438,6 +444,7 @@ impl FileTab {
                 .collect();
             code.brackets.set(marks, cx);
             self.blame(cx);
+            self.follow_cursor(cx);
         }
         self.follow_preview(cx);
         cx.notify();
@@ -546,6 +553,7 @@ impl FileTab {
 
     fn line_ends(&self, code: &Code, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let ink = ink(cx);
+        let remarks = self.remark_ends(cx);
         let (editor, help) = (code.editor.read(cx), code.help.read(cx));
         let mut ends: BTreeMap<usize, Vec<AnyElement>> = BTreeMap::new();
         for (at, line, title) in help.lenses() {
@@ -577,6 +585,11 @@ impl FileTab {
                     .child(note.clone())
                     .into_any_element(),
             );
+        }
+        for (line, end) in remarks {
+            if line < editor.text().lines_len() {
+                ends.entry(line).or_default().insert(0, end);
+            }
         }
         let area = code.area.get();
         let fonts = window.text_system();
@@ -641,6 +654,13 @@ impl FileTab {
             .min_w_0()
             .h_full()
             .capture_key_down(cx.listener(Self::typed))
+            .on_mouse_move(cx.listener(Self::point_at))
+            .on_hover(cx.listener(|this, is_inside, _, cx| {
+                if !is_inside {
+                    this.point_at_part(None, cx);
+                    this.set_pointed(None, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -662,6 +682,8 @@ impl FileTab {
                     }),
             )
             .children(self.line_ends(code, window, cx))
+            .children(self.changes_drawn(code, cx))
+            .children(self.remarks_drawn(code, cx))
             .children(self.sticky(code, cx))
             .children(self.change_popover(code, cx));
         div()

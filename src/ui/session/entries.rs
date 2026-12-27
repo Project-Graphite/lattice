@@ -224,7 +224,7 @@ fn lines_around(text: &str, line: usize) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-pub(super) fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
+pub fn plus_minus(added: usize, removed: usize, ink: &Ink) -> Div {
     h_flex()
         .gap_1()
         .when(added > 0, |this| {
@@ -405,6 +405,7 @@ impl SessionTab {
             Some(&Row::Steps(from, to)) => (from, self.steps(from, to, cx)),
             None => return div().into_any_element(),
         };
+        let row = row.children(self.what_it_changed(at, window, cx));
         self.arrived.show(index, row, window, cx).into_any_element()
     }
 

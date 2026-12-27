@@ -3,21 +3,26 @@ use super::{Drafts, FileEvent, FileTab, commands, text};
 use crate::direct::Until;
 use crate::features::FEATURES;
 use crate::git::{self, tests::repository_with};
+use crate::live::Activity;
 use crate::mailbox::locked;
 use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
-use crate::ui::{Hub, HubEvent, Paths};
-use gpui_kit::component::input::Position;
+use crate::ui::remarks::{Remark, write};
+use crate::ui::saying::tests::live;
+use crate::ui::{Hub, HubEvent, Open, Paths};
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::input::{Position, Undo};
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, KeyBinding, Modifiers, MouseButton,
+    App, AppContext as _, ClipboardItem, Context, Entity, KeyBinding, Modifiers, MouseButton,
     TestAppContext, VisualTestContext, point, px,
 };
-use std::cell::Cell;
+use serde_json::json;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Opened<'a> {
     folder: PathBuf,
@@ -35,8 +40,18 @@ fn open_with<'a>(
     text: &str,
     settings: Settings,
 ) -> Opened<'a> {
-    cx.executor().allow_parking();
     let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
+    open_in(cx, folder, name, text, settings)
+}
+
+fn open_in<'a>(
+    cx: &'a mut TestAppContext,
+    folder: PathBuf,
+    name: &str,
+    text: &str,
+    settings: Settings,
+) -> Opened<'a> {
+    cx.executor().allow_parking();
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join(name);
     fs::write(&path, text).unwrap();
@@ -94,6 +109,485 @@ impl Opened<'_> {
         self.cx.run_until_parked();
         fs::remove_dir_all(self.folder).ok();
     }
+}
+
+#[gpui_kit::test]
+fn what_an_agent_changed_is_kept_and_undone_in_the_file(cx: &mut TestAppContext) {
+    let folder = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("lattice-in-file-{}", std::process::id()));
+    fs::remove_dir_all(&folder).ok();
+    let talks = folder.join(".claude").join("projects").join("orchard");
+    fs::create_dir_all(&talks).unwrap();
+    let path = folder.join("gate.txt");
+    let edit = json!({"type":"user","timestamp":"2026-12-22T10:00:01Z","cwd":folder,
+        "message":{"content":[{"type":"tool_result","content":"ok"}]},
+        "toolUseResult":{"filePath":path,"structuredPatch":[
+            {"oldStart":2,"newStart":2,"lines":["-hinge","+oiled hinge","+and more oil"]},
+            {"oldStart":5,"newStart":6,"lines":["-grey"," last"]}]}});
+    let asks = json!({"type":"user","timestamp":"2026-12-22T10:00:00Z","cwd":folder,
+        "message":{"content":"Oil the hinge"}});
+    fs::write(talks.join("gate.jsonl"), format!("{asks}\n{edit}\n")).unwrap();
+    let written = "gate\noiled hinge\nand more oil\npost\nmine\nlast\n";
+    let mut opened = open_in(cx, folder, "gate.txt", written, Settings::default());
+    let file = opened.file.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let until = |opened: &mut Opened, done: &dyn Fn(&FileTab, &Hub) -> bool| {
+        let started = Instant::now();
+        while !opened.cx.read(|cx| done(file.read(cx), hub.read(cx))) {
+            assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(20));
+            opened
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(200));
+            opened.cx.run_until_parked();
+        }
+    };
+    until(&mut opened, &|_, hub| hub.session("gate").is_some());
+    hub.update(opened.cx, |hub, cx| {
+        hub.live.sessions = vec![live("gate", Activity::Idle, 1)];
+        cx.notify();
+    });
+    let parts = |file: &FileTab| file.code().unwrap().review.places();
+    until(&mut opened, &|file, _| parts(file) == [(1, 3), (5, 5)]);
+    let changed_by = |lines| opened.cx.read(|cx| file.read(cx).changed_by(lines));
+    assert_eq!(changed_by((3, 5)).as_deref(), Some("gate"));
+    assert_eq!(changed_by((4, 4)), None);
+
+    let press = |opened: &mut Opened, keeps: bool| {
+        opened.cx.update(|window, cx| {
+            file.update(cx, |file, cx| file.decide_here(keeps, window, cx));
+        });
+        opened.cx.run_until_parked();
+    };
+    let go = |opened: &mut Opened, line| {
+        opened.cx.update(|window, cx| {
+            file.update(cx, |file, cx| file.go_to(line, 1, window, cx));
+        });
+        opened.cx.run_until_parked();
+    };
+    let sent = Rc::<RefCell<Option<Entity<Remark>>>>::default();
+    let heard = sent.clone();
+    let _hearing = opened.cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Open(Open::Remark { remark, .. }) = event {
+                *heard.borrow_mut() = Some(remark.clone());
+            }
+        })
+    });
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.go_to(5, 1, window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.remark_here(window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input("This is mine");
+    opened.cx.simulate_keystrokes("enter");
+    let noted = |opened: &Opened| {
+        let sent = sent.borrow();
+        sent.as_ref()
+            .unwrap()
+            .read_with(opened.cx, |it, _| it.label())
+    };
+    assert_eq!(noted(&opened), "gate.txt:5");
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.go_to(1, 1, window, cx));
+    });
+    opened.cx.run_until_parked();
+
+    press(&mut opened, false);
+    assert_eq!(opened.text(), written);
+    press(&mut opened, false);
+    assert_eq!(noted(&opened), "gate.txt:4");
+    let undone = "gate\nhinge\npost\nmine\nlast\n";
+    assert_eq!(opened.text(), undone);
+    assert_eq!(opened.cx.read(|cx| parts(file.read(cx))), [(4, 4)]);
+    until(&mut opened, &|file, _| {
+        !file.unsaved && fs::read_to_string(&path).unwrap() == undone
+    });
+    opened.cx.dispatch_action(Undo);
+    assert_eq!(opened.text(), written);
+    until(&mut opened, &|file, _| {
+        parts(file).len() == 2 && fs::read_to_string(&path).unwrap() == written
+    });
+
+    opened.cx.update(|_, cx| {
+        file.update(cx, |file, cx| {
+            let editor = &file.code().unwrap().editor;
+            editor.update(cx, |editor, cx| editor.set_selected_range(5..17, cx));
+        });
+    });
+    opened.cx.simulate_keystrokes("backspace");
+    assert_eq!(opened.text(), "gate\nand more oil\npost\nmine\nlast\n");
+    opened.cx.dispatch_action(Undo);
+    assert_eq!(opened.cx.read(|cx| parts(file.read(cx))), [(1, 3), (5, 5)]);
+
+    opened.cx.simulate_input("so ");
+    let typed = opened.text();
+    press(&mut opened, false);
+    assert_eq!((opened.text(), typed.contains("so ")), (typed, true));
+    while opened.text() != written {
+        opened.cx.dispatch_action(Undo);
+    }
+    until(&mut opened, &|file, _| parts(file).len() == 2);
+    go(&mut opened, 2);
+    press(&mut opened, false);
+    until(&mut opened, &|file, _| !file.unsaved);
+    opened.cx.simulate_input("q");
+    opened.cx.simulate_keystrokes("backspace");
+    assert_eq!(opened.text(), undone);
+    opened.cx.dispatch_action(Undo);
+    opened.cx.executor().advance_clock(Duration::from_secs(1));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), undone);
+    while opened.text() != written {
+        opened.cx.dispatch_action(Undo);
+    }
+    until(&mut opened, &|file, _| {
+        parts(file).len() == 2 && fs::read_to_string(&path).unwrap() == written
+    });
+
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.step_to_change(false, window, cx));
+    });
+    opened.cx.run_until_parked();
+    let shown = |cx: &VisualTestContext| cx.read(|cx| file.read(cx).code().unwrap().review.shown());
+    assert_eq!(shown(opened.cx), (Some(1), Some(1)));
+    let row = |cx: &VisualTestContext, row| {
+        cx.read(|cx| {
+            let editor = file.read(cx).code().unwrap().editor.read(cx);
+            editor.row_bounds(row).unwrap()
+        })
+    };
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.go_to(1, 1, window, cx));
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(shown(opened.cx), (None, None));
+    go(&mut opened, 4);
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.step_to_change(false, window, cx));
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(shown(opened.cx), (Some(0), Some(0)));
+    go(&mut opened, 1);
+    let points = |opened: &mut Opened, at| {
+        opened
+            .cx
+            .simulate_mouse_move(at, None, Modifiers::default());
+        opened.cx.run_until_parked();
+    };
+    let changed = row(opened.cx, 1);
+    points(&mut opened, changed.center());
+    assert_eq!(shown(opened.cx), (Some(0), None));
+    let last = row(opened.cx, 5);
+    points(&mut opened, last.center());
+    assert_eq!(shown(opened.cx), (Some(1), None));
+    let keep = last.top_right() - point(px(34.), px(12.));
+    points(&mut opened, keep);
+    assert_eq!(shown(opened.cx), (Some(1), None));
+    opened.cx.simulate_click(keep, Modifiers::default());
+    until(&mut opened, &|file, hub| {
+        parts(file) == [(1, 3)] && hub.state.kept.contains_key("gate")
+    });
+    assert_eq!(opened.text(), written);
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.remark_here(window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input("Oil");
+    opened.cx.dispatch_action(Undo);
+    assert_eq!(opened.cx.read(|cx| parts(file.read(cx))), [(1, 3)]);
+    opened.cx.simulate_keystrokes("escape");
+    opened.cx.run_until_parked();
+    opened.cx.dispatch_action(Undo);
+    until(&mut opened, &|file, _| parts(file).len() == 2);
+    opened.done();
+}
+
+fn with_an_oiled_hinge<'a>(
+    name: &str,
+    rules: &str,
+    written: &str,
+    cx: &'a mut TestAppContext,
+) -> Opened<'a> {
+    let folder = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("lattice-{name}-{}", std::process::id()));
+    let talks = folder.join(".claude").join("projects").join("orchard");
+    fs::create_dir_all(&talks).unwrap();
+    fs::write(folder.join(".editorconfig"), rules).unwrap();
+    let edit = json!({"type":"user","timestamp":"2026-12-22T10:00:01Z","cwd":folder,
+        "message":{"content":[{"type":"tool_result","content":"ok"}]},
+        "toolUseResult":{"filePath":folder.join("gate.txt"),"structuredPatch":[
+            {"oldStart":2,"newStart":2,"lines":["-hinge","+oiled hinge"]}]}});
+    let asks = json!({"type":"user","timestamp":"2026-12-22T10:00:00Z","cwd":folder,
+        "message":{"content":"Oil the hinge"}});
+    fs::write(talks.join("gate.jsonl"), format!("{asks}\n{edit}\n")).unwrap();
+    let opened = open_in(cx, folder, "gate.txt", written, Settings::default());
+    let started = Instant::now();
+    let mut is_live = false;
+    while opened.file.read_with(opened.cx, |file, _| {
+        file.code().unwrap().review.places().is_empty()
+    }) {
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(20));
+        opened
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(200));
+        opened.cx.run_until_parked();
+        opened.file.update(opened.cx, |file, cx| {
+            file.hub.update(cx, |hub, cx| {
+                if !is_live && hub.session("gate").is_some() {
+                    hub.live.sessions = vec![live("gate", Activity::Idle, 1)];
+                    is_live = true;
+                    cx.notify();
+                }
+            });
+        });
+    }
+    opened.cx.update(|window, cx| {
+        opened
+            .file
+            .update(cx, |file, cx| file.go_to(2, 1, window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened
+}
+
+#[gpui_kit::test]
+fn undoing_a_change_leaves_the_rest_of_the_file_as_it_is(cx: &mut TestAppContext) {
+    let rules = "root = true\n[*]\ntrim_trailing_whitespace = true\n\
+                 insert_final_newline = true\nend_of_line = crlf\ncharset = utf-8-bom\n";
+    let written = "gate  \noiled hinge\npost";
+    let opened = with_an_oiled_hinge("undone-alone", rules, written, cx);
+    let on_disk = || fs::read_to_string(opened.folder.join("gate.txt")).unwrap();
+    opened.cx.update(|window, cx| {
+        opened
+            .file
+            .update(cx, |file, cx| file.decide_here(false, window, cx));
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(on_disk(), "gate  \nhinge\npost");
+    opened.cx.dispatch_action(Undo);
+    opened.cx.run_until_parked();
+    assert_eq!(on_disk(), written);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn an_undo_taken_back_while_it_is_saved_is_saved_too(cx: &mut TestAppContext) {
+    let written = "gate\noiled hinge\npost\n";
+    let mut opened = with_an_oiled_hinge("back-in-time", "", written, cx);
+    let said = Rc::<Cell<usize>>::default();
+    let heard = said.clone();
+    let hub = opened.file.read_with(opened.cx, |file, _| file.hub.clone());
+    let _hearing = opened.cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Said(..) = event {
+                heard.set(heard.get() + 1);
+            }
+        })
+    });
+    opened.cx.update(|window, cx| {
+        opened
+            .file
+            .update(cx, |file, cx| file.decide_here(false, window, cx));
+    });
+    assert_eq!(opened.text(), "gate\nhinge\npost\n");
+    opened
+        .cx
+        .update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+    assert_eq!(opened.text(), written);
+    let is_saving = opened
+        .file
+        .read_with(opened.cx, |file, _| file.code().unwrap().writing);
+    assert!(is_saving);
+    opened.cx.run_until_parked();
+    let on_disk = fs::read_to_string(opened.folder.join("gate.txt")).unwrap();
+    assert_eq!((on_disk.as_str(), said.get()), (written, 0));
+    assert!(!opened.file.read_with(opened.cx, |file, _| file.unsaved));
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_new_file_is_undone_only_as_it_was_seen(cx: &mut TestAppContext) {
+    let folder = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("lattice-new-file-{}", std::process::id()));
+    fs::remove_dir_all(&folder).ok();
+    let talks = folder.join(".claude").join("projects").join("orchard");
+    fs::create_dir_all(&talks).unwrap();
+    let path = folder.join("gate.txt");
+    let written = "gate\nhinge\n";
+    let made = json!({"type":"user","timestamp":"2026-12-22T10:00:01Z","cwd":folder,
+        "message":{"content":[{"type":"tool_result","content":"ok"}]},
+        "toolUseResult":{"type":"create","filePath":path,"content":written,"structuredPatch":[]}});
+    let asks = json!({"type":"user","timestamp":"2026-12-22T10:00:00Z","cwd":folder,
+        "message":{"content":"Make the gate"}});
+    fs::write(talks.join("gate.jsonl"), format!("{asks}\n{made}\n")).unwrap();
+    let mut opened = open_in(cx, folder, "gate.txt", written, Settings::default());
+    let file = opened.file.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let told = Rc::<RefCell<Vec<String>>>::default();
+    let heard = told.clone();
+    let _hearing = opened.cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Said(text, true) = event {
+                heard.borrow_mut().push(text.to_string());
+            }
+        })
+    });
+    let until = |opened: &mut Opened, done: &dyn Fn(&FileTab, &App) -> bool| {
+        let started = Instant::now();
+        while !opened.cx.read(|cx| done(file.read(cx), cx)) {
+            assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(20));
+            opened
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(200));
+            opened.cx.run_until_parked();
+        }
+    };
+    until(&mut opened, &|_, cx| hub.read(cx).session("gate").is_some());
+    hub.update(opened.cx, |hub, cx| {
+        hub.live.sessions = vec![live("gate", Activity::Idle, 1)];
+        cx.notify();
+    });
+    let parts = |file: &FileTab| file.code().unwrap().review.places();
+    until(&mut opened, &|file, _| parts(file) == [(0, 2)]);
+    let undo = |opened: &mut Opened| {
+        opened.cx.update(|window, cx| {
+            file.update(cx, |file, cx| file.decide_here(false, window, cx));
+        });
+        opened.cx.run_until_parked();
+        opened.cx.update(|window, cx| window.has_active_dialog(cx))
+    };
+
+    assert!(undo(&mut opened));
+    opened.cx.update(|window, cx| {
+        window.close_all_dialogs(cx);
+        file.update(cx, |file, cx| file.focus(window, cx));
+    });
+    let refusals = || told.borrow().len();
+    let theirs = "gate\nhinge\nmine\n";
+    fs::write(&path, theirs).unwrap();
+    file.update(opened.cx, |file, cx| {
+        let seen = file.text_looked_at(cx).unwrap();
+        file.remove_new_file(&seen, cx);
+    });
+    until(&mut opened, &|_, _| refusals() == 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+
+    fs::write(&path, written).unwrap();
+    until(&mut opened, &|file, _| parts(file) == [(0, 2)]);
+    let seen = file.read_with(opened.cx, |file, cx| file.text_looked_at(cx));
+    opened.cx.simulate_input("my ");
+    file.update(opened.cx, |file, cx| {
+        file.remove_new_file(&seen.unwrap(), cx);
+    });
+    assert_eq!(refusals(), 2);
+    until(&mut opened, &|file, cx| {
+        file.text_looked_at(cx).is_some() && parts(file) == [(0, 2)]
+    });
+    undo(&mut opened);
+    assert_eq!(refusals(), 3);
+    assert_eq!(opened.text(), "my gate\nhinge\n");
+    assert!(path.is_file());
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_note_stays_with_its_lines_until_it_is_dropped(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "noted.txt", "gate\nhinge\npost\n");
+    let file = opened.file.clone();
+    let sent = Rc::<RefCell<Vec<Entity<Remark>>>>::default();
+    let heard = sent.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let _hearing = opened.cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Open(Open::Remark { remark, .. }) = event {
+                heard.borrow_mut().push(remark.clone());
+            }
+        })
+    });
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| {
+            file.go_to(2, 1, window, cx);
+        });
+    });
+    opened.cx.run_until_parked();
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.remark_here(window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input("Oil it");
+    opened.cx.simulate_keystrokes("enter");
+    opened.cx.run_until_parked();
+    let remark = sent.borrow()[0].clone();
+    let told = |cx: &mut VisualTestContext| remark.read_with(cx, |remark, _| remark.label());
+    assert_eq!(told(opened.cx), "noted.txt:2");
+    remark.read_with(opened.cx, |remark, _| {
+        assert!(
+            remark
+                .told(None)
+                .ends_with("noted.txt:2:\n> hinge\n\nOil it")
+        );
+    });
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.go_to(1, 1, window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input("fence\n");
+    opened.cx.run_until_parked();
+    assert_eq!(told(opened.cx), "noted.txt:3");
+    let ends = |cx: &mut VisualTestContext| {
+        file.update(cx, |file, cx| {
+            let ends = file.remark_ends(cx).into_iter();
+            ends.map(|(line, _)| line).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(ends(opened.cx), [2]);
+    let note = |opened: &mut Opened| {
+        opened.cx.update(|window, cx| {
+            file.update(cx, |file, cx| file.remark_here(window, cx));
+        });
+        opened.cx.run_until_parked();
+    };
+    note(&mut opened);
+    opened.cx.simulate_input("Paint it");
+    note(&mut opened);
+    let words = |cx: &VisualTestContext, at: usize| {
+        sent.borrow()[at].read_with(cx, |it, _| it.words.clone())
+    };
+    assert_eq!(words(opened.cx, 1), "Paint it");
+    opened.cx.simulate_keystrokes("escape");
+    opened.cx.run_until_parked();
+    assert_eq!(sent.borrow().len(), 2);
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| write(file, remark.clone(), window, cx));
+    });
+    opened.cx.run_until_parked();
+    remark.update(opened.cx, Remark::drop_it);
+    opened.cx.simulate_input("Oil it well");
+    opened.cx.simulate_keystrokes("enter");
+    opened.cx.run_until_parked();
+    assert_eq!(sent.borrow().len(), 3);
+    assert!(words(opened.cx, 2).contains("Oil it well"));
+    assert_eq!(ends(opened.cx).len(), 2);
+    sent.borrow_mut().clear();
+    drop(remark);
+    opened.cx.run_until_parked();
+    assert!(ends(opened.cx).is_empty());
+    opened.done();
 }
 
 #[gpui_kit::test]

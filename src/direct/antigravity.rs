@@ -3,6 +3,7 @@ use super::{
     Answer, Asked, Command, Event, Model, Offer, Offers, Status, list, offer, questions, refused,
     text, unnamed,
 };
+use crate::agents::proposal;
 use crate::agents::steps::{self, Ending, Outcome, Step};
 use crate::base64;
 use crate::lsp::text::uri;
@@ -151,14 +152,6 @@ fn is_command(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | ':'))
-}
-
-fn hunks(input: &Value, name: &str) -> String {
-    list(&input["Edits"])
-        .chain([input])
-        .filter_map(|edit| edit[name].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 impl Request {
@@ -736,14 +729,18 @@ impl Antigravity {
                 };
                 (shell, fields.into())
             }
-            "edit_file" => (
-                "Edit",
-                json!({
-                    "file_path": input["Path"],
-                    "old_string": hunks(input, "Target"),
-                    "new_string": hunks(input, "Replacement")
-                }),
-            ),
+            "edit_file" => {
+                let swapped = steps::swapped(&json!({ "args": input }));
+                let (old, new) = swapped.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
+                (
+                    "Edit",
+                    json!({
+                        "file_path": input["Path"],
+                        "old_string": old.join("\n"),
+                        "new_string": new.join("\n")
+                    }),
+                )
+            }
             "write_file" => (
                 "Write",
                 json!({"file_path": input["Path"], "content": input["Content"]}),
@@ -769,7 +766,9 @@ impl Antigravity {
         } else {
             PermissionKind::Tool
         };
+        let call = &request.params["toolCall"];
         out.tell(Event::Asks(Asked {
+            changes: proposal::antigravity(&text(&call["name"]), &call["rawInput"]),
             lasting: list(&request.params["options"])
                 .filter(|option| option["kind"] == "allow_always")
                 .filter_map(|option| {
@@ -806,6 +805,7 @@ impl Antigravity {
             }
             Answer::Rules(_) => return,
             Answer::Answers(given) => return out.answer(&request.id, request.reply(&given)),
+            Answer::Changed(_) => (None, false),
             Answer::Deny { message, stop } => (message, stop),
         };
         self.refused.insert(request.step().to_owned());
@@ -1475,6 +1475,7 @@ mod tests {
                 kind: PermissionKind::Tool,
                 tool: "PowerShell".to_owned(),
                 input: json!({"command": "echo done", "description": "Echo done"}),
+                changes: Vec::new(),
                 why: None,
                 plan: None,
                 lasting: Vec::new(),

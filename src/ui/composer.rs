@@ -5,6 +5,7 @@ use super::kinds::file_icon;
 use super::nearby::{Nearby, What as Near, mixed, rules};
 use super::parts::{HubExt, Pressed, after, tip};
 use super::picker::{self, Files, Found, Item, List, mention, named};
+use super::remarks::Remark;
 use super::saying::{Message, Piece};
 use super::session::{PROMPT, with_own};
 use super::{Hub, icon, tool};
@@ -100,6 +101,7 @@ pub struct Beside {
 pub enum Adding {
     Place(PathBuf, Option<(usize, usize)>),
     Piece(Piece),
+    Remark(Entity<Remark>),
     Quote(String),
     Words(String),
 }
@@ -111,6 +113,7 @@ pub struct Composer {
     pieces: Vec<Piece>,
     writing: usize,
     sends: Option<bool>,
+    remarks: Vec<(Entity<Remark>, Subscription)>,
     beside: Option<Beside>,
     left_out: Option<PathBuf>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -309,6 +312,7 @@ impl Composer {
             pieces: Vec::new(),
             writing: 0,
             sends: None,
+            remarks: Vec::new(),
             beside: None,
             left_out: None,
             bounds: Rc::default(),
@@ -334,7 +338,12 @@ impl Composer {
     pub fn is_empty(&self, cx: &App) -> bool {
         self.pictures.is_empty()
             && self.pieces.is_empty()
+            && self.remarks.is_empty()
             && self.input.read(cx).value().trim().is_empty()
+    }
+
+    pub fn has_notes(&self) -> bool {
+        !self.remarks.is_empty()
     }
 
     pub fn pictures(&self) -> Vec<PathBuf> {
@@ -344,7 +353,10 @@ impl Composer {
 
     pub fn message(&self, cx: &App) -> Message {
         let mut message = Message::new(self.text(cx).trim().to_owned(), self.pictures());
-        message.pieces.clone_from(&self.pieces);
+        let folder = self.situation.folder.as_deref();
+        let remarks = self.remarks.iter();
+        let remarks = remarks.map(|(remark, _)| remark.read(cx).piece(folder));
+        message.pieces = self.pieces.iter().cloned().chain(remarks).collect();
         if !message.is_command() && self.situation.hears_what_is_open {
             message.beside = self.tells();
         }
@@ -357,7 +369,7 @@ impl Composer {
     }
 
     pub fn draft(&self, cx: &App) -> String {
-        if self.pieces.is_empty() {
+        if self.pieces.is_empty() && self.remarks.is_empty() {
             self.text(cx)
         } else {
             self.message(cx).shown()
@@ -388,6 +400,15 @@ impl Composer {
             }
             Adding::Words(words) => self.put_in(&(words + " "), window, cx),
             Adding::Piece(piece) => self.pieces.push(piece),
+            Adding::Remark(remark) => {
+                let changed = cx.observe(&remark, |this, remark, cx| {
+                    if remark.read(cx).is_dropped {
+                        this.remarks.retain(|(known, _)| *known != remark);
+                    }
+                    this.changed(cx);
+                });
+                self.remarks.push((remark, changed));
+            }
             Adding::Quote(words) => {
                 let written = self.text(cx);
                 let written = written.trim_end();
@@ -434,6 +455,9 @@ impl Composer {
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pictures.clear();
         self.pieces.clear();
+        for (remark, _) in self.remarks.drain(..) {
+            remark.update(cx, Remark::drop_it);
+        }
         self.recalled = None;
         self.write("", window, cx);
     }
@@ -1064,7 +1088,15 @@ impl Composer {
             return false;
         };
         let label = format!("Pasted text, {} lines", text.lines().count());
-        self.add(Adding::Piece(Piece { label, text }), window, cx);
+        self.add(
+            Adding::Piece(Piece {
+                label,
+                text,
+                is_own: false,
+            }),
+            window,
+            cx,
+        );
         true
     }
 
@@ -1208,6 +1240,55 @@ impl Composer {
                         this.changed(cx);
                     },
                 )),
+            )
+    }
+
+    fn remark(&self, at: usize, remark: &Entity<Remark>, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let (label, words) = (remark.read(cx).label(), remark.read(cx).words.clone());
+        let dropped = remark.downgrade();
+        h_flex()
+            .h(px(32.))
+            .min_w_0()
+            .pl_2p5()
+            .pr_1()
+            .gap_1p5()
+            .rounded(corner(8.))
+            .bg(ink.raised)
+            .text_size(px(13.))
+            .child(
+                h_flex()
+                    .id(("remark", at))
+                    .pressable(format!("Note on {label}: {words}"), ink)
+                    .min_w_0()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .child(icon(IconName::MessageSquareText, 14.))
+                    .child(div().flex_shrink_0().child(label))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(220.))
+                            .truncate()
+                            .text_color(ink.muted)
+                            .child(words.replace('\n', " ")),
+                    )
+                    .tooltip(tip("Put it in the box as text"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let (remark, _) = this.remarks.remove(at);
+                        let folder = this.situation.folder.clone();
+                        let text = remark.read(cx).told(folder.as_deref());
+                        remark.update(cx, Remark::drop_it);
+                        this.put_in(&text, window, cx);
+                        this.changed(cx);
+                    })),
+            )
+            .child(
+                tool(("drop-remark", at), IconName::Close, "Leave this out").on_click(
+                    move |_, _, cx| {
+                        dropped.update(cx, Remark::drop_it).ok();
+                    },
+                ),
             )
     }
 
@@ -1463,12 +1544,18 @@ impl Render for Composer {
                     .when(!self.pictures.is_empty(), |this| {
                         this.child(self.attached(cx))
                     })
-                    .when(!self.pieces.is_empty(), |this| {
-                        let pieces = self.pieces.iter().enumerate();
-                        let pieces = pieces.map(|(at, piece)| self.piece(at, piece, cx));
-                        let pieces = pieces.collect::<Vec<_>>();
-                        this.child(h_flex().flex_wrap().gap_2().px_3().pt_3().children(pieces))
-                    })
+                    .when(
+                        !self.pieces.is_empty() || !self.remarks.is_empty(),
+                        |this| {
+                            let pieces = self.pieces.iter().enumerate();
+                            let pieces = pieces.map(|(at, piece)| self.piece(at, piece, cx));
+                            let mut pieces = pieces.collect::<Vec<_>>();
+                            let remarks = self.remarks.iter().enumerate();
+                            pieces
+                                .extend(remarks.map(|(at, (known, _))| self.remark(at, known, cx)));
+                            this.child(h_flex().flex_wrap().gap_2().px_3().pt_3().children(pieces))
+                        },
+                    )
                     .child(
                         div().px_1().pt_1().child(
                             Textarea::new(&self.input)
@@ -1596,7 +1683,13 @@ mod tests {
                 composer.update(cx, |composer, cx| {
                     composer.clear(window, cx);
                     let (label, text) = ("Pasted".to_owned(), "Oil".to_owned());
-                    composer.add(Adding::Piece(Piece { label, text }), window, cx);
+                    let is_own = false;
+                    let piece = Piece {
+                        label,
+                        text,
+                        is_own,
+                    };
+                    composer.add(Adding::Piece(piece), window, cx);
                     let near = Nearby {
                         what: Near::Session("gate".to_owned(), Agent::Claude),
                         title: "Mend the gate".to_owned(),

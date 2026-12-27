@@ -2,9 +2,9 @@ use super::edits::{self, Did, Kind, Line, Part};
 use super::text;
 use super::work::{self, Background, Progress, Settled, Todo};
 use crate::base64;
+use crate::direct::claude::REFUSED;
 use crate::log_text::plain;
 use serde_json::Value;
-use similar::TextDiff;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -259,7 +259,7 @@ impl Change {
     pub fn new(path: &str, did: Did) -> Self {
         let (made, parts) = match did {
             Did::Changed(parts) => (false, parts),
-            Did::Made | Did::Wrote => (true, Vec::new()),
+            Did::Made(_) | Did::Wrote => (true, Vec::new()),
             Did::Replaced { .. } => (false, Vec::new()),
             Did::Deleted(text) => (false, whole(&text, Kind::Removed)),
         };
@@ -280,14 +280,6 @@ impl Change {
             ..Self::default()
         }
         .counted()
-    }
-
-    fn replaced(path: &str, old: &str, new: &str) -> Self {
-        let ended = |text: &str| format!("{}\n", text.trim_end_matches('\n'));
-        let diff = TextDiff::from_lines(&ended(old), &ended(new))
-            .unified_diff()
-            .to_string();
-        Self::new(path, Did::Changed(edits::parts(&diff)))
     }
 
     fn counted(mut self) -> Self {
@@ -455,6 +447,7 @@ pub fn claude(line: &Value, block: &Value, alone: bool) -> Outcome {
     let refused = failed
         && (result.as_str() == Some("User rejected tool use")
             || said.starts_with("The user doesn't want to proceed")
+            || said.starts_with(REFUSED)
             || said.starts_with("Permission to use")
             || said.starts_with("Permission for this action was denied"));
     let code = failed.then(|| {
@@ -766,23 +759,50 @@ fn path_of(item: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn argument(call: &Value, name: &str) -> Option<String> {
-    let written = call["args"][name].as_str()?;
-    Some(match serde_json::from_str(written) {
-        Ok(Value::String(text)) => text,
-        Ok(value) => value.to_string(),
-        Err(_) => written.to_owned(),
-    })
+fn given(call: &Value, name: &str) -> Value {
+    let value = &call["args"][name];
+    let path = call["args"]["Path"].as_str();
+    let is_plain = path.is_some_and(|path| !path.starts_with('"'));
+    written(value)
+        .filter(|_| !is_plain)
+        .unwrap_or_else(|| value.clone())
+}
+
+pub fn argument(call: &Value, name: &str) -> Option<String> {
+    match given(call, name) {
+        Value::Null => None,
+        Value::String(text) => Some(text),
+        value => Some(value.to_string()),
+    }
+}
+
+pub fn swapped(call: &Value) -> Vec<(String, String)> {
+    let edits = match given(call, "Edits") {
+        Value::Array(edits) => edits,
+        _ => vec![serde_json::json!({
+            "Target": given(call, "Target"),
+            "Replacement": given(call, "Replacement"),
+        })],
+    };
+    let sides = edits.iter().map(|edit| {
+        let side = |name: &str| text::of(&edit[name]).to_owned();
+        (side("Target"), side("Replacement"))
+    });
+    sides.collect()
+}
+
+pub fn swaps(call: &Value) -> Vec<Part> {
+    let ended = |text: &str| format!("{}\n", text.trim_end_matches('\n'));
+    swapped(call)
+        .iter()
+        .flat_map(|(old, new)| edits::swapped(&ended(old), &ended(new)))
+        .collect()
 }
 
 pub fn antigravity(call: &Value, id: u64) -> Step {
     let changes = argument(call, "Path").and_then(|path| match call["name"].as_str()? {
         "write_file" => Some(Change::made(&path, &argument(call, "Content")?)),
-        "edit_file" => Some(Change::replaced(
-            &path,
-            &argument(call, "Target")?,
-            &argument(call, "Replacement")?,
-        )),
+        "edit_file" => Some(Change::new(&path, Did::Changed(swaps(call)))),
         _ => None,
     });
     let args = call["args"].as_object().into_iter().flatten();
@@ -872,6 +892,11 @@ mod tests {
             json!({"error":true,"result":"User rejected tool use"}),
         );
         assert_eq!(refused.ending, Ending::Refused);
+        let sent_back = result(
+            json!(format!("{REFUSED} and said: Oil it")),
+            json!({"error":true}),
+        );
+        assert_eq!(sent_back.ending, Ending::Refused);
         let blocked = result(
             json!("Permission for this action was denied by the Claude Code auto mode classifier."),
             json!({"error":true,"result":"Error: Permission for this action was denied"}),
@@ -959,6 +984,17 @@ mod tests {
         );
         assert_eq!((step.id.as_str(), step.detail.as_str()), ("7", r"C:\a.txt"));
         assert_eq!(step.lines(), (1, 1));
+        let several = antigravity(
+            &json!({"name":"edit_file","args":{"Path":r"C:\a.txt","Edits":[
+                {"Target":"one","Replacement":"ONE"},{"Target":"two","Replacement":"two\nmore"}]}}),
+            7,
+        );
+        assert_eq!(several.lines(), (2, 1));
+        let plain = antigravity(
+            &json!({"name":"write_file","args":{"Path":"a.json","Content":"{\n\"a\": 1\n}"}}),
+            7,
+        );
+        assert_eq!(plain.lines(), (3, 0));
         let told = antigravity_output(&json!({"status":"CANCELED",
             "content":"Created At: 1970-01-01T00:00:01Z\nCompleted At: 1970-01-01T00:00:03Z\nStep was canceled"}));
         assert_eq!(

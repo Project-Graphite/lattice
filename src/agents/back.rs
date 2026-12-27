@@ -1,25 +1,20 @@
 use super::conversation::without_images;
-use super::edits::{self, Did, Edit, Record};
-use super::review::{self, Kept, Reviewed};
+use super::edits::{self, Edit, Record};
+use super::review::{self, Kept, LONGEST_LOOK, Reviewed};
 use super::saved::Saved;
 use super::steps::Picture;
 use super::transcript::{self, Entry};
 use super::{Agent, text};
-use crate::{files, git};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
-use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const LINES: usize = 1 << 20;
-const FOREIGN: &str = "holds lines this session did not write";
-const GONE: &str = "is no longer there";
-const AGAIN: &str = "is there again";
 const MOVED: &str = "was moved to this place";
-const UNKNOWN: &str = "what it held before is not saved";
 const UNREADABLE: &str = "could not be read as text";
 const OVER: &str = "can't be taken back safely";
 
@@ -101,11 +96,13 @@ fn find(
                     own = turn.clone();
                 }
             }
-            let (mut texts, mut pictures, mut is_yours) = (Vec::new(), Vec::new(), false);
+            let (mut texts, mut pictures, mut begins) = (Vec::new(), Vec::new(), false);
             for entry in transcript::entries(agent, &here) {
-                is_yours |= matches!(entry, Entry::User(_) | Entry::Picture(_));
+                begins |= entry.begins_an_answer();
                 match entry {
-                    Entry::User(text) | Entry::Summary(text) => texts.push(text),
+                    Entry::User(text) | Entry::Summary(text) | Entry::Heard { text, .. } => {
+                        texts.push(text);
+                    }
                     Entry::Picture(picture) => pictures.push(picture),
                     _ => {}
                 }
@@ -143,7 +140,7 @@ fn find(
                     }),
                 };
                 let is_it = if is_next {
-                    at > place && is_yours && (turn.is_none() || turn != own)
+                    at > place && begins && (turn.is_none() || turn != own)
                 } else {
                     at == place
                 };
@@ -201,13 +198,6 @@ impl Reviewed {
             _ => Fate::Changes,
         }
     }
-
-    pub fn lines(&self) -> (usize, usize) {
-        let changes = self.changes.iter();
-        changes.fold((0, 0), |(added, removed), change| {
-            (added + change.new.len(), removed + change.old.len())
-        })
-    }
 }
 
 #[derive(Default)]
@@ -216,100 +206,37 @@ pub struct Files {
     pub left: Vec<Left>,
 }
 
-fn alike(held: &[String], whole: &str) -> bool {
-    held.concat().lines().eq(whole.lines())
-}
-
-fn written(record: &Record, edit: &Edit) -> Option<String> {
-    let mut whole = record.whole.iter();
-    whole
-        .find(|whole| whole.at_ms == edit.at_ms && whole.path == edit.path)
-        .map(|whole| whole.text.clone())
-}
-
-fn was_there(record: &Record, edit: &Edit, whole: &str) -> bool {
-    let id = review::id(&edit.path);
-    let mut earlier = record.edits.iter().rev();
-    earlier
-        .find(|earlier| earlier.at_ms < edit.at_ms && review::id(&earlier.path) == id)
-        .is_some_and(|earlier| !matches!(earlier.did, Did::Deleted(_)))
-        || git::committed(&edit.path)
-            .is_some_and(|held| !String::from_utf8_lossy(&held).lines().eq(whole.lines()))
-}
-
 fn before(
     agent: Agent,
     record: &Record,
     edits: &[&Edit],
     now: &Option<String>,
+    until: Instant,
 ) -> Result<(Option<String>, usize), &'static str> {
-    let (mut lost, mut unfound, mut is_gone) = (Vec::new(), 0, false);
-    let is_untouched = edits.last().is_none_or(|edit| {
-        let edited = UNIX_EPOCH + Duration::from_millis(edit.at_ms);
-        !files::ops::edited_since(&edit.path, edited)
-    });
-    let mut held = now.as_deref().map(review::lines);
-    for &edit in edits.iter().rev() {
-        let is_moved = |(at, path): &(u64, _)| *at == edit.at_ms && *path == edit.path;
-        if record.moved.iter().any(is_moved) {
-            return Err(MOVED);
-        }
-        match (&edit.did, &mut held) {
-            (Did::Changed(parts), Some(held)) => {
-                review::take_back(held, parts, &mut lost, Some(is_untouched));
-            }
-            (Did::Replaced { at, pieces }, Some(held)) => {
-                unfound += review::put_back(held, *at, pieces, true);
-            }
-            (Did::Deleted(text), None) => (held, is_gone) = (Some(review::lines(text)), false),
-            (Did::Deleted(_), Some(_)) => return Err(AGAIN),
-            (Did::Made, None) => {
-                let text = written(record, edit).unwrap_or_default();
-                is_gone = agent == Agent::Codex && was_there(record, edit, &text);
-            }
-            (Did::Made, Some(whole)) => {
-                let text = written(record, edit).filter(|text| alike(whole, text));
-                let text = text.ok_or(FOREIGN)?;
-                if agent == Agent::Codex && was_there(record, edit, &text) {
-                    return Err(UNKNOWN);
-                }
-                (held, lost, unfound) = (None, Vec::new(), 0);
-            }
-            (Did::Wrote, Some(_)) => return Err(UNKNOWN),
-            (Did::Changed(_) | Did::Replaced { .. } | Did::Wrote, None) => is_gone = true,
-        }
+    let is_moved = |(at, path): &(u64, PathBuf)| {
+        let mut edits = edits.iter();
+        edits.any(|edit| edit.at_ms == *at && edit.path == *path)
+    };
+    if record.moved.iter().any(is_moved) {
+        return Err(MOVED);
     }
-    if is_gone {
-        return Err(if now.is_some() { UNKNOWN } else { GONE });
-    }
-    Ok((held.map(|held| held.concat()), lost.len() + unfound))
+    let before = review::before(agent, record, edits, now, true, until);
+    before.stays.map_or(Ok((before.text, before.lost)), Err)
 }
 
 pub fn files(agent: Agent, record: &Record, since: u64, root: &Path) -> Files {
     let mut files = Files::default();
-    for (path, edits) in review::touched(record, since, &Kept::default()).into_values() {
+    let until = Instant::now() + LONGEST_LOOK;
+    let touched = review::touched(record, &(since..u64::MAX), &Kept::default());
+    for (_, (path, edits)) in review::easiest_first(touched) {
         let name = review::named(path, root);
         let found = review::read(path)
             .map_err(|_| UNREADABLE)
-            .and_then(|now| Ok((before(agent, record, &edits, &now)?, now)));
+            .and_then(|now| Ok((before(agent, record, &edits, &now, until)?, now)));
         let why = match found {
             Ok(((before, lost), now)) => {
-                let edited_ms = edits.last().map_or(0, |edit| edit.at_ms);
-                let none = BTreeSet::new();
-                let (was, is) = (before.clone(), now.clone());
-                let file = review::reviewed(path, name.clone(), edited_ms, was, is, &none);
-                let is_an_empty_file = before.is_some() != now.is_some();
-                let file = file.or_else(|| {
-                    is_an_empty_file.then(|| Reviewed {
-                        path: path.to_owned(),
-                        name: name.clone(),
-                        edited_ms,
-                        before,
-                        now,
-                        changes: Vec::new(),
-                    })
-                });
-                match file {
+                let (before, none) = ((before, true), BTreeSet::new());
+                match review::reviewed(path, name.clone(), &edits, before, now, &none, until) {
                     Some(file) => {
                         files.back.push((file, lost));
                         continue;
@@ -322,18 +249,21 @@ pub fn files(agent: Agent, record: &Record, since: u64, root: &Path) -> Files {
         };
         files.left.push(Left { name, why });
     }
+    let back = &mut files.back;
+    back.sort_by(|(one, _), (other, _)| one.name.cmp(&other.name));
+    files.left.sort_by(|one, other| one.name.cmp(&other.name));
     files
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::edits::{Whole, parts};
+    use super::super::edits::{Did, parts};
+    use super::super::review::{AGAIN, FOREIGN, GONE, UNKNOWN};
     use super::*;
     use crate::git::tests::repository_with;
     use serde_json::json;
     use std::fs;
-    use std::path::PathBuf;
-    use std::time::Instant;
+    use std::time::Duration;
 
     struct Desk {
         agent: Agent,
@@ -384,15 +314,9 @@ mod tests {
             self.did(name, Did::Changed(parts(&patch)))
         }
 
-        fn writes(&mut self, name: &str, text: &str, did: Did) -> u64 {
+        fn writes(&mut self, name: &str, text: &str, did: fn(String) -> Did) -> u64 {
             self.holds(name, text);
-            let at_ms = self.did(name, did);
-            self.record.whole.push(Whole {
-                at_ms,
-                path: self.path(name),
-                text: text.to_owned(),
-            });
-            at_ms
+            self.did(name, did(text.to_owned()))
         }
 
         fn files(&self, since: u64) -> Files {
@@ -467,7 +391,7 @@ mod tests {
         assert_eq!(desk.left(since), [("new.txt".to_owned(), FOREIGN)]);
         desk.holds("new.txt", "one\nTWO\nthree\n");
         assert_eq!(desk.left(since), [("new.txt".to_owned(), FOREIGN)]);
-        desk.record.whole.clear();
+        desk.record.edits[0].did = Did::Made(String::new());
         desk.holds("new.txt", "one\ntwo\nthree\n");
         assert_eq!(desk.left(since), [("new.txt".to_owned(), FOREIGN)]);
         desk.clear();
@@ -616,7 +540,8 @@ mod tests {
         desk.did("a.txt", Did::Changed(parts(&patch)));
         let before = |now: &String| {
             let edits = [&desk.record.edits[0]];
-            before(desk.agent, &desk.record, &edits, &Some(now.clone())).unwrap()
+            let until = Instant::now() + LONGEST_LOOK;
+            before(desk.agent, &desk.record, &edits, &Some(now.clone()), until).unwrap()
         };
         let began = Instant::now();
         assert_eq!(before(&open), (Some(shut.clone()), 0));
@@ -672,7 +597,8 @@ mod tests {
         desk.writes("b.txt", "new\n", Did::Made);
         let earlier = |at: usize, now: Option<&str>| {
             let edits = [&desk.record.edits[at]];
-            before(Agent::Codex, &desk.record, &edits, &now.map(str::to_owned))
+            let (now, until) = (now.map(str::to_owned), Instant::now() + LONGEST_LOOK);
+            before(Agent::Codex, &desk.record, &edits, &now, until)
         };
         assert_eq!(earlier(0, Some("all new\n")), Err(UNKNOWN));
         assert_eq!(earlier(0, None), Err(GONE));
@@ -724,6 +650,21 @@ mod tests {
         }
         assert_eq!(desk.text("made.txt"), "");
         assert!(!desk.path("deleted.txt").exists());
+        desk.clear();
+    }
+
+    #[test]
+    fn what_an_answer_took_back_does_not_go_back_twice() {
+        let mut desk = Desk::new("twice", Agent::Antigravity);
+        desk.holds("a.txt", "gate\nhinge\n");
+        let since = desk.did(
+            "a.txt",
+            Did::Changed(edits::swapped("gate\nhinge\npost\n", "gate\nhinge\n")),
+        );
+        assert_eq!(desk.go_back(since).len(), 1);
+        assert_eq!(desk.text("a.txt"), "gate\nhinge\npost\n");
+        let files = desk.files(since);
+        assert!(files.back.is_empty() && files.left.is_empty());
         desk.clear();
     }
 
@@ -844,6 +785,39 @@ mod tests {
         assert_eq!(next(2), Some(Some(second)));
         assert_eq!(next(3), Some(Some(third)));
         assert_eq!(next(4), None);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_message_of_another_session_ends_the_answer_before_it() {
+        let row = |id: &str, parent: &str, mut more: Value| {
+            more["uuid"] = id.into();
+            more["parentUuid"] = parent.into();
+            more["timestamp"] = "1970-01-01T00:00:05Z".into();
+            more
+        };
+        let heard = json!({"type":"user","isMeta":true,"message":{"content":"It is dry"},
+            "origin":{"kind":"peer","name":"Paint the gate","body":"It is dry"}});
+        let said = |text: &str| json!({"type":"user","message":{"content":text}});
+        let done = json!({"type":"assistant","message":{"content":[]}});
+        let (path, places) = saved(
+            "back-heard",
+            &[
+                row("a", "", heard.clone()),
+                row("b", "a", done.clone()),
+                row("c", "b", said("Oil the hinge")),
+                row("d", "c", done.clone()),
+                row("e", "d", heard),
+                row("f", "e", done),
+                row("g", "f", said("Thanks")),
+            ],
+        );
+        let next = |at: usize| next(Agent::Claude, &path, places[at]).unwrap();
+        for (at, row) in [(1, "b"), (3, "d"), (5, "f")] {
+            assert_eq!(next(at).unwrap().unwrap().cut, Cut::Row(row.to_owned()));
+        }
+        let point = point(Agent::Claude, &path, places[2]).unwrap().unwrap();
+        assert_eq!(point.cut, Cut::Row("b".to_owned()));
         fs::remove_file(path).unwrap();
     }
 

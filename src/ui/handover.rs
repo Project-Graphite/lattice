@@ -63,6 +63,7 @@ pub fn mentioned(
             write_down(session, data, reader)?
         ),
         label: format!("Session: {title}"),
+        is_own: false,
     })
 }
 
