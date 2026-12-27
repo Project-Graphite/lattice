@@ -475,6 +475,14 @@ impl SessionTab {
         Some(connection)
     }
 
+    pub(super) fn let_playwright_in(&self, launch: &mut Launch, cx: &mut Context<Self>) {
+        if self.agent == Some(Agent::Claude) {
+            let tab = cx.weak_entity();
+            self.hub
+                .update(cx, |hub, cx| hub.let_playwright_in(tab, launch, cx));
+        }
+    }
+
     pub(super) fn listen_to_terminal(&mut self, launch: &mut Launch, cx: &App) -> Option<PathBuf> {
         let hub = self.hub.read(cx);
         let paths = &hub.paths;
@@ -884,14 +892,9 @@ impl SessionTab {
     fn tell_surrounding(&self, key: String, what: Surrounding, cx: &mut Context<Self>) {
         let (tab, hub) = (cx.entity(), self.hub.clone());
         cx.defer(move |cx| {
-            let screens = hub.read(cx).screens.all().iter();
             if matches!(what, Surrounding::Page(_) | Surrounding::Terminal(_))
-                && let Some(screen) = screens.clone().find(|screen| {
-                    let workspace = screen.workspace.upgrade();
-                    workspace.is_some_and(|workspace| workspace.read(cx).has(&tab))
-                })
+                && let Some(screen) = hub.read(cx).screen_of(&tab, cx).cloned()
             {
-                let screen = screen.clone();
                 screen.update(cx, move |workspace, window, cx| {
                     let told = workspace.serve(&tab, what, window, cx);
                     cx.spawn(async move |_, cx| {
@@ -908,6 +911,7 @@ impl SessionTab {
                 });
                 return;
             }
+            let screens = hub.read(cx).screens.all().iter();
             let seen = screens
                 .filter_map(|screen| screen.workspace.upgrade())
                 .find_map(|workspace| workspace.read(cx).seen_from(&tab, &what, cx));
@@ -1383,13 +1387,14 @@ impl SessionTab {
 
     fn join(
         &mut self,
-        launch: Launch,
+        mut launch: Launch,
         known: Status,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let id = self.id.clone().unwrap_or_default();
         let place = self.cwd.clone().unwrap_or_default();
+        self.let_playwright_in(&mut launch, cx);
         let is_unchecked = known.mode.as_deref() == Some("skip");
         let (agent, connected) = match self.agent {
             Some(Agent::Codex) => {

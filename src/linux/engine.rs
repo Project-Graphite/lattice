@@ -7,6 +7,7 @@ pub const OFFICE: &str = "office://localhost/";
 pub const TAKES_PICTURES: bool = false;
 pub const DOCKS_TOOLS: bool = false;
 pub const TAKES_EXTENSIONS: bool = false;
+pub const TAKES_PLAYWRIGHT: bool = false;
 
 pub struct Tools;
 
@@ -54,6 +55,10 @@ pub fn prepared(builder: WebViewBuilder, _: Theme) -> WebViewBuilder {
     builder
 }
 
+pub fn driven(builder: WebViewBuilder) -> WebViewBuilder {
+    builder
+}
+
 pub fn rest(_: &WebView, _: bool) -> wry::Result<()> {
     Ok(())
 }
@@ -83,6 +88,10 @@ pub fn run(
 
 pub fn shoot(_: &WebView, _: Mailbox<Result<String, String>>) -> Result<(), String> {
     Err("Lattice cannot take pictures of a page on Linux".to_owned())
+}
+
+pub fn target(_: &WebView, _: Mailbox<Result<String, String>>) -> Result<(), String> {
+    Err("Playwright cannot use the pages of Lattice on Linux".to_owned())
 }
 
 pub fn picture(_: &WebView) -> io::Result<Vec<u8>> {

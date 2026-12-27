@@ -582,6 +582,7 @@ pub struct Settings {
     pub shortcut: Option<String>,
     pub keep_running: bool,
     pub reuse_preview_tabs: bool,
+    pub playwright_in_tabs: bool,
     #[serde(default = "Custom::before_mods")]
     pub custom: Custom,
     pub links_in: LinksIn,
@@ -673,6 +674,7 @@ impl Default for Settings {
             shortcut: Some("ctrl-alt-space".to_owned()),
             keep_running: false,
             reuse_preview_tabs: true,
+            playwright_in_tabs: true,
             custom: Custom::default(),
             links_in: LinksIn::Lattice,
             suggest_from: BTreeSet::new(),

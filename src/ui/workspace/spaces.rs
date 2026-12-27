@@ -75,6 +75,7 @@ pub(super) struct Space {
     pub parent: Option<u64>,
     own: Vec<String>,
     pub everything: Option<bool>,
+    pub passing: bool,
     last: u64,
 }
 
@@ -193,6 +194,7 @@ impl Workspace {
             parent: saved.parent,
             own: saved.own,
             everything: saved.everything,
+            passing: false,
             last: saved.id,
         }
     }
@@ -435,9 +437,14 @@ impl Workspace {
     pub(super) fn remember_spaces(&mut self, cx: &mut Context<Self>) -> SavedSpace {
         self.claim_started(cx);
         let open = (0..self.spaces.len())
+            .filter(|&at| !self.spaces[at].passing)
             .map(|at| self.saved_space(at, cx))
             .collect::<Vec<_>>();
-        let shown = open[self.shown].clone();
+        let shown = match self.spaces[self.shown].passing {
+            true => self.lead_of(self.shown),
+            false => self.shown,
+        };
+        let shown = self.saved_space(shown, cx);
         let (window, scopes) = (self.window, self.scopes(cx));
         self.hub.update(cx, |hub, cx| {
             hub.keep_screen(window, shown.id, open, scopes, cx);
@@ -608,7 +615,7 @@ impl Workspace {
         );
     }
 
-    fn drop_space(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_space(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.space_at(id) else {
             return;
         };
@@ -656,6 +663,7 @@ impl Workspace {
             .with_layouts(id)
             .into_iter()
             .filter_map(|id| self.space_at(id))
+            .filter(|&at| !self.spaces[at].passing)
             .filter(|&at| !self.spaces[at].arranged || !self.tabs_of(at).is_empty())
             .map(|at| self.saved_space(at, cx))
             .partition::<Vec<_>, _>(|space| space.id == id);

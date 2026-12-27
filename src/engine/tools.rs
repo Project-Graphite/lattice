@@ -331,6 +331,12 @@ pub fn shoot(view: &WebView, answers: Mailbox<Answered>) -> Result<(), String> {
     })
 }
 
+pub fn target(view: &WebView, answers: Mailbox<Answered>) -> Result<(), String> {
+    request(view, "Target.getTargetInfo", &json!({}), answers, |found| {
+        Ok(found["targetInfo"]["targetId"].to_string())
+    })
+}
+
 impl Tools {
     pub fn link(
         page: &WebView,
