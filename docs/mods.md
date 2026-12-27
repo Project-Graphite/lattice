@@ -182,6 +182,9 @@ and those sit round a table of their own. It runs when you open the round table 
 there. It never runs while the round table is switched off. It runs in the mod's folder and has one
 minute to finish.
 
+Agents that a session starts from its shell need no mod: Lattice seats them as a council by itself.
+When a table of yours has the same `head` session as such a council, yours is shown instead.
+
 It prints JSON, either a list of tables or `{ "tables": [...] }`:
 
 ```json

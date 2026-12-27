@@ -779,6 +779,7 @@ pub struct Sitter {
     pub title: Option<String>,
     pub account: Option<String>,
     pub folder: Option<PathBuf>,
+    pub done: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -811,6 +812,7 @@ fn sitter(seat: Reader) -> Result<Sitter, String> {
         title: seat.optional("title")?,
         account: seat.optional("account")?,
         folder: seat.optional("folder")?.map(PathBuf::from),
+        done: false,
     };
     if sitter.session.is_none() && sitter.agent.is_none() {
         return Err(seat.wrong("session", "or an agent is needed"));

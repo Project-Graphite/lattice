@@ -523,6 +523,12 @@ pub fn claude_pids(home: &Path) -> Vec<u32> {
     running(home).map(|running| running.pid).collect()
 }
 
+pub fn session_of(home: &Path, pid: u32) -> Option<String> {
+    let path = home.join(".claude").join("sessions");
+    let running: Running = files::json(&path.join(format!("{pid}.json")))?;
+    Some(running.session_id)
+}
+
 fn running(home: &Path) -> impl Iterator<Item = Running> {
     recorded(home).filter(|running| is_running(running.pid))
 }
