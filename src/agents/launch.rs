@@ -1,40 +1,45 @@
 use super::background::Job;
 use super::{Agent, Origin, SessionRecord, accounts};
-use crate::files;
+use crate::lsp::servers::{editor_of, extensions};
 use crate::settings::Settings;
 use crate::status_line;
 use crate::system::{self, Quietly};
 use crate::terminal::Launch;
 use crate::wsl::{self, drive};
-use std::env::consts::EXE_SUFFIX;
-use std::fs;
+use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
-const EXTENSIONS: &str = ".vscode/extensions";
-
 pub fn binary(agent: Agent, home: &Path) -> Option<PathBuf> {
-    let installed = match agent {
-        Agent::Claude => home.join(".local").join("bin"),
-        Agent::Codex => home.join(".codex").join("bin"),
-        Agent::Antigravity => home.join(".gemini").join("bin"),
+    let folders: &[&str] = match agent {
+        Agent::Claude => &[".local/bin"],
+        Agent::Codex if cfg!(windows) => &[".codex/bin", "AppData/Local/Programs/OpenAI/Codex/bin"],
+        Agent::Codex => &[".codex/bin", ".local/bin"],
+        Agent::Antigravity if cfg!(windows) => &[".gemini/bin", "AppData/Local/agy/bin"],
+        Agent::Antigravity => &[".gemini/bin", ".local/bin"],
     };
     let name = command_name(agent);
-    let installed = installed.join(format!("{name}{EXE_SUFFIX}"));
-    installed
-        .is_file()
-        .then_some(installed)
-        .or_else(|| on_path(name))
-        .or_else(|| match agent {
-            Agent::Codex => codex_from_editor(home),
-            _ => None,
+    folders
+        .iter()
+        .map(|folder| {
+            let mut program = home.to_owned();
+            program.extend(folder.split('/'));
+            program.join(format!("{name}{EXE_SUFFIX}"))
         })
+        .find(|program| program.is_file())
+        .or_else(|| on_path(name))
+        .or_else(|| from_editor(agent, home))
 }
 
-pub fn installed(home: &Path) -> Vec<Agent> {
+pub fn programs(home: &Path) -> [Option<PathBuf>; 3] {
+    Agent::ALL.map(|agent| binary(agent, home))
+}
+
+pub fn installed(programs: &[Option<PathBuf>; 3]) -> Vec<Agent> {
     Agent::ALL
         .into_iter()
-        .filter(|&agent| binary(agent, home).is_some())
+        .zip(programs)
+        .filter_map(|(agent, program)| program.is_some().then_some(agent))
         .collect()
 }
 
@@ -44,28 +49,17 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| system::is_program(candidate))
 }
 
-fn codex_from_editor(home: &Path) -> Option<PathBuf> {
-    files::entries(&home.join(EXTENSIONS))
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("openai.chatgpt-")
-        })
-        .filter_map(|entry| {
-            let binary = entry
-                .path()
-                .join("bin")
-                .join(format!(
-                    "{}-{}",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                ))
-                .join(format!("codex{EXE_SUFFIX}"));
-            Some((fs::metadata(&binary).ok()?.modified().ok()?, binary))
-        })
-        .max()
-        .map(|(_, binary)| binary)
+fn from_editor(agent: Agent, home: &Path) -> Option<PathBuf> {
+    let (prefix, folder) = match agent {
+        Agent::Claude => (
+            "anthropic.claude-code-",
+            "resources/native-binary".to_owned(),
+        ),
+        Agent::Codex => ("openai.chatgpt-", format!("bin/{OS}-{ARCH}")),
+        Agent::Antigravity => return None,
+    };
+    let inside = format!("{folder}/{}{EXE_SUFFIX}", command_name(agent));
+    extensions(prefix, &inside, home)
 }
 
 pub fn command_name(agent: Agent) -> &'static str {
@@ -101,8 +95,9 @@ fn launch(
     home: &Path,
 ) -> Result<Launch, String> {
     let inside = cwd.as_deref().and_then(wsl::split);
-    let bundled = inside.is_none()
-        && binary(agent, home).is_some_and(|program| program.starts_with(home.join(EXTENSIONS)));
+    let bundled = agent == Agent::Codex
+        && inside.is_none()
+        && binary(agent, home).is_some_and(|program| editor_of(&program, home).is_some());
     let given = settings.agent_args.get(agent.key()).map(Vec::as_slice);
     let given = given.unwrap_or_default();
     let status_line = (agent == Agent::Claude && settings.status_line)
@@ -310,9 +305,25 @@ pub fn powershell_quoted(text: &str) -> String {
     quoted + "'"
 }
 
+fn typed_name(agent: Agent, cwd: Option<&Path>, home: &Path) -> String {
+    binary(agent, home)
+        .filter(|program| cwd.and_then(wsl::split).is_none() && editor_of(program, home).is_some())
+        .map_or_else(
+            || command_name(agent).to_owned(),
+            |program| {
+                let program = system::quoted(&program.to_string_lossy());
+                if cfg!(windows) {
+                    format!("& {program}")
+                } else {
+                    program
+                }
+            },
+        )
+}
+
 pub fn resume_command(session: &SessionRecord, home: &Path) -> String {
-    let command = [&[command_name(session.agent)], &resume_args(session)[..]].concat();
-    let command = command.join(" ");
+    let name = typed_name(session.agent, session.cwd.as_deref(), home);
+    let command = format!("{name} {}", resume_args(session).join(" "));
     typed_in(
         session.cwd.as_deref(),
         match account_of(session, home) {
@@ -326,8 +337,9 @@ pub fn resume_command(session: &SessionRecord, home: &Path) -> String {
     )
 }
 
-pub fn attach_command(job: &Job) -> String {
-    typed_in(Some(&job.cwd), format!("claude attach {}", job.id))
+pub fn attach_command(job: &Job, home: &Path) -> String {
+    let name = typed_name(Agent::Claude, Some(&job.cwd), home);
+    typed_in(Some(&job.cwd), format!("{name} attach {}", job.id))
 }
 
 fn typed_in(cwd: Option<&Path>, command: String) -> String {
@@ -451,6 +463,7 @@ pub fn shell(cwd: Option<PathBuf>, settings: &Settings) -> Launch {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::fs;
 
     fn session(agent: Agent, origin: Origin) -> SessionRecord {
         SessionRecord {
@@ -502,6 +515,59 @@ mod tests {
             format!("cd {quoted}; codex resume abc")
         );
         assert_eq!(powershell_quoted(r"C:\it’s"), r"'C:\it’’s'");
+    }
+
+    fn put(program: &Path) {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(program, "").unwrap();
+    }
+
+    fn claude_in(home: &Path, editor: &str, version: &str) -> PathBuf {
+        home.join(editor)
+            .join("extensions")
+            .join(format!("anthropic.claude-code-{version}"))
+            .join("resources")
+            .join("native-binary")
+            .join(format!("claude{EXE_SUFFIX}"))
+    }
+
+    #[test]
+    fn the_newest_extension_that_is_really_there_brings_the_agent() {
+        let home = std::env::temp_dir().join(format!("lattice-editors-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        assert_eq!(from_editor(Agent::Claude, &home), None);
+        let newest = claude_in(&home, ".cursor", "2.1.100-win32-x64");
+        put(&newest);
+        let old = claude_in(&home, ".vscode", "2.1.99-win32-x64");
+        put(&old);
+        let gone = claude_in(&home, ".vscode", "2.2.0-win32-x64");
+        fs::create_dir_all(gone.parent().unwrap()).unwrap();
+        assert_eq!(from_editor(Agent::Claude, &home), Some(newest.clone()));
+        assert_eq!(editor_of(&newest, &home), Some("Cursor"));
+
+        put(&gone);
+        fs::remove_file(&newest).unwrap();
+        assert_eq!(from_editor(Agent::Claude, &home), Some(gone));
+        assert_eq!(from_editor(Agent::Antigravity, &home), None);
+
+        let codex = home
+            .join(".vscode")
+            .join("extensions")
+            .join("openai.chatgpt-26.1.1")
+            .join("bin")
+            .join(format!("{OS}-{ARCH}"))
+            .join(format!("codex{EXE_SUFFIX}"));
+        put(&codex);
+        assert_eq!(from_editor(Agent::Codex, &home), Some(codex));
+
+        let own = home
+            .join(".local")
+            .join("bin")
+            .join(format!("claude{EXE_SUFFIX}"));
+        put(&own);
+        assert_eq!(binary(Agent::Claude, &home), Some(own.clone()));
+        assert_eq!(editor_of(&own, &home), None);
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

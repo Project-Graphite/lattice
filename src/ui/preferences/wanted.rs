@@ -152,6 +152,11 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     ),
     (
         Page::Agents,
+        "Your agents",
+        &["Set up: install sign in connect claude codex antigravity first start"],
+    ),
+    (
+        Page::Agents,
         "Beacon",
         &[
             "Beacon runs: where engine status running",

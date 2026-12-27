@@ -7,11 +7,12 @@ use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
-use super::parts::{HubExt, Pressed, after};
+use super::parts::{HubExt, Pressed, after, button, dispatches};
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
+use super::workspace::SetUpAgents;
 use super::{
     Hub, HubEvent, Open, agent_icon, ago, background, context, empty, icon, now_ms, parts,
     state_mark, tool,
@@ -1762,6 +1763,10 @@ impl Render for SessionTab {
             }))
             .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
             .when_some(self.problem.clone(), |this, problem| {
+                let is_missing = self.cwd.as_deref().and_then(wsl::split).is_none()
+                    && self
+                        .agent
+                        .is_some_and(|agent| !self.hub.read(cx).is_installed(agent));
                 this.child(
                     h_flex()
                         .px_4()
@@ -1770,7 +1775,13 @@ impl Render for SessionTab {
                         .bg(ink.raised)
                         .text_size(px(12.5))
                         .child(icon(IconName::TriangleAlert, 13.).text_color(ink.danger))
-                        .child(div().flex_1().child(problem)),
+                        .child(div().flex_1().child(problem))
+                        .when(is_missing, |row| {
+                            row.child(
+                                button("set-up-agents", "Set up your agents")
+                                    .on_click(dispatches(SetUpAgents)),
+                            )
+                        }),
                 )
             })
             .children(self.place_note(cx))

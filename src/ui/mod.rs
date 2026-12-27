@@ -70,6 +70,7 @@ mod usage;
 mod viewer;
 mod web;
 mod web_state;
+mod welcome;
 mod windows;
 mod work;
 mod workspace;
@@ -136,6 +137,7 @@ const DRAFT_RESTS: std::time::Duration = std::time::Duration::from_secs(1);
 pub fn bind_keys(cx: &mut App) {
     workspace::bind_keys(cx);
     session::bind_keys(cx);
+    welcome::bind_keys(cx);
     pill::bind_keys(cx);
 }
 
@@ -325,6 +327,7 @@ pub struct Hub {
     cut_short: BTreeSet<String>,
     unsaved: HashSet<EntityId>,
     opened_ms: u64,
+    programs: [Option<PathBuf>; 3],
     installed: Vec<Agent>,
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
@@ -389,6 +392,7 @@ impl Hub {
     ) -> Self {
         git::guard::trust(&settings.language.trusted);
         state.folder = state.folder.filter(|folder| wsl::is_dir(folder));
+        state.welcomed = state.welcomed.or(state.panes.is_none().then_some(false));
         let custom = if plain {
             Custom::default()
         } else {
@@ -411,6 +415,7 @@ impl Hub {
         indexer.refresh();
         let (hub, texts) = (cx.weak_entity(), state.mod_texts.clone());
         let (own, beacon) = (paths.home.clone(), paths.beacon.clone());
+        let programs = launch::programs(&own);
         let mut this = Self {
             log: Log::load(&paths.data),
             runs: HashMap::new(),
@@ -427,7 +432,8 @@ impl Hub {
             background,
             shortcut_paused: false,
             shortcut_problem: None,
-            installed: launch::installed(&paths.home),
+            installed: launch::installed(&programs),
+            programs,
             settings_read: Stamp::at(&paths.settings),
             settings_mistaken: false,
             paths,

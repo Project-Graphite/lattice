@@ -1,12 +1,13 @@
 use super::desk::Desk;
 use super::handover::hand_over;
-use super::parts::{HubExt, Pressed, after, spawn_then, tip};
+use super::parts::{HubExt, Pressed, after, button, quiet, spawn_then, tip};
 
 use super::list::counted_problems;
 use super::palette::{Act, PaletteEvent};
 use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
 use super::saying::as_a_prompt;
 use super::session::PROMPT;
+use super::workspace::SetUpAgents;
 use super::{Hub, Open, icon};
 use crate::agents::background::Start;
 use crate::agents::options::{Choice, Picks, What};
@@ -875,6 +876,18 @@ impl Render for Asker {
                         cx,
                     ))
                 }
+                None if targets.is_empty() => this.child(
+                    h_flex()
+                        .gap_3()
+                        .child(quiet(13., "No agent is installed and turned on", cx))
+                        .child(button("set-up-agents", "Set up your agents").on_click(
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(PaletteEvent::Chosen(Act::Dispatch(Box::new(
+                                    SetUpAgents,
+                                ))));
+                            }),
+                        )),
+                ),
                 None => this.child(
                     v_flex().children(
                         targets

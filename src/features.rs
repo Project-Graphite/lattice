@@ -38,13 +38,7 @@ const PLAIN: Feature = Feature {
     actions: &[],
 };
 
-const fn sessions(
-    agent: Agent,
-    id: &'static str,
-    name: &'static str,
-    icon: IconName,
-    get: &'static str,
-) -> Feature {
+const fn sessions(agent: Agent, id: &'static str, name: &'static str, icon: IconName) -> Feature {
     Feature {
         id,
         name,
@@ -52,32 +46,18 @@ const fn sessions(
         icon,
         needs: "The agent installed on this PC",
         check: Check::Agent(agent),
-        get: Some(get),
         ..PLAIN
     }
 }
 
 pub const FEATURES: &[Feature] = &[
-    sessions(
-        Agent::Claude,
-        "claude",
-        "Claude Code",
-        IconName::Asterisk,
-        "https://code.claude.com/docs/en/setup",
-    ),
-    sessions(
-        Agent::Codex,
-        "codex",
-        "Codex",
-        IconName::Hexagon,
-        "https://developers.openai.com/codex/cli",
-    ),
+    sessions(Agent::Claude, "claude", "Claude Code", IconName::Asterisk),
+    sessions(Agent::Codex, "codex", "Codex", IconName::Hexagon),
     sessions(
         Agent::Antigravity,
         "antigravity",
         "Antigravity",
         IconName::Orbit,
-        "https://antigravity.google/download",
     ),
     Feature {
         id: "files",

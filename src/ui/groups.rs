@@ -4,7 +4,7 @@ use super::parts::{
     HubExt, Pressed, chevron, cross, dispatches, menu_item, one_line, opens, plural,
 };
 use super::session::SessionTab;
-use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup};
+use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup, SetUpAgents};
 use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, state_mark, tool};
 use crate::agents::Agent;
 use crate::files;
@@ -837,6 +837,9 @@ impl GroupsPanel {
                             folder: folder.clone(),
                         },
                     ))
+                })
+                .when(hub.read(cx).has_no_agent(), |menu| {
+                    menu.menu("Set up your agents", Box::new(SetUpAgents))
                 })
                 .separator()
                 .item(menu_item(

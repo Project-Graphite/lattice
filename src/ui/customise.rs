@@ -3,12 +3,13 @@ mod added;
 use super::controls::{columns, sections, ticks, toggle};
 use super::customised::{Item, ModPart, mod_icon};
 use super::parts::{
-    HubExt, ask_for_folders, button, confirm, headline, one_line, picks, quiet, small_button,
-    spawn_then, tinted,
+    HubExt, ask_for_folders, button, confirm, dispatches, headline, one_line, picks, quiet,
+    small_button, spawn_then, tinted,
 };
 use super::preferences::look::LookSettings;
 use super::preferences::wanted;
-use super::workspace::ResetLayout;
+use super::welcome::offer;
+use super::workspace::{ResetLayout, SetUpAgents};
 use super::{Hub, Open, heading, icon, lasted, now_ms, segments, setting, tool};
 use crate::agents::Agent;
 use crate::agents::options::Picks;
@@ -340,7 +341,13 @@ impl Customise {
         let found = self.found.as_ref()?;
         let (label, address) = match feature.check {
             Check::Agent(agent) if !hub.is_installed(agent) => {
-                (format!("Get {}", feature.name), feature.get?.to_owned())
+                return Some(
+                    button(
+                        SharedString::from(format!("get-{}", feature.id)),
+                        "Set it up",
+                    )
+                    .on_click(dispatches(SetUpAgents)),
+                );
             }
             Check::Git if !found.git => ("Get Git".to_owned(), feature.get?.to_owned()),
             Check::Slate | Check::Duet
@@ -1500,7 +1507,7 @@ impl Customise {
                     .child(v_flex()
                     .child(setting("Agent").map(|this| match agent {
                         Some(agent) => this.child(segments(&options, agent, cx, pick_agent)),
-                        None => this.child(note("No agent is installed and turned on", cx)),
+                        None => this.child(offer("No agent is installed and turned on", cx)),
                     }))
                     .child(setting("What to change").child(segments(
                         &[

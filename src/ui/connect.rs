@@ -133,18 +133,22 @@ impl Connect {
         .detach();
     }
 
-    fn offered<'a>(&'a self, hub: &Hub) -> Vec<&'a Agent> {
-        if !hub.on("beacon") || !hub.settings.beacon_inside {
-            return Vec::new();
-        }
-        self.agents
-            .iter()
-            .filter(|agent| {
-                let known = agent.who.agent();
-                known.is_some_and(|known| hub.agents().any(|agent| agent == known))
-                    && agent.can_connect()
-                    && !hub.state.left_unconnected.contains(&agent.who.key())
-            })
+    pub fn is_read(&self, hub: &Hub) -> bool {
+        !self.agents.is_empty() || !hub.connects() || !accounts::is_own(&self.home)
+    }
+
+    pub fn connectable<'a>(&'a self, hub: &'a Hub) -> impl Iterator<Item = &'a Agent> {
+        self.agents.iter().filter(|agent| {
+            let known = agent.who.agent();
+            hub.connects()
+                && known.is_some_and(|known| hub.agents().any(|agent| agent == known))
+                && agent.can_connect()
+        })
+    }
+
+    fn offered<'a>(&'a self, hub: &'a Hub) -> Vec<&'a Agent> {
+        self.connectable(hub)
+            .filter(|agent| !hub.state.left_unconnected.contains(&agent.who.key()))
             .collect()
     }
 }

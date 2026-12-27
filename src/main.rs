@@ -36,6 +36,7 @@ mod handed;
 #[cfg(target_os = "linux")]
 #[path = "linux/inotify.rs"]
 mod inotify;
+mod installing;
 mod live;
 mod local_history;
 mod log_text;
@@ -405,7 +406,11 @@ fn main() {
                     })
                     .detach();
                 }
-                cx.new(|cx| Workspace::new(hub, window, cx))
+                cx.new(|cx| {
+                    let mut workspace = Workspace::new(hub, window, cx);
+                    workspace.greet(window, cx);
+                    workspace
+                })
             })
             .detach_and_log_err(cx);
         });
