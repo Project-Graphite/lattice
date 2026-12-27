@@ -6,8 +6,9 @@ use merman::svg::{RenderResourcePolicy, ResourceLimitId, SvgPipeline, TextStyle}
 use merman::theme::{ThemeCompiler, ThemeSelection};
 use merman::{MermaidConfig, OperationControl, Renderer, SvgEnvironment, SvgRequest};
 use regex::{Captures, Regex};
-use roxmltree::Document;
+use roxmltree::{Document, Node};
 use serde_json::json;
+use std::borrow::Cow;
 use std::ptr;
 use std::sync::{Arc, LazyLock};
 use std::thread;
@@ -15,8 +16,11 @@ use std::time::Duration;
 
 const LONGEST: usize = 20_000;
 const DEEPEST: usize = 24;
+const BUSIEST: usize = 2_000;
+const THICKEST: f32 = 10.;
 const WIDEST: f32 = 4_000.;
 const LARGEST: f32 = 3_000_000.;
+const SHARPEST: f32 = 1_000_000.;
 const SMALLEST: i32 = 400;
 const TIME: Duration = Duration::from_secs(1);
 const STACK: usize = 16 << 20;
@@ -50,10 +54,52 @@ impl Drawn {
         let fitting = smaller.find(|image| wide(image) as f32 > width);
         fitting.unwrap_or(&self.images[0]).clone()
     }
+
+    pub fn cost(&self) -> usize {
+        let images = self.images.iter().filter_map(|image| image.as_bytes(0));
+        images.map(<[u8]>::len).sum::<usize>() + self.large.bytes().len()
+    }
 }
 
 fn hex(colour: Hsla) -> String {
     format!("#{:06X}", u32::from(Rgba::from(colour)) >> 8)
+}
+
+fn points(length: &str) -> Option<f32> {
+    length.trim_end_matches("px").parse().ok()
+}
+
+fn is_slow(name: &str, value: &str) -> bool {
+    match name {
+        "filter" | "isolation" | "mix-blend-mode" | "opacity" | "transform" => true,
+        "stroke-width" => points(value).is_none_or(|width| width > THICKEST),
+        "stroke-dasharray" if value != "none" => {
+            let dashes = value.split([',', ' ']).filter(|dash| !dash.is_empty());
+            let dashes = dashes.map(points).collect::<Option<Vec<_>>>();
+            dashes.is_none_or(|dashes| {
+                let whole = dashes.iter().sum::<f32>();
+                whole > 0. && whole < dashes.len() as f32
+            })
+        }
+        _ => false,
+    }
+}
+
+fn without_slow(style: &str) -> Cow<'_, str> {
+    static SLOW: LazyLock<Regex> = LazyLock::new(|| {
+        let names =
+            "filter|isolation|mix-blend-mode|opacity|stroke-dasharray|stroke-width|transform";
+        Regex::new(&format!(r"(^|[;{{\s])(({names})\s*:\s*([^;!}}]+))"))
+            .expect("the pattern is right")
+    });
+    SLOW.replace_all(style, |found: &Captures| {
+        let (before, whole, value) = (&found[1], &found[2], found[4].trim());
+        match &found[3] {
+            "opacity" if points(value) == Some(0.) => format!("{before}display:none"),
+            name if is_slow(name, value) => format!("{before}x-{whole}"),
+            _ => found[0].to_owned(),
+        }
+    })
 }
 
 struct Paints {
@@ -164,7 +210,7 @@ impl Paints {
                 .expect("the pattern is right")
         });
         COLOUR
-            .replace_all(style, |found: &Captures| {
+            .replace_all(&without_slow(style), |found: &Captures| {
                 match self.own(&found[2].to_ascii_lowercase(), &found[4], is_words) {
                     Some(colour) => format!("{}{}{}{colour}", &found[1], &found[2], &found[3]),
                     None => found[0].to_owned(),
@@ -195,7 +241,8 @@ impl Paints {
         let &[_, _, wide, high] = sides.as_slice() else {
             return None;
         };
-        if wide.max(high) > WIDEST || wide * high > LARGEST {
+        let parts = document.descendants().filter(Node::is_element).count();
+        if wide.max(high) > WIDEST || wide * high > LARGEST || parts > BUSIEST {
             return None;
         }
         let mut changes = Vec::new();
@@ -271,10 +318,12 @@ fn draw(source: &str, look: Look, time: Duration, renderer: &SvgRenderer) -> Opt
     let (svg, size) = paints.clean(drawn.svg())?;
     let svg = svg.into_bytes();
     let parsed = renderer.parse_svg(&svg).ok()?;
-    let mut images = vec![renderer.render_parsed(&parsed, 1.).ok()?];
-    while let Some(image) = images.last().filter(|image| wide(image) > SMALLEST) {
-        let halved = wide(image) as f32 / wide(&images[0]) as f32 / 2.;
-        images.push(renderer.render_parsed(&parsed, halved).ok()?);
+    let area = f32::from(size.width) * f32::from(size.height);
+    let mut scale = (SHARPEST / area).sqrt().min(1.);
+    let mut images = vec![renderer.render_parsed(&parsed, scale).ok()?];
+    while images.last().is_some_and(|image| wide(image) > SMALLEST) {
+        scale /= 2.;
+        images.push(renderer.render_parsed(&parsed, scale).ok()?);
     }
     Some(Drawn {
         images,
@@ -457,6 +506,55 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_takes_long_to_paint_is_left_out(cx: &mut TestAppContext) {
+        let ([look, _], renderer) = pens(cx);
+        let paints = Paints::of(look.ink);
+        for (asked, painted) in [
+            ("opacity:0.5", "x-opacity:0.5"),
+            ("opacity:0 !important", "display:none!important"),
+            (
+                "fill:none;filter: blur(9px)",
+                "fill:none;x-filter: blur(9px)",
+            ),
+            ("transform:scale(9)", "x-transform:scale(9)"),
+            ("isolation:isolate", "x-isolation:isolate"),
+            ("mix-blend-mode:hue", "x-mix-blend-mode:hue"),
+            ("fill-opacity:0.5", "fill-opacity:0.5"),
+            ("stroke-width:4px", "stroke-width:4px"),
+            ("stroke-width:11px", "x-stroke-width:11px"),
+            ("stroke-width:9em", "x-stroke-width:9em"),
+            ("stroke-dasharray:none", "stroke-dasharray:none"),
+            ("stroke-dasharray:0", "stroke-dasharray:0"),
+            ("stroke-dasharray:5 5", "stroke-dasharray:5 5"),
+            (
+                "stroke-dasharray:0 0 2 2 2 4",
+                "stroke-dasharray:0 0 2 2 2 4",
+            ),
+            ("stroke-dasharray:0.9", "x-stroke-dasharray:0.9"),
+            ("stroke-dasharray:1%", "x-stroke-dasharray:1%"),
+        ] {
+            assert_eq!(paints.style(asked, false), painted);
+        }
+        let link = |link: &str, style: &str| {
+            let source = format!("flowchart LR\nA {link} B\n{style}");
+            drawn(source, look, renderer.clone()).unwrap()
+        };
+        let pixels = |drawn: &Drawn| drawn.images[0].as_bytes(0).unwrap().to_vec();
+        let solid = pixels(&link("-->", ""));
+        let slow = "stroke-dasharray:0.001,filter:blur(9px),transform:scale(9),opacity:0.5";
+        let slow = link(
+            "-->",
+            &format!("classDef default {slow}\nlinkStyle 0 {slow}"),
+        );
+        assert!(pixels(&slow) == solid);
+        assert!(pixels(&link("-.->", "")) != solid);
+        assert_ne!(
+            pixels(&link("-->", "linkStyle 0 stroke-dasharray:5 5")),
+            solid
+        );
+    }
+
+    #[gpui_kit::test]
     fn what_cannot_be_drawn_gives_nothing(cx: &mut TestAppContext) {
         let ([look, _], renderer) = pens(cx);
         let many =
@@ -467,6 +565,18 @@ mod tests {
             let opened = many(deep, &|at| format!("subgraph s{at}\n"));
             flow(opened + "A\n" + &"end\n".repeat(deep))
         };
+        let linked = |most: usize| {
+            let row = |side: &str| {
+                (0..most)
+                    .map(|at| format!("{side}{at}"))
+                    .collect::<Vec<_>>()
+            };
+            flow(
+                [row("a"), row("b")]
+                    .map(|row| row.join(" & "))
+                    .join(" --> "),
+            )
+        };
         for (what, source) in [
             ("long", noted(LONGEST)),
             (
@@ -474,6 +584,7 @@ mod tests {
                 flow(many(9, &|at| format!("{at} --> {}\n", at + 1))),
             ),
             ("deep", nested(DEEPEST)),
+            ("busy", linked(12)),
         ] {
             assert!(drawn(source, look, renderer.clone()).is_some(), "{what}");
         }
@@ -490,6 +601,7 @@ mod tests {
             ),
             ("too deep", nested(DEEPEST + 1)),
             ("much too deep", nested(900)),
+            ("too busy", linked(24)),
             ("too slow", flow(format!("A[{}]", "plum ".repeat(3_900)))),
             (
                 "brackets",

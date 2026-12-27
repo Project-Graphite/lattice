@@ -14,11 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(super) const MERMAID: &str = "mermaid";
+const ROOM: usize = 64 << 20;
 
 #[derive(Default)]
 struct Diagram {
+    at: usize,
     near: usize,
-    fails: bool,
+    refused: Option<(Look, usize)>,
     size: Option<Size<Pixels>>,
     drawn: Option<(Arc<Drawn>, Look)>,
 }
@@ -35,6 +37,10 @@ impl Diagram {
     fn drawn_for(&self, look: Look) -> Option<&Arc<Drawn>> {
         let (drawn, seen) = self.drawn.as_ref()?;
         (*seen == look).then_some(drawn)
+    }
+
+    fn held(&self) -> usize {
+        self.drawn.as_ref().map_or(0, |(drawn, _)| drawn.cost())
     }
 }
 
@@ -67,13 +73,20 @@ impl Diagrams {
         self.changes += 1;
     }
 
+    fn room(&self) -> usize {
+        ROOM - self.known.values().map(Diagram::held).sum::<usize>()
+    }
+
     fn next(&self, look: Look) -> Option<SharedString> {
+        let room = self.room();
         let wanted = self.known.iter().filter(|(code, diagram)| {
-            let is_seen = diagram.near > 0 && self.pictures.contains(*code);
-            !diagram.fails
-                && (diagram.size.is_none() || is_seen && diagram.drawn_for(look).is_none())
+            let is_refused = |(seen, cost)| seen == look && cost > room;
+            diagram.near > 0
+                && !diagram.refused.is_some_and(is_refused)
+                && diagram.drawn_for(look).is_none()
+                && !self.is_turned(code)
         });
-        let (code, _) = wanted.max_by_key(|(_, diagram)| diagram.near)?;
+        let (code, _) = wanted.min_by_key(|(_, diagram)| diagram.at)?;
         Some(code.clone())
     }
 }
@@ -95,7 +108,13 @@ pub(super) fn near(
     window.use_keyed_state(("near", files::hashed(code)), cx, |_, cx| {
         let (this, code) = (this.clone(), code.clone());
         this.update(cx, |this, _| {
-            this.diagrams.known.entry(code.clone()).or_default().near += 1;
+            let known = &mut this.diagrams.known;
+            let at = known.len();
+            let first = || Diagram {
+                at,
+                ..Diagram::default()
+            };
+            known.entry(code.clone()).or_insert_with(first).near += 1;
         })
         .ok();
         cx.on_release(move |_: &mut Subscription, cx| {
@@ -104,6 +123,7 @@ pub(super) fn near(
                     diagram.near -= 1;
                     if diagram.near == 0 {
                         diagram.let_go(cx);
+                        cx.notify();
                     }
                 }
             })
@@ -149,13 +169,16 @@ impl SessionTab {
         look: Look,
         cx: &mut Context<Self>,
     ) {
+        let room = self.diagrams.room();
         let Some(diagram) = self.diagrams.known.get_mut(code) else {
             return;
         };
+        let cost = drawn.as_ref().map_or(usize::MAX, Drawn::cost);
+        let drawn = drawn.filter(|_| cost <= room + diagram.held());
         diagram.let_go(cx);
         let size = drawn.as_ref().map(|drawn| drawn.size);
         let was = std::mem::replace(&mut diagram.size, size);
-        diagram.fails = drawn.is_none();
+        diagram.refused = drawn.is_none().then_some((look, cost));
         diagram.drawn = drawn
             .filter(|_| diagram.near > 0)
             .map(|drawn| (Arc::new(drawn), look));
@@ -182,8 +205,8 @@ impl SessionTab {
     }
 
     fn enlarge_diagram(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let known = self.diagrams.known.get(code);
-        if let Some((drawn, _)) = known.and_then(|diagram| diagram.drawn.as_ref()) {
+        let (known, look) = (self.diagrams.known.get(code), self.diagram_look(cx));
+        if let Some(drawn) = known.and_then(|diagram| diagram.drawn_for(look)) {
             let large = drawn.large.clone();
             self.open_large(vec![Arc::new(large.bytes().to_vec())], 0, large, window, cx);
         }
@@ -412,7 +435,12 @@ mod tests {
         let is_code = |tab: &SessionTab| tab.diagrams.pictures.is_empty();
         told.until(|cx| {
             tab.read_with(cx, |tab, _| {
-                is_code(tab) && tab.diagrams.known.values().all(|diagram| diagram.fails)
+                is_code(tab)
+                    && tab
+                        .diagrams
+                        .known
+                        .values()
+                        .all(|diagram| diagram.refused.is_some())
             })
         });
         end(told, tab);
@@ -493,6 +521,89 @@ mod tests {
             tab.read_with(cx, look)
                 .is_some_and(|look| look.text == text)
         });
+        let opens = |told: &mut Told| {
+            told.cx.update(|window, cx| {
+                tab.update(cx, |tab, cx| {
+                    tab.enlarge_diagram(STEPS, window, cx);
+                    tab.gallery.is_some()
+                })
+            })
+        };
+        told.cx
+            .update(|_, cx| theme::set((ThemeName::Graphite, Appearance::Light), cx));
+        assert!(!opens(&mut told));
+        let now = told.cx.update(|_, cx| ink(cx));
+        told.until(|cx| {
+            tab.read_with(cx, look)
+                .is_some_and(|look| std::ptr::eq(look.ink, now))
+        });
+        assert!(opens(&mut told));
+        end(told, tab);
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_holds_no_more_diagrams_than_there_is_room_for(cx: &mut TestAppContext) {
+        let codes = [0, 1, 2, 3, 4].map(|tree| {
+            let messages =
+                vec![format!("    A->>B: Plums of tree {tree} are ready to be picked"); 60];
+            SharedString::from(format!("sequenceDiagram\n{}", messages.join("\n")))
+        });
+        let answer = |codes: &[SharedString]| {
+            let blocks = codes.iter().map(|code| block(MERMAID, code));
+            Entry::Reply(blocks.collect::<Vec<_>>().join("\n\n"))
+        };
+        let (mut told, tab) = answered("diagram-room", [answer(&codes)], cx);
+        let held = |tab: &SessionTab| codes.each_ref().map(|code| picture(tab, code).is_some());
+        let is_settled = |tab: &SessionTab, cx: &App| {
+            let diagrams = &tab.diagrams;
+            diagrams.known.len() == 5
+                && diagrams.drawing.is_none()
+                && diagrams.next(tab.diagram_look(cx)).is_none()
+        };
+        told.until(|cx| tab.read_with(cx, is_settled));
+        tab.read_with(told.cx, |tab, _| {
+            assert_eq!(held(tab), [true, true, true, false, false]);
+            for code in &codes {
+                let is_held = picture(tab, code).is_some();
+                assert_eq!(tab.diagrams.pictures.contains(code), is_held);
+                assert!(!tab.diagrams.is_turned(code));
+            }
+        });
+        tab.update(told.cx, |tab, cx| {
+            *tab.conversation.entries.last_mut().unwrap() = answer(&codes[2..]);
+            tab.list.remeasure();
+            cx.notify();
+        });
+        told.until(|cx| tab.read_with(cx, |tab, _| held(tab) == [false, false, true, true, true]));
+        end(told, tab);
+    }
+
+    #[gpui_kit::test]
+    fn a_diagram_that_failed_is_drawn_again_in_another_look(cx: &mut TestAppContext) {
+        let wide = format!("sequenceDiagram\n    A->>B: {}", vec!["plum"; 90].join(" "));
+        let (mut told, tab) = answered("diagram-again", [], cx);
+        let write = |larger: f32, told: &mut Told| {
+            told.hub.update(told.cx, |hub, cx| {
+                hub.settings.conversation_text_size += larger;
+                cx.notify();
+            });
+            told.cx.run_until_parked();
+        };
+        write(8., &mut told);
+        tab.update(told.cx, |tab, cx| {
+            let answer = Entry::Reply(block(MERMAID, &wide));
+            tab.conversation.entries.push(answer);
+            tab.arrange();
+            cx.notify();
+        });
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                let mut known = tab.diagrams.known.values();
+                known.any(|diagram| diagram.refused.is_some())
+            })
+        });
+        write(-8., &mut told);
+        told.until(|cx| tab.read_with(cx, |tab, _| picture(tab, &wide).is_some()));
         end(told, tab);
     }
 
