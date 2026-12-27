@@ -1,5 +1,5 @@
 use super::background::Job;
-use super::{Agent, Origin, SessionRecord};
+use super::{Agent, Origin, SessionRecord, accounts};
 use crate::files;
 use crate::settings::Settings;
 use crate::status_line;
@@ -109,7 +109,7 @@ fn launch(
         .then(|| {
             let own = match inside {
                 Some((distro, _)) => wsl::home_of(&distro)?.1.join(".claude"),
-                None => account.map_or_else(|| home.join(".claude"), Path::to_owned),
+                None => account.map_or_else(|| accounts::claude_home(home), Path::to_owned),
             };
             status_line::args(cwd.as_deref(), &own, given)
         })
@@ -122,12 +122,19 @@ fn launch(
         .chain(status_line.into_iter().flatten())
         .chain(given.iter().cloned())
         .collect();
-    let mut launch = call(agent, args, cwd, home)?;
+    Ok(with_account(call(agent, args, cwd, home)?, account))
+}
+
+fn with_account(mut launch: Launch, account: Option<&Path>) -> Launch {
     if let Some(folder) = account {
         let folder = folder.to_string_lossy().into_owned();
         launch.env.insert("CLAUDE_CONFIG_DIR".to_owned(), folder);
     }
-    Ok(launch)
+    launch
+}
+
+fn account_of(session: &SessionRecord, home: &Path) -> Option<PathBuf> {
+    accounts::claude_of(home, &session.transcript).filter(|_| session.agent == Agent::Claude)
 }
 
 pub fn call(
@@ -250,12 +257,9 @@ fn started_beside(session: &SessionRecord, args: Vec<&str>, home: &Path) -> Resu
     if let Some(cwd) = session.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
         return Err(format!("{} no longer exists", cwd.display()));
     }
-    call(
-        session.agent,
-        args.into_iter().map(str::to_owned).collect(),
-        session.cwd.clone(),
-        home,
-    )
+    let args = args.into_iter().map(str::to_owned).collect();
+    let launch = call(session.agent, args, session.cwd.clone(), home)?;
+    Ok(with_account(launch, account_of(session, home).as_deref()))
 }
 
 pub fn branch(session: &SessionRecord, more: &[&str], home: &Path) -> Result<Launch, String> {
@@ -306,11 +310,19 @@ pub fn powershell_quoted(text: &str) -> String {
     quoted + "'"
 }
 
-pub fn resume_command(session: &SessionRecord) -> String {
-    let program = command_name(session.agent);
+pub fn resume_command(session: &SessionRecord, home: &Path) -> String {
+    let command = [&[command_name(session.agent)], &resume_args(session)[..]].concat();
+    let command = command.join(" ");
     typed_in(
         session.cwd.as_deref(),
-        format!("{program} {}", resume_args(session).join(" ")),
+        match account_of(session, home) {
+            Some(folder) => {
+                let folder = system::quoted(&folder.to_string_lossy());
+                let set = if cfg!(windows) { "$env:" } else { "export " };
+                format!("{set}CLAUDE_CONFIG_DIR={folder}; {command}")
+            }
+            None => command,
+        },
     )
 }
 
@@ -394,7 +406,7 @@ fn continued(
         session.agent,
         &[&resume_args(session)[..], then].concat(),
         session.cwd.clone(),
-        None,
+        account_of(session, home).as_deref(),
         settings,
         home,
     )
@@ -486,7 +498,7 @@ mod tests {
             r"'C:\it'\''s'"
         };
         assert_eq!(
-            resume_command(&record),
+            resume_command(&record, Path::new("")),
             format!("cd {quoted}; codex resume abc")
         );
         assert_eq!(powershell_quoted(r"C:\it’s"), r"'C:\it’’s'");
@@ -541,7 +553,7 @@ mod tests {
             ["-d", "Ubuntu", "--cd", "/home/me/my app"]
         );
         assert_eq!(
-            resume_command(&record),
+            resume_command(&record, Path::new("")),
             "wsl -d Ubuntu --cd '/home/me/my app' -- bash -lic 'claude --resume abc'"
         );
     }

@@ -1,3 +1,4 @@
+use crate::agents::accounts;
 use crate::agents::limits::{self, Limits};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{Agent, Left};
@@ -180,13 +181,14 @@ impl Watcher {
                             ControlClient::connect(&beacon).and_then(ControlClient::subscribe)
                     {
                         let source = host.source();
+                        let own_name = accounts::claude_own_name(&home);
                         let mut notices = Vec::new();
                         for reply in replies.map_while(Result::ok).take_while(|_| host.listens()) {
                             notices.extend(reply.notices);
                             if let Some(snapshot) = reply.snapshot {
                                 let next = Live {
                                     notices: notices.clone(),
-                                    ..from_beacon(snapshot, source)
+                                    ..from_beacon(snapshot, source, own_name.as_deref())
                                 };
                                 publish(next, &mut last, &outbox);
                             }
@@ -245,7 +247,7 @@ fn publish(next: Live, last: &mut Live, outbox: &Mailbox<Live>) {
     }
 }
 
-fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
+fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>) -> Live {
     let [sessions, hidden] = [false, true].map(|dismissed| {
         let mut sessions = snapshot
             .sessions
@@ -253,7 +255,7 @@ fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
             .filter(|session| {
                 session.state != SessionState::Ended && session.dismissed == dismissed
             })
-            .map(live_session)
+            .map(|session| live_session(session, own_name))
             .collect::<Vec<_>>();
         sort(&mut sessions);
         sessions
@@ -275,7 +277,7 @@ fn from_beacon(snapshot: Snapshot, source: Source) -> Live {
     }
 }
 
-fn live_session(session: &Session) -> LiveSession {
+fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
     let state = match session.state {
         SessionState::Stalled if session.overlays.background_tasks > 0 => SessionState::Working,
         state => state,
@@ -317,7 +319,8 @@ fn live_session(session: &Session) -> LiveSession {
         account: session
             .account
             .clone()
-            .filter(|account| !account.eq_ignore_ascii_case("default")),
+            .filter(|account| !account.eq_ignore_ascii_case("default"))
+            .filter(|account| own_name != Some(account)),
         since_ms: session
             .turn_started_ms
             .filter(|_| !resting)
@@ -457,7 +460,9 @@ pub fn in_wsl(distro: &str, home: &Path) -> Vec<LiveSession> {
 
 pub fn last_words(home: &Path, id: &str, activity: Activity) -> Option<String> {
     let name = format!("{id}.jsonl");
-    let path = files::entries(&home.join(".claude").join("projects"))
+    let path = accounts::claude_places(home, "projects")
+        .iter()
+        .flat_map(|projects| files::entries(projects))
         .map(|folder| folder.path().join(&name))
         .find(|path| path.is_file())?;
     let from = fs::metadata(&path).ok()?.len().saturating_sub(LAST_BYTES);
@@ -528,8 +533,9 @@ fn running(home: &Path) -> impl Iterator<Item = Running> {
 }
 
 fn recorded(home: &Path) -> impl Iterator<Item = Running> {
-    files::with_ending(&home.join(".claude").join("sessions"), "json")
+    accounts::claude_places(home, "sessions")
         .into_iter()
+        .flat_map(|sessions| files::with_ending(&sessions, "json"))
         .filter_map(|path| files::json(&path))
 }
 
@@ -623,7 +629,7 @@ mod tests {
             let mut session = Session::new("a", 1);
             session.state = SessionState::Stalled;
             session.overlays.background_tasks = background_tasks;
-            let live = live_session(&session);
+            let live = live_session(&session, None);
             (live.activity, live.beacon.unwrap().needs)
         };
         assert_eq!(told(2), (Activity::Working, None));

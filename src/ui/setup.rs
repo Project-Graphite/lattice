@@ -6,7 +6,7 @@ use super::saying::Message;
 use super::session::{SessionTab, standing};
 use super::{Hub, Open, heading, motion, segments, tool, wanted};
 use crate::agents::Agent;
-use crate::agents::limits::claude_accounts;
+use crate::agents::accounts;
 use crate::files;
 use crate::setup::{self, Act, Form, Kind, Part, Place, Row, Setup};
 use crate::theme::{corner, ink};
@@ -248,10 +248,10 @@ impl SetupPage {
             .chain(folders)
             .collect();
         self.look_at_session(cx);
-        let accounts = claude_accounts(&self.place.home).into_iter();
+        let accounts = accounts::claude(&self.place.home).into_iter();
         self.accounts = accounts
             .map(|account| match account.name {
-                Some(name) => (name, account.config.parent().map(PathBuf::from)),
+                Some(name) => (name, Some(account.folder)),
                 None => ("Yours".to_owned(), None),
             })
             .collect();

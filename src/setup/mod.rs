@@ -433,6 +433,16 @@ fn is_safe_for_cmd(arg: &str) -> bool {
     !arg.contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'])
 }
 
+pub fn trust_in_codex(home: &Path, helper: &Path) -> Result<(), String> {
+    let place = Place {
+        agent: Agent::Codex,
+        folder: home.to_owned(),
+        account: None,
+        home: home.to_owned(),
+    };
+    codex::trust(&place, helper)
+}
+
 impl Place {
     fn call(&self, args: &[&str], given: &[&str]) -> Result<Launch, String> {
         let owned = args.iter().chain(given).map(|&arg| arg.to_owned());

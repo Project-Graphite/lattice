@@ -4,7 +4,7 @@ use crate::ui::parts::HubExt;
 
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
-use crate::agents::{Agent, codex, launch, options};
+use crate::agents::{Agent, accounts, codex, launch, options};
 use crate::alerts::{self, FINISHED, risky_script};
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
@@ -1376,7 +1376,7 @@ impl SessionTab {
                     Some((distro, _)) => wsl::home_of(&distro).map(|(_, home)| home),
                     None => Some(self.hub.read(cx).paths.home.clone()),
                 };
-                let prompts = home.unwrap_or_default().join(".codex").join("prompts");
+                let prompts = accounts::codex_home(&home.unwrap_or_default()).join("prompts");
                 let codex = Codex::new(id, place, prompts);
                 (Agent::Codex, rpc::connect(launch, codex))
             }

@@ -1,118 +1,33 @@
-use super::parts::{HubExt, ask_for_folders, button, picks, quiet, spawn_then};
+use super::connect::{Connect, plan_box};
+use super::parts::{HubExt, after, ask_for_folders, button, picks, quiet, spawn_then};
 use super::preferences::wanted;
 use super::{Hub, agent_icon, icon, segments, setting, settings_row, settings_section};
 use crate::away::{self, Service};
 use crate::beacon::{self, Source};
+use crate::connecting::{Agent, Who};
 use crate::live::Live;
 use crate::settings::Settings;
-use crate::theme::{corner, ink, mono};
-use beacon_cli::doctor::{self, HooksState, HooksStatus};
-use beacon_cli::integrations::Integration;
-use beacon_cli::{accounts, installer};
-use beacon_core::Provider;
+use crate::theme::{corner, ink};
+use beacon_cli::doctor::HooksState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::*;
-use std::path::{Path, PathBuf};
-
-#[derive(Clone, Debug, PartialEq)]
-enum Who {
-    Claude(String),
-    Other(Provider),
-}
-
-impl Who {
-    fn agent(&self) -> Option<crate::agents::Agent> {
-        match self {
-            Self::Claude(_) => Some(crate::agents::Agent::Claude),
-            Self::Other(Provider::Codex) => Some(crate::agents::Agent::Codex),
-            Self::Other(Provider::Antigravity) => Some(crate::agents::Agent::Antigravity),
-            Self::Other(_) => None,
-        }
-    }
-
-    fn change(&self, connect: bool, apply: bool) -> Result<String, String> {
-        match self {
-            Self::Claude(account) => {
-                let paths = accounts::claude_paths(None, Some(account))?;
-                if connect {
-                    installer::install(&paths, apply)
-                } else {
-                    installer::uninstall(&paths, apply)
-                }
-            }
-            Self::Other(provider) => Integration::resolve(*provider)?.change(connect, apply),
-        }
-    }
-}
-
-struct Agent {
-    who: Who,
-    name: String,
-    status: HooksStatus,
-    added: Option<PathBuf>,
-}
-
-fn agents(home: &Path) -> Vec<Agent> {
-    let claude = accounts::views(beacon_core::accounts::list(home))
-        .into_iter()
-        .filter(|view| view.shared_with.is_none())
-        .filter_map(|view| {
-            let name = view.account.name;
-            let folder = view.account.custom.then_some(view.account.config_dir);
-            let paths = accounts::claude_paths(None, Some(&name)).ok()?;
-            Some(Agent {
-                name: if name.eq_ignore_ascii_case("default") {
-                    "Claude Code".to_owned()
-                } else {
-                    format!("Claude Code, {name}")
-                },
-                status: doctor::hooks_status(&paths),
-                added: folder,
-                who: Who::Claude(name),
-            })
-        });
-    let others = [
-        (Provider::Codex, "Codex"),
-        (Provider::Antigravity, "Antigravity"),
-        (Provider::Copilot, "GitHub Copilot"),
-    ]
-    .into_iter()
-    .filter_map(|(provider, name)| {
-        Some(Agent {
-            who: Who::Other(provider),
-            name: name.to_owned(),
-            status: Integration::resolve(provider).ok()?.status(),
-            added: None,
-        })
-    });
-    claude.chain(others).collect()
-}
-
-fn plan_text(report: &str) -> String {
-    report
-        .lines()
-        .filter(|line| !line.starts_with("Nothing was changed."))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+use std::path::Path;
 
 const NO_TOKEN: &str = "Only if the address needs one";
 
 pub struct BeaconSettings {
     hub: Entity<Hub>,
-    agents: Vec<Agent>,
+    connect: Entity<Connect>,
     plan: Option<(Who, bool, String)>,
-    changing: bool,
     away: Result<away::Settings, String>,
     url: Entity<InputState>,
     token: Entity<InputState>,
     testing: bool,
     setting_up: bool,
-    _reading: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,8 +53,11 @@ impl BeaconSettings {
                     NO_TOKEN
                 })
         });
-        let mut this = Self {
+        let connect = hub.read(cx).connect.clone();
+        connect.update(cx, |connect, cx| connect.read(cx));
+        Self {
             _subscriptions: vec![
+                cx.observe(&connect, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&url, window, |this, url, event, window, cx| {
                     if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         let typed = url.read(cx).value().trim().to_owned();
@@ -166,27 +84,14 @@ impl BeaconSettings {
                 }),
             ],
             hub,
-            agents: Vec::new(),
+            connect,
             plan: None,
-            changing: false,
             away,
             url,
             token,
             testing: false,
             setting_up: false,
-            _reading: None,
-        };
-        this.read_agents(cx);
-        this
-    }
-
-    fn read_agents(&mut self, cx: &mut Context<Self>) {
-        let home = self.hub.read(cx).paths.beacon.clone();
-        let reading = async move { agents(&home) };
-        self._reading = Some(spawn_then(cx, reading, |this, agents, cx| {
-            this.agents = agents;
-            cx.notify();
-        }));
+        }
     }
 
     fn change_folders(
@@ -195,7 +100,10 @@ impl BeaconSettings {
         cx: &mut Context<Self>,
     ) {
         match change(&self.hub.read(cx).paths.beacon.clone()) {
-            Ok(()) => self.read_agents(cx),
+            Ok(()) => {
+                self.connect.update(cx, |connect, cx| connect.read(cx));
+                self.hub.read(cx).indexer.refresh();
+            }
             Err(problem) => self.hub.fail(problem, cx),
         }
     }
@@ -214,29 +122,24 @@ impl BeaconSettings {
         });
     }
 
-    fn change(&mut self, who: Who, connect: bool, apply: bool, cx: &mut Context<Self>) {
-        self.changing = true;
-        cx.notify();
-        let changing = {
-            let who = who.clone();
-            async move { who.change(connect, apply) }
-        };
-        spawn_then(cx, changing, move |this, changed, cx| {
-            this.changing = false;
-            this.plan = None;
-            match changed {
-                Ok(report) if !apply => {
-                    this.plan = Some((who, connect, plan_text(&report)));
-                }
-                Ok(_) => {
-                    this.hub.read(cx).watcher.wake();
-                    this.read_agents(cx);
-                }
+    fn ask(&mut self, who: Who, connect: bool, cx: &mut Context<Self>) {
+        let asking = self
+            .connect
+            .update(cx, |this, cx| this.ask(who.clone(), connect, cx));
+        after(asking, cx, move |this, plan, cx| {
+            match plan {
+                Ok(plan) => this.plan = Some((who, connect, plan)),
                 Err(problem) => this.hub.fail(problem, cx),
             }
             cx.notify();
         })
         .detach();
+    }
+
+    fn change(&mut self, who: Who, connect: bool, cx: &mut Context<Self>) {
+        self.plan = None;
+        self.connect
+            .update(cx, |this, cx| this.change(vec![who], connect, cx));
     }
 
     fn change_away(&mut self, change: impl FnOnce(&mut away::Settings), cx: &mut Context<Self>) {
@@ -292,23 +195,18 @@ impl BeaconSettings {
 
     fn agent(&self, at: usize, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (label, connect) = match agent.status.state {
+            HooksState::Installed if !agent.is_trusted => ("Trust", true),
             HooksState::Installed => ("Disconnect", false),
             HooksState::NotInstalled => ("Connect", true),
             HooksState::NeedsRepair => ("Repair", true),
         };
         let about = match agent.status.state {
-            HooksState::Installed if agent.who == Who::Other(Provider::Codex) => {
-                "Connected. Trust it once in Codex with /hooks".to_owned()
+            HooksState::Installed if !agent.is_trusted => {
+                "Connected, but Codex does not trust it yet".to_owned()
             }
             HooksState::Installed => "Connected".to_owned(),
             HooksState::NotInstalled => "Not connected".to_owned(),
-            HooksState::NeedsRepair
-                if agent
-                    .status
-                    .problems
-                    .iter()
-                    .any(|problem| problem.starts_with("disableAllHooks")) =>
-            {
+            HooksState::NeedsRepair if agent.turns_hooks_off() => {
                 "Its settings turn every hook off with disableAllHooks".to_owned()
             }
             HooksState::NeedsRepair => "Connected, but incomplete or out of date".to_owned(),
@@ -342,9 +240,9 @@ impl BeaconSettings {
             }))
             .child(
                 button(("connect", at), label)
-                    .disabled(self.changing)
+                    .disabled(self.connect.read(cx).changing)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(who.clone(), connect, false, cx);
+                        this.ask(who.clone(), connect, cx);
                     })),
             )
     }
@@ -364,24 +262,15 @@ impl BeaconSettings {
                 "This is what changes. The file is backed up first.",
                 cx,
             ))
-            .child(
-                div()
-                    .id("plan")
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .font_family(mono(cx))
-                    .text_size(px(11.5))
-                    .child(text.to_owned()),
-            )
+            .child(plan_box("plan", text.to_owned(), cx))
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         button("apply", if connect { "Connect" } else { "Disconnect" })
                             .primary()
-                            .loading(self.changing)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change(who.clone(), connect, true, cx);
+                                this.change(who.clone(), connect, cx);
                             })),
                     )
                     .child(button("cancel", "Cancel").ghost().on_click(cx.listener(
@@ -464,10 +353,11 @@ impl BeaconSettings {
         let hub = self.hub.read(cx);
         let running = hub.live.source != Source::Files;
         let whereabouts = whereabouts(&hub.live, &hub.settings, &hub.paths.beacon);
-        let agents = if wanted::setting("Connected agents", cx) {
-            self.agents.as_slice()
+        let agents = self.connect.read(cx).agents.clone();
+        let shown = if wanted::setting("Connected agents", cx) {
+            agents.len()
         } else {
-            &[]
+            0
         };
         settings_section("Beacon", cx)
             .child(setting("Beacon runs").about(whereabouts).child(icon(
@@ -478,16 +368,22 @@ impl BeaconSettings {
                 },
                 14.,
             )))
-            .children(agents.iter().enumerate().flat_map(|(at, agent)| {
-                let plan = self
-                    .plan
-                    .as_ref()
-                    .filter(|(who, ..)| *who == agent.who)
-                    .map(|(who, connect, text)| self.plan(who, *connect, text, cx));
-                [Some(self.agent(at, agent, cx)), plan]
-                    .into_iter()
-                    .flatten()
-            }))
+            .children(
+                agents
+                    .iter()
+                    .take(shown)
+                    .enumerate()
+                    .flat_map(|(at, agent)| {
+                        let plan = self
+                            .plan
+                            .as_ref()
+                            .filter(|(who, ..)| *who == agent.who)
+                            .map(|(who, connect, text)| self.plan(who, *connect, text, cx));
+                        [Some(self.agent(at, agent, cx)), plan]
+                            .into_iter()
+                            .flatten()
+                    }),
+            )
             .child(
                 setting("Another Claude folder").child(
                     button("add-claude", "Add folder")

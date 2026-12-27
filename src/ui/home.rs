@@ -1,4 +1,5 @@
 use super::cast::{self, Persona, Tones};
+use super::connect::card;
 use super::controls::columns;
 use super::desk::Desk;
 use super::groups::cards;
@@ -37,14 +38,16 @@ pub struct Home {
     focus: FocusHandle,
     pointer: Option<Point<Pixels>>,
     last_pointer: Point<Pixels>,
-    _observations: [Subscription; 2],
+    _observations: [Subscription; 3],
 }
 
 impl Home {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
+        let connect = hub.read(cx).connect.clone();
         Self {
             _observations: [
+                cx.observe(&connect, |_, _, cx| cx.notify()),
                 cx.observe_in(&hub, window, |this, _, window, cx| this.call(window, cx)),
                 cx.observe_in(&desk, window, |this, _, window, cx| this.call(window, cx)),
             ],
@@ -580,6 +583,7 @@ impl Render for Home {
         let recent = shows("overview-recent") && Agent::ALL.iter().any(|agent| hub.on(agent.key()));
         let groups = shows("overview-groups") && hub.on("groups");
         let table = shows("overview-table") && hub.on("table");
+        let connect = card(&hub.connect, hub, cx);
         let compact = look.compact == Some(true);
         let strength = glide(
             "glow",
@@ -626,6 +630,7 @@ impl Render for Home {
                     .when(shows("overview-start"), |this| {
                         this.child(rise("start", 0, self.start(room, cx)))
                     })
+                    .children(connect.map(|card| rise("connect", 1, card)))
                     .when(groups, |this| {
                         this.children(cards(&self.desk, cx).map(|cards| rise("groups", 1, cards)))
                     })

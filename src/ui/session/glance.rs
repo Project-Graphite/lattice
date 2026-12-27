@@ -1,6 +1,7 @@
 use super::SessionTab;
 use crate::agents::Agent;
-use crate::agents::limits::{Limits, claude_accounts};
+use crate::agents::accounts;
+use crate::agents::limits::Limits;
 use crate::direct::Offer;
 use crate::files;
 use crate::setup::{Kind, Place};
@@ -17,7 +18,6 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::cmp::Reverse;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Glance {
@@ -195,14 +195,13 @@ impl SessionTab {
         };
         let home = self.hub.read(cx).paths.home.clone();
         let named = self.account_name(cx).filter(|_| agent == Agent::Claude);
-        let accounts = claude_accounts(&home).into_iter();
+        let accounts = accounts::claude(&home).into_iter();
         let mut accounts = accounts.filter(|account| account.name.is_some());
         let running = accounts.find(|account| account.name == named);
         let place = Place {
             agent,
             folder: self.cwd.clone().unwrap_or(home.clone()),
-            account: { self.account.clone() }
-                .or_else(|| running?.config.parent().map(PathBuf::from)),
+            account: self.account.clone().or_else(|| Some(running?.folder)),
             home,
         };
         let session = self.id.clone();
