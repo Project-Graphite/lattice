@@ -72,7 +72,9 @@ struct Link {
 
 pub struct Tools(Rc<Link>);
 
-fn said(read: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> windows_core::Result<String> {
+pub(super) fn said(
+    read: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>,
+) -> windows_core::Result<String> {
     let mut text = PWSTR::null();
     read(&mut text)?;
     Ok(take_pwstr(text))

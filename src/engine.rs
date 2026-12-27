@@ -1,5 +1,7 @@
+mod extensions;
 mod tools;
 
+pub use extensions::extend;
 pub use tools::{Tools, on_inspect, on_tools_key};
 
 use crate::pictures;
@@ -11,8 +13,13 @@ use wry::{
 pub const OFFICE: &str = "http://office.localhost/";
 pub const TAKES_PICTURES: bool = true;
 pub const DOCKS_TOOLS: bool = true;
+pub const TAKES_EXTENSIONS: bool = true;
 
 pub fn begin() {}
+
+pub fn extensible(builder: WebViewBuilder) -> WebViewBuilder {
+    builder.with_browser_extensions_enabled(true)
+}
 
 pub fn prepared(builder: WebViewBuilder, theme: Theme) -> WebViewBuilder {
     builder

@@ -2,6 +2,8 @@ use super::parts::HubExt;
 use super::viewer::media::picture;
 use super::{Hub, HubEvent};
 use crate::browsers::{self, Installed, Saved};
+use crate::engine::TAKES_EXTENSIONS;
+use crate::extensions::{self, Extension, Kept};
 use crate::{pictures, settings};
 use gpui_kit::*;
 use std::collections::{BTreeSet, HashMap};
@@ -18,8 +20,32 @@ pub struct Browser {
     pub icon: Option<Arc<Image>>,
 }
 
+#[derive(Clone)]
+pub struct Addon {
+    pub extension: Extension,
+    pub icon: Option<Arc<Image>>,
+}
+
+impl From<Extension> for Addon {
+    fn from(extension: Extension) -> Self {
+        Self {
+            icon: extension
+                .icon
+                .as_ref()
+                .and_then(|icon| std::fs::read(icon).ok())
+                .and_then(picture),
+            extension,
+        }
+    }
+}
+
 pub struct Browsing {
     hub: Entity<Hub>,
+    pub found: Vec<(PathBuf, Addon)>,
+    pub addons: Vec<Addon>,
+    pub unfitted: Option<Kept>,
+    fitted: Option<BTreeSet<PathBuf>>,
+    is_fitting: bool,
     pub browsers: Vec<Browser>,
     from: BTreeSet<PathBuf>,
     chosen: Vec<Saved>,
@@ -95,9 +121,15 @@ impl Browsing {
             _settings: cx.subscribe(&hub, |this, _, event, cx| {
                 if matches!(event, HubEvent::SettingsChanged) {
                     this.read_chosen(cx);
+                    this.keep_extensions(cx);
                 }
             }),
             hub,
+            found: Vec::new(),
+            addons: Vec::new(),
+            unfitted: None,
+            fitted: None,
+            is_fitting: false,
             browsers: Vec::new(),
             from: BTreeSet::new(),
             chosen: Vec::new(),
@@ -106,7 +138,73 @@ impl Browsing {
             asked: BTreeSet::new(),
         };
         this.read_chosen(cx);
+        this.keep_extensions(cx);
         this
+    }
+
+    pub fn find_extensions(&mut self, cx: &mut Context<Self>) {
+        let finding = cx.background_spawn(async {
+            let browsers = browsers::installed();
+            extensions::installed(browsers.iter().flat_map(|browser| {
+                browser.profiles.iter().filter_map(|profile| {
+                    browsers::profile_folder(&browser.program, &profile.folder)
+                })
+            }))
+            .into_iter()
+            .map(|(source, extension)| (source, extension.into()))
+            .collect()
+        });
+        cx.spawn(async move |this, cx| {
+            let found = finding.await;
+            this.update(cx, |this, cx| {
+                this.found = found;
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    fn keep_extensions(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let wanted = hub.settings.extensions.clone();
+        if !TAKES_EXTENSIONS || self.is_fitting || self.fitted.as_ref() == Some(&wanted) {
+            return;
+        }
+        let folder = hub.paths.data.join("extensions");
+        self.is_fitting = true;
+        self.fitted = Some(wanted.clone());
+        let keeping = cx.background_spawn(async move {
+            let (kept, problem) = extensions::keep(&wanted, &folder);
+            let addons = kept.on.iter().cloned().map(Addon::from).collect();
+            (kept, addons, problem)
+        });
+        cx.spawn(async move |this, cx| {
+            let (kept, addons, problem) = keeping.await;
+            this.update(cx, |this, cx| {
+                this.is_fitting = false;
+                this.addons = addons;
+                this.unfitted = (kept != Kept::default()).then_some(kept);
+                if let Some(problem) = problem {
+                    this.hub.fail(problem, cx);
+                }
+                this.keep_extensions(cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    pub fn forget_extensions(&self, off: Vec<String>, cx: &mut Context<Self>) {
+        let folder = self.hub.read(cx).paths.data.join("extensions");
+        self.hub.update(cx, |hub, cx| {
+            hub.in_background(
+                move || {
+                    extensions::forget(&off, &folder)
+                        .map_err(|error| format!("An extension was not deleted: {error}"))
+                },
+                cx,
+            )
+        });
     }
 
     fn read_chosen(&mut self, cx: &mut Context<Self>) {

@@ -95,6 +95,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `start_page` | `true` | A new web tab shows the start page instead of your home page |
 | `home_page` | `"https://www.google.com"` | The address of your home page |
 | `suggest_from` | `[]` | The browser profiles whose bookmarks and history suggest addresses |
+| `extensions` | `[]` | The extensions of your browsers that also run in web tabs, each as its folder in the browser's profile. Windows only |
 | `strata_url` | `"https://strata.project-graphite.com"` | The address of your Strata |
 | `folders` | `[]` | Folders that come first in the list |
 | `workspaces.keep_apart` | `true` | A workspace shows only its own sessions, agents, groups, alerts and folders. With `false`, every workspace shows everything, unless you choose **Show only its own sessions** in its menu |
