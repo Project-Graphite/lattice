@@ -773,6 +773,7 @@ impl Workspace {
             }
             View::Strata(_) => "strata".into(),
             View::Table(_) => "table".into(),
+            View::SharedPage(view) => view.read(cx).key.clone(),
             View::Usage(_) => "usage".into(),
             View::Preferences(_) => "settings".into(),
             View::Customise(_) => "customise".into(),
@@ -1477,6 +1478,52 @@ mod tests {
             &mut window,
         );
         assert!(!is_shown(&mut window));
+        drop(shared);
+        close(workspace, window);
+        remove(folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_of_a_shared_mod_is_a_tab_while_the_mod_is_on(cx: &mut TestAppContext) {
+        let folder = folder("shared-page", cx);
+        let (workspace, mut window) = open(&folder, quiet(), State::default(), cx);
+        let shared = workspace.read_with(&window, |this, cx| this.hub.read(cx).shared.clone());
+        let lists = |mods: Vec<Listed>, window: &mut VisualTestContext| {
+            shared.update(window, |shared, cx| hears_of(shared, mods, cx));
+            window.run_until_parked();
+        };
+        lists(vec![dice()], &mut window);
+        let key = SharedString::from(Part::Widget.key("dice", "all"));
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.open(Open::SharedPage(key.clone()), window, cx);
+            this.open(Open::SharedPage(key.clone()), window, cx);
+            let sheet = Open::Sheet {
+                key: key.clone(),
+                with: Some("four".into()),
+            };
+            this.open(sheet, window, cx);
+        });
+        window.run_until_parked();
+        let pages = |window: &mut VisualTestContext| {
+            workspace.update_in(window, |this, window, cx| {
+                assert!(!this.shows(&key, window, cx));
+                let pages = this.tabs.iter();
+                pages
+                    .filter(|tab| matches!(tab.view, View::SharedPage(_)))
+                    .count()
+            })
+        };
+        assert_eq!(pages(&mut window), 1);
+        let sent = shared.read_with(&window, |shared, _| asked(shared));
+        assert_eq!(sent.last().unwrap().1["with"], "four");
+        lists(
+            vec![Listed {
+                on: false,
+                ..dice()
+            }],
+            &mut window,
+        );
+        assert_eq!(pages(&mut window), 0);
         drop(shared);
         close(workspace, window);
         remove(folder);
