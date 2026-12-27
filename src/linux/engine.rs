@@ -1,4 +1,5 @@
 use crate::extensions::Kept;
+use crate::mailbox::Mailbox;
 use std::io;
 use wry::{Theme, WebView, WebViewBuilder};
 
@@ -57,6 +58,10 @@ pub fn rest(_: &WebView, _: bool) -> wry::Result<()> {
     Ok(())
 }
 
+pub fn wake(_: &WebView, _: bool) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn stop(view: &WebView) -> Result<(), String> {
     view.evaluate_script("window.stop()")
         .map_err(|error| error.to_string())
@@ -65,6 +70,19 @@ pub fn stop(view: &WebView) -> Result<(), String> {
 pub fn open_tools(view: &WebView) -> Result<(), String> {
     view.open_devtools();
     Ok(())
+}
+
+pub fn run(
+    view: &WebView,
+    script: &str,
+    answers: Mailbox<Result<String, String>>,
+) -> Result<(), String> {
+    view.evaluate_script_with_callback(script, move |answer| answers.send(Ok(answer)))
+        .map_err(|error| error.to_string())
+}
+
+pub fn shoot(_: &WebView, _: Mailbox<Result<String, String>>) -> Result<(), String> {
+    Err("Lattice cannot take pictures of a page on Linux".to_owned())
 }
 
 pub fn picture(_: &WebView) -> io::Result<Vec<u8>> {

@@ -1040,6 +1040,7 @@ pub(super) mod tests {
     use crate::settings::{SavedPane, SavedTab, Settings};
     use crate::terminal::tests::waiting;
     use crate::theme;
+    use crate::ui::web_state::Shared;
     use crate::ui::workspace::layouts::Shape;
     use crate::ui::{Hub, Paths};
     use gpui_kit::component::Root;
@@ -1137,7 +1138,12 @@ pub(super) mod tests {
     }
 
     pub fn shut(window: &mut VisualTestContext) {
-        window.update(|window, _| window.remove_window());
+        window.update(|window, cx| {
+            window.remove_window();
+            if cx.has_global::<Shared>() {
+                cx.remove_global::<Shared>();
+            }
+        });
         window.run_until_parked();
     }
 

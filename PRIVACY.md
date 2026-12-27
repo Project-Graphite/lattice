@@ -42,7 +42,9 @@ wants to run first.
 
 Claude Code, Codex, Antigravity, Git, language servers and anything you start in a terminal are
 programs of their own. What they send, and to whom, is up to them and their own policies. Lattice does
-not add to it. When you continue a session in another agent, that agent reads the conversation so far.
+not add to it. In a live conversation Claude Code can read the terminals, open tabs, problems and web pages of its
+workspace through Lattice, by its own permission rules. What it reads becomes part of the conversation that it sends to
+its model. Private tabs are left out. When you continue a session in another agent, that agent reads the conversation so far.
 
 ## What Lattice reads
 
