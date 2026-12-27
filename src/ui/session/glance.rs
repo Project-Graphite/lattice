@@ -27,18 +27,18 @@ pub enum Glance {
 }
 
 const OWN: [(&str, &str); 12] = [
-    ("usage", "What is left of your plan"),
-    ("context", "What fills its context"),
-    ("status", "Its model, folder, account and servers"),
-    ("model", "Give it another model"),
-    ("effort", "How long it thinks"),
-    ("mcp", "Its MCP servers"),
-    ("plugins", "Its plugins"),
-    ("skills", "Its skills"),
-    ("hooks", "Its hooks"),
-    ("permissions", "What it may do without asking"),
-    ("memory", "The instructions it reads"),
-    ("sandbox", "What its commands can reach"),
+    ("usage", "Remaining plan limits"),
+    ("context", "Context usage"),
+    ("status", "Model, folder, account and servers"),
+    ("model", "Change model"),
+    ("effort", "Reasoning effort"),
+    ("mcp", "MCP servers"),
+    ("plugins", "Plugins"),
+    ("skills", "Skills"),
+    ("hooks", "Hooks"),
+    ("permissions", "Actions allowed without asking"),
+    ("memory", "Agent instructions"),
+    ("sandbox", "Sandbox access"),
 ];
 
 const PICKED: [&str; 2] = ["model", "effort"];
@@ -90,7 +90,7 @@ pub fn standing(state: &str) -> &'static str {
         "connected" => "Connected",
         "pending" => "Connecting",
         "failed" => "Did not connect",
-        "needs-auth" => "Needs you to sign in",
+        "needs-auth" => "Sign-in required",
         "disabled" => "Off",
         _ => "",
     }
@@ -230,7 +230,7 @@ impl SessionTab {
     fn usage(&self, cx: &App) -> Div {
         let plan = self.plan(cx);
         let unknown = plan.is_none().then(|| {
-            let words = "Nothing is known about what is left of this plan";
+            let words = "Remaining plan limits unavailable";
             quiet(12.5, words, cx)
         });
         let cost = self.cost(cx).map(|cost| {
@@ -246,7 +246,7 @@ impl SessionTab {
 
     fn filling(&self, cx: &mut Context<Self>) -> Div {
         let Some(fill) = self.fill(cx) else {
-            return quiet(12.5, "Nothing is in its context yet", cx);
+            return quiet(12.5, "No context yet", cx);
         };
         let kinds = shares(&self.direct.fills);
         let kinds = Some(kinds).filter(|kinds| !kinds.is_empty());
@@ -305,7 +305,7 @@ impl SessionTab {
             ("Context", Glance::Context),
             ("Status", Glance::Status),
         ];
-        let settings = small_button("glance-settings", format!("Settings of {}", agent.name()))
+        let settings = small_button("glance-settings", format!("{} settings", agent.name()))
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| this.open_setup(Kind::Account, cx)));
         Some(motion::rise(
@@ -331,7 +331,7 @@ impl SessionTab {
                         .child(div().flex_1())
                         .child(settings)
                         .child(
-                            tool("glance-close", IconName::Close, "Close this. Esc").on_click(
+                            tool("glance-close", IconName::Close, "Close (Esc)").on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.direct.glance = None;
                                     cx.notify();

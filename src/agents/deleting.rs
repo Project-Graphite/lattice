@@ -66,7 +66,10 @@ fn own_command(session: &SessionRecord) -> Vec<String> {
 
 pub fn delete(session: &SessionRecord, home: &Path) -> Result<(), String> {
     if session.id.is_empty() {
-        return Err(format!("{} gave this session no ID", session.agent.name()));
+        return Err(format!(
+            "{} didn't provide a session ID",
+            session.agent.name()
+        ));
     }
     match (session.agent, fate(session)) {
         (_, Fate::LeftInItsApp) => Ok(()),
@@ -92,7 +95,7 @@ pub fn delete(session: &SessionRecord, home: &Path) -> Result<(), String> {
                 return Ok(());
             }
             Err(format!(
-                "{} did not delete it. {}",
+                "{} couldn't delete the session. {}",
                 agent.name(),
                 plain(&said)
             ))

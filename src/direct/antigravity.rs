@@ -110,7 +110,7 @@ pub(super) fn outdated(message: &Value) -> Option<String> {
         .filter_map(|number| number.parse().ok())
         .collect::<Vec<u32>>();
     (numbers[..] < OLDEST[..]).then(|| {
-        format!("Version {version} of the agent is too old for this. Update it, then try again")
+        format!("Update the agent and try again. Version {version} doesn't support this action")
     })
 }
 
@@ -550,7 +550,9 @@ impl Antigravity {
             _ if message["error"].is_object() => failed(&trouble(&message["error"])),
             Some("cancelled") => (Ending::Stopped, None),
             Some("max_tokens") => failed("The answer got too long and was cut off"),
-            Some("max_turn_requests") => failed("The turn took too many requests and was ended"),
+            Some("max_turn_requests") => {
+                failed("The turn ended because it exceeded the request limit")
+            }
             Some("refusal") => failed("The model refused to go on"),
             _ => (Ending::Done, None),
         };

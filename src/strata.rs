@@ -208,7 +208,7 @@ impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignedOut => write!(f, "Strata did not accept the access token"),
-            Self::Changed => write!(f, "This changed in Strata while you were editing it"),
+            Self::Changed => write!(f, "This item changed in Strata while you were editing it"),
             Self::Failed(text) => write!(f, "{text}"),
         }
     }
@@ -247,7 +247,7 @@ impl Client {
         body: Option<Value>,
     ) -> Answer<T> {
         let failed =
-            |error: ureq::Error| Problem::Failed(format!("Strata is out of reach: {error}"));
+            |error: ureq::Error| Problem::Failed(format!("Couldn't reach Strata: {error}"));
         let wrong = |error: ureq::http::Error| Problem::Failed(error.to_string());
         let request = ureq::http::Request::builder()
             .method(method)

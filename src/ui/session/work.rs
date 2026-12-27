@@ -505,7 +505,7 @@ impl SessionTab {
 
     pub(super) fn silence_of(&self, step: &Step, cx: &App) -> Option<&'static str> {
         let Some(task) = step.background() else {
-            return Some("It printed nothing");
+            return Some("No output");
         };
         let is_known = match task.log {
             Some(_) => self.work.logs.contains_key(&step.id),
@@ -514,7 +514,7 @@ impl SessionTab {
         match (is_known, self.goes_on_behind(step, cx)) {
             _ if step.is_helper() => None,
             (true, true) => Some("Nothing printed yet"),
-            (true, false) => Some("It printed nothing"),
+            (true, false) => Some("No output"),
             _ => self
                 .work
                 ._logs
@@ -533,7 +533,7 @@ impl SessionTab {
         let ink = ink(cx);
         h_flex()
             .id(id)
-            .pressable("Show what runs", ink)
+            .pressable("Running tasks", ink)
             .flex_shrink_0()
             .gap_1p5()
             .cursor_pointer()
@@ -676,7 +676,7 @@ impl SessionTab {
                     tool(
                         ("behind", index),
                         IconName::Layers,
-                        "Let it go on in the background",
+                        "Continue in the background",
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();

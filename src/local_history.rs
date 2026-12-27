@@ -59,10 +59,10 @@ impl Why {
 
     pub fn told(self) -> &'static str {
         match self {
-            Self::Opened => "As it was opened",
+            Self::Opened => "When opened",
             Self::Saved => "Saved in Lattice",
             Self::Outside => "Changed outside Lattice",
-            Self::Replaced => "Before a change in several files",
+            Self::Replaced => "Before a multi-file edit",
         }
     }
 }

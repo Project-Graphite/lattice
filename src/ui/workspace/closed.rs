@@ -24,11 +24,7 @@ impl Workspace {
         self.hub
             .update(cx, |hub, _| hub.without_tab.insert(session, view));
         self.drop_tab(tab, window, cx);
-        self.say(
-            "It keeps running. The list of sessions opens it again".into(),
-            false,
-            cx,
-        );
+        self.say("Still running. Reopen it from Sessions".into(), false, cx);
     }
 
     pub(super) fn ask_to_keep(
@@ -45,13 +41,13 @@ impl Workspace {
         self.ask(
             "Close this tab?",
             format!(
-                "{stops} It can go on without a tab until you close Lattice, or stop now \
-                 and continue later."
+                "{stops} Keep the session running without a tab until you close Lattice, \
+                 or stop it now and resume later."
             )
             .into(),
             [
                 (
-                    "Stop it".into(),
+                    "Stop".into(),
                     Rc::new(move |this, window, cx| this.drop_tab(tab, window, cx)),
                 ),
                 (

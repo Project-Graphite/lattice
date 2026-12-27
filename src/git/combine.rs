@@ -3,8 +3,7 @@ use crate::files;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-const OVERLAP: &str =
-    "Some changes overlap. Open the files marked !, choose what to keep, then press Continue";
+const OVERLAP: &str = "Resolve conflicts in the files marked !, then select Continue";
 
 const OWN_OVERLAP: &str = "It worked, but changes you had not committed overlap with it. Open the files marked ! and choose what to keep. A stash holds your changes too";
 

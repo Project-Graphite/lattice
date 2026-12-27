@@ -591,8 +591,8 @@ impl Composer {
         let needs_ctrl = self.needs_ctrl(cx);
         let words = self.proposal(cx).cloned().unwrap_or_else(|| {
             match needs_ctrl {
-                true => "Write a message. Ctrl+Enter sends it",
-                false => "Write a message. Shift+Enter starts a new line",
+                true => "Message… (Ctrl+Enter to send)",
+                false => "Message… (Shift+Enter for new line)",
             }
             .into()
         });
@@ -638,7 +638,7 @@ impl Composer {
                 ..Offers::default()
             };
             let found = commands(&offers, name);
-            list.fill(found, "No command has that name", 0);
+            list.fill(found, "No matching command", 0);
             self.list = Some(list);
         } else {
             self.list = None;
@@ -692,7 +692,7 @@ impl Composer {
         let (items, listed) = found.into_iter().unzip();
         self.listed = listed;
         let note = match files {
-            Some(_) => "Nothing has that name",
+            Some(_) => "No matches",
             None => "Reading the files",
         };
         list.fill(items, note, 0);
@@ -878,10 +878,10 @@ impl Composer {
         };
         let now = &self.situation;
         let (running, none) = match list.of {
-            Listing::Models => (&now.model, "No model was offered"),
-            Listing::Efforts if known.is_none() => (&now.effort, "Pick its model first"),
-            Listing::Efforts => (&now.effort, "This model has one effort"),
-            _ => (&now.mode, "No mode was offered"),
+            Listing::Models => (&now.model, "No models available"),
+            Listing::Efforts if known.is_none() => (&now.effort, "Choose a model first"),
+            Listing::Efforts => (&now.effort, "Only one effort level available"),
+            _ => (&now.mode, "No modes available"),
         };
         let running = running.as_deref().unwrap_or_default();
         let is_model = list.of == Listing::Models;
@@ -1075,7 +1075,7 @@ impl Composer {
                         Ok(path) => self.attach(&[path], cx),
                         Err(error) => self
                             .hub
-                            .fail(format!("The picture could not be kept: {error}"), cx),
+                            .fail(format!("Couldn't save the image: {error}"), cx),
                     }
                     return true;
                 }
@@ -1180,7 +1180,7 @@ impl Composer {
                     }),
                     self.mode_name().unwrap_or_else(|| "Permissions".to_owned()),
                     skips,
-                    "What it may do without asking. Alt+P, or Shift+Tab for the next one",
+                    "Permissions. Alt+P to choose, Shift+Tab to cycle",
                 ))
             })
             .child(pill(
@@ -1189,7 +1189,7 @@ impl Composer {
                 None,
                 self.model_words().unwrap_or_else(|| "Model".to_owned()),
                 false,
-                "Its model. Alt+M",
+                "Model. Alt+M",
             ))
             .when(has_efforts, |this| {
                 this.child(pill(
@@ -1198,7 +1198,7 @@ impl Composer {
                     None,
                     effort.unwrap_or_else(|| "Effort".to_owned()),
                     false,
-                    "How long it thinks. Alt+E",
+                    "Reasoning effort. Alt+E",
                 ))
             })
     }
@@ -1229,13 +1229,13 @@ impl Composer {
                     .hover(|style| style.text_color(ink.text))
                     .child(icon(IconName::ScrollText, 14.))
                     .child(piece.label.clone())
-                    .tooltip(tip("Put it in the box as text"))
+                    .tooltip(tip("Insert as text"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.put_in_text(at, window, cx);
                     })),
             )
             .child(
-                tool(("drop-piece", at), IconName::Close, "Leave this out").on_click(cx.listener(
+                tool(("drop-piece", at), IconName::Close, "Exclude").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.pieces.remove(at);
                         this.changed(cx);
@@ -1274,7 +1274,7 @@ impl Composer {
                             .text_color(ink.muted)
                             .child(words.replace('\n', " ")),
                     )
-                    .tooltip(tip("Put it in the box as text"))
+                    .tooltip(tip("Insert as text"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let (remark, _) = this.remarks.remove(at);
                         let folder = this.situation.folder.clone();
@@ -1285,11 +1285,9 @@ impl Composer {
                     })),
             )
             .child(
-                tool(("drop-remark", at), IconName::Close, "Leave this out").on_click(
-                    move |_, _, cx| {
-                        dropped.update(cx, Remark::drop_it).ok();
-                    },
-                ),
+                tool(("drop-remark", at), IconName::Close, "Exclude").on_click(move |_, _, cx| {
+                    dropped.update(cx, Remark::drop_it).ok();
+                }),
             )
     }
 
@@ -1301,11 +1299,11 @@ impl Composer {
         let (glyph, words) = match is_left_out {
             true => (
                 IconName::EyeOff,
-                format!("{label} is left out. Click to send it along"),
+                format!("{label} excluded. Click to tell the agent it's open"),
             ),
             false => (
                 IconName::Eye,
-                format!("The agent is told that {label} is open. Click to leave it out"),
+                format!("The agent will know {label} is open. Click to exclude it"),
             ),
         };
         Some(
@@ -1388,14 +1386,12 @@ impl Composer {
                             .right(px(-6.))
                             .rounded_full()
                             .bg(ink.overlay)
-                            .child(
-                                tool(("detach", at), IconName::Close, "Leave this out").on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.pictures.retain(|picture| picture.path != path);
-                                        this.changed(cx);
-                                    }),
-                                ),
-                            ),
+                            .child(tool(("detach", at), IconName::Close, "Exclude").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.pictures.retain(|picture| picture.path != path);
+                                    this.changed(cx);
+                                }),
+                            )),
                     )
             }))
     }
@@ -1438,7 +1434,7 @@ impl Render for Composer {
         self.prepare(window, cx);
         let ink = ink(cx);
         let hint = match self.is_empty(cx) {
-            true => self.proposal(cx).map(|_| "Tab takes it"),
+            true => self.proposal(cx).map(|_| "Tab accepts"),
             false => self.situation.hint,
         };
         let composer = cx.weak_entity();

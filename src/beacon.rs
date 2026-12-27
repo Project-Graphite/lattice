@@ -182,7 +182,7 @@ pub fn show_window(home: &Path, session: &str, prompt: Option<&str>) -> Result<(
         Some(prompt) => focus::jump_with_prompt(&session, prompt),
         None => focus::jump(&session),
     }
-    .map_err(|error| format!("Its window could not be shown: {error}"))?;
+    .map_err(|error| format!("Couldn't show the session window: {error}"))?;
     if outcome.result == JumpResult::NoWindow {
         return Err("This session has no window to show".to_owned());
     }

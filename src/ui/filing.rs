@@ -36,9 +36,9 @@ impl Hub {
             });
         let names = names.collect();
         let refused = if is_archived {
-            "Archived in Lattice, but it did not finish in Codex"
+            "Archived in Lattice. Codex couldn't finish archiving"
         } else {
-            "Moving out of the archive did not finish in Codex"
+            "Codex couldn't finish unarchiving the session"
         };
         self.tell_codex(theirs, Some(is_archived), names, refused, cx);
         cx.notify();

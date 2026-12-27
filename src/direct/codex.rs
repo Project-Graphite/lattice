@@ -59,18 +59,15 @@ const PROMPTS: &str = "prompts:";
 const COMMANDS: [(&str, &str); 5] = [
     (
         "compact",
-        "Summarises what was said so far to make room for more",
+        "Summarises the conversation to free up context space",
     ),
     (
         "review",
         "Reviews what is not committed, or what you add: branch main, commit 1a2b3c4 or your own words",
     ),
-    (
-        "init",
-        "Writes a first AGENTS.md, the guide to this project",
-    ),
-    ("rename", "Gives the session the name you write after it"),
-    ("stop", "Ends the commands that run in the background"),
+    ("init", "Creates an AGENTS.md guide for this project"),
+    ("rename", "Renames the session using the name you enter"),
+    ("stop", "Stops background commands"),
 ];
 const FIRST_GUIDE: &str = "Write AGENTS.md in this folder: what someone who has never seen this project must know before changing it. Read the code, the build files and the existing documentation first. Cover how the project is laid out, the exact commands that build, run, test and lint it, the conventions its code really follows, and what is easy to get wrong. Keep it short and about this project only, and leave out what you could not find in it.";
 
@@ -833,7 +830,7 @@ impl Codex {
                     .chain([offer(
                         PLAN,
                         "Plan",
-                        "Reads and makes a plan, changes nothing before you agree",
+                        "Plans changes and waits for approval before making them",
                     )])
                     .collect(),
             ),
@@ -1231,10 +1228,8 @@ impl Codex {
             },
             why,
             kept: is_kept.then_some(match method {
-                "mcpServer/elicitation/request" => {
-                    "Always allowed is kept in config.toml, the settings of Codex"
-                }
-                _ => "Always allowed is kept in rules/default.rules of Codex, for every project",
+                "mcpServer/elicitation/request" => "Codex saves this permission in config.toml",
+                _ => "Codex saves this permission for all projects in rules/default.rules",
             }),
             lasting: lasting
                 .iter()

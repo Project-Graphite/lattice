@@ -111,7 +111,7 @@ impl Browsing {
                     Ok(visits) => this.visits = visits,
                     Err(error) => this
                         .hub
-                        .fail(format!("Could not read the visited pages: {error}"), cx),
+                        .fail(format!("Couldn't read browsing history: {error}"), cx),
                 }
                 cx.notify();
             })
@@ -249,7 +249,7 @@ impl Browsing {
             hub.in_background(
                 move || {
                     settings::save(&file, &visits)
-                        .map_err(|error| format!("Could not save the visited pages: {error}"))
+                        .map_err(|error| format!("Couldn't save browsing history: {error}"))
                 },
                 cx,
             )

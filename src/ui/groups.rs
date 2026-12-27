@@ -158,7 +158,7 @@ impl Hub {
     pub fn undo_groups(&mut self, cx: &mut Context<Self>) {
         if let Some(before) = self.grouping.undo.take() {
             self.change_groups(|groups| *groups = before, cx);
-            self.say("Put back", cx);
+            self.say("Restored", cx);
         }
     }
 
@@ -175,7 +175,7 @@ impl Hub {
             },
             cx,
         );
-        self.say(format!("Made {name}"), cx);
+        self.say(format!("Created {name}"), cx);
         id
     }
 
@@ -215,10 +215,10 @@ impl Hub {
             }
         }
         match brought {
-            0 => self.say("There is nothing new in VS Code's session groups", cx),
-            1 => self.say("Brought 1 session from VS Code's groups", cx),
+            0 => self.say("No new sessions to import from VS Code groups", cx),
+            1 => self.say("Imported 1 session from VS Code groups", cx),
             brought => self.say(
-                format!("Brought {brought} sessions from VS Code's groups"),
+                format!("Imported {brought} sessions from VS Code groups"),
                 cx,
             ),
         }
@@ -673,7 +673,7 @@ impl GroupsPanel {
                         _ => None,
                     }),
             ),
-            Edit::Page(_) => ("Address of the page", None),
+            Edit::Page(_) => ("Page address", None),
             Edit::Message(_) => ("Message everyone, then press Enter", None),
         };
         let input = cx.new(|cx| {
@@ -881,12 +881,12 @@ impl GroupsPanel {
             menu.min_w(px(200.))
                 .item(open("Switch to it", IconName::Play, Open::Group(id)))
                 .item(open(
-                    "Add its tabs here",
+                    "Add tabs here",
                     IconName::ListPlus,
                     Open::GroupHere { id, split: false },
                 ))
                 .item(open(
-                    "Add them side by side here",
+                    "Add tabs side by side",
                     IconName::Columns2,
                     Open::GroupHere { id, split: true },
                 ))
@@ -1114,7 +1114,7 @@ impl GroupsPanel {
                 tool(
                     ("split-group", id),
                     IconName::Columns2,
-                    "Add its tabs side by side here",
+                    "Add group tabs side by side here",
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -1340,7 +1340,7 @@ impl Render for GroupsPanel {
                             div().h(px(220.)).flex_shrink_0().child(empty(
                                 IconName::Boxes,
                                 "No groups yet",
-                                "Put sessions, terminals, files and pages together and open them in one go. Drag them here, or start from what is open.",
+                                "Drag sessions, terminals, files or pages here to open them together later. You can also group your open tabs.",
                                 Some(
                                     Button::new("group-open-tabs")
                                         .small()

@@ -632,14 +632,10 @@ impl Workspace {
         let other_end = on_the_bar.then(|| match self.hub.read(cx).end_of(&key) {
             End::Top => (
                 End::Bottom,
-                "Put with the icons below",
+                "Move to bottom icons",
                 IconName::ArrowDownToLine,
             ),
-            End::Bottom => (
-                End::Top,
-                "Put with the icons at the top",
-                IconName::ArrowUpToLine,
-            ),
+            End::Bottom => (End::Top, "Move to top icons", IconName::ArrowUpToLine),
         });
         let items = self.placed_items(cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -1068,7 +1064,7 @@ impl Workspace {
         empty(
             IconName::SquareTerminal,
             "No terminal here",
-            "Start one, or drag a tab down here.",
+            "Start a terminal or drag a tab here.",
             Some(
                 Button::new("first-bottom-terminal")
                     .small()

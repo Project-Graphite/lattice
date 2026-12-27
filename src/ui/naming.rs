@@ -61,7 +61,7 @@ impl Hub {
                 vec![session],
                 None,
                 BTreeMap::from([(id.to_owned(), name)]),
-                "Lattice keeps the name, but Codex did not take it",
+                "Renamed in Lattice only. Codex didn't accept the name",
                 cx,
             ),
             _ => {}
@@ -151,7 +151,7 @@ impl Hub {
         sessions.retain(|session| archives != Some(true) || !self.is_open(session, cx));
         if sessions.len() < alone {
             self.fail(
-                "Archived in Lattice only. Codex can archive a session only while it is closed",
+                "Archived in Lattice only. Close the session before archiving it in Codex",
                 cx,
             );
         }

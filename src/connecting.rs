@@ -46,7 +46,7 @@ impl Who {
                 if *provider == Provider::Codex && connect {
                     if apply {
                         trust(home).map_err(|problem| {
-                            format!("Codex is connected but does not trust it yet: {problem}")
+                            format!("Connected, but Codex doesn't trust the hooks yet: {problem}")
                         })?;
                     } else {
                         let config = folders::codex_home(home).join("config.toml");

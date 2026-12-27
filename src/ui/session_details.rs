@@ -240,7 +240,7 @@ impl SessionDetails {
                     this.child(
                         div()
                             .text_color(fill.color(ink(cx).muted, cx))
-                            .child("The agent will summarise older conversation soon."),
+                            .child("The agent will summarise earlier messages soon."),
                     )
                 },
             )
@@ -354,7 +354,7 @@ impl Render for SessionDetails {
         if let Some(usage) = usage {
             let mut rows = vec![
                 ("New input", tokens(usage.input_tokens)),
-                ("Written", tokens(usage.output_tokens)),
+                ("Output", tokens(usage.output_tokens)),
                 ("Saved to cache", tokens(usage.cache_creation_tokens)),
                 ("Read from cache", tokens(usage.cache_read_tokens)),
                 ("By subagents", tokens(usage.subagent_tokens)),
@@ -381,7 +381,7 @@ impl Render for SessionDetails {
                         IconName::Info,
                         "Nothing recorded yet",
                         format!(
-                            "Steps, tokens and time show here once Beacon has followed this {} session.",
+                            "Once Beacon tracks this {} session, you'll see steps, tokens and time here.",
                             agent.map_or("agent", Agent::name)
                         ),
                         None,

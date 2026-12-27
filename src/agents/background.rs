@@ -278,7 +278,7 @@ fn run(home: &Path, cwd: &Path, account: Option<&Path>, args: &[String]) -> Resu
         command
     } else {
         let program = launch::binary(Agent::Claude, home)
-            .ok_or("Claude Code is not installed where Lattice looks for it")?;
+            .ok_or("Lattice couldn't find Claude Code. Check your installation")?;
         let mut command = Command::new(program);
         command
             .args(args)

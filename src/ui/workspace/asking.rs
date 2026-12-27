@@ -203,7 +203,7 @@ impl Workspace {
         match self.active_view().and_then(|view| view.adding(window, cx)) {
             Some(adding) => self.add_to_message(vec![adding], self.about(cx), window, cx),
             None => self.say(
-                "Select some words, or open a file or a page, to add it to a message".into(),
+                "Select text or open a file or page to add it to a message".into(),
                 false,
                 cx,
             ),
@@ -245,7 +245,7 @@ impl Workspace {
             match added {
                 Ok(()) if self.shown_tabs(cx).contains(&tab) => return,
                 Ok(()) => {
-                    let told = format!("Goes with your next message to {title}");
+                    let told = format!("Included with your next message to {title}");
                     return self.say(told.into(), false, cx);
                 }
                 Err(error) => self.say(error.into(), true, cx),
@@ -434,7 +434,7 @@ impl Workspace {
                     .timer(Duration::from_millis(100))
                     .await;
             }
-            let problem = "Nothing was put in, because this terminal would run the code";
+            let problem = "Nothing pasted. This terminal would run the code immediately";
             this.update(cx, |this, cx| this.say(problem.into(), true, cx))
                 .ok();
         })

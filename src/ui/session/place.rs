@@ -140,10 +140,10 @@ impl SessionTab {
             Stray::Branch { branch, now, .. } => (
                 match now {
                     Some(now) => {
-                        format!("This session worked on {branch}. Its folder is on {now} now.")
+                        format!("This session used {branch}. The current branch is {now}.")
                     }
                     None => {
-                        format!("This session worked on {branch}. Its folder is on no branch now.")
+                        format!("This session used {branch}. No branch is currently checked out.")
                     }
                 },
                 Some(format!("Switch to {branch}")),
@@ -153,14 +153,12 @@ impl SessionTab {
                 branch, has_branch, ..
             } => (
                 if *has_branch {
-                    format!("The worktree of this session, on {branch}, no longer exists.")
+                    format!("This session's worktree for {branch} no longer exists.")
                 } else {
-                    format!(
-                        "The worktree of this session no longer exists, and neither does its branch {branch}."
-                    )
+                    format!("This session's worktree and its branch {branch} no longer exist.")
                 },
-                has_branch.then(|| "Make it again".to_owned()),
-                "Made the worktree again".to_owned(),
+                has_branch.then(|| "Recreate".to_owned()),
+                "Worktree recreated".to_owned(),
             ),
         };
         Some(

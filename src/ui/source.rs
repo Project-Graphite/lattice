@@ -577,7 +577,7 @@ impl SourcePanel {
                 .separator()
                 .item(manage::entry(
                     &this,
-                    "Find a branch, remote ones too…",
+                    "Find a local or remote branch…",
                     |this, window, cx| this.switch_branch(window, cx),
                 ))
                 .item(manage::entry(&this, "New branch…", |this, window, cx| {
@@ -630,13 +630,13 @@ impl SourcePanel {
             )
         } else {
             let state = if partly_staged {
-                "what is staged"
+                "the staged version"
             } else {
-                "its last committed state"
+                "the last committed version"
             };
             (
                 "Discard this change?",
-                format!("{} goes back to {state}. This cannot be undone.", file.path),
+                format!("Restore {} to {state}? This cannot be undone.", file.path),
             )
         };
         confirm(
@@ -1138,9 +1138,9 @@ impl Render for SourcePanel {
                 (_, None) if self.nearby.held_back.is_some() => this.child(empty(
                     IconName::ShieldAlert,
                     "This repository can start programs",
-                    "Its own Git settings name programs to run. Trust the folder only if you know where it comes from: code help may then start in it too.",
+                    "Git settings in this repository can run programs. Trust it only if you know its source. Code help may also start automatically.",
                     Some(
-                        small_button("trust-repository", "Trust it")
+                        small_button("trust-repository", "Trust")
                             .outline()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(root) = this.nearby.held_back.clone() {
@@ -1158,8 +1158,8 @@ impl Render for SourcePanel {
                 )),
                 (_, None) => this.child(empty(
                     IconName::GitBranch,
-                    "Not a git repository",
-                    "The current folder is not inside a repository and has none in it.",
+                    "Not a Git repository",
+                    "This folder isn't in a Git repository and contains no repositories.",
                     None,
                     cx,
                 )),

@@ -430,7 +430,7 @@ impl SessionTab {
         });
         if let Err(problem) = kept {
             self.hub
-                .fail(format!("Could not keep the board: {problem}"), cx);
+                .fail(format!("Couldn't save the board: {problem}"), cx);
         }
         cx.notify();
     }
@@ -441,7 +441,7 @@ impl SessionTab {
         let tip = match (is_closed, has_news) {
             (false, _) => "Close the board",
             (true, false) => "Show the board",
-            (true, true) => "Show the board, it has changed",
+            (true, true) => "Show updated board",
         };
         Some(
             div()

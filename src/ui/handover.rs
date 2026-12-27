@@ -33,7 +33,7 @@ impl Hub {
 }
 
 pub fn continue_elsewhere(hub: &Entity<Hub>, id: String) -> PopupMenuItem {
-    let label = "Continue in another agent…";
+    let label = "Resume with another agent…";
     entry(hub, label, IconName::BotMessageSquare, move |hub, _, cx| {
         hub.open(Open::HandOver(id.clone()), cx);
     })

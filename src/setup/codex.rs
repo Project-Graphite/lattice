@@ -10,22 +10,21 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Instant;
 
-const UNTRUSTED: &str =
-    "Codex does not trust this folder yet, so what the folder itself brings is left out";
+const UNTRUSTED: &str = "Codex doesn't trust this folder yet. Project configuration is excluded";
 const APPROVALS: [(&str, &str); 3] = [
-    ("untrusted", "Before anything not known to be safe"),
-    ("on-request", "When it needs more than it may do"),
+    ("untrusted", "Before actions not known to be safe"),
+    ("on-request", "When extra permissions are needed"),
     ("never", "Never"),
 ];
 const SEARCHES: [(&str, &str); 4] = [
     ("disabled", "Off"),
-    ("cached", "Saved pages"),
+    ("cached", "Cached pages"),
     ("indexed", "Indexed pages"),
     ("live", "Live"),
 ];
 const SANDBOXES: [(&str, &str); 3] = [
-    ("read-only", "It only reads"),
-    ("workspace-write", "It writes in the project"),
+    ("read-only", "Read only"),
+    ("workspace-write", "Write in project"),
     ("danger-full-access", "No sandbox"),
 ];
 const LENGTHS: [(&str, &str); 3] = [("low", "Short"), ("medium", "Medium"), ("high", "Long")];
@@ -146,8 +145,8 @@ pub fn read(place: &Place) -> Result<Setup, String> {
         parts.push(part(Kind::Hooks, hooked(&hooks, version, place)));
     }
     let mut rules = vec![
-        set("approval_policy", "It asks you", &APPROVALS[..]),
-        set("web_search", "It searches the web", &SEARCHES),
+        set("approval_policy", "Ask me", &APPROVALS[..]),
+        set("web_search", "Web search", &SEARCHES),
     ];
     rules.extend(ruled(&home.join("rules"), YOU));
     for folder in above(&place.folder) {
@@ -169,15 +168,11 @@ pub fn read(place: &Place) -> Result<Setup, String> {
     parts.push(part(
         Kind::Styles,
         vec![
-            set("model_verbosity", "Its answers", &LENGTHS),
-            set(
-                "model_reasoning_summary",
-                "What it shows of its thinking",
-                &SUMMARIES,
-            ),
+            set("model_verbosity", "Reply length", &LENGTHS),
+            set("model_reasoning_summary", "Reasoning summary", &SUMMARIES),
         ],
     ));
-    let mut sandbox = vec![set("sandbox_mode", "What its commands may do", &SANDBOXES)];
+    let mut sandbox = vec![set("sandbox_mode", "Command permissions", &SANDBOXES)];
     if config["config"]["sandbox_mode"] == "workspace-write" {
         let key = "sandbox_workspace_write.network_access";
         sandbox.push(set(key, "Its commands may use the network", &[]));
@@ -373,7 +368,7 @@ fn hooked(said: &Value, version: &Value, place: &Place) -> Vec<Row> {
                     None => from(text(&hook["source"])).to_owned(),
                 },
                 state: if is_new {
-                    Some("Not trusted, so it does not run".to_owned())
+                    Some("Disabled until trusted".to_owned())
                 } else {
                     has_changed.then(|| "Changed since you trusted it".to_owned())
                 },
@@ -434,7 +429,7 @@ fn setting(config: &Value, own: &Value, key: &str, name: &str, choices: &[(&str,
         };
     }
     let set = own["config"].pointer(&at).unwrap_or(&Value::Null);
-    let choices = [("", "As Codex decides")].iter().chain(choices);
+    let choices = [("", "Codex default")].iter().chain(choices);
     Row {
         choices: choices
             .map(|(value, name)| ((*value).to_owned(), (*name).to_owned()))
@@ -493,7 +488,7 @@ fn write(place: &Place, row: &Row, key: &str, value: Value, way: &str) -> Result
     )?;
     match said["overriddenMetadata"]["message"].as_str() {
         Some(problem) => Err(format!(
-            "Saved, but something else decides: {}",
+            "Saved, but another setting takes priority: {}",
             told(problem)
         )),
         None => Ok(()),
@@ -603,7 +598,7 @@ pub fn add(place: &Place, kind: Kind, form: &Form, values: &[String]) -> Result<
     let name = value(0);
     let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
     if !name.chars().all(is_plain) {
-        return Err("A name is made of letters, digits, - and _".to_owned());
+        return Err("Use letters, digits, - or _ for the name".to_owned());
     }
     if list(&form.seen["names"]).any(|known| known == name) {
         return Err(format!("Codex already has a server called {name}"));

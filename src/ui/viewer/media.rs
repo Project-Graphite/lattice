@@ -105,7 +105,7 @@ impl Asset for Loading {
                     }
                 }),
             };
-            let unread = || io::Error::other("This is not a picture");
+            let unread = || io::Error::other("Not a valid image");
             let picture = bytes.and_then(picture).ok_or_else(unread)?;
             Ok(picture.to_image_data(renderer)?)
         }
@@ -335,7 +335,7 @@ impl Render for Picture {
                         div()
                             .p_4()
                             .text_color(ink.muted)
-                            .child("This picture could not be read")
+                            .child("Could not load image")
                     })),
             )
             .child(

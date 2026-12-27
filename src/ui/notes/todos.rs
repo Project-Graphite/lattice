@@ -97,7 +97,7 @@ impl NotesPanel {
                 if longer {
                     if made {
                         this.hub
-                            .say("Made a to-do and kept the whole draft as a note", cx);
+                            .say("Created a to-do and saved the full draft as a note", cx);
                     }
                 } else if this.turn == turn {
                     this.held = None;
@@ -238,7 +238,7 @@ impl NotesPanel {
                     true => empty(
                         IconName::ListChecks,
                         "Nothing due today",
-                        "To-dos due today or earlier show up here.",
+                        "Due and overdue to-dos appear here.",
                         None,
                         cx,
                     )

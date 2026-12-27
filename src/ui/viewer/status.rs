@@ -171,7 +171,7 @@ impl FileTab {
                             for encoding in Encoding::ALL {
                                 menu = menu.item(item(
                                     &encodings,
-                                    format!("Read again as {}", encoding.name()),
+                                    format!("Reopen as {}", encoding.name()),
                                     false,
                                     move |this, window, cx| this.reopen_as(encoding, window, cx),
                                 ));

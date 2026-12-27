@@ -305,7 +305,7 @@ impl WebTab {
                 self.downloads = self.downloads.saturating_sub(1);
                 self.download = path.filter(|_| finished).map(Download::Done);
                 if !finished {
-                    self.hub.fail("The download did not finish", cx);
+                    self.hub.fail("Download incomplete. Try again", cx);
                 }
             }
             Said::Icon(found) => {
@@ -686,7 +686,7 @@ impl Render for WebTab {
                 if let Some(problem) = &self.problem {
                     this.child(empty(
                         IconName::Globe,
-                        "The page could not open",
+                        "Couldn't open this page",
                         problem.clone(),
                         None,
                         cx,

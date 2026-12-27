@@ -1,6 +1,6 @@
 {
   "name": "GitHub pull requests",
-  "about": "Your open pull requests and the ones waiting for your review. Needs the gh command line, signed in.",
+  "about": "See your open pull requests and review requests. Sign in to the GitHub CLI (gh) first.",
   "icon": "pull-request",
   "panels": [
     {

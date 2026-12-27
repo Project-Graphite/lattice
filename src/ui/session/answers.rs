@@ -79,7 +79,7 @@ impl SessionTab {
                     cx.notify();
                 }
                 Err(error) => {
-                    this.problem = Some(format!("Its changes could not be read: {error}"));
+                    this.problem = Some(format!("Couldn't read the changes: {error}"));
                 }
             }
             this.count_answers(cx);
@@ -146,7 +146,7 @@ impl SessionTab {
                 cx.stop_propagation();
                 this.put_answer_back(place, cx);
             });
-            small_button(("put-back", at), "Put back").on_click(put_back)
+            small_button(("put-back", at), "Redo").on_click(put_back)
         } else {
             let undo = cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -267,7 +267,7 @@ impl SessionTab {
             match record.read_all(agent, &path, &earlier) {
                 Ok(()) => review::undo_answer(agent, &record, place, &data),
                 Err(error) => {
-                    let problem = format!("Its changes could not be read: {error}");
+                    let problem = format!("Couldn't read the changes: {error}");
                     (Vec::new(), 0, Some(problem))
                 }
             }

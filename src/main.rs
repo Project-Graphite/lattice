@@ -229,7 +229,7 @@ fn main() {
         std::process::exit(match args.get(1) {
             Some(folder) => check_mod(Path::new(folder)),
             None => {
-                println!("Give the mod's folder after --check-mod");
+                println!("Specify the mod folder after --check-mod");
                 2
             }
         });
@@ -308,7 +308,9 @@ fn main() {
         [] => Ok(()),
         _ => handed::leave(&handed, &paths.data),
     }) {
-        system::tell(&format!("Lattice could not open what you named: {error}"));
+        system::tell(&format!(
+            "Lattice couldn't open the requested item: {error}"
+        ));
     }
     if let Err(error) = std::env::set_current_dir(&paths.home) {
         return system::tell(&format!("Lattice could not use your folder: {error}"));
@@ -323,14 +325,16 @@ fn main() {
                 && let Err(error) = Command::new(&install.exe).spawn()
             {
                 system::tell(&format!(
-                    "The last version did not start and was undone: {error}"
+                    "The update failed to start. Lattice restored the previous version but couldn't restart it: {error}"
                 ));
             }
             return;
         }
         Ok(Ok(start)) => start == Start::Trying,
         Ok(Err(error)) => {
-            return system::tell(&format!("Lattice could not undo a version: {error}"));
+            return system::tell(&format!(
+                "Lattice couldn't restore the previous version: {error}"
+            ));
         }
         Err(_) => false,
     };
@@ -340,7 +344,7 @@ fn main() {
             match settings::begin_without(&paths.settings, &paths.state) {
                 Ok((settings, with)) => {
                     system::tell(&format!(
-                        "There is a mistake in {mistake}\n\nLattice starts with {with}. Your file is now {}",
+                        "Invalid settings in {mistake}\n\nLattice will use {with}. The original file is now at {}",
                         paths.settings.with_extension(settings::BAD).display()
                     ));
                     settings
@@ -355,7 +359,7 @@ fn main() {
         Err(error) if !trying && error.kind() == ErrorKind::InvalidData => {
             match settings::set_aside(&paths.state) {
                 Ok(aside) => system::tell(&format!(
-                    "Lattice could not read its saved tabs and window, so it starts fresh. The old file is at {}",
+                    "Lattice couldn't restore the saved tabs and window. Starting fresh. Previous file: {}",
                     aside.display()
                 )),
                 Err(error) => return system::tell(&error.to_string()),
@@ -422,7 +426,7 @@ fn main() {
             .and_then(|()| versions::program())
             .and_then(|program| Command::new(program).spawn());
         if let Err(error) = started {
-            system::tell(&format!("Lattice could not start again: {error}"));
+            system::tell(&format!("Could not restart Lattice: {error}"));
         }
     }
 }

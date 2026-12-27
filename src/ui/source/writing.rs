@@ -56,7 +56,7 @@ impl Writer {
         let Some((agent, program)) = found else {
             return self
                 .hub
-                .fail("Install Claude Code or Codex to have this written", cx);
+                .fail("Install Claude Code or Codex to generate text", cx);
         };
         let asked = Asked::default();
         self.asked = Some(asked.clone());

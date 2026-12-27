@@ -90,7 +90,7 @@ pub(super) const UNREAD: [(&str, IconName); 2] = [
 ];
 pub(super) const ARCHIVED: [(&str, IconName); 2] = [
     ("Archive", IconName::Archive),
-    ("Move out of archive", IconName::ArchiveRestore),
+    ("Unarchive", IconName::ArchiveRestore),
 ];
 
 impl SessionsPanel {

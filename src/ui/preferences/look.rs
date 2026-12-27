@@ -30,8 +30,8 @@ const BANDS: [(&str, u32); 10] = [
     ("Amber", 0xD9_A441),
     ("Paper", 0xE6_E6EA),
 ];
-const OF_THE_THEME: &str = "The theme's own";
-const FITTING: &str = "Whatever reads best";
+const OF_THE_THEME: &str = "Theme default";
+const FITTING: &str = "Automatic";
 const SETTLED: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy)]
@@ -364,7 +364,7 @@ impl LookSettings {
                         .child(self.picker(part, name))
                 };
                 this.child(
-                    setting("Your own theme")
+                    setting("Custom theme")
                         .child(part("Background", Part::Background))
                         .child(part("Accent colour", Part::Accent)),
                 )
@@ -384,7 +384,7 @@ impl LookSettings {
         let bands = std::iter::once((OF_THE_THEME, None))
             .chain(BANDS.map(|(name, band)| (name, Some(Colour(band)))));
         let shown = known.unwrap_or(if is_new {
-            "Your own colour"
+            "Custom colour"
         } else {
             OF_THE_THEME
         });
@@ -415,11 +415,11 @@ impl LookSettings {
     fn your_words(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
         let ink = ink(cx);
         let now = settings.your_words;
-        setting("Text of your messages")
+        setting("Message text")
             .about(if now.is_none() {
                 FITTING
             } else {
-                "Your own colour"
+                "Custom colour"
             })
             .child(
                 h_flex()
@@ -485,7 +485,7 @@ impl LookSettings {
                 setting("Corners").below().child(pictured(
                     [
                         ("Sharp", Corners::Sharp),
-                        ("Usual", Corners::Usual),
+                        ("Default", Corners::Usual),
                         ("Round", Corners::Round),
                     ]
                     .map(|(name, corners)| (name, corners, rounding(corners, ink))),
@@ -501,7 +501,7 @@ impl LookSettings {
                 cx,
             )))
             .child(setting("Spacing").child(self.hub.choice(
-                &[("Usual", false), ("Compact", true)],
+                &[("Default", false), ("Compact", true)],
                 |now| &mut now.compact,
                 cx,
             )))
@@ -510,7 +510,7 @@ impl LookSettings {
                     .sizes("Zoom", format!("{}%", settings.zoom), Settings::zoom_by, cx),
             )
             .child(
-                setting("Company").child(self.hub.choice(
+                setting("Companions").child(self.hub.choice(
                     &Companions::CHOICES,
                     |now| &mut now.companions,
                     cx,
@@ -526,7 +526,7 @@ impl LookSettings {
                     [
                         ("Off", Motion::Off),
                         ("Calm", Motion::Calm),
-                        ("Usual", Motion::Usual),
+                        ("Default", Motion::Usual),
                         ("Lively", Motion::Lively),
                     ]
                     .map(|(name, motion)| (name, motion, div().child(Puck(motion)))),
@@ -536,7 +536,7 @@ impl LookSettings {
                     self.hub.set(|now| &mut now.motion),
                 )),
             )
-            .child(setting("While an agent works").below().child(pictured(
+            .child(setting("Activity indicator").below().child(pictured(
                 WorkingMark::CHOICES.map(|(name, mark)| {
                     let picture = h_flex()
                         .justify_center()

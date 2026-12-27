@@ -224,7 +224,7 @@ impl Colours {
         ] {
             own.set(name, colour);
         }
-        own.about = "Made from a background and an accent you pick".to_owned();
+        own.about = "Choose a background and accent colour".to_owned();
         own
     }
 

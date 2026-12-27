@@ -103,7 +103,7 @@ impl SourcePanel {
 
     pub(super) fn rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_branch(
-            "Put this branch's commits on top of",
+            "Rebase this branch onto",
             true,
             |this, root, branch, cx| {
                 let job = move |root: PathBuf| combine::rebase(&root, &branch);
@@ -179,21 +179,18 @@ impl SourcePanel {
     ) -> Entity<PopupMenu> {
         let this = cx.entity();
         PopupMenu::build(window, cx, move |menu, _, _| {
-            [
-                ("Pull, then put your commits on top", true),
-                ("Pull and merge", false),
-            ]
-            .into_iter()
-            .fold(menu.min_w(px(220.)), |menu, (label, rebase)| {
-                menu.item(entry(&this, label, move |this, _, cx| {
-                    this.work(
-                        "Pulling",
-                        "Pulled",
-                        move |root| combine::pull(&root, rebase),
-                        cx,
-                    );
-                }))
-            })
+            [("Pull and rebase", true), ("Pull and merge", false)]
+                .into_iter()
+                .fold(menu.min_w(px(220.)), |menu, (label, rebase)| {
+                    menu.item(entry(&this, label, move |this, _, cx| {
+                        this.work(
+                            "Pulling",
+                            "Pulled",
+                            move |root| combine::pull(&root, rebase),
+                            cx,
+                        );
+                    }))
+                })
         })
     }
 
@@ -205,7 +202,7 @@ impl SourcePanel {
             &cx.entity(),
             "Replace the remote branch?",
             format!(
-                "The remote branch has {} that yours does not, and loses them. Git refuses if someone pushed since your last fetch.",
+                "This push removes {} from the remote branch. Git blocks it if someone pushed since your last fetch.",
                 plural(behind as usize, "commit")
             ),
             "Replace it",
@@ -265,12 +262,12 @@ impl SourcePanel {
             .text_size(px(12.))
             .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
             .child(one_line(if left == 0 {
-                format!("{} is ready to go on", underway.name())
+                format!("{} can continue", underway.name())
             } else {
                 format!("{}: {} to solve", underway.name(), plural(left, "file"))
             }))
             .child(
-                small_button("give-up", "Give up")
+                small_button("give-up", "Abort")
                     .ghost()
                     .disabled(self.busy.is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -298,14 +295,15 @@ impl SourcePanel {
         };
         confirm(
             &cx.entity(),
-            "Give up and go back?",
-            "The branch goes back to how it was before. What you solved so far is lost.".to_owned(),
-            "Go back",
+            "Abort operation?",
+            "This restores the previous branch state and discards your conflict resolutions."
+                .to_owned(),
+            "Abort",
             move |this, _, cx| {
                 this.work_at(
                     root.clone(),
-                    "Going back",
-                    "The branch is back to how it was",
+                    "Aborting",
+                    "Previous branch state restored",
                     move |root| combine::abort(&root, underway),
                     cx,
                 );

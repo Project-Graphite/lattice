@@ -529,7 +529,7 @@ impl TableTab {
         let calling = seat.mood == Mood::Calling;
         let second = match seat.mood {
             Mood::Calling => Some("Needs you. Click to answer".to_owned()),
-            Mood::Staring => Some("Stalled. Click to look".to_owned()),
+            Mood::Staring => Some("Stalled. Click to view".to_owned()),
             Mood::Sipping | Mood::Dozing if seat.doing.is_none() && seat.since_ms > 0 => {
                 Some(match ago(seat.since_ms).as_str() {
                     "now" => "Just left the desk".to_owned(),
@@ -968,7 +968,7 @@ impl TableTab {
                 div()
                     .text_size(px(12.5))
                     .text_color(ink.muted)
-                    .child("Start a session and someone will pull up a chair."),
+                    .child("Start a session to see your agent at the table."),
             )
     }
 

@@ -294,8 +294,9 @@ impl<'a> Reader<'a> {
             .object
             .keys()
             .map(|name| {
-                let colour = Colour::read(&colours.text(name)?)
-                    .ok_or_else(|| colours.wrong(name, "needs to look like \"#101418\""))?;
+                let colour = Colour::read(&colours.text(name)?).ok_or_else(|| {
+                    colours.wrong(name, "must be a hex colour such as \"#101418\"")
+                })?;
                 Ok((name.clone(), colour.0))
             })
             .collect()
@@ -454,7 +455,7 @@ fn gather(root: &Path, folder: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Res
             .map(|(_, bytes)| bytes.len() as u64)
             .sum::<u64>();
         if files.len() >= MOST_FILES || held + size > MOST_BYTES {
-            return Err("is too big: a mod holds at most 200 files and 8 MB".to_owned());
+            return Err("exceeds the mod limit of 200 files or 8 MB".to_owned());
         }
         files.push((
             name,
@@ -626,7 +627,7 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
             format!(
                 "Runs when you open the panel \"{}\"{}{}",
                 panel.title,
-                again(panel.every, "you see it"),
+                again(panel.every, "the panel is visible"),
                 where_(&panel.run)
             ),
             words(&panel.run),
@@ -673,7 +674,7 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
         .collect::<Vec<_>>();
     if !others.is_empty() {
         lines.push((
-            "Comes with these files. A change in any of them asks you again".to_owned(),
+            "Included files. Lattice asks for permission again if any file changes".to_owned(),
             others.join(", "),
         ));
     }
@@ -731,7 +732,7 @@ pub fn rows(output: &str, panel: &Panel) -> Result<Vec<Row>, String> {
                     Some("warning") => RowState::Warning,
                     Some("bad") => RowState::Bad,
                     Some(_) => {
-                        return Err(row.wrong("state", "is good, busy, warning or bad"));
+                        return Err(row.wrong("state", "must be good, busy, warning or bad"));
                     }
                 },
                 icon: row.icon()?,
@@ -839,7 +840,7 @@ pub fn gatherings(output: &str, table: &Table) -> Result<Vec<Gathering>, String>
                 over: match one.object.get("over") {
                     None => false,
                     Some(Value::Bool(over)) => *over,
-                    Some(_) => return Err(one.wrong("over", "is true or false")),
+                    Some(_) => return Err(one.wrong("over", "must be true or false")),
                 },
             })
         },

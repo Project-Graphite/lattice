@@ -70,9 +70,9 @@ impl Settings {
         if !reachable {
             Some("Enter an address that starts with https://")
         } else if self.service == Service::Ntfy && self.topic().is_none() {
-            Some("Enter the whole topic address, such as https://ntfy.sh/my-topic")
+            Some("Enter the full topic URL, such as https://ntfy.sh/my-topic")
         } else if !self.token.is_empty() && !keeps_token_private(&self.url) {
-            Some("With an access token, the address must start with https://")
+            Some("Use an https:// address with an access token")
         } else {
             None
         }
@@ -145,7 +145,7 @@ impl Settings {
     }
 
     pub fn send(&self, raised: &[Raised]) -> Result<(), String> {
-        let (url, body) = self.message(raised).ok_or("The address has no topic")?;
+        let (url, body) = self.message(raised).ok_or("Add a topic to the address")?;
         let mut request = ureq::post(url)
             .config()
             .timeout_global(Some(Duration::from_secs(20)))
@@ -157,8 +157,10 @@ impl Settings {
             .send_json(body)
             .map(drop)
             .map_err(|error| match error {
-                ureq::Error::StatusCode(code) => format!("The away alert was refused: {code}"),
-                _ => "The away alert could not be sent".to_owned(),
+                ureq::Error::StatusCode(code) => {
+                    format!("The alert service rejected the request: {code}")
+                }
+                _ => "Couldn't send the alert. Check the address and connection".to_owned(),
             })
     }
 }

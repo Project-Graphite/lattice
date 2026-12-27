@@ -102,7 +102,7 @@ impl Preferences {
                 cx,
             ))
             .child(self.hub.sizes(
-                "Row spacing",
+                "Line spacing",
                 format!("{:.1}", settings.terminal_line_spacing),
                 Settings::terminal_lines_by,
                 cx,
@@ -136,13 +136,13 @@ impl Preferences {
                 cx,
             ))
             .child(self.hub.sizes(
-                "Size of messages",
+                "Message text size",
                 settings.conversation_text_size.to_string(),
                 Settings::conversation_text_by,
                 cx,
             ))
             .child(self.hub.sizes(
-                "Space between lines",
+                "Line spacing",
                 format!("{:.1}", settings.conversation_line_spacing),
                 Settings::conversation_lines_by,
                 cx,
@@ -158,12 +158,12 @@ impl Preferences {
             .child(
                 self.hub
                     .sizes(
-                        "Size of the text",
+                        "Font size",
                         size,
                         |now, by| now.editor.text_size_by(by as f32),
                         cx,
                     )
-                    .about("In the files you open"),
+                    .about("Used in the code editor"),
             )
             .child(
                 setting("Code font").below().child(

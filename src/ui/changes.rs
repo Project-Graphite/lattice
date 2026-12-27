@@ -405,7 +405,7 @@ impl ChangesTab {
         let saving = async move {
             let place = file.on_disk(&root);
             if fs::read_to_string(&place).ok() != Some(known) {
-                return Err("This file has changed since. Look at it again, then save".to_owned());
+                return Err("The file has changed. Review it again before saving".to_owned());
             }
             files::write(&place, text.as_bytes())
                 .map_err(|error| format!("{}: {error}", place.display()))?;
@@ -414,7 +414,7 @@ impl ChangesTab {
         spawn_then(cx, saving, |this, saved, cx| {
             this.hub.update(cx, |hub, cx| match saved {
                 Ok(()) => {
-                    hub.say("Conflicts solved and the file is staged", cx);
+                    hub.say("Conflicts resolved and file staged", cx);
                     cx.emit(HubEvent::Staged);
                 }
                 Err(problem) => hub.fail(problem, cx),
@@ -468,7 +468,7 @@ impl Render for ChangesTab {
             })
             .collect::<Vec<_>>();
         let detail = match left {
-            Some(0) => "Every conflict is solved".to_owned(),
+            Some(0) => "All conflicts resolved".to_owned(),
             Some(1) => "1 conflict left".to_owned(),
             Some(left) => format!("{left} conflicts left"),
             None => detail,
@@ -549,7 +549,7 @@ impl Render for ChangesTab {
                             } else {
                                 IconName::Rows2
                             },
-                            "Side by side or in one column",
+                            "Switch between side-by-side and inline views",
                         )
                         .disabled(is_typing)
                         .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
@@ -567,7 +567,7 @@ impl Render for ChangesTab {
                 _ if is_typing => this.children(self.typed_over(cx)),
                 (Some(problem), _) => this.child(empty(
                     IconName::GitCommitHorizontal,
-                    "No difference to show",
+                    "No differences",
                     problem.clone(),
                     None,
                     cx,

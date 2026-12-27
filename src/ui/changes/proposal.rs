@@ -93,12 +93,12 @@ impl Proposal {
 
     pub fn allowed(&mut self, cx: &mut Context<Self>) -> Result<Decision, &'static str> {
         if !self.can_allow() {
-            return Err("Not allowed: look at the whole change first");
+            return Err("Review the full change before approving");
         }
         let mut seen = self.seen.iter();
         if !seen.all(|(path, now)| now_in(path).as_ref() == Ok(now)) {
             self.change(cx);
-            return Err("Not allowed: the file has changed since, so look at the whole change");
+            return Err("The file has changed. Review the full change before approving");
         }
         Ok(match &self.altered {
             None => Decision::Allow,
@@ -412,7 +412,7 @@ impl ChangesTab {
         self.problem = preview
             .files
             .is_empty()
-            .then(|| "Nothing is left of this edit".to_owned());
+            .then(|| "No changes left in this edit".to_owned());
         if looked.patch.as_ref() != Some(&preview.patch) {
             looked.patch = Some(preview.patch);
             self.display(preview.files, cx);
@@ -553,20 +553,16 @@ impl ChangesTab {
                             ),
                     )
                     .child(
-                        tool(
-                            "start-over",
-                            IconName::RotateCcw,
-                            "Go back to what was proposed",
-                        )
-                        .disabled(asked.altered.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(looked) = &mut this.proposed {
-                                looked.typing = None;
-                            }
-                            if let Some(asked) = this.asked() {
-                                asked.update(cx, |asked, cx| asked.alter(None, cx));
-                            }
-                        })),
+                        tool("start-over", IconName::RotateCcw, "Restore proposed text")
+                            .disabled(asked.altered.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(looked) = &mut this.proposed {
+                                    looked.typing = None;
+                                }
+                                if let Some(asked) = this.asked() {
+                                    asked.update(cx, |asked, cx| asked.alter(None, cx));
+                                }
+                            })),
                     )
                 })
                 .when_some(card, |this, card| {
@@ -638,7 +634,7 @@ impl ChangesTab {
         let this = cx.weak_entity();
         let draw: Draw = Rc::new(move |note, _, _| {
             let (this, id) = (this.clone(), note.id().clone());
-            let refuse = small_button("refuse", "Refuse this part").outline();
+            let refuse = small_button("refuse", "Reject this part").outline();
             let refuse = refuse.on_click(move |_, _, cx| {
                 if let ElementId::NamedInteger(_, at) = &id {
                     this.update(cx, |this, cx| this.refuse(*at as usize, cx))

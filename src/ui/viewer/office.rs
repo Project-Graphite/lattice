@@ -381,7 +381,7 @@ impl Page {
                 (
                     Changes::After,
                     IconName::FileCheck,
-                    "As if every change was accepted",
+                    "Show all changes as accepted",
                 ),
                 (Changes::Before, IconName::FileClock, "Before the changes"),
             ] {
@@ -395,7 +395,7 @@ impl Page {
         }
         if self.kind != Kind::Slides && cx.theme().is_dark() {
             tools.push(
-                tool("paper", IconName::Sun, "Show it on white paper")
+                tool("paper", IconName::Sun, "Show on white paper")
                     .selected(self.original)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.original = !this.original;

@@ -101,7 +101,7 @@ impl ChangesTab {
         });
         let hub = self.hub.read(cx);
         let Some(known) = hub.session(id) else {
-            self.problem = Some("Lattice can't find this session any more".to_owned());
+            self.problem = Some("Lattice can no longer find this session".to_owned());
             return;
         };
         let (agent, transcript, title) =
@@ -125,9 +125,9 @@ impl ChangesTab {
             let patch = review.files.iter().map(Reviewed::patch).collect::<String>();
             let files = DiffFile::parse(&patch).map_err(|error| error.to_string())?;
             let nothing = if record.edits.is_empty() {
-                "It has not edited a file yet. Files changed by a command it ran are not recorded"
+                "No file edits recorded yet. Changes made by commands aren't tracked"
             } else if matches!(showing, Showing::Answer(_)) {
-                "What this answer changed is undone or can't be found for certain"
+                "Changes from this reply were undone or couldn't be located reliably"
             } else {
                 "Every change is kept, undone or can't be found for certain"
             };
@@ -238,9 +238,7 @@ impl ChangesTab {
         let this = cx.entity().downgrade();
         dialogs::confirm(
             "Undo these changes?",
-            format!(
-                "This takes back what was changed in {told}. {own}. You can put the changes back from this tab."
-            ),
+            format!("Undo changes in {told}? {own}. You can redo the changes from this tab."),
             "Undo",
             move |_, cx| {
                 this.update(cx, |this, cx| this.undo_chosen(chosen.clone(), cx))
@@ -334,8 +332,12 @@ impl ChangesTab {
                 )
                 .when(!session.undone.is_empty(), |this| {
                     this.child(
-                        tool("put-back", IconName::Redo2, "Put back what you undid last")
-                            .on_click(cx.listener(|this, _, _, cx| this.put_back(cx))),
+                        tool(
+                            "put-back",
+                            IconName::Redo2,
+                            "Redo the last change you undid",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.put_back(cx))),
                     )
                 })
                 .when(!nothing, |this| {

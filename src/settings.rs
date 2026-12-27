@@ -71,7 +71,7 @@ impl TryFrom<String> for Colour {
     type Error = String;
 
     fn try_from(hex: String) -> Result<Self, String> {
-        Self::read(&hex).ok_or_else(|| format!("{hex} is not a colour such as #48605A"))
+        Self::read(&hex).ok_or_else(|| format!("{hex} isn't a valid hex colour. Try #48605A"))
     }
 }
 
@@ -128,7 +128,7 @@ type Shades = [u32; 4];
 
 impl Accent {
     pub const CHOICES: [(&str, Self); 9] = [
-        ("The theme's own", Self::OfTheTheme),
+        ("Theme default", Self::OfTheTheme),
         ("Graphite", Self::Graphite),
         ("Frost", Self::Frost),
         ("Sage", Self::Sage),
@@ -299,8 +299,8 @@ pub enum Companions {
 
 impl Companions {
     pub const CHOICES: [(&str, Self); 6] = [
-        ("Nobody", Self::Nobody),
-        ("The agents", Self::Characters),
+        ("None", Self::Nobody),
+        ("Agents", Self::Characters),
         ("Bears", Self::Bears),
         ("Pups", Self::Pups),
         ("Cats", Self::Cats),
@@ -393,7 +393,7 @@ pub enum Autosave {
 
 impl Autosave {
     pub const CHOICES: [(&str, Self); 3] = [
-        ("Save by hand", Self::Off),
+        ("Manual save", Self::Off),
         ("Save after a pause", Self::AfterPause),
         ("Save when leaving the tab", Self::OnLeave),
     ];
@@ -464,16 +464,16 @@ type DiscordFlag = fn(&mut DiscordSettings) -> &mut bool;
 
 impl DiscordSettings {
     pub const FLAGS: [(&str, DiscordFlag); 10] = [
-        ("Which agents", |discord| &mut discord.agents),
+        ("Active agents", |discord| &mut discord.agents),
         ("Models", |discord| &mut discord.models),
-        ("Tokens today", |discord| &mut discord.tokens),
-        ("Time", |discord| &mut discord.time),
-        ("Pictures", |discord| &mut discord.pictures),
+        ("Tokens used today", |discord| &mut discord.tokens),
+        ("Elapsed time", |discord| &mut discord.time),
+        ("Images", |discord| &mut discord.pictures),
         ("Link to Lattice", |discord| &mut discord.link),
         ("Folder", |discord| &mut discord.folder),
         ("Branch", |discord| &mut discord.branch),
         ("Session title", |discord| &mut discord.title),
-        ("Only while agents are at work", |discord| {
+        ("Only while agents are working", |discord| {
             &mut discord.only_at_work
         }),
     ];
@@ -895,10 +895,10 @@ pub fn begin(path: &Path, state: &Path, returned: bool) -> io::Result<Settings> 
 
 pub fn begin_without(path: &Path, state: &Path) -> io::Result<(Settings, &'static str)> {
     if let Ok(settings) = begin(path, state, true) {
-        return Ok((settings, "the last copy it kept of your settings"));
+        return Ok((settings, "the last saved backup of your settings"));
     }
     set_aside(path)?;
-    Ok((begin(path, state, false)?, "the usual settings"))
+    Ok((begin(path, state, false)?, "the default settings"))
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {

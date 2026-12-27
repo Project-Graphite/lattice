@@ -297,7 +297,7 @@ impl SourcePanel {
                 .when(both, |menu| {
                     menu.item(entry(
                         &this,
-                        "Replace the remote branch…",
+                        "Force-push (with lease)…",
                         |this, window, cx| this.push_over(window, cx),
                     ))
                 })
@@ -324,7 +324,7 @@ impl SourcePanel {
         let this = cx.entity();
         let told = from
             .as_ref()
-            .map(|from| format!("Starts at {from} and switches to it."));
+            .map(|from| format!("Create and switch to a branch starting at {from}."));
         dialogs::form(
             "New branch",
             &["Branch name"],
@@ -361,7 +361,7 @@ impl SourcePanel {
             return;
         };
         let this = cx.entity();
-        let told = format!("{from} gets the new name.");
+        let told = format!("Rename {from}.");
         dialogs::form(
             "Rename branch",
             &["New name"],
@@ -400,7 +400,7 @@ impl SourcePanel {
         confirm(
             &cx.entity(),
             "Delete this branch?",
-            format!("{name} is deleted from this repository, not from any remote."),
+            format!("This deletes {name} locally. Remote branches are unchanged."),
             "Delete",
             move |this, window, cx| {
                 this.delete_checked(root.clone(), name.clone(), false, window, cx);
@@ -430,7 +430,7 @@ impl SourcePanel {
                         &cx.entity(),
                         "Lose unmerged work?",
                         format!(
-                            "{name} has {} that the current branch does not have.",
+                            "{name} contains {} missing from the current branch.",
                             plural(count, "commit")
                         ),
                         "Delete anyway",
@@ -467,15 +467,15 @@ impl SourcePanel {
         let shown = place.clone();
         dialogs::form(
             "New worktree for an agent",
-            &["Branch name", "Folder, if not the one below"],
+            &["Branch name", "Folder (optional)"],
             "Create",
             move |typed| {
                 Some(if typed[0].is_empty() {
-                    "A second folder of this repository on its own branch, made beside it."
+                    "Create a separate folder for this repository on its own branch beside the original folder."
                         .to_owned()
                 } else {
                     format!(
-                        "Goes in {} and opens as a workspace.",
+                        "Creates the worktree in {} and opens it as a workspace.",
                         shown(&typed[0], &typed[1]).display()
                     )
                 })
@@ -515,7 +515,7 @@ impl SourcePanel {
             &cx.entity(),
             "Remove this worktree?",
             format!(
-                "The folder {} is deleted. Its branch stays.",
+                "This deletes the folder {} and keeps its branch.",
                 folder.display()
             ),
             "Remove",
@@ -552,14 +552,17 @@ impl SourcePanel {
                     ),
                     Removal::WouldLeave(count) => (
                         "Lose commits without a branch?",
-                        format!("{} that no branch or tag has", plural(count, "commit")),
+                        format!(
+                            "{} unreachable from any branch or tag",
+                            plural(count, "commit")
+                        ),
                     ),
                 };
                 confirm(
                     &cx.entity(),
                     title,
                     format!(
-                        "{} has {told}. They cannot be brought back.",
+                        "{} contains {told}. Removing the worktree permanently discards them.",
                         folder.display()
                     ),
                     "Remove anyway",
@@ -589,9 +592,9 @@ impl SourcePanel {
         let this = cx.entity();
         dialogs::form(
             "Stash changes",
-            &["Message, if you want one"],
+            &["Optional message"],
             "Stash",
-            |_| Some("Puts every change aside, new files too.".to_owned()),
+            |_| Some("Stash all changes, including new files.".to_owned()),
             move |typed, _, cx| {
                 let (message, root) = (typed[0].clone(), root.clone());
                 this.update(cx, |this, cx| {
@@ -617,7 +620,7 @@ impl SourcePanel {
         confirm(
             &cx.entity(),
             "Drop this stash?",
-            "The changes it holds are thrown away.".to_owned(),
+            "This discards the changes saved in this stash.".to_owned(),
             "Drop",
             move |this, _, cx| {
                 let (hash, root) = (hash.clone(), root.clone());
@@ -693,7 +696,7 @@ impl SourcePanel {
             &cx.entity(),
             "Undo the last commit?",
             format!(
-                "\"{subject}\" comes off the branch and its changes stay staged.{}",
+                "\"{subject}\" will be removed from the branch. Its changes stay staged.{}",
                 self.pushed()
             ),
             "Undo commit",

@@ -551,7 +551,7 @@ impl SessionsPanel {
                 let detail = detail([
                     hub.job(&session.id).map(|_| "Background".to_owned()),
                     hub.kept_running(&session.id),
-                    snoozed.map(|until_ms| format!("Quiet for {}", until(until_ms))),
+                    snoozed.map(|until_ms| format!("Muted for {}", until(until_ms))),
                     place(session.cwd.as_deref()),
                     session.doing.clone(),
                 ]);
@@ -896,7 +896,7 @@ impl SessionsPanel {
                 let id = id.clone();
                 menu = menu.item(entry(
                     &hub,
-                    "Review its changes",
+                    "Review changes",
                     IconName::GitCompare,
                     move |hub, _, cx| hub.open(review(hub, &id, None), cx),
                 ));
@@ -934,7 +934,7 @@ impl SessionsPanel {
                 }
                 menu = menu.item(entry(
                     &hub,
-                    "Show its output",
+                    "Show output",
                     IconName::ScrollText,
                     move |hub, _, cx| match logs(&hub.paths.home, &job) {
                         Ok(launch) => {
@@ -963,7 +963,7 @@ impl SessionsPanel {
                     let job = job.clone();
                     menu = menu.item(entry(
                         &hub,
-                        "Stop it",
+                        "Stop",
                         IconName::CircleStop,
                         move |hub, _, cx| hub.stop_job(job.clone(), cx),
                     ));
@@ -986,7 +986,7 @@ impl SessionsPanel {
                 menu = menu
                     .item(entry(
                         &hub,
-                        "Open its folder",
+                        "Open folder",
                         IconName::FolderTree,
                         move |hub, _, cx| {
                             hub.set_folder(
@@ -1012,9 +1012,9 @@ impl SessionsPanel {
                 ));
                 let session = Some(session_id.clone());
                 menu = if beacon.snoozed_until_ms.is_some() {
-                    menu.item(alert_again(&hub, "Alert me again", session))
+                    menu.item(alert_again(&hub, "Resume alerts", session))
                 } else {
-                    let choices = [("Quiet for 15 minutes", 15), ("Quiet for an hour", 60)];
+                    let choices = [("Mute for 15 minutes", 15), ("Mute for an hour", 60)];
                     keep_quiet(menu, &hub, choices, session)
                 };
                 if hidden {
@@ -1022,7 +1022,7 @@ impl SessionsPanel {
                     menu = menu.item(tell(&hub, "Show it again", IconName::Eye, shown));
                 } else if !waits {
                     let hide = Request::Dismiss { session_id };
-                    let label = "Hide until it moves again";
+                    let label = "Hide until next activity";
                     menu = menu.item(tell(&hub, label, IconName::EyeOff, hide));
                 }
             }
@@ -1063,7 +1063,7 @@ impl SessionsPanel {
             let mut texts = vec![
                 ("Copy session ID", id.clone()),
                 (
-                    "Copy the command that opens it here",
+                    "Copy Lattice launch command",
                     format!("lattice {SESSION}{id}"),
                 ),
             ];
@@ -1105,13 +1105,13 @@ impl SessionsPanel {
         PopupMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.min_w(px(220.));
             if let Some(until_ms) = quiet {
-                let label = format!("Alert me again, quiet for {}", until(until_ms));
+                let label = format!("Resume alerts. Muted for {}", until(until_ms));
                 menu = menu.item(alert_again(&hub, label, None));
             }
             let choices = [
-                ("Keep everything quiet for 5 minutes", 5),
-                ("Keep everything quiet for 15 minutes", 15),
-                ("Keep everything quiet for an hour", 60),
+                ("Mute all alerts for 5 minutes", 5),
+                ("Mute all alerts for 15 minutes", 15),
+                ("Mute all alerts for an hour", 60),
             ];
             menu = keep_quiet(menu, &hub, choices, None).separator();
             if !finished.is_empty() {
@@ -1216,7 +1216,7 @@ impl SessionsPanel {
                 empty(
                     IconName::Bell,
                     "No alerts yet",
-                    "Sessions that need you, finish or fail are listed here.",
+                    "See which sessions need a response, finished or failed.",
                     None,
                     cx,
                 )
@@ -1286,7 +1286,7 @@ impl Render for SessionsPanel {
                                 } else {
                                     IconName::Bell
                                 },
-                                "Quiet time and recent alerts",
+                                "Mute and recent alerts",
                             )
                             .selected(quiet || self.alerts_open)
                             .on_click(cx.listener(
@@ -1347,7 +1347,7 @@ impl Render for SessionsPanel {
                         )
                         .child(div().flex_1())
                         .when_some(own, |this, own| {
-                            let only = tip(format!("Only the sessions of {own}"));
+                            let only = tip(format!("Sessions for {own} only"));
                             this.child(
                                 filter("here", !everything, cx)
                                     .max_w(px(120.))
@@ -1364,7 +1364,7 @@ impl Render for SessionsPanel {
                         .child(
                             filter("own-order", own_order, cx)
                                 .child(icon(IconName::ListOrdered, 13.))
-                                .tooltip(tip("My own order, drag sessions to arrange them"))
+                                .tooltip(tip("Drag sessions to set a custom order"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.hub.update(cx, |hub, cx| {
                                         hub.state.own_order = !hub.state.own_order;
@@ -1384,7 +1384,7 @@ impl Render for SessionsPanel {
                             let (title, text) = if reading.is_some() {
                                 (
                                     "Reading your sessions",
-                                    "This happens once. After that only new messages are read.",
+                                    "After this first scan, Lattice reads only new messages.",
                                 )
                             } else {
                                 (

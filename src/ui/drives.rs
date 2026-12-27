@@ -19,7 +19,7 @@ impl Hub {
         self.repairing = Some(spawn_then(cx, repairing, move |this, repaired, cx| {
             this.repairing = None;
             match repaired {
-                Ok(()) => this.say(format!("Drive C is back in {distro}"), cx),
+                Ok(()) => this.say(format!("Drive C is available again in {distro}"), cx),
                 Err(problem) => this.fail(problem, cx),
             }
             cx.notify();
@@ -46,7 +46,7 @@ pub fn bars(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
         v_flex().children(lost.into_iter().enumerate().map(|(at, (name, why))| {
             let hub = hub.clone();
             let says = format!(
-                "Drive C is lost in {name}: {why}. Claude Code cannot start there until it is back"
+                "Drive C is unavailable in {name}: {why}. Reconnect it to start Claude Code"
             );
             h_flex()
                 .h(px(38.))
@@ -70,7 +70,7 @@ pub fn bars(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                 .child(
                     button(("repair-drive", at), "Repair")
                         .primary()
-                        .tooltip("Connects the drive again. What runs there keeps running")
+                        .tooltip("Reconnects the drive without stopping running programs")
                         .loading(repairing)
                         .on_click(move |_, _, cx| {
                             hub.update(cx, |hub, cx| hub.repair_drive(name.clone(), cx));

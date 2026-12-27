@@ -67,7 +67,7 @@ pub async fn made(connection: Connection) -> Result<String, String> {
                 Event::Session(id) => made = Some(id),
                 Event::Gone(problem) => {
                     return made.ok_or_else(|| {
-                        problem.unwrap_or_else(|| "The agent made no copy".to_owned())
+                        problem.unwrap_or_else(|| "Session copy failed".to_owned())
                     });
                 }
                 _ => {}

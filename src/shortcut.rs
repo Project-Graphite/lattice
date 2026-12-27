@@ -17,7 +17,7 @@ pub struct Shortcut {
 impl Shortcut {
     pub fn listen(keys: &str) -> Result<(Self, Mailbox<()>), String> {
         let (modifiers, key) =
-            parse(keys).ok_or_else(|| format!("{keys} cannot be a shortcut everywhere"))?;
+            parse(keys).ok_or_else(|| format!("{keys} can't be used as a global shortcut"))?;
         let presses = Mailbox::new();
         let outbox = presses.clone();
         let (ready, answer) = mpsc::channel();

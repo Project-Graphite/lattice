@@ -88,8 +88,8 @@ pub fn commands() -> Vec<Command> {
         command(IconName::Eye, "Peek references", PeekReferences),
         command(IconName::SquarePen, "Rename symbol", Rename),
         command(IconName::Zap, "Quick fix", QuickFix),
-        command(IconName::ListPlus, "Suggest here", Suggest),
-        command(IconName::Eye, "Explain what is here", ExplainHere),
+        command(IconName::ListPlus, "Suggestions", Suggest),
+        command(IconName::Eye, "Show hover info", ExplainHere),
         command(IconName::ArrowDown, "Next problem", NextProblem),
         command(IconName::ArrowUp, "Previous problem", PreviousProblem),
         command(IconName::TriangleAlert, "Show problems", Problems),
@@ -98,20 +98,12 @@ pub fn commands() -> Vec<Command> {
         command(IconName::ListPlus, "Organise imports", OrganiseImports),
         command(
             IconName::ListPlus,
-            "Turn organise imports on save on or off",
+            "Toggle organise imports on save",
             ToggleOrganiseOnSave,
         ),
-        command(
-            IconName::Code,
-            "Turn format on save on or off",
-            ToggleFormatOnSave,
-        ),
-        command(
-            IconName::Eye,
-            "Turn inlay hints on or off",
-            ToggleInlayHints,
-        ),
-        command(IconName::Eye, "Turn code lens on or off", ToggleCodeLens),
+        command(IconName::Code, "Toggle format on save", ToggleFormatOnSave),
+        command(IconName::Eye, "Toggle inlay hints", ToggleInlayHints),
+        command(IconName::Eye, "Toggle code lens", ToggleCodeLens),
     ]
 }
 
@@ -1320,7 +1312,7 @@ impl Language {
         Some(
             h_flex()
                 .id("symbol-chain")
-                .pressable("Everything in this file", ink)
+                .pressable("Symbols in this file", ink)
                 .flex_shrink_0()
                 .px_1()
                 .gap_1()
@@ -1336,7 +1328,7 @@ impl Language {
                         (at < last).then(|| icon(IconName::ChevronRight, 11.).into_any_element());
                     std::iter::once(text).chain(mark)
                 }))
-                .tooltip(|window, cx| Tooltip::new("Everything in this file").build(window, cx))
+                .tooltip(|window, cx| Tooltip::new("Symbols in this file").build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.file_symbols(window, cx))),
         )
     }
@@ -1371,7 +1363,7 @@ impl Language {
             notes.push(
                 button(
                     "trust-again".into(),
-                    "Code help is off for this folder".to_owned(),
+                    "Language servers off for this folder".to_owned(),
                 )
                 .tooltip("Ask again")
                 .on_click(cx.listener(|this, _, _, cx| this.ask_trust_again(cx)))
@@ -1379,7 +1371,7 @@ impl Language {
             );
         }
         let absent = |id: ElementId, name: &str, install: &'static str| {
-            button(id, format!("Add {name} code help"))
+            button(id, format!("Install {name} language server"))
                 .tooltip(format!("Copy: {install}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(install.to_owned()));
@@ -1526,7 +1518,7 @@ impl Render for Language {
                         .text_size(px(12.5))
                         .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
                         .child(div().flex_1().child(
-                            "Code help runs programs that can run code from this folder. Do you trust it?",
+                            "Code help starts programs that can run code from this folder. Do you trust this folder?",
                         ))
                         .child(
                             Button::new("trust-folder")

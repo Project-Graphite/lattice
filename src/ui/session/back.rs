@@ -96,13 +96,13 @@ impl SessionTab {
             tool(
                 ("back", index),
                 IconName::CornerUpLeft,
-                "Go back to before this message",
+                "Rewind to before this message",
             )
             .on_click(cx.listener(move |this, _, window, cx| this.look_back(index, window, cx)))
         });
         let copy = (!is_yours || !self.is_first(index)).then(|| {
             let tip = if is_yours {
-                "Copy the session up to before this message"
+                "Copy the session up to this point, excluding this message"
             } else {
                 "Copy the session up to this answer"
             };
@@ -139,7 +139,7 @@ impl SessionTab {
 
     fn not_found(&self, cx: &mut App) {
         self.hub.fail(
-            "This message is not in the saved session in a way Lattice can go back to",
+            "Lattice can't return to this point in the saved conversation",
             cx,
         );
     }
@@ -185,7 +185,7 @@ impl SessionTab {
             };
             let has_files = !files.back.is_empty();
             dialog
-                .title("Go back to before this message?")
+                .title("Rewind to before this message?")
                 .width(px(560.))
                 .child(body(point, files, (is_lost, stops), cx))
                 .footer(
@@ -203,11 +203,7 @@ impl SessionTab {
                             Button::new("keep-files")
                                 .small()
                                 .map(|button| if has_files { button } else { button.primary() })
-                                .label(if has_files {
-                                    "Keep the files"
-                                } else {
-                                    "Go back"
-                                })
+                                .label(if has_files { "Keep edits" } else { "Go back" })
                                 .on_click(go(false)),
                         )
                         .when(has_files, |this| {
@@ -215,7 +211,7 @@ impl SessionTab {
                                 Button::new("undo-files")
                                     .small()
                                     .primary()
-                                    .label("Undo the files")
+                                    .label("Undo edits")
                                     .on_click(go(true)),
                             )
                         }),
@@ -229,7 +225,7 @@ impl SessionTab {
         };
         if self.is_mid_turn(cx) {
             return self.hub.fail(
-                "The agent is at work again, so nothing was changed. Go back when it is done",
+                "The agent has resumed work. Nothing changed. Try again when it finishes",
                 cx,
             );
         }
@@ -370,7 +366,7 @@ impl SessionTab {
     pub(super) fn back_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let ink = ink(cx);
         if self.back.is_going {
-            let words = "Going back".to_owned();
+            let words = "Rewinding…".to_owned();
             return vec![
                 self.bar("going-back", IconName::CornerUpLeft, ink.muted, words)
                     .child(motion::working(ink.muted)),
@@ -383,7 +379,7 @@ impl SessionTab {
         let words = match undone {
             0 => "You went back to before your message".to_owned(),
             _ => format!(
-                "You went back. The changes in {} were undone",
+                "Conversation rewound. Changes to {} were undone",
                 plural(undone, "file")
             ),
         };
@@ -393,7 +389,7 @@ impl SessionTab {
                 this.child(
                     Button::new("files-again")
                         .ghost()
-                        .label("Bring the file changes back")
+                        .label("Redo file changes")
                         .loading(self.back.is_bringing)
                         .on_click(cx.listener(|this, _, _, cx| this.put_files_back(cx))),
                 )
@@ -438,10 +434,10 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
         let (added, removed) = file.lines();
         let told = match file.fate() {
             back::Fate::Leaves if wsl::split(&file.path).is_some() => {
-                muted("written since then, is deleted".to_owned())
+                muted("created since then, will be deleted".to_owned())
             }
-            back::Fate::Leaves => muted(format!("written since then, goes to the {BIN}")),
-            back::Fate::Returns => muted("deleted since then, comes back".to_owned()),
+            back::Fate::Leaves => muted(format!("created since then, will move to the {BIN}")),
+            back::Fate::Returns => muted("deleted since then, will be restored".to_owned()),
             back::Fate::Changes => plus_minus(added, removed, ink),
         };
         let stays =
@@ -476,9 +472,9 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
         .gap_3()
         .text_size(px(13.))
         .child(muted(if point.cut == Cut::Nothing {
-            "A new session starts in this tab, with your message in the box. This one stays in the list.".to_owned()
+            "A new session opens here with your message ready to edit. The original stays in the session list.".to_owned()
         } else {
-            "This tab goes on in a copy, with your message in the box. The whole session stays in the list.".to_owned()
+            "A copy opens here with your message ready to edit. The full conversation stays in the session list.".to_owned()
         }))
         .children(list("files-back", title, back.collect()))
         .children(list(
@@ -492,9 +488,9 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
         .map(|this| {
             if files.back.is_empty() {
                 let words = if files.left.is_empty() {
-                    "No edits to your files are recorded since then. What its commands changed stays."
+                    "No file edits recorded since then. Changes made by commands will remain."
                 } else {
-                    "What its commands changed stays too."
+                    "Changes made by commands will also remain."
                 };
                 return this.child(muted(words.to_owned()));
             }
@@ -508,18 +504,18 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
             this.child(
                 v_flex()
                     .gap_1()
-                    .child(choice("Keep the files", "Only the conversation goes back."))
+                    .child(choice("Keep edits", "Only the conversation is rewound."))
                     .child(choice(
-                        "Undo the files",
-                        "They go back too. Edits by others and what its commands changed stay.",
+                        "Undo edits",
+                        "Undo the agent's file edits too. Other edits and changes made by commands will remain.",
                     )),
             )
         })
         .when(stops, |this| {
-            this.child(muted("What it runs in the background stops.".to_owned()))
+            this.child(muted("The agent's background tasks will stop.".to_owned()))
         })
         .when(is_lost, |this| {
-            let words = "The message with a picture or a long paste that you have not sent in its terminal is lost.";
+            let words = "You'll lose the unsent terminal message containing an image or a long paste.";
             this.child(muted(words.to_owned()))
         })
 }

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 const SAVE_AFTER: Duration = Duration::from_millis(1_500);
 const SEARCH_AFTER: Duration = Duration::from_millis(300);
-const NOT_PRIVATE: &str = "Strata's address in Settings has to start with https://. Plain http:// works only for a copy on this PC, because it would show your access token to the network.";
+const NOT_PRIVATE: &str = "Use https:// for Strata in Settings. Lattice allows http:// only on this PC because it exposes your access token over the network.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -211,7 +211,10 @@ impl NotesPanel {
         match saved_token(CREDENTIAL, &url) {
             Ok(token) => self.client = token.map(|token| Client::new(&url, &token)),
             Err(error) => {
-                self.problem = Some(format!("{} kept the token back: {error}", system::NAME))
+                self.problem = Some(format!(
+                    "{} couldn't retrieve the access token: {error}",
+                    system::NAME
+                ))
             }
         }
         self.refresh(cx);
@@ -246,7 +249,7 @@ impl NotesPanel {
                     Ok(notes) => {
                         if let Err(error) = credentials::write(CREDENTIAL, &url, &token) {
                             this.problem = Some(format!(
-                                "{} could not keep the token: {error}",
+                                "{} couldn't save the access token: {error}",
                                 system::NAME
                             ));
                         }

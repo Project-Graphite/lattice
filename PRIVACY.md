@@ -7,85 +7,91 @@ This policy covers Lattice for Windows and Linux, published by Project Graphite 
 
 ## In short
 
-Lattice runs on your PC and has no account, no analytics, no advertising and no tracking. Project
-Graphite receives nothing from it, unless you use Strata or suggest a change on GitHub yourself.
-Lattice goes on the internet only for the things listed below.
+Lattice runs on your PC without a Lattice account, analytics, advertising or tracking.
+Project Graphite receives no data unless you use Strata or suggest a change on GitHub.
+Lattice connects to the internet only as described below.
 
 ## What Lattice connects to
 
 | Where | When | What is sent |
 |---|---|---|
-| GitHub | Shortly after Lattice starts and every 12 hours, to look for a new version. Switch it off in **Settings > About**. | A plain request for the newest release. Like every web request it shows your IP address. It holds no name, id or usage. |
+| GitHub | Lattice checks for updates shortly after startup and every 12 hours. Turn off automatic checks in **Settings > About**. | GitHub sees your IP address when Lattice requests the latest release information. The request includes no name, ID or usage data. |
 | GitHub | When you choose **Update** | A request for the setup file or the Linux archive |
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
-| GitHub, through the GitHub CLI | Only if `gh` is installed and signed in: at most once a minute while the Git panel shows a GitHub repository, and when you press a pull request button | `gh` asks for that repository's pull requests with its own sign-in, and sends what you type when you create one. Lattice doesn't see the sign-in. |
-| Anthropic or OpenAI, through Claude Code or Codex | Only when you press the button that lets an agent write a commit message or a pull request | For a commit message, the staged changes, or every change with the contents of new files when nothing is staged. For a pull request, the changes on its branch. Also the names of the changed files, recent commit messages, the repository's pull request template and what you typed. Lattice starts the agent's own program with the sign-in it already has, and doesn't see that sign-in. |
-| Anthropic, OpenAI or Google | Only when you press **Run it** to install Claude Code, Codex or Antigravity | The maker's own install command, which Lattice shows you first, downloads the agent from `claude.ai`, `chatgpt.com` or `antigravity.google`. What else it sends is up to the maker. |
-| Your repository's remote, through Git | When you press **Fetch**, **Pull** or **Push**, and in the background only if you turn that on in the Git panel | Git sends the commits you push and asks for new ones, with the sign-in it already has. Lattice doesn't see that sign-in. |
+| GitHub, through the GitHub CLI | Only when `gh` is installed and signed in. Checks run at most once a minute while the Git panel shows a GitHub repository and when you select a pull request action. | `gh` requests the repository's pull requests and sends what you enter when creating one. It uses its existing sign-in credentials without sharing them with Lattice. |
+| Anthropic or OpenAI, through Claude Code or Codex | Only when you select the button to generate a commit message or pull request | For commits, the agent receives staged changes. If nothing is staged, it receives all changes, including new file contents. For pull requests, it receives the branch changes. Other inputs include changed file names, recent commit messages, the repository's pull request template and your text. Lattice starts the agent with its existing sign-in and never sees the credentials. |
+| Anthropic, OpenAI or Google | Only when you press **Run it** to install Claude Code, Codex or Antigravity | Lattice shows the provider's install command before you run it. The command downloads the agent from `claude.ai`, `chatgpt.com` or `antigravity.google`. The provider controls what else the command sends. |
+| Your repository's remote, through Git | When you select **Fetch**, **Pull** or **Push**. Background requests require you to enable them in the Git panel. | Git sends commits you push and requests new commits. It uses its existing credentials without sharing them with Lattice. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
-| Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
-| Anthropic, through Claude Code's own program | Every 15 minutes while you use Lattice, every 5 while a session works, and when you press the button in Usage, only if you have Claude Code sessions. Switch **Usage** or **Claude Code** off in **Customise** to stop it. | Lattice runs `claude` with a question about your plan limits and what you spent. It uses the sign-in Claude Code already has and no tokens. Lattice doesn't see that sign-in. |
-| OpenAI or Google, through Codex's or Antigravity's own program | When you open the list of models for that agent while asking it something or in a conversation | Lattice runs `codex debug models` or `agy models`, which ask for the models your account can use. Lattice doesn't see the sign-in. |
-| The service you choose for alerts on your phone | Only if you turn this on in **Settings > Alerts** | The session's title and project, what it waits for and the start of the request. A webhook also gets the session's id and the time. Your access token goes with it, if you set one. |
-| Discord, through its app on this PC | Only with the **Discord** mod on in **Customise** | That you use Lattice, its version, since when, how many agents are working or waiting for an answer, and which ones. Only if you switch them on under the mod: their models, how many tokens you used today, the name of your open folder, the branch of a session in it and the title of a session. You can switch any of it off there. Discord shows it on your profile to the people who can see your activity, and gets the pictures on it from GitHub. |
-| Your tablet or phone, through Slate or Duet | Only with the **Slate** or **Duet** mod on in **Customise** | Lattice gives the app on your PC your sessions with their title, agent, folder, branch, model, state and what a running one is doing, the folders you can start in, your token use by day and model, and your plan limits. The app can pass these to your tablet or phone, under its own privacy policy. |
-| Web pages | When you open one in a tab | What any browser sends. Words you type in the address bar go to Google as a search. The start page and suggestions also get your sites' icons, from the sites themselves. |
+| Google, through Antigravity | Only if you have Antigravity sessions. Checks run every 15 minutes while Lattice is open and when you open Usage. Turn off **Usage** or **Antigravity** in **Customise** to stop them. | Lattice runs `agy usage` to check your plan limits. Antigravity uses its existing credentials without sharing them with Lattice. |
+| Anthropic, through Claude Code | Only if you have Claude Code sessions. Checks run every 15 minutes while you use Lattice, every 5 minutes while a session is working and when you press the button in Usage. Turn off **Usage** or **Claude Code** in **Customise** to stop them. | Lattice runs `claude` to check plan limits and spending without using tokens. Claude Code uses its existing credentials without sharing them with Lattice. |
+| OpenAI or Google, through Codex or Antigravity | When you open the agent's model list while making a request or in a conversation | Lattice runs `codex debug models` or `agy models` to list the models available to your account. Lattice never sees your sign-in credentials. |
+| Your phone alert service | Only if you enable phone alerts in **Settings > Alerts** | The session title, project, pending action and start of the request. Webhooks also receive the session ID and time. If you set an access token, Lattice includes it. |
+| Discord, through its app on this PC | Only if you enable the **Discord** mod in **Customise** | Your use of Lattice, its version, when you started using it, which agents are working or waiting for a reply and how many. Optional details include models, today's token count, open folder name, session branch and session title. You can turn off any of these details in the mod. Discord shows this information on your profile to people who can see your activity and loads activity images from GitHub. |
+| Your tablet or phone, through Slate or Duet | Only if you enable the **Slate** or **Duet** mod in **Customise** | The app on your PC receives each session's title, agent, folder, branch, model, status and current activity. It also receives available starting folders, token usage by day and model, and plan limits. The app can share these with your tablet or phone under its own privacy policy. |
+| Web pages | When you open a web tab with a page | Standard browser requests. Address bar searches go to Google. The start page and suggestions also request site icons directly from the sites. |
 
-Everything else stays on the PC: your agents' sessions, terminals, folders, usage and limits. The
-exception is the **Slate** and **Duet** mods. With one on, your tablet or phone gets your sessions,
-folders, usage and limits through that app, and can open, continue or start a session on this PC.
+Apart from the connections above, your sessions, terminals, folders, usage and limits stay on this PC.
+With the **Slate** or **Duet** mod enabled, your tablet or phone receives sessions, folders, usage and
+limits through that app. It can also open, resume or start sessions on this PC.
 
-Mods can run programs and open pages. A mod does nothing until you allow it, and Lattice shows what it
-wants to run first.
+Mods can run programs and open pages. Lattice shows what each mod wants to run before you decide.
+The mod stays inactive until you allow it.
 
 ## Programs you run from Lattice
 
-Claude Code, Codex, Antigravity, Git, language servers and anything you start in a terminal are
-programs of their own. What they send, and to whom, is up to them and their own policies. Lattice does
-not add to it. In a live conversation Claude Code can read the terminals, open tabs, problems and web pages of its
-workspace through Lattice, by its own permission rules, and run commands in terminal tabs. What it reads becomes part of the conversation that it sends to
-its model. Private tabs are left out. Pages that
-Claude Code opens with Playwright have a profile of their own, apart from your web tabs. When you continue a session in another agent, that agent reads the conversation so far.
+Claude Code, Codex, Antigravity, Git, language servers and programs you start in a terminal follow
+their own policies on what they send and to whom. Lattice adds nothing to what they send.
+
+In a live conversation, Claude Code can use Lattice to read terminals, open tabs, problems and web
+pages in its workspace and run commands in terminal tabs. Claude Code's permission rules apply.
+What it reads becomes part of the conversation sent to its model. Private tabs are excluded.
+
+Pages Claude Code opens with Playwright use a separate profile from your web tabs.
+If you resume a session with another agent, that agent reads the conversation so far.
 
 ## What Lattice reads
 
-- The session files that Claude Code, Codex and Antigravity keep on your PC, and what Claude Code
-  notes about its background sessions, to list and show them.
-- The command, folder and start time of the Claude Code, Codex and Antigravity programs that run on
-  your PC, and the session id those agents give to what they start, to seat an agent beside the one
-  that started it. For that id Lattice reads the environment of the agent and of the programs above it,
-  and keeps nothing else of it. It looks every 3 seconds while Lattice is in front and an agent works,
-  and when you open the round table. Switch **Round table** off in **Customise** to stop it.
+- To list and display sessions, Lattice reads local session files from Claude Code, Codex and
+  Antigravity and Claude Code's background session records.
+- To show which agent started another at the round table, Lattice reads the command, folder and start
+  time of Claude Code, Codex and Antigravity processes and the session ID they pass to child processes.
+  It reads the agent's environment and those of its parent processes, keeping only the session ID
+  from them. It checks every 3 seconds while Lattice is in the foreground and an agent is working,
+  and when you open the round table. Turn off **Round table** in **Customise** to stop these checks.
 - The folders you open.
-- The names of the Claude Code and Codex extensions of VS Code and the editors built on it, to use the agent
-  inside them when you haven't installed it on its own.
-- Whether each agent is signed in, which Lattice asks the agent's own program while **Set up your agents** is open
-  and at the first start.
-- In VS Code's own folder, your snippets. Also the session groups of its Claude Code panel, only when
-  you bring them in.
-- In a running WSL distribution, the sessions of the same agents, if you use WSL. While Claude Code runs
-  there, Lattice reads its notes about running and background sessions every 2 seconds, and the end of a
-  conversation to put it in the notification.
-- The bookmarks and history of your other browsers, only if you turn on their suggestions. They are
-  used on the PC and are not sent anywhere.
-- Which extensions those browsers have, when you open the settings. The ones you switch on are copied.
-  What they do in a web tab, and what they send, is up to them, as in any browser.
+- Lattice checks Claude Code and Codex extension names in VS Code and editors based on it.
+  This lets it use a bundled agent if you haven't installed the agent separately.
+- Lattice asks each agent for its sign-in status on first launch and while **Set up your agents** is open.
+- Lattice reads snippets from your VS Code folder. It reads session groups from VS Code's Claude Code
+  panel only when you import them.
+- If you use WSL, Lattice reads sessions for these agents in running WSL distributions.
+  While Claude Code runs there, Lattice checks its active and background session records every
+  2 seconds and reads the end of a conversation for the notification.
+- Lattice reads another browser's bookmarks and history only if you enable its suggestions.
+  This data stays on your PC and is never sent anywhere.
+- When you open settings, Lattice checks which extensions your browsers have and copies the ones
+  you enable. Each extension controls what it does in web tabs and what it sends.
 
 ## What Lattice keeps
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces with the sessions started in them, windows, open tabs, groups, mods, text you haven't saved yet, the board of each session that has one (until its agent removes it or you delete the session), pictures you paste into a message, a copy of a conversation you continue in another agent, messages to an agent that had to go in a file because they were too long for a command and the instructions for an agent you ask to change Lattice (7 days each), the last 50 alerts with the title of the session and the start of what it asked, the model and mode of open Antigravity terminals, with a copy of a settings file you start them with (7 days), an index of your sessions and of the words said in them, the web tabs' cookies and history, those of the pages Playwright opened, a copy of each browser extension you switch on and what it saves, copies of the session databases that Codex and Antigravity keep in WSL, and compressed earlier copies of text files you open or change (50 per file, 30 days, 100 MB in all; files that look like secrets or that Git ignores are left out) |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces and their sessions, windows, open tabs, groups, mods and unsaved text. Session boards stay until the agent removes them or you delete the session. Lattice indexes sessions and their text and keeps the last 50 alerts with session titles and the start of each request. |
+| `%LOCALAPPDATA%\Lattice` | For 7 days each, Lattice keeps images pasted into messages, copies of conversations resumed with another agent, messages saved to files because they exceed command length limits and instructions for agents you ask to change Lattice. |
+| `%LOCALAPPDATA%\Lattice` | The model and mode of open Antigravity terminals, plus a copy of any settings file used to start them (7 days). Copies of Codex and Antigravity session databases in WSL. |
+| `%LOCALAPPDATA%\Lattice` | Cookies and history for web tabs and pages opened by Playwright, plus copies of enabled browser extensions and the data they save. |
+| `%LOCALAPPDATA%\Lattice` | Compressed earlier versions of text files you open or edit. Limits are 50 versions per file, 30 days and 100 MB total. Lattice excludes files that appear to contain secrets or that Git ignores. |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager, or your keyring on Linux | The Strata access token |
 | Each agent's own settings | The connection to Beacon, only for the agents you connect in **Settings > Agents** |
 
 On Linux the first two folders are `~/.local/share/lattice` and `~/.local/share/beacon`.
 
-To remove all of it, uninstall Lattice in Windows' settings, or with `install.sh --remove` on Linux,
-which also disconnects your agents. Then delete the two folders and the `Lattice/Strata` entry in
-Credential Manager or your keyring. When the Beacon app is installed too, it keeps using the connection
-and its folder, so they stay.
+Uninstall Lattice in Windows Settings or run `install.sh --remove` on Linux. Uninstalling also
+disconnects your agents. Then delete both data folders and the `Lattice/Strata` entry in Credential
+Manager or your keyring. If Beacon is also installed, keep its folder and connection. Beacon still
+uses both.
 
 Web tabs run on Microsoft Edge WebView2, part of Windows, which has
 [its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy),

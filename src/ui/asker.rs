@@ -244,7 +244,7 @@ impl Asker {
                     _ => {}
                 },
             );
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name it (optional)"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name (optional)"));
         let naming = cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.enter(cx),
             InputEvent::Blur => this.left(window, cx),

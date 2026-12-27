@@ -74,7 +74,8 @@ impl Hub {
             };
             let name = files::name(&path);
             let saving = async move {
-                fs::write(path, text()?).map_err(|error| format!("It could not be saved: {error}"))
+                fs::write(path, text()?)
+                    .map_err(|error| format!("Couldn't save the conversation: {error}"))
             };
             let saved = cx.background_spawn(saving).await;
             this.update(cx, |this, cx| match saved {

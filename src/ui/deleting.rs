@@ -33,7 +33,7 @@ impl Hub {
             return Some("There is more than one copy of this session, so Lattice deletes none");
         }
         if self.job(&session.id).is_some_and(|job| job.running) {
-            return Some("It runs in the background. Stop it first, then delete it");
+            return Some("Stop the background session before deleting it");
         }
         self.is_open(session, cx)
             .then_some("It is still open. Close it first, then delete it")
@@ -144,20 +144,22 @@ fn told(session: &SessionRecord, in_background: bool) -> String {
             format!("The conversation goes to the {BIN}, and {agent} can no longer continue it.")
         }
         Fate::Destroyed => {
-            format!("The conversation is deleted for good, and {agent} can no longer continue it.")
+            format!(
+                "This permanently deletes the conversation. {agent} won't be able to resume it."
+            )
         }
         Fate::LeftInItsApp => {
             return format!(
-                "{title}\n\nIt leaves Lattice for good. The conversation itself stays in the {agent} app, the only place that can delete it."
+                "{title}\n\nThis permanently removes the session from Lattice. The conversation stays in the {agent} app. Only that app can delete it."
             );
         }
     };
     let job = if in_background {
-        " It also leaves the background sessions, together with its worktree if it has one."
+        " This also removes the background session and its worktree, if present."
     } else {
         ""
     };
-    format!("{title}\n\n{what}{job} Files it changed stay as they are.")
+    format!("{title}\n\n{what}{job} Changes to files remain.")
 }
 
 fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
@@ -167,7 +169,7 @@ fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
     };
     let lines = [
         (format!("To the {BIN}"), counted(Fate::Recycled)),
-        ("Deleted for good".to_owned(), counted(Fate::Destroyed)),
+        ("Deleted permanently".to_owned(), counted(Fate::Destroyed)),
         (
             "Only out of Lattice, they stay in their app".to_owned(),
             counted(Fate::LeftInItsApp),
@@ -176,7 +178,7 @@ fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
             "Still open or in the background, so they stay".to_owned(),
             held,
         ),
-        ("In more than one copy, so they stay".to_owned(), copied),
+        ("Skipped because multiple copies exist".to_owned(), copied),
     ];
     let lines = lines.iter().filter(|(_, count)| *count > 0);
     let lines = lines.map(|(what, count)| format!("{what}: {count}\n"));
@@ -216,7 +218,7 @@ pub fn confirm(
     if sessions.is_empty() {
         if asked > 0 {
             hub.fail(
-                "None can be deleted. They are still open, in the background or there more than once",
+                "No sessions can be deleted. All are open, in the background or have multiple copies",
                 cx,
             );
         }

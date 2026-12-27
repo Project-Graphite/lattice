@@ -832,7 +832,7 @@ impl Hub {
         self._asking_claude = Some(after(asking, cx, move |this, answers, cx| {
             this._asking_claude = None;
             if answers.is_empty() && older_than_ms == 0 {
-                this.fail("Claude Code did not say what is left of your plan", cx);
+                this.fail("Claude Code didn't report your remaining plan limits", cx);
             }
             this.claude_limits
                 .retain(|old| answers.iter().all(|new| new.account != old.account));
@@ -1001,10 +1001,7 @@ impl Hub {
         if std::mem::take(&mut self.settings_mistaken) {
             match settings::set_aside(&self.paths.settings) {
                 Ok(aside) => self.say(
-                    format!(
-                        "The settings file with the mistake is now {}",
-                        aside.display()
-                    ),
+                    format!("The invalid settings file was moved to {}", aside.display()),
                     cx,
                 ),
                 Err(error) => {
@@ -1033,7 +1030,7 @@ impl Hub {
             Ok(next) if next != self.settings => self.use_settings(next, cx),
             Ok(_) => {}
             Err(error) => self.fail(
-                format!("Your settings stay as they were, because the file has a mistake: {error}"),
+                format!("Settings unchanged. Fix the error in the settings file: {error}"),
                 cx,
             ),
         }

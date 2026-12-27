@@ -504,11 +504,8 @@ impl Preferences {
             })
             .collect::<Vec<_>>();
         let help = [
-            self.hub.tick(
-                "Types and names in the code",
-                |now| &mut now.language.inlay_hints,
-                cx,
-            ),
+            self.hub
+                .tick("Inlay hints", |now| &mut now.language.inlay_hints, cx),
             self.hub
                 .tick("Code lens", |now| &mut now.language.code_lens, cx),
         ];
@@ -519,7 +516,7 @@ impl Preferences {
                     .child(ticks(flags.into_iter().chain(help)).w_full()),
             ),
             settings_section("Saving", cx)
-                .child(setting("Save files").child(self.hub.choice(
+                .child(setting("Autosave").child(self.hub.choice(
                     &Autosave::CHOICES,
                     |now| &mut now.editor.autosave,
                     cx,
@@ -539,7 +536,7 @@ impl Preferences {
 
     fn shell(&self, cx: &mut Context<Self>) -> Div {
         settings_section("Terminal", cx).child(
-            setting("Program").child(div().w(px(FIELD)).child(Input::new(&self.shell).small())),
+            setting("Shell").child(div().w(px(FIELD)).child(Input::new(&self.shell).small())),
         )
     }
 
@@ -552,12 +549,12 @@ impl Preferences {
                         |now| &mut now.conversation_first,
                         cx,
                     )
-                    .about("After your first message, a session shows the conversation"),
+                    .about("Switch to the conversation after your first message"),
             )
             .child(
                 self.hub
                     .switch("Live conversations", |now| &mut now.live_view, cx)
-                    .about("Connects to the agent: its words as it writes them, and its requests"),
+                    .about("Show replies as the agent writes and respond to requests here"),
             )
             .child(
                 self.hub
@@ -566,7 +563,7 @@ impl Preferences {
                         |now| &mut now.tell_open_file,
                         cx,
                     )
-                    .about("A message says which file and lines are open beside it"),
+                    .about("Tell the agent which file and lines are open with your message"),
             )
             .child(
                 self.hub
@@ -575,7 +572,7 @@ impl Preferences {
                         |now| &mut now.ctrl_enter_sends,
                         cx,
                     )
-                    .about("Enter then starts a new line"),
+                    .about("Enter starts a new line"),
             )
     }
 
@@ -586,9 +583,9 @@ impl Preferences {
             section
                 .child(setting("Start Lattice").child(segments(
                     &[
-                        ("When I open it", Start::ByHand),
+                        ("Manually", Start::ByHand),
                         (system::AT_SIGN_IN, Start::AtSignIn),
-                        ("With an agent's session", Start::WithSession),
+                        ("When a session starts", Start::WithSession),
                     ],
                     start,
                     cx,
@@ -597,7 +594,7 @@ impl Preferences {
                 .child(
                     self.hub
                         .switch("When I close Lattice", |now| &mut now.keep_running, cx)
-                        .about("Keep it running in the tray"),
+                        .about("Keep running in the system tray"),
                 )
         });
         #[cfg(windows)]
@@ -616,22 +613,24 @@ impl Preferences {
                     }),
             )
             .child(told(
-                "What few people change is in a file. Lattice uses it as soon as you save it.",
+                "Edit advanced settings in this file. Changes apply when you save.",
                 h_flex()
                     .gap_2()
                     .child(
-                        button("settings-guide", "What each line does")
+                        button("settings-guide", "Settings reference")
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
                                 this.hub.open(Open::Web(guide), cx);
                             })),
                     )
-                    .child(button("settings-file", "Open the settings file").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.hub.update(cx, |hub, cx| hub.open_settings_file(cx));
-                        }),
-                    )),
+                    .child(
+                        button("settings-file", "Open settings.json").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.hub.update(cx, |hub, cx| hub.open_settings_file(cx));
+                            },
+                        )),
+                    ),
                 cx,
             ))
     }
@@ -639,7 +638,7 @@ impl Preferences {
     #[cfg(windows)]
     fn explorer(&self, cx: &mut Context<Self>) -> Setting {
         setting("Open with Lattice")
-                .about("Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options.")
+                .about("Adds Open with Lattice to the right-click menu for files and folders. On Windows 11, select Show more options.")
                 .child(
                     Switch::new("in-explorer")
                         .small()
@@ -648,7 +647,7 @@ impl Preferences {
                             let program = crate::versions::program();
                             let changed = match program {
                                 Ok(_) if !crate::versions::is_installed() => {
-                                    Err("Only an installed Lattice can be added to Explorer".to_owned())
+                                    Err("Install Lattice to add it to File Explorer".to_owned())
                                 }
                                 Ok(program) => {
                                     crate::explorer_menu::set(on.then_some(program.as_path()))
@@ -672,7 +671,7 @@ impl Preferences {
                 .about(if hub.has_no_agent() {
                     "No agent is installed yet"
                 } else {
-                    "Install, sign in and connect them"
+                    "Install agents, sign in and connect them"
                 })
                 .child(button("set-up", "Open").on_click(dispatches(SetUpAgents))),
         );
@@ -709,7 +708,7 @@ impl Preferences {
             .child(
                 self.hub
                     .switch("Closing its tab", |now| &mut now.keep_closed, cx)
-                    .about("Keep an agent at work, or what it started, running without asking"),
+                    .about("Keep working agents and their tasks running without asking"),
             )
             .children(claude.then(|| {
                 setting("Put idle sessions to sleep").child(self.hub.choice(
@@ -721,7 +720,7 @@ impl Preferences {
             .child(
                 self.hub
                     .switch("Keep the PC awake", |now| &mut now.keep_awake, cx)
-                    .about("While an agent works or something it started still runs"),
+                    .about("While an agent or a task it started is running"),
             )
             .children(headless.map(|config| self.headless(config.answer_unattended, cx)));
         let beacon = beacon.map(|beacon| beacon.update(cx, |beacon, cx| beacon.section(cx)));
@@ -734,7 +733,7 @@ impl Preferences {
 
     fn headless(&self, answers: bool, cx: &mut Context<Self>) -> Setting {
         setting("Headless sessions")
-            .about("Hold the requests of sessions without a window for you to answer")
+            .about("Hold requests from sessions without a window until you respond")
             .child(
                 Switch::new("headless")
                     .small()
@@ -777,14 +776,15 @@ impl Preferences {
         let ink = ink(cx);
         let rules = self.hub.read(cx).settings.workspaces.clone();
         settings_section("Workspaces", cx)
-            .child(
-                self.hub
-                    .switch("Keep them apart", |now| &mut now.workspaces.keep_apart, cx),
-            )
+            .child(self.hub.switch(
+                "Isolate workspaces",
+                |now| &mut now.workspaces.keep_apart,
+                cx,
+            ))
             .when(rules.keep_apart || wanted::searching(cx), |section| {
                 section.child(self.boards(&rules.shared, cx))
             })
-            .child(setting("Strip at the top").below().child(pictured(
+            .child(setting("Top bar").below().child(pictured(
                 [
                     (
                         "Layouts",
@@ -792,7 +792,7 @@ impl Preferences {
                         small_window(ink, &["Code", "Review"], Some("Shop")),
                     ),
                     (
-                        "Every workspace",
+                        "All workspaces",
                         TopStrip::Workspaces,
                         small_window(ink, &["Shop", "Blog", "App"], Some("Shop")),
                     ),
@@ -837,8 +837,8 @@ impl Preferences {
                     .w_full()
                     .items_stretch()
                     .gap_3()
-                    .child(self.board("Only in its own workspace", false, &parts, shared, cx))
-                    .child(self.board("Shown in every workspace", true, &parts, shared, cx)),
+                    .child(self.board("Per workspace", false, &parts, shared, cx))
+                    .child(self.board("Shared across workspaces", true, &parts, shared, cx)),
             )
     }
 
@@ -924,7 +924,7 @@ impl Preferences {
                             div()
                                 .w_full()
                                 .text_color(ink.muted)
-                                .child("Nothing. Click or drag something here to share it."),
+                                .child("Nothing shared. Click or drag items here to share them."),
                         )
                     })
                     .children(here),
@@ -963,7 +963,7 @@ impl Preferences {
                     )
             }))
             .child(told(
-                "Folders you work in are found on their own. Add one here to keep it first in the list.",
+                "Lattice finds your working folders automatically. Add a folder to keep it at the top.",
                 button("add-folder", "Add a folder")
                     .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 cx,
@@ -972,7 +972,7 @@ impl Preferences {
 
     fn customise(&self, cx: &mut Context<Self>) -> Div {
         settings_section("Customise", cx).child(told(
-            "Choose the look, arrange the side bar, turn features on and off, change shortcuts, add your own, or ask an agent to change Lattice.",
+            "Change the appearance, side bar, features and shortcuts. Add mods or ask an agent to customise Lattice.",
             button("customise", "Customise Lattice").on_click(cx.listener(|this, _, _, cx| {
                 this.hub.open(Open::Customise, cx);
             })),
@@ -1115,7 +1115,7 @@ impl Render for Preferences {
             empty(
                 IconName::Search,
                 "No setting matches",
-                "Try another word for it.",
+                "Try another search term.",
                 None,
                 cx,
             )

@@ -18,8 +18,7 @@ const TURN_STARTS: Duration = Duration::from_secs(10);
 pub const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "This session does not run in Lattice";
 pub const NOT_READY: &str = "This agent is not ready for a message yet";
-const HAS_DRAFT: &str =
-    "You are writing in the terminal of this session. Send or clear that text first";
+const HAS_DRAFT: &str = "Send or clear the text in this session's terminal first";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,7 +243,7 @@ impl Hub {
     fn known_state(&self, id: &str, cx: &App) -> Result<Activity, String> {
         self.turn_of(id, cx)
             .map(|(activity, _)| activity)
-            .ok_or_else(|| "Lattice cannot tell yet what this session is doing".to_owned())
+            .ok_or_else(|| "Session status isn't available yet. Try again shortly".to_owned())
     }
 
     pub(super) fn say_to(
@@ -470,7 +469,7 @@ impl Hub {
                 Ok(())
             }
             Activity::NeedsYou => {
-                Err("This session is waiting for your answer, so it was not interrupted".to_owned())
+                Err("The session wasn't interrupted. Answer the pending request first".to_owned())
             }
             _ => Err("No turn is running in this session".to_owned()),
         }
@@ -486,7 +485,7 @@ impl Hub {
                 .is_some_and(|program| program.extension().is_some_and(|end| end == "cmd"));
         if through_cmd {
             return Err(format!(
-                "Lattice cannot hand {} a message as it starts. Start it without one",
+                "Start {} without a message, then send it once the agent is running",
                 agent.name()
             ));
         }

@@ -355,7 +355,7 @@ impl SessionTab {
         let pill = || {
             h_flex()
                 .id("down")
-                .pressable("Go to the latest", ink)
+                .pressable("Latest messages", ink)
                 .h(px(32.))
                 .px_3()
                 .gap_1p5()
@@ -661,7 +661,7 @@ impl SessionTab {
                 let shown = Folded {
                     glyph: IconName::ScrollText,
                     label: "Summary",
-                    first: "What the agent still knows of what was said before".to_owned(),
+                    first: "Summary of earlier messages kept in context".to_owned(),
                     text,
                 };
                 self.folded(wide, index, at, shown, window, cx)

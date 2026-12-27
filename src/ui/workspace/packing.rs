@@ -330,7 +330,7 @@ impl Workspace {
         if downloading {
             self.confirm(
                 (title, "Move it"),
-                "A download is still running in it. Moving stops the download.".to_owned(),
+                "Moving will stop the download in progress.".to_owned(),
                 then,
                 window,
                 cx,
@@ -361,7 +361,7 @@ impl Workspace {
     ) {
         if !self.can_move_out(id) {
             self.say(
-                "This workspace has the window to itself already".into(),
+                "This workspace is already in its own window".into(),
                 false,
                 cx,
             );
@@ -444,7 +444,7 @@ impl Workspace {
         }
         if ids.len() == self.spaces.len() && self.notes.read(cx).unsaved(cx) {
             self.say(
-                "Save your note first: this window closes with its last workspace".into(),
+                "Save your note first. Moving the last workspace closes this window".into(),
                 true,
                 cx,
             );
@@ -485,11 +485,7 @@ impl Workspace {
                 });
             }
         } else if self.has_only(id) {
-            self.say(
-                "This tab has the window to itself already".into(),
-                false,
-                cx,
-            );
+            self.say("This tab is already in its own window".into(), false, cx);
         } else {
             let space = self.layout_for(id, cx);
             self.stopping_downloads(
@@ -859,25 +855,25 @@ impl Risks {
     pub fn reason(&self) -> Option<String> {
         let twice = self.twice.iter().map(|name| {
             Some(format!(
-                "{name} is open twice with different unsaved text, and only one of them is kept."
+                "{name} has two different unsaved versions. Only one will be kept."
             ))
         });
         let reason = [
             (self.busy > 0).then(|| {
                 format!(
-                    "{} terminals or sessions are still running and stop.",
+                    "Running terminals or sessions that will stop: {}.",
                     self.busy
                 )
             }),
             self.downloading
-                .then(|| "A download is still running and stops.".to_owned()),
+                .then(|| "The download in progress will stop.".to_owned()),
             self.note
-                .then(|| "A note has text that is not in Strata yet.".to_owned()),
+                .then(|| "A note has changes that haven't been saved to Strata.".to_owned()),
             self.unsent
                 .then(|| "Notes in a message box are not sent, and they are lost.".to_owned()),
             (self.unkept > 0).then(|| {
                 format!(
-                    "The unsaved text in {} could not be kept and is lost.",
+                    "You'll lose unsaved edits in {} because Lattice couldn't keep a copy.",
                     plural(self.unkept, "file")
                 )
             }),

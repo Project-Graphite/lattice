@@ -394,7 +394,9 @@ impl With {
         let pattern = RegexBuilder::new(&query.text)
             .case_insensitive(!query.case)
             .build()
-            .map_err(|_| "Groups like $1 cannot be used with this expression".to_owned())?;
+            .map_err(|_| {
+                "Capture groups such as $1 aren't available with this expression".to_owned()
+            })?;
         Ok(Self {
             text: template(typed, pattern.captures_len()),
             pattern: Some(pattern),
@@ -467,7 +469,7 @@ pub fn replace(
     }
     let before = fs::read(&file.path).map_err(problem)?;
     if std::str::from_utf8(&before).is_err() {
-        return Err(format!("{name} is not UTF-8, so it was left as it is"));
+        return Err(format!("Skipped {name} because it isn't UTF-8"));
     }
     let hits = match only {
         Some(at) => std::slice::from_ref(file.hits.get(at).ok_or_else(stale)?),
@@ -497,7 +499,7 @@ pub fn undo(changes: &[Change]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "Changed since the replace, so left as it is: {}",
+            "Skipped because the file changed after replacement: {}",
             kept.join(", ")
         ))
     }

@@ -346,7 +346,7 @@ impl NotesPanel {
             .collect::<Vec<_>>();
         listed("results", rows)
             .when(results.is_empty(), |this| {
-                this.child(quiet(12.5, "Nothing matches.", cx).px_3())
+                this.child(quiet(12.5, "No matches.", cx).px_3())
             })
             .into_any_element()
     }

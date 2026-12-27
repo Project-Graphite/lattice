@@ -111,7 +111,7 @@ impl Hub {
                 }
                 cx.background_executor().timer(LOOKS_AGAIN).await;
             }
-            Err("The copy was made, but Lattice does not see it yet. Look for it in the list of sessions in a moment".to_owned())
+            Err("Session copied. Check the session list in a moment".to_owned())
         })
     }
 

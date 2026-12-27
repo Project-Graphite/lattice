@@ -418,7 +418,7 @@ impl Workspace {
             }
             if !alone {
                 let label = if everything {
-                    "Show only its own sessions"
+                    "Only this workspace's sessions"
                 } else {
                     "Show every session here"
                 };

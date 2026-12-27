@@ -305,7 +305,7 @@ impl Welcome {
                 let mut files = files.map(|(_, files)| files).collect::<Vec<_>>();
                 files.dedup();
                 format!(
-                    "{place}, not connected. Lattice adds its hooks to {} to show what it does and let you answer it here, and keeps a backup",
+                    "{place}, not connected. Lattice backs up {} and adds hooks so you can track activity and respond here",
                     files.join(" and ")
                 )
             }
@@ -367,7 +367,7 @@ impl Welcome {
                         quiet(
                             12.,
                             format!(
-                                "{}'s official command. It installs {} for you alone.",
+                                "Official command from {}. Installs {} for your account only.",
                                 installing::maker(agent),
                                 agent.name()
                             ),
@@ -382,24 +382,22 @@ impl Welcome {
                             cx.notify();
                         },
                     )))
-                    .child(
-                        button("run-installer", "Run it")
-                            .primary()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let launch =
-                                    installing::installer(agent, &this.hub.read(cx).paths.home);
-                                this.run(agent, Ok(launch), window, cx);
-                            })),
-                    ),
+                    .child(button("run-installer", "Run installer").primary().on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            let launch =
+                                installing::installer(agent, &this.hub.read(cx).paths.home);
+                            this.run(agent, Ok(launch), window, cx);
+                        }),
+                    )),
             )
     }
 
     fn progress(&self, running: &Running, cx: &mut Context<Self>) -> Div {
         let (told, label) = match (running.has_ended, running.from) {
-            (false, Stage::Missing) => ("Installing. If it asks something, answer it here", "Stop"),
+            (false, Stage::Missing) => ("Installing. Respond to any prompts here", "Stop"),
             (false, _) => ("Sign in on the page that opens in your browser", "Stop"),
             (true, Stage::Missing) => (
-                "It ended without installing. The text above says why",
+                "Installation didn't finish. Check the output above and try again",
                 "Close",
             ),
             (true, _) => ("You are not signed in yet", "Close"),
@@ -512,7 +510,7 @@ impl Render for Welcome {
             .text_size(px(13.5))
             .child(quiet(
                 13.,
-                "Lattice works with the agents on this PC. One is enough to start.",
+                "Set up one agent on this PC to get started.",
                 cx,
             ))
             .child(

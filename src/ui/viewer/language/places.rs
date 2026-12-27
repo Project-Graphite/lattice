@@ -170,7 +170,7 @@ impl Language {
     pub(super) fn organise_imports(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.organising(cx) {
             Some(organising) => organising.detach(),
-            None => self.say("No language server here organises imports", cx),
+            None => self.say("No available language server can organise imports", cx),
         }
     }
 

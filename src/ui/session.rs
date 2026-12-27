@@ -1286,7 +1286,7 @@ impl SessionTab {
                 }
             }
             Err(error) => {
-                self.problem = Some(format!("Its history could not be read: {error}"));
+                self.problem = Some(format!("Couldn't read the session history: {error}"));
             }
         }
     }
@@ -1469,7 +1469,7 @@ impl SessionTab {
                     .xsmall()
                     .icon(icon(IconName::GitPullRequest, 13.))
                     .label(format!("#{number}"))
-                    .tooltip("Open its pull request")
+                    .tooltip("Open pull request")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hub.open(Open::Web(url.clone()), cx);
                     }))
@@ -1494,14 +1494,14 @@ impl SessionTab {
                         if self.reading {
                             "Show the terminal"
                         } else {
-                            "Read it as a conversation"
+                            "Show conversation"
                         },
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
                 )
             })
             .children(self.id.clone().map(|id| {
-                tool("review", IconName::GitCompare, "Review what it changed").on_click(
+                tool("review", IconName::GitCompare, "Review changes").on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.hub
                             .update(cx, |hub, cx| hub.open(review(hub, &id, None), cx));
@@ -1533,7 +1533,7 @@ impl SessionTab {
                     }))
             }))
             .children(job.clone().filter(|job| job.running).map(|job| {
-                tool("stop-job", IconName::CircleStop, "Stop it").on_click(cx.listener(
+                tool("stop-job", IconName::CircleStop, "Stop").on_click(cx.listener(
                     move |this, _, _, cx| {
                         let job = job.clone();
                         this.hub.update(cx, |hub, cx| hub.stop_job(job, cx));
@@ -1554,8 +1554,8 @@ impl SessionTab {
                 Button::new("unarchive")
                     .xsmall()
                     .primary()
-                    .label("Move out of archive")
-                    .tooltip("Codex continues a session only when it is out of its archive")
+                    .label("Unarchive")
+                    .tooltip("Unarchive this Codex session to resume it")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hub
                             .update(cx, |hub, cx| hub.set_archived(&id, false, cx));
@@ -1569,14 +1569,14 @@ impl SessionTab {
                         .label(if job.is_some() {
                             "Attach"
                         } else {
-                            "Continue here"
+                            "Resume here"
                         })
                         .tooltip(match (&job, elsewhere) {
-                            (Some(_), _) => "Open the terminal of this background session",
+                            (Some(_), _) => "Open this background session's terminal",
                             (_, true) => {
                                 "Open this session in this tab too. Close it in the other place first, so only one of them writes to it"
                             }
-                            _ => "Start this session again in this tab and go on where it stopped",
+                            _ => "Resume this session in this tab where you left off",
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
                 )
@@ -1804,11 +1804,11 @@ impl Render for SessionTab {
                         if self.said().entries.is_empty() {
                             return this.child(empty(
                                 IconName::MessageSquareText,
-                                "Nothing said yet",
+                                "No messages yet",
                                 if self.takes_messages(cx) && self.helper_said().is_none() {
                                     "Write the first message below."
                                 } else {
-                                    "The conversation appears here once there is one."
+                                    "Messages will appear here when the conversation starts."
                                 },
                                 None,
                                 cx,
@@ -1833,11 +1833,11 @@ impl Render for SessionTab {
                                             this.child(
                                                 div()
                                                     .id("latest")
-                                                    .pressable("Go to the latest", ink)
+                                                    .pressable("Latest messages", ink)
                                                     .cursor_pointer()
                                                     .underline()
                                                     .hover(|style| style.text_color(ink.text))
-                                                    .child("Go to the latest")
+                                                    .child("Latest messages")
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_latest(cx);
                                                     })),

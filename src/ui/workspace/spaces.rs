@@ -98,7 +98,7 @@ impl Workspace {
             self.hub.fail(
                 match kept {
                     Ok(kept) => format!(
-                        "Could not read the workspaces, so they were set aside in {}",
+                        "Lattice couldn't read the workspaces. The original file is at {}",
                         kept.display()
                     ),
                     Err(_) => format!("Could not read the workspaces: {error}"),
@@ -602,7 +602,7 @@ impl Workspace {
             [] => return self.drop_space(id, window, cx),
             [reason] => reason.to_owned(),
             _ => format!(
-                "{} of its tabs still run or have unsaved changes. Closing stops and loses them.",
+                "Tabs with running tasks or unsaved changes: {}. Closing stops those tasks and discards unsaved changes.",
                 risky.len()
             ),
         };
@@ -963,7 +963,7 @@ impl Workspace {
                         .text_size(px(13.))
                         .child(Input::new(&field))
                         .child(div().text_color(ink(cx).muted).child(if grouped {
-                            "Its group gets the same name."
+                            "The group will also be renamed."
                         } else {
                             "Leave it empty to use the folder's name."
                         })),

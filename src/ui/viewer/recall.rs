@@ -8,7 +8,7 @@ use gpui_kit::*;
 use std::io;
 
 fn no_copy(error: io::Error) -> String {
-    format!("No copy was kept in its history: {error}")
+    format!("Couldn't save a copy in file history: {error}")
 }
 
 impl FileTab {
@@ -58,7 +58,7 @@ impl FileTab {
             return;
         };
         let refused = if self.conflict.is_some() {
-            Some("Settle the two versions of this file first")
+            Some("Resolve the file conflict first")
         } else if self.editor().is_none() {
             Some("This file cannot be changed here")
         } else {
@@ -72,7 +72,7 @@ impl FileTab {
                 let (this, text) = (this.clone(), text.clone());
                 dialog
                     .title("Replace your unsaved text?")
-                    .description("This file has changes that are not saved. Undo brings them back.")
+                    .description("Restoring this version replaces your unsaved edits. Use Undo to get them back.")
                     .show_cancel(true)
                     .on_ok(move |_, window, cx| {
                         this.update(cx, |this, cx| this.replace_with(&text, window, cx));
@@ -94,8 +94,7 @@ impl FileTab {
         self.shown = Shown::Source;
         text::replace_text(&editor, text, window, cx);
         self.focus(window, cx);
-        self.hub
-            .say("Put this version back. Undo returns to what was there", cx);
+        self.hub.say("Restore this version. Use Undo to revert", cx);
         cx.notify();
     }
 

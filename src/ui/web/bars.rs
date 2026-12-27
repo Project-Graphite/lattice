@@ -99,9 +99,9 @@ impl WebTab {
                     ImageFormat::Bmp,
                     picture,
                 )));
-                hub.say("Copied a picture of the page", cx);
+                hub.say("Screenshot copied", cx);
             }
-            Err(error) => hub.fail(format!("No picture was taken: {error}"), cx),
+            Err(error) => hub.fail(format!("Couldn't take a screenshot: {error}"), cx),
         });
     }
 

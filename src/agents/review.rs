@@ -22,10 +22,10 @@ const AROUND: usize = 3;
 pub(super) const LONGEST_LOOK: Duration = Duration::from_secs(2);
 const LONGEST_GLANCE: Duration = Duration::from_millis(500);
 const LEAST_DIFF: Duration = Duration::from_millis(100);
-pub(super) const FOREIGN: &str = "holds lines this session did not write";
-pub(super) const GONE: &str = "is no longer there";
-pub(super) const AGAIN: &str = "is there again";
-pub(super) const UNKNOWN: &str = "what it held before is not saved";
+pub(super) const FOREIGN: &str = "contains lines this session didn't write";
+pub(super) const GONE: &str = "no longer exists";
+pub(super) const AGAIN: &str = "exists again";
+pub(super) const UNKNOWN: &str = "no saved copy of the previous contents";
 
 type Row = (usize, String);
 type Known = Vec<(Option<usize>, bool)>;
@@ -1076,7 +1076,7 @@ pub fn look_at(
 }
 
 pub fn mixed(name: &str) -> String {
-    format!("{name} may hold other changes too, so it was left alone")
+    format!("Skipped {name} because it may contain other changes")
 }
 
 pub fn remove(path: &Path, seen: &str, data: &Path) -> Result<(), String> {

@@ -30,13 +30,13 @@ fn locks(modifiers: ModMask) -> [ModMask; 4] {
 impl Shortcut {
     pub fn listen(keys: &str) -> Result<(Self, Mailbox<()>), String> {
         let (modifiers, key) =
-            parse(keys).ok_or_else(|| format!("{keys} cannot be a shortcut everywhere"))?;
+            parse(keys).ok_or_else(|| format!("{keys} can't be used as a global shortcut"))?;
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            return Err(
-                "A Wayland desktop does not let a program take a shortcut everywhere".to_owned(),
-            );
+            return Err("Lattice can't register global shortcuts on Wayland".to_owned());
         }
-        let failed = |error: &dyn std::fmt::Display| format!("The shortcut was not taken: {error}");
+        let failed = |error: &dyn std::fmt::Display| {
+            format!("Couldn't register the global shortcut: {error}")
+        };
         let (connection, screen) = x11rb::connect(None).map_err(|error| failed(&error))?;
         let setup = connection.setup();
         let root = setup.roots[screen].root;

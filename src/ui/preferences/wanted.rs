@@ -16,14 +16,14 @@ impl Known {
             (_, "Open with Lattice") => return cfg!(windows),
             (
                 _,
-                "They show"
-                | "They stay at least"
+                "Notification position"
+                | "Minimum display time"
                 | "Over full-screen games and videos"
                 | "Extensions",
             ) if !cfg!(windows) => {
                 return false;
             }
-            ("Beacon" | "Notifications" | "The pill" | "Away from the PC", _)
+            ("Beacon" | "Notifications" | "Floating pill" | "Away alerts", _)
             | (_, "Start Lattice" | "When I close Lattice" | "Headless sessions") => "beacon",
             (_, "Status line") => "claude",
             ("Browser", _) => "web",
@@ -47,7 +47,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     (
         Page::General,
         "Terminal",
-        &["Program: shell powershell bash command prompt"],
+        &["Shell: program powershell bash command prompt"],
     ),
     (
         Page::General,
@@ -80,10 +80,10 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Colours",
         &[
             "Appearance: dark light colours colors mode",
-            "Your own theme: colours colors background accent custom make",
+            "Custom theme: colours colors background accent own make",
             "Accent: colour color highlight buttons links tint frost sage steel iris rose clay amber",
             "Your messages: colour color band background conversation sent chat bubble",
-            "Text of your messages: colour color words conversation sent chat",
+            "Message text: colour color words conversation sent chat",
         ],
     ),
     (
@@ -94,7 +94,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Side bar icons: material lucide google symbols rail set style",
             "Spacing: compact density tight space rows",
             "Zoom: size scale bigger smaller interface",
-            "Company: companions pets bears dogs cats characters walking animals strip fun",
+            "Companions: company pets bears dogs cats characters walking animals strip fun",
         ],
     ),
     (
@@ -102,7 +102,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Motion",
         &[
             "Animations: movement animate reduce off calm lively speed smooth",
-            "While an agent works: spinner loading busy mark dots",
+            "Activity indicator: while agent works spinner loading busy mark dots",
         ],
     ),
     (
@@ -110,7 +110,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Terminal text",
         &[
             "Text size: font bigger smaller zoom",
-            "Row spacing: line height apart gap reading",
+            "Line spacing: row line height apart gap reading",
             "Cursor: caret block bar underline shape",
         ],
     ),
@@ -118,15 +118,15 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         Page::Text,
         "Conversation text",
         &[
-            "Size of messages: font text bigger smaller reading",
-            "Space between lines: line height spacing apart reading",
+            "Message text size: font text bigger smaller reading",
+            "Line spacing: line height spacing apart reading",
         ],
     ),
     (
         Page::Text,
         "Code",
         &[
-            "Size of the text: editor files font bigger smaller zoom",
+            "Font size: editor files font bigger smaller zoom",
             "Code font: typeface monospace letters family editor cascadia consolas jetbrains",
         ],
     ),
@@ -138,7 +138,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Whitespace: spaces tabs dots invisible characters",
             "Who changed the line: git blame author commit",
             "Minimap: overview scroll small",
-            "Types and names in the code: inlay hints parameters language server",
+            "Inlay hints: types names code parameters language server",
             "Code lens: references uses count language server",
         ],
     ),
@@ -146,7 +146,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         Page::Editor,
         "Saving",
         &[
-            "Save files: autosave automatic by hand after a pause leaving",
+            "Autosave: save files automatic by hand after a pause leaving",
             "Format on save: formatter tidy language server",
             "Organise imports on save: sort unused language server",
         ],
@@ -160,7 +160,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         Page::Agents,
         "Beacon",
         &[
-            "Beacon runs: where engine status running",
+            "Beacon status: where engine runs running",
             "Connected agents: connect disconnect repair hooks claude codex antigravity copilot",
             "Another Claude folder: account config directory add",
         ],
@@ -217,39 +217,39 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         &[
             "Notify me: notifications sound finishes needs me",
             "From other workspaces: notifications pill needs me all none",
-            "With Lattice closed: notifications background tray start by itself sign in",
-            "They show: notifications cards position location corner screen top bottom left right",
-            "They stay at least: notifications cards seconds time long",
+            "When Lattice is closed: notifications background tray start automatically sign in",
+            "Notification position: notifications cards place location corner screen top bottom left right",
+            "Minimum display time: notifications cards stay seconds time long",
             "Over full-screen games and videos: notifications cards gaming film",
         ],
     ),
     (
         Page::Alerts,
-        "The pill",
+        "Floating pill",
         &[
-            "Show the pill: opens size overlay",
-            "Its place: pill position location corner screen top bottom left right notification",
-            "Its size: pill small medium large",
-            "It opens: pill click hover point",
-            "Shortcut everywhere: global hotkey keys keyboard",
+            "Show floating pill: opens size overlay",
+            "Pill position: pill place location corner screen top bottom left right notification",
+            "Pill size: pill small medium large",
+            "Open pill: pill click hover point",
+            "Global shortcut: shortcut everywhere hotkey keys keyboard",
         ],
     ),
     (
         Page::Alerts,
-        "Away from the PC",
+        "Away alerts",
         &[
             "When I am away: phone push notifications alerts beacon",
-            "Send it through: phone away ntfy webhook address beacon",
+            "Service: phone away ntfy webhook address beacon",
             "Access token: phone away ntfy webhook password beacon",
-            "Away means idle for: phone minutes test beacon",
+            "Mark as away after: phone idle minutes test beacon",
         ],
     ),
     (
         Page::Workspaces,
         "Workspaces",
         &[
-            "Keep them apart: separate projects isolate sessions agents together",
-            "Strip at the top: tabs layouts bar hidden switcher",
+            "Isolate workspaces: keep apart separate projects sessions agents together",
+            "Top bar: strip tabs layouts bar hidden switcher",
             "Groups: share all",
             "Recent alerts: share all notifications",
             "Folder lists: share all projects",
@@ -285,8 +285,8 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         Page::About,
         "About",
         &[
-            "Version: update look install",
-            "Look by itself: automatic updates check github",
+            "Version: update check install",
+            "Check automatically: automatic updates check github",
             "Licence: license third-party notices privacy source code open",
         ],
     ),

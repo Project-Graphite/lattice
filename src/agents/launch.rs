@@ -153,7 +153,7 @@ pub fn call(
     }
     let program = binary(agent, home).ok_or_else(|| {
         format!(
-            "{} is not installed where Lattice looks for it",
+            "Lattice couldn't find {}. Check your installation",
             agent.name()
         )
     })?;
@@ -383,9 +383,9 @@ pub fn can_resume(session: &SessionRecord) -> bool {
 
 pub fn keeps_from_going_on(session: &SessionRecord) -> Option<&'static str> {
     if session.archived {
-        Some("Codex keeps this session in its archive. Move it out of there to continue it")
+        Some("Unarchive this session in Codex to continue")
     } else if session.agent == Agent::Antigravity && session.origin == Origin::App {
-        Some("This session belongs to the Antigravity app and can only continue there")
+        Some("Continue this session in the Antigravity app")
     } else {
         None
     }

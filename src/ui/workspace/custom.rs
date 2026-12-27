@@ -249,7 +249,10 @@ impl Workspace {
             hub.change_settings(|settings| settings.zoom_by(step), cx);
             if !ZOOMS_LIVE {
                 hub.say(
-                    format!("Zoom {}% from the next start of Lattice", hub.settings.zoom),
+                    format!(
+                        "Zoom will change to {}% when you restart Lattice",
+                        hub.settings.zoom
+                    ),
                     cx,
                 );
             }
@@ -287,7 +290,7 @@ impl Workspace {
         }
         if kept > 0 {
             self.say(
-                "Tabs with running work or unsaved changes stay until you close them".into(),
+                "Tabs with running tasks or unsaved changes stay open until you close them".into(),
                 false,
                 cx,
             );
