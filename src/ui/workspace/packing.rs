@@ -85,6 +85,7 @@ impl View {
                     drafted: !view.is_saved(),
                 }
             }
+            Self::Web(view) if view.read(cx).driven.is_some() => return None,
             Self::Web(view) if view.read(cx).private => Parcel::Open(Open::Tab {
                 url: view.read(cx).url.clone(),
                 private: true,

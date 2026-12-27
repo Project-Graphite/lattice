@@ -13,6 +13,7 @@ mod file_tests;
 mod grouped;
 mod layout;
 mod layouts;
+mod lending;
 mod looking;
 pub mod packing;
 mod rules;
@@ -1595,6 +1596,13 @@ impl Workspace {
                     };
                     this.press_in(shows, key, window, cx);
                 }
+                WebEvent::Window(url) => {
+                    let driven = view.read(cx).driven.as_ref();
+                    if let Some(session) = driven.and_then(|driven| driven.session.upgrade()) {
+                        let page = this.lend_page(&session, Some(url.clone()), window, cx);
+                        page.detach();
+                    }
+                }
             });
         (
             if strata {
@@ -2484,7 +2492,7 @@ impl Workspace {
         }
     }
 
-    fn drop_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn drop_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.holder(id) else {
             if let Some(at) = self.space_of(id) {
                 self.within(at, |this| {
@@ -2522,6 +2530,7 @@ impl Workspace {
             self.closed.remove(0);
         }
         self.tidy(pane);
+        cx.defer_in(window, Self::leave_empty);
         true
     }
 

@@ -4,6 +4,7 @@ use crate::browsers::is_web;
 use crate::direct::{PageAct, PageAsk};
 use crate::engine;
 use crate::mailbox::Mailbox;
+use crate::playwright::Page;
 use crate::theme::ink;
 use crate::ui::parts::one_line;
 use crate::ui::{agent_icon, tool};
@@ -245,6 +246,35 @@ impl WebTab {
         }));
         cx.emit(super::WebEvent::Changed);
         cx.notify();
+    }
+
+    pub fn lend(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Page, String>> {
+        let Some(folder) = self.driven.as_ref().map(|driven| driven.folder.clone()) else {
+            return Task::ready(Err("This page is not for Playwright".to_owned()));
+        };
+        if self.view.is_none() {
+            self.build(window, cx);
+            self.cover(cx);
+            self.size_unseen(cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            wake(&this, cx, true)?;
+            let target = answer::<String>(&this, cx, |view, answers| {
+                engine::target(view.raw(), answers)
+            })
+            .await?;
+            this.update(cx, |this, _| {
+                if let Some(driven) = &mut this.driven {
+                    driven.target = Some(target.clone());
+                }
+            })
+            .ok();
+            Ok(Page { target, folder })
+        })
     }
 
     pub fn guest(&self) -> Option<&Guest> {

@@ -47,6 +47,7 @@ mod picker;
 mod pill;
 mod plan;
 mod play;
+mod playwright;
 mod preferences;
 mod remarks;
 mod request_body;
@@ -376,6 +377,7 @@ pub struct Hub {
     pub screens: windows::Screens,
     pub scopes: Vec<Scope>,
     pub runs: HashMap<String, scripts::Run>,
+    playwright: playwright::Playwright,
     _closing: Subscription,
     pub language: Option<Entity<viewer::language::pool::Pool>>,
 }
@@ -420,6 +422,7 @@ impl Hub {
         let mut this = Self {
             log: Log::load(&paths.data),
             runs: HashMap::new(),
+            playwright: playwright::Playwright::default(),
             history: Vec::new(),
             asked_for_limits_ms: 0,
             asked_claude_ms: 0,

@@ -121,6 +121,13 @@ rules as for its other tools. While it uses a page, its icon stands on the tab a
 button that stops it from using that page. It can also run a command in a terminal tab instead of out of sight, such as
 a dev server, where you can watch it, type into it and stop it. Your rules for its shell commands count there too. It
 draws the board of its own session through the same plugin, without asking, because that changes nothing outside Lattice.
+
+On Windows, the pages of [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when
+Claude Code uses it there, instead of in a browser window of their own. They stand together in a layout named **Playwright** in
+the workspace of the session, which goes when the last of them is closed. They have a profile of their own, so nothing you
+are signed in to is within its reach. A test run that starts its own browser, such as `npx playwright test`, still opens
+that browser. Set `playwright_in_tabs` to `false` in the [settings file](docs/settings.md) to go without this.
+
 Codex and Antigravity have no board and none of these tools. They run as `codex app-server` and `agy acp` while their
 session is in the conversation. All three are the programs on your PC, with the sign-in they already have. Switch
 **Live conversations** off in **Settings > Agents** to go without it.

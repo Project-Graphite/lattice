@@ -5,8 +5,10 @@ mod pages;
 mod tools;
 
 use super::parts::HubExt;
+use super::session::SessionTab;
 use super::web_state::{Browsing, browsing};
-use super::{Hub, Open, empty, icon, tool};
+use super::{Hub, Open, agent_icon, empty, icon, tool};
+use crate::agents::Agent;
 use crate::browsers::{Saved, encoded, host, is_local};
 use crate::engine;
 use crate::frame::Frame;
@@ -22,6 +24,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,7 +47,8 @@ pub fn keys(kept: &Value) -> (String, String) {
     )
 }
 
-struct Engine(WebContext);
+#[derive(Default)]
+struct Engine(HashMap<PathBuf, WebContext>);
 
 impl Global for Engine {}
 
@@ -53,17 +57,33 @@ pub fn with_engine<T>(
     cx: &mut App,
     build: impl FnOnce(WebViewBuilder, &mut App) -> T,
 ) -> T {
+    let folder = hub.read(cx).paths.data.join("web");
+    with_engine_in(folder, cx, |builder, cx| {
+        build(engine::extensible(builder), cx)
+    })
+}
+
+fn with_engine_in<T>(
+    folder: PathBuf,
+    cx: &mut App,
+    build: impl FnOnce(WebViewBuilder, &mut App) -> T,
+) -> T {
     if !cx.has_global::<Engine>() {
-        let folder = hub.read(cx).paths.data.join("web");
         engine::begin();
-        cx.set_global(Engine(WebContext::new(Some(folder))));
+        cx.set_global(Engine::default());
     }
     cx.update_global::<Engine, _>(|engine, cx| {
-        build(
-            engine::extensible(WebViewBuilder::new_with_web_context(&mut engine.0)),
-            cx,
-        )
+        let context = engine.0.entry(folder.clone());
+        let context = context.or_insert_with(|| WebContext::new(Some(folder)));
+        build(WebViewBuilder::new_with_web_context(context), cx)
     })
+}
+
+pub struct Driven {
+    pub folder: PathBuf,
+    pub session: WeakEntity<SessionTab>,
+    pub agent: Option<Agent>,
+    pub target: Option<String>,
 }
 
 enum Said {
@@ -86,6 +106,7 @@ enum Said {
 pub enum WebEvent {
     Changed,
     Key(String),
+    Window(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -112,6 +133,7 @@ pub struct WebTab {
     pub browsed: bool,
     loaded: bool,
     pub private: bool,
+    pub driven: Option<Driven>,
     title: Option<String>,
     loading: bool,
     problem: Option<String>,
@@ -206,6 +228,7 @@ impl WebTab {
             browsed: false,
             loaded: false,
             private,
+            driven: None,
             title: None,
             loading: false,
             problem: None,
@@ -265,6 +288,10 @@ impl WebTab {
                 {
                     self.last_window = Some(Instant::now());
                     self.browsed = true;
+                    if self.driven.is_some() {
+                        cx.emit(WebEvent::Window(url));
+                        return;
+                    }
                     let private = self.private;
                     self.hub.open(Open::Tab { url, private }, cx);
                 }
@@ -392,6 +419,9 @@ impl WebTab {
                 {
                     self.problem = Some(error.to_string());
                 }
+                if self.driven.is_some() && !shown {
+                    engine::wake(view.raw(), true).ok();
+                }
                 cx.notify();
             }
         }
@@ -426,11 +456,18 @@ impl WebTab {
         let private = self.private;
         let strata = &self.hub.read(cx).settings.strata_url;
         let (keys_here, token) = self::keys(&strata.trim_end_matches('/').to_lowercase().into());
-        let built = with_engine(&self.hub, cx, |builder, cx| {
+        let driven = self.driven.as_ref().map(|driven| driven.folder.clone());
+        let is_driven = driven.is_some();
+        let folder = driven.unwrap_or_else(|| self.hub.read(cx).paths.data.join("web"));
+        let built = with_engine_in(folder, cx, |builder, cx| {
+            let builder = match is_driven {
+                true => engine::driven(builder),
+                false => engine::extensible(builder),
+            };
             WebView::build(
                 engine::prepared(builder, theme)
                     .with_url(url)
-                    .with_incognito(private)
+                    .with_incognito(private && !is_driven)
                     .with_background_color(if dark {
                         (12, 12, 14, 255)
                     } else {
@@ -587,7 +624,7 @@ impl Render for WebTab {
                                             img(picture).size(px(12.)).into_any_element()
                                         }
                                         None => icon(
-                                            if self.private {
+                                            if self.private && self.driven.is_none() {
                                                 IconName::EyeOff
                                             } else if self.url.starts_with("https://") {
                                                 IconName::Lock
@@ -610,8 +647,16 @@ impl Render for WebTab {
                                 .px_1()
                                 .text_size(px(12.))
                                 .text_color(ink.muted)
-                                .child(icon(IconName::EyeOff, 12.))
-                                .child("Private"),
+                                .child(match &self.driven {
+                                    Some(driven) => {
+                                        agent_icon(driven.agent, 12.).into_any_element()
+                                    }
+                                    None => icon(IconName::EyeOff, 12.).into_any_element(),
+                                })
+                                .child(match self.driven {
+                                    Some(_) => "Playwright",
+                                    None => "Private",
+                                }),
                         )
                     })
                     .when(self.zoom != 1., |this| {
