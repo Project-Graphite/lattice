@@ -1,6 +1,6 @@
 use super::picker::Item;
 use super::saying::Piece;
-use crate::agents::Agent;
+use crate::agents::{Agent, accounts};
 use crate::files;
 use crate::terminal::Terminal;
 use crate::wsl;
@@ -61,11 +61,11 @@ pub fn rules(agent: Agent, folder: &Path, home: &Path) -> Vec<Nearby> {
         return Vec::new();
     }
     let own = match agent {
-        Agent::Claude => ".claude/CLAUDE.md",
-        Agent::Codex => ".codex/AGENTS.md",
-        Agent::Antigravity => ".gemini/GEMINI.md",
+        Agent::Claude => accounts::claude_home(home).join("CLAUDE.md"),
+        Agent::Codex => accounts::codex_home(home).join("AGENTS.md"),
+        Agent::Antigravity => home.join(".gemini").join("GEMINI.md"),
     };
-    let own = wsl::split(folder).is_none().then(|| home.join(own));
+    let own = wsl::split(folder).is_none().then_some(own);
     let above = folder.ancestors().skip(1);
     above
         .flat_map(|folder| ["AGENTS.md", "CLAUDE.md", "GEMINI.md"].map(|name| folder.join(name)))

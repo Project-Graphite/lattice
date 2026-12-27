@@ -1,6 +1,6 @@
 use super::limits::{self, Limits};
 use super::said::{Listener, Progress};
-use super::{Agent, Left, SessionRecord, Tally, antigravity, claude, codex};
+use super::{Agent, Left, SessionRecord, Tally, accounts, antigravity, claude, codex};
 use crate::mailbox::Mailbox;
 use crate::{files, wsl};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const FOLDERS_KEPT: usize = 40;
 const WORKERS: usize = 4;
+const PROJECTS: &str = "projects";
 const REPORT_EVERY: Duration = Duration::from_millis(250);
 const READ_BUFFER: usize = 1 << 20;
 const LISTENS: Duration = Duration::from_secs(1);
@@ -415,7 +416,8 @@ impl Library {
         &self,
         home: &Path,
     ) -> impl Iterator<Item = rusqlite::Result<Vec<SessionRecord>>> + use<> {
-        let codex = (!self.left.out(Agent::Codex)).then(|| codex::sessions(&home.join(".codex")));
+        let codex =
+            (!self.left.out(Agent::Codex)).then(|| codex::sessions(&accounts::codex_home(home)));
         let antigravity = (!self.left.out(Agent::Antigravity))
             .then(|| antigravity::sessions(&home.join(".gemini")));
         codex.into_iter().chain(antigravity)
@@ -441,11 +443,12 @@ impl Library {
     ) {
         let is_wanted = |agent| agents.contains(&agent) && !self.left.out(agent);
         let gemini = home.join(".gemini");
-        for (agent, root) in [
-            (Agent::Claude, home.join(".claude").join("projects")),
-            (Agent::Codex, home.join(".codex").join("sessions")),
-            (Agent::Codex, home.join(".codex").join("archived_sessions")),
-        ] {
+        let codex = accounts::codex_home(home);
+        let claude = accounts::claude_places(home, PROJECTS).into_iter();
+        for (agent, root) in claude.map(|root| (Agent::Claude, root)).chain([
+            (Agent::Codex, codex.join("sessions")),
+            (Agent::Codex, codex.join("archived_sessions")),
+        ]) {
             if is_wanted(agent) && is_in_reach(&root) {
                 walk(&root, agent, found, missed);
                 read.push(root);
@@ -543,16 +546,19 @@ impl Library {
     }
 
     fn index(&self, reading: Option<(usize, usize)>) -> rusqlite::Result<Index> {
+        let projects = accounts::claude_places(&self.home, PROJECTS);
         let mut sessions = self
             .files
             .iter()
             .filter(|(path, file)| {
                 file.agent == Agent::Claude
                     && !self.left.out(Agent::Claude)
-                    && path
-                        .parent()
-                        .and_then(Path::parent)
-                        .is_some_and(|projects| projects.ends_with(".claude/projects"))
+                    && path.parent().and_then(Path::parent).is_some_and(|folder| {
+                        match wsl::split(folder) {
+                            Some(_) => folder.ends_with(".claude/projects"),
+                            None => projects.iter().any(|own| own == folder),
+                        }
+                    })
             })
             .filter_map(|(path, file)| claude::record(path, file.modified, &file.head))
             .collect::<Vec<_>>();
@@ -569,8 +575,8 @@ impl Library {
                 .filter(|session| !self.left.out(session.agent))
                 .cloned(),
         );
-        let claude_settings =
-            files::json(&self.home.join(".claude").join("settings.json")).unwrap_or_default();
+        let claude_settings = files::json(&accounts::claude_home(&self.home).join("settings.json"))
+            .unwrap_or_default();
         for session in &mut sessions {
             if let Some((distro, _)) = wsl::split(&session.transcript)
                 && let Some(cwd) = &session.cwd
@@ -595,6 +601,8 @@ impl Library {
                 .cmp(&a.updated_ms)
                 .then_with(|| a.id.cmp(&b.id))
         });
+        let mut seen = HashSet::new();
+        sessions.retain(|session| seen.insert(session.id.clone()));
         let usage = self
             .connection
             .prepare_cached(

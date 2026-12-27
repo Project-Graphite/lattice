@@ -6,7 +6,7 @@ use super::{
 use crate::direct::{Model, codex};
 use crate::files;
 use crate::wsl;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Instant;
 
@@ -553,6 +553,48 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
     }
 }
 
+fn untrusted(hooks: &Value, helper: &Path) -> Result<Map<String, Value>, String> {
+    let bare = |text: &str| text.replace('\'', "");
+    let helper = bare(&helper.to_string_lossy());
+    let own = list(&hooks["data"])
+        .flat_map(|entry| list(&entry["hooks"]))
+        .filter(|hook| hook["source"] == "user" && bare(text(&hook["command"])).contains(&helper))
+        .collect::<Vec<_>>();
+    if own.is_empty() {
+        return Err("Codex does not list the hooks that were added".to_owned());
+    }
+    Ok(own
+        .into_iter()
+        .filter(|hook| matches!(text(&hook["trustStatus"]), "untrusted" | "modified"))
+        .map(|hook| {
+            let state = json!({"trusted_hash": hook["currentHash"]});
+            (text(&hook["key"]).to_owned(), state)
+        })
+        .collect())
+}
+
+pub fn trust(place: &Place, helper: &Path) -> Result<(), String> {
+    let folder = wsl::shown(&place.folder);
+    let asked = [
+        ("config/read", json!({"includeLayers": true, "cwd": folder})),
+        ("hooks/list", json!({"cwds": [folder]})),
+    ];
+    let [_, config, hooks] =
+        <[_; 3]>::try_from(ask(place, &asked)?).map_err(|_| "Codex did not answer".to_owned())?;
+    let waiting = untrusted(&hooks?, helper)?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let config = config?;
+    let own = list(&config["layers"])
+        .find(|layer| layer["name"]["type"] == "user" && layer["name"]["profile"].is_null());
+    let row = Row {
+        handle: json!({"version": own.map(|own| &own["version"])}),
+        ..Row::default()
+    };
+    write(place, &row, "hooks.state", waiting.into(), "upsert")
+}
+
 pub fn add(place: &Place, kind: Kind, form: &Form, values: &[String]) -> Result<(), String> {
     let value = |at: usize| values.get(at).map_or("", |value| value.trim());
     if kind == Kind::Plugins {
@@ -636,6 +678,31 @@ mod tests {
         let trusts = rows.iter().map(|row| row.acts.contains(&Act::Trust));
         assert_eq!(trusts.collect::<Vec<_>>(), [true, true, false, false]);
         assert!(rows[3].acts.is_empty() && rows[3].on.is_none());
+    }
+
+    #[test]
+    fn only_the_helpers_own_hooks_are_trusted() {
+        let hook = |key: &str, command: &str, source: &str, trust: &str| {
+            json!({"key": key, "command": command, "source": source,
+                "trustStatus": trust, "currentHash": format!("hash of {key}")})
+        };
+        let helper = Path::new("/beacon/O'Hare/helper");
+        let runs = "& '/beacon/O''Hare/helper' 'codex:Stop'";
+        let said = |hooks: Value| json!({"data": [{"hooks": hooks}]});
+        let hooks = json!([
+            hook("new", runs, "user", "untrusted"),
+            hook("changed", runs, "user", "modified"),
+            hook("known", runs, "user", "trusted"),
+            hook("project", runs, "project", "untrusted"),
+            hook("other", "plum.sh", "user", "untrusted")
+        ]);
+        assert_eq!(
+            Value::from(untrusted(&said(hooks), helper).unwrap()),
+            json!({"new": {"trusted_hash": "hash of new"},
+                "changed": {"trusted_hash": "hash of changed"}})
+        );
+        let other = json!([hook("other", "plum.sh", "user", "untrusted")]);
+        assert!(untrusted(&said(other), helper).is_err());
     }
 
     #[test]

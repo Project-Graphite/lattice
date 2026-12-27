@@ -4,7 +4,7 @@ use super::palette::{Act, PaletteEvent};
 use super::workspace::{NewWebTab, ShowCustomise};
 use super::{Hub, Open, icon};
 use crate::agents::background::Start;
-use crate::agents::{Agent, launch, limits};
+use crate::agents::{Agent, accounts, launch};
 use crate::files;
 use crate::theme::{DISPLAY_FONT, corner, ink};
 use crate::ui::parts::Pressed;
@@ -50,7 +50,7 @@ pub struct Launcher {
     folder: usize,
     tile: usize,
     tiles: Vec<What>,
-    accounts: Vec<limits::Account>,
+    accounts: Vec<accounts::Account>,
     account: usize,
     windows_terminal: Option<PathBuf>,
     scroll: ScrollHandle,
@@ -86,7 +86,7 @@ impl Launcher {
             .iter()
             .position(|what| Some(what.parts().0) == known.state.last_started.as_deref())
             .unwrap_or(0);
-        let accounts = limits::claude_accounts(&known.paths.home);
+        let accounts = accounts::claude(&known.paths.home);
         Self {
             _subscriptions: [
                 cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
@@ -216,8 +216,7 @@ impl Launcher {
         self.accounts
             .get(self.account)
             .filter(|account| account.name.is_some())
-            .and_then(|account| account.config.parent())
-            .map(PathBuf::from)
+            .map(|account| account.folder.clone())
     }
 
     fn open_workspace(&mut self, cx: &mut Context<Self>) {

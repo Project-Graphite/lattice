@@ -1,5 +1,5 @@
 use super::options::Picks;
-use super::{Agent, launch, limits, text};
+use super::{Agent, accounts, launch, text};
 use crate::live::Activity;
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
@@ -108,23 +108,11 @@ struct Worker {
     proc_start: Option<String>,
 }
 
-fn folders(home: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
-    limits::claude_accounts(home)
-        .into_iter()
-        .filter_map(|account| match account.name {
-            None => Some((home.join(".claude"), None)),
-            Some(_) => {
-                let folder = account.config.parent()?.to_owned();
-                Some((folder.clone(), Some(folder)))
-            }
-        })
-        .collect()
-}
-
 pub fn read(home: &Path) -> Vec<Job> {
     let mut jobs = Vec::<Job>::new();
-    for (folder, account) in folders(home) {
-        let found = read_folder(&folder, account.as_ref(), None);
+    for account in accounts::claude(home) {
+        let own = account.name.is_some().then_some(&account.folder);
+        let found = read_folder(&account.folder, own, None);
         for job in found {
             if jobs.iter().all(|known| known.id != job.id) {
                 jobs.push(job);

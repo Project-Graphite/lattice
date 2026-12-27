@@ -817,6 +817,7 @@ pub struct State {
     pub at_work: BTreeSet<String>,
     pub hidden_notices: BTreeSet<String>,
     pub mod_texts: Vec<KeptText>,
+    pub left_unconnected: BTreeSet<String>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
