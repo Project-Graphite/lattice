@@ -1,26 +1,27 @@
 pub mod look;
+mod text;
 pub mod wanted;
 
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
-use super::controls::{PICTURE, fold, pictured, sections, small_window, tick, ticks};
+use super::controls::{
+    COLUMN, PICTURE, TWO_COLUMNS, pictured, sections, small_window, tick, ticks,
+};
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
-use super::parts::{HubExt, Pressed, ask_for_folders, button, headline, one_line, quiet, tip};
+use super::parts::{HubExt, Pressed, ask_for_folders, button, headline, quiet, tip};
 use super::setup::SetupPage;
 use super::viewer::sample::Sample;
 use super::{
-    Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_section, tool,
-    updater,
+    Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_row,
+    settings_section, tool, updater,
 };
 use crate::agents::{Agent, launch};
 use crate::ask::REPOSITORY;
 use crate::autostart::Start;
 use crate::browsers::is_local;
-use crate::settings::{
-    Autosave, EditorSettings, Settings, Shared, SleepAfter, TerminalCursor, TopStrip,
-};
+use crate::settings::{Autosave, EditorSettings, Settings, Shared, SleepAfter, TopStrip};
 use crate::setup::{Kind, Place};
 use crate::system;
 use crate::theme::{corner, ink, mono};
@@ -37,11 +38,13 @@ use std::collections::BTreeSet;
 
 const PAGE: f32 = 34.;
 const NARROW: f32 = 640.;
+const FIELD: f32 = 260.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
     Look,
+    Text,
     Editor,
     Agents,
     Setup,
@@ -53,9 +56,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::General,
         Self::Look,
+        Self::Text,
         Self::Editor,
         Self::Agents,
         Self::Setup,
@@ -70,6 +74,7 @@ impl Page {
         match self {
             Self::General => ("General", IconName::Settings),
             Self::Look => ("Look", IconName::Palette),
+            Self::Text => ("Text", IconName::Type),
             Self::Editor => ("Editor", IconName::TextCursor),
             Self::Agents => ("Agents", IconName::Bot),
             Self::Setup => ("Agent setup", IconName::Plug),
@@ -109,6 +114,7 @@ pub struct Preferences {
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
     found: [Option<String>; 3],
+    fonts: Vec<SharedString>,
     look: Entity<LookSettings>,
     setup: Entity<SetupPage>,
     #[cfg(windows)]
@@ -250,21 +256,10 @@ fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
     (typed, args)
 }
 
-fn prompt(width: Pixels, height: Pixels, cx: &App) -> Div {
-    let ink = ink(cx);
-    h_flex()
-        .px_3()
-        .bg(ink.background)
-        .font_family(mono(cx))
-        .text_size(px(12.))
-        .text_color(ink.muted)
-        .child("git st")
-        .child(
-            h_flex()
-                .h(px(16.))
-                .items_end()
-                .child(div().w(width).h(height).bg(ink.mark)),
-        )
+fn told(text: &'static str, action: impl IntoElement, cx: &App) -> Div {
+    settings_row(cx)
+        .child(quiet(12., text, cx).flex_1().min_w(px(200.)))
+        .child(action)
 }
 
 impl Preferences {
@@ -306,13 +301,21 @@ impl Preferences {
                 }
             }));
         }
+        let beacon = cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx));
+        let alerts = cx.new(|cx| AlertSettings::new(hub.clone(), window, cx));
+        let browser = cx.new(|cx| BrowserSettings::new(hub.clone(), cx));
+        subscriptions.extend([
+            cx.observe(&beacon, |_, _, cx| cx.notify()),
+            cx.observe(&alerts, |_, _, cx| cx.notify()),
+            cx.observe(&browser, |_, _, cx| cx.notify()),
+        ]);
         Self {
             page: Page::General,
             search,
             width: 0.,
-            beacon: cx.new(|cx| BeaconSettings::new(hub.clone(), window, cx)),
-            alerts: cx.new(|cx| AlertSettings::new(hub.clone(), window, cx)),
-            browser: cx.new(|cx| BrowserSettings::new(hub.clone(), cx)),
+            beacon,
+            alerts,
+            browser,
             sample: cx.new(|cx| Sample::new(hub.clone(), window, cx)),
             look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             setup: cx.new(|cx| SetupPage::new(hub.clone(), window, cx)),
@@ -324,6 +327,7 @@ impl Preferences {
             args,
             found: Agent::ALL
                 .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
+            fonts: text::code_fonts(cx),
             #[cfg(windows)]
             in_explorer: crate::explorer_menu::is_on(),
             _subscriptions: subscriptions,
@@ -443,38 +447,54 @@ impl Preferences {
     }
 
     fn body(&self, page: Page, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        match page {
-            Page::General => self.general(cx),
-            Page::Look => vec![self.look.clone().into_any_element()],
+        let parts = match page {
+            Page::General => vec![self.starting(cx), self.shell(cx), self.file(cx)],
+            Page::Look => return vec![self.look.clone().into_any_element()],
+            Page::Text => self.text(cx),
             Page::Editor => self.editor(cx),
             Page::Agents => self.agents(cx),
-            Page::Setup => vec![self.setup.clone().into_any_element()],
-            Page::Alerts => vec![self.alerts.clone().into_any_element()],
-            Page::Workspaces => vec![
-                self.workspaces(cx).into_any_element(),
-                self.folders(cx).into_any_element(),
-            ],
+            Page::Setup => return vec![self.setup.clone().into_any_element()],
+            Page::Alerts => {
+                let [notifications, pill] =
+                    self.alerts.update(cx, |alerts, cx| alerts.sections(cx));
+                let away = self.beacon.update(cx, |beacon, cx| beacon.away_section(cx));
+                vec![notifications, pill, away]
+            }
+            Page::Workspaces => vec![self.workspaces(cx), self.folders(cx)],
             Page::Web => self.web(cx),
-            Page::About => vec![updater::about(&self.hub, cx).into_any_element()],
-            Page::Customise => vec![self.customise(cx).into_any_element()],
-        }
+            Page::About => vec![updater::about(&self.hub, cx)],
+            Page::Customise => vec![self.customise(cx)],
+        };
+        parts
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .collect()
     }
 
-    fn web(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn web(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let hub = self.hub.read(cx);
         let (web, strata) = (hub.on("web"), hub.on("strata"));
-        let has_home_page = web && (!hub.settings.start_page || wanted::searching(cx));
+        let has_home_page = !hub.settings.start_page || wanted::searching(cx);
+        let home_page = has_home_page.then(|| {
+            setting("Home page").child(
+                div()
+                    .w(px(FIELD))
+                    .child(Input::new(&self.home_page).small()),
+            )
+        });
         [
-            web.then(|| self.browser.clone().into_any_element()),
-            has_home_page.then(|| self.home_page(cx).into_any_element()),
-            strata.then(|| self.strata(cx).into_any_element()),
+            web.then(|| {
+                self.browser
+                    .update(cx, |browser, cx| browser.section(home_page, cx))
+            }),
+            strata.then(|| self.strata(cx)),
         ]
         .into_iter()
         .flatten()
         .collect()
     }
 
-    fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn editor(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let mut editor = self.hub.read(cx).settings.editor.clone();
         let flags = EditorSettings::FLAGS
             .into_iter()
@@ -496,93 +516,37 @@ impl Preferences {
                 .tick("Code lens", |now| &mut now.language.code_lens, cx),
         ];
         vec![
-            settings_section("Text in files", cx)
-                .child(self.sample.clone())
-                .child(ticks(flags.into_iter().chain(help)))
-                .child(self.hub.sizes(
-                    "Size of the text",
-                    editor.text_size.to_string(),
-                    |now, by| now.editor.text_size_by(by as f32),
-                    cx,
-                ))
-                .into_any_element(),
+            settings_section("Text in files", cx).child(
+                settings_row(cx)
+                    .child(div().w_full().child(self.sample.clone()))
+                    .child(ticks(flags.into_iter().chain(help)).w_full()),
+            ),
             settings_section("Saving", cx)
                 .child(setting("Save files").child(self.hub.choice(
                     &Autosave::CHOICES,
                     |now| &mut now.editor.autosave,
                     cx,
                 )))
-                .child(
-                    ticks([
-                        self.hub
-                            .tick("Format on save", |now| &mut now.language.format_on_save, cx),
-                        self.hub.tick(
-                            "Organise imports on save",
-                            |now| &mut now.language.organise_on_save,
-                            cx,
-                        ),
-                    ])
-                    .pl(px(206.)),
-                )
-                .into_any_element(),
-        ]
-    }
-
-    fn general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let settings = self.hub.read(cx).settings.clone();
-        vec![
-            settings_section("Terminal", cx)
-                .child(
-                    self.hub
-                        .sizes(
-                            "Text size",
-                            settings.terminal_font_size.to_string(),
-                            |now, by| {
-                                now.terminal_font_size =
-                                    (now.terminal_font_size + by as f32).clamp(8., 28.);
-                            },
-                            cx,
-                        )
-                        .child(
-                            one_line("git commit -m \"Ready\"")
-                                .font_family(mono(cx))
-                                .text_size(px(settings.terminal_font_size))
-                                .text_color(ink(cx).muted),
-                        ),
-                )
-                .child(self.hub.sizes(
-                    "Row spacing",
-                    format!("{:.1}", settings.terminal_line_spacing),
-                    Settings::terminal_lines_by,
+                .child(self.hub.switch(
+                    "Format on save",
+                    |now| &mut now.language.format_on_save,
                     cx,
                 ))
-                .child(
-                    setting("Cursor").items_start().child(pictured(
-                        [
-                            ("Block", TerminalCursor::Block, px(8.), px(16.)),
-                            ("Bar", TerminalCursor::Bar, px(2.), px(16.)),
-                            ("Underline", TerminalCursor::Underline, px(8.), px(2.)),
-                        ]
-                        .map(|(name, shape, width, height)| {
-                            (name, shape, prompt(width, height, cx))
-                        }),
-                        size(px(112.), px(44.)),
-                        settings.terminal_cursor,
-                        cx,
-                        self.hub.set(|now| &mut now.terminal_cursor),
-                    )),
-                )
-                .child(
-                    setting("Program").child(div().flex_1().child(Input::new(&self.shell).small())),
-                )
-                .into_any_element(),
-            self.conversations(&settings, cx).into_any_element(),
-            self.starting(cx).into_any_element(),
-            self.file(cx).into_any_element(),
+                .child(self.hub.switch(
+                    "Organise imports on save",
+                    |now| &mut now.language.organise_on_save,
+                    cx,
+                )),
         ]
     }
 
-    fn conversations(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+    fn shell(&self, cx: &mut Context<Self>) -> Div {
+        settings_section("Terminal", cx).child(
+            setting("Program").child(div().w(px(FIELD)).child(Input::new(&self.shell).small())),
+        )
+    }
+
+    fn conversations(&self, cx: &mut Context<Self>) -> Div {
         settings_section("Conversations", cx)
             .child(
                 self.hub
@@ -591,12 +555,12 @@ impl Preferences {
                         |now| &mut now.conversation_first,
                         cx,
                     )
-                    .child("After your first message, a session shows the conversation"),
+                    .about("After your first message, a session shows the conversation"),
             )
             .child(
                 self.hub
                     .switch("Live conversations", |now| &mut now.live_view, cx)
-                    .child("Connects to the agent: its words as it writes them, and its requests"),
+                    .about("Connects to the agent: its words as it writes them, and its requests"),
             )
             .child(
                 self.hub
@@ -605,7 +569,7 @@ impl Preferences {
                         |now| &mut now.tell_open_file,
                         cx,
                     )
-                    .child("A message says which file and lines are open beside it"),
+                    .about("A message says which file and lines are open beside it"),
             )
             .child(
                 self.hub
@@ -614,32 +578,7 @@ impl Preferences {
                         |now| &mut now.ctrl_enter_sends,
                         cx,
                     )
-                    .child("Enter then starts a new line"),
-            )
-            .child(self.hub.sizes(
-                "Size of messages",
-                settings.conversation_text_size.to_string(),
-                Settings::conversation_text_by,
-                cx,
-            ))
-            .child(self.hub.sizes(
-                "Space between lines",
-                format!("{:.1}", settings.conversation_line_spacing),
-                Settings::conversation_lines_by,
-                cx,
-            ))
-            .child(
-                div()
-                    .max_w(px(settings.conversation_text_size * 48.))
-                    .p_3()
-                    .rounded(corner(8.))
-                    .bg(ink(cx).surface)
-                    .text_size(px(settings.conversation_text_size))
-                    .line_height(relative(settings.conversation_line_spacing))
-                    .child(
-                        "The gate opens again. The hinge was bent, so I replaced it and \
-                         painted both posts to match.",
-                    ),
+                    .about("Enter then starts a new line"),
             )
     }
 
@@ -661,7 +600,7 @@ impl Preferences {
                 .child(
                     self.hub
                         .switch("When I close Lattice", |now| &mut now.keep_running, cx)
-                        .child("Keep it running in the tray"),
+                        .about("Keep it running in the tray"),
                 )
         });
         #[cfg(windows)]
@@ -671,11 +610,6 @@ impl Preferences {
 
     fn file(&self, cx: &mut Context<Self>) -> Div {
         settings_section("Settings file", cx)
-            .child(quiet(
-                12.5,
-                "What few people change is in a file. Lattice uses it as soon as you save it.",
-                cx,
-            ))
             .children(
                 wanted::found_in_the_file(cx)
                     .into_iter()
@@ -684,16 +618,10 @@ impl Preferences {
                             .child(div().font_family(mono(cx)).text_size(px(12.)).child(key))
                     }),
             )
-            .child(
+            .child(told(
+                "What few people change is in a file. Lattice uses it as soon as you save it.",
                 h_flex()
                     .gap_2()
-                    .child(
-                        button("settings-file", "Open the settings file").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.hub.update(cx, |hub, cx| hub.open_settings_file(cx));
-                            },
-                        )),
-                    )
                     .child(
                         button("settings-guide", "What each line does")
                             .ghost()
@@ -701,13 +629,20 @@ impl Preferences {
                                 let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
                                 this.hub.open(Open::Web(guide), cx);
                             })),
-                    ),
-            )
+                    )
+                    .child(button("settings-file", "Open the settings file").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.hub.update(cx, |hub, cx| hub.open_settings_file(cx));
+                        }),
+                    )),
+                cx,
+            ))
     }
 
     #[cfg(windows)]
     fn explorer(&self, cx: &mut Context<Self>) -> Setting {
         setting("Open with Lattice")
+                .about("Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options.")
                 .child(
                     Switch::new("in-explorer")
                         .small()
@@ -731,15 +666,14 @@ impl Preferences {
                             cx.notify();
                         })),
                 )
-                .child(
-                    quiet(12., "Adds it to the menu you get when you right-click a file or folder. On Windows 11 it is under Show more options.", cx).flex_1().min_w_0(),
-                )
     }
 
-    fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn agents(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let hub = self.hub.read(cx);
         let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
-        let (beacon, config) = (hub.on("beacon"), hub.live.config);
+        let claude = hub.on(Agent::Claude.key());
+        let headless = hub.live.config.filter(|_| hub.on("beacon"));
+        let beacon = hub.on("beacon").then(|| self.beacon.clone());
         let arguments = settings_section("Extra arguments", cx).children(
             Agent::ALL
                 .iter()
@@ -747,37 +681,30 @@ impl Preferences {
                 .filter(|(at, _)| agents[*at])
                 .map(|(at, agent)| {
                     setting(agent.name())
-                        .child(div().w(px(220.)).child(Input::new(&self.args[at]).small()))
-                        .child(
-                            quiet(
-                                12.,
-                                self.found[at]
-                                    .clone()
-                                    .unwrap_or_else(|| "Not installed".to_owned()),
-                                cx,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
+                        .about(
+                            self.found[at]
+                                .clone()
+                                .unwrap_or_else(|| "Not installed".to_owned()),
                         )
+                        .below()
+                        .child(div().flex_1().child(Input::new(&self.args[at]).small()))
                 }),
         );
-        let claude = hub.on(Agent::Claude.key());
         let sessions = settings_section("Sessions", cx)
             .children(claude.then(|| {
                 self.hub
                     .switch("Status line", |now| &mut now.status_line, cx)
-                    .child("Claude Code shows the model, context and limits under its prompt")
+                    .about("Claude Code shows the model, context and limits under its prompt")
             }))
             .child(
                 self.hub
                     .switch("Started elsewhere", |now| &mut now.open_started, cx)
-                    .child("Open a session as a tab when it starts outside Lattice"),
+                    .about("Open a session as a tab when it starts outside Lattice"),
             )
             .child(
                 self.hub
                     .switch("Closing its tab", |now| &mut now.keep_closed, cx)
-                    .child("Keep an agent at work, or what it started, running without asking"),
+                    .about("Keep an agent at work, or what it started, running without asking"),
             )
             .children(claude.then(|| {
                 setting("Put idle sessions to sleep").child(self.hub.choice(
@@ -789,74 +716,55 @@ impl Preferences {
             .child(
                 self.hub
                     .switch("Keep the PC awake", |now| &mut now.keep_awake, cx)
-                    .child("While an agent works or something it started still runs"),
-            );
-        if !beacon {
-            return vec![sessions.into_any_element(), arguments.into_any_element()];
-        }
-        let more = fold(
-            "More for agents",
-            "Status line, sessions started elsewhere, closing tabs, idle sessions, keeping the PC awake, extra arguments, sessions without a window",
-            v_flex()
-                .gap_8()
-                .child(sessions)
-                .child(arguments)
-                .children(config.map(|config| {
-                    settings_section("Without a window", cx)
-                        .child(self.headless(config.answer_unattended, cx))
-                })),
-        );
-        vec![
-            self.beacon.clone().into_any_element(),
-            more.into_any_element(),
-        ]
+                    .about("While an agent works or something it started still runs"),
+            )
+            .children(headless.map(|config| self.headless(config.answer_unattended, cx)));
+        beacon
+            .map(|beacon| beacon.update(cx, |beacon, cx| beacon.section(cx)))
+            .into_iter()
+            .chain([self.conversations(cx), sessions, arguments])
+            .collect()
     }
 
     fn headless(&self, answers: bool, cx: &mut Context<Self>) -> Setting {
-        setting("Headless sessions").child(
-            Switch::new("headless")
-                .small()
-                .label("Hold their requests for you to answer")
-                .checked(answers)
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.hub.update(cx, |hub, cx| {
-                        hub.tell_beacon(
-                            Request::SetConfig {
-                                stall_minutes: None,
-                                answer_unattended: Some(on),
-                                clear_finished_minutes: None,
-                            },
-                            cx,
-                        );
-                    });
-                })),
-        )
-    }
-
-    fn home_page(&self, cx: &mut Context<Self>) -> Div {
-        settings_section("Web tabs", cx).child(
-            setting("Home page").child(div().flex_1().child(Input::new(&self.home_page).small())),
-        )
+        setting("Headless sessions")
+            .about("Hold the requests of sessions without a window for you to answer")
+            .child(
+                Switch::new("headless")
+                    .small()
+                    .checked(answers)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.hub.update(cx, |hub, cx| {
+                            hub.tell_beacon(
+                                Request::SetConfig {
+                                    stall_minutes: None,
+                                    answer_unattended: Some(on),
+                                    clear_finished_minutes: None,
+                                },
+                                cx,
+                            );
+                        });
+                    })),
+            )
     }
 
     fn strata(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
-        let connected = self.notes.read(cx).connected();
+        let notes = setting("Notes");
         settings_section("Strata", cx)
-            .child(setting("Address").child(div().flex_1().child(Input::new(&self.strata).small())))
-            .child(setting("Notes").child(if connected {
-                button("disconnect", "Disconnect")
-                    .on_click(cx.listener(|this, _, _, cx| {
+            .child(
+                setting("Address")
+                    .child(div().w(px(FIELD)).child(Input::new(&self.strata).small())),
+            )
+            .child(if self.notes.read(cx).connected() {
+                notes.child(button("disconnect", "Disconnect").on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.notes.update(cx, |notes, cx| notes.disconnect(cx));
-                    }))
-                    .into_any_element()
+                    },
+                )))
             } else {
-                div()
-                    .text_color(ink.muted)
-                    .child("Not connected. Open notes with Ctrl+J to connect.")
-                    .into_any_element()
-            }))
+                notes.about("Not connected. Open notes with Ctrl+J to connect.")
+            })
     }
 
     fn workspaces(&self, cx: &mut Context<Self>) -> Div {
@@ -870,7 +778,7 @@ impl Preferences {
             .when(rules.keep_apart || wanted::searching(cx), |section| {
                 section.child(self.boards(&rules.shared, cx))
             })
-            .child(setting("Strip at the top").items_start().child(pictured(
+            .child(setting("Strip at the top").below().child(pictured(
                 [
                     (
                         "Layouts",
@@ -916,12 +824,16 @@ impl Preferences {
             .filter(|(_, part)| part.feature().is_none_or(|feature| hub.on(feature)))
             .collect::<Vec<_>>();
         let is_wanted = parts.iter().any(|(name, _)| wanted::setting(name, cx));
-        h_flex()
-            .items_stretch()
-            .gap_3()
+        settings_row(cx)
             .when(!is_wanted, |this| this.hidden())
-            .child(self.board("Only in its own workspace", false, &parts, shared, cx))
-            .child(self.board("Shown in every workspace", true, &parts, shared, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .gap_3()
+                    .child(self.board("Only in its own workspace", false, &parts, shared, cx))
+                    .child(self.board("Shown in every workspace", true, &parts, shared, cx)),
+            )
     }
 
     fn board(
@@ -1004,6 +916,7 @@ impl Preferences {
                     .when(nothing, |this| {
                         this.child(
                             div()
+                                .w_full()
                                 .text_color(ink.muted)
                                 .child("Nothing. Click or drag something here to share it."),
                         )
@@ -1011,58 +924,54 @@ impl Preferences {
                     .children(here),
             )
     }
+
     fn folders(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
         let folders = self.hub.read(cx).settings.folders.clone();
         settings_section("Folders", cx)
-                        .children(folders.iter().enumerate().map(|(at, folder)| {
-                            h_flex()
-                                .h(px(28.))
-                                .gap_2()
-                                .text_size(px(13.))
-                                .child(icon(IconName::Folder, 13.).text_color(ink.muted))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .truncate()
-                                        .child(self.hub.read(cx).short(folder)),
-                                )
-                                .child(
-                                    tool(("forget", at), IconName::Close, "Remove from this list")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.hub.change_settings(
-                                                |now| {
-                                                    now.folders.remove(at);
-                                                },
-                                                cx,
-                                            );
-                                        })),
-                                )
-                        }))
-                        .child(
-                            quiet(12.5, "Folders you work in are found on their own. Add one here to keep it first in the list.", cx),
-                        )
-                        .child(
-                            h_flex().child(
-                                button("add-folder", "Add a folder")
-                                    .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+            .children(folders.iter().enumerate().map(|(at, folder)| {
+                settings_row(cx)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(icon(IconName::Folder, 13.).text_color(ink(cx).muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .child(self.hub.read(cx).short(folder)),
                             ),
-                        )
+                    )
+                    .child(
+                        tool(("forget", at), IconName::Close, "Remove from this list").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.hub.change_settings(
+                                    |now| {
+                                        now.folders.remove(at);
+                                    },
+                                    cx,
+                                );
+                            }),
+                        ),
+                    )
+            }))
+            .child(told(
+                "Folders you work in are found on their own. Add one here to keep it first in the list.",
+                button("add-folder", "Add a folder")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+                cx,
+            ))
     }
 
     fn customise(&self, cx: &mut Context<Self>) -> Div {
-        settings_section("Customise", cx)
-                        .child(
-                            quiet(12.5, "Choose the look, arrange the side bar, turn features on and off, change shortcuts, add your own, or ask an agent to change Lattice.", cx),
-                        )
-                        .child(
-                            h_flex().child(
-                                button("customise", "Customise Lattice")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.hub.open(Open::Customise, cx);
-                                    })),
-                            ),
-                        )
+        settings_section("Customise", cx).child(told(
+            "Choose the look, arrange the side bar, turn features on and off, change shortcuts, add your own, or ask an agent to change Lattice.",
+            button("customise", "Customise Lattice").on_click(cx.listener(|this, _, _, cx| {
+                this.hub.open(Open::Customise, cx);
+            })),
+            cx,
+        ))
     }
 
     fn side(
@@ -1205,8 +1114,16 @@ impl Render for Preferences {
                 cx,
             )
         } else {
-            let parts = shown.into_iter().flat_map(|page| self.body(page, cx));
-            div().child(sections(parts))
+            let is_whole = !searching && matches!(self.page, Page::Look | Page::Setup);
+            let parts = shown
+                .into_iter()
+                .flat_map(|page| self.body(page, cx))
+                .collect::<Vec<_>>();
+            if is_whole {
+                div().max_w(px(TWO_COLUMNS)).children(parts)
+            } else {
+                sections(parts, cx)
+            }
         };
         let this = cx.weak_entity();
         let known = self.width;
@@ -1242,11 +1159,16 @@ impl Render for Preferences {
                     .min_w_0()
                     .h_full()
                     .child(
-                        div().flex_shrink_0().max_w(px(760.)).px_8().pt_6().child(
-                            Input::new(&self.search)
-                                .cleanable(true)
-                                .prefix(icon(IconName::Search, 14.).text_color(ink(cx).muted)),
-                        ),
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(COLUMN + 64.))
+                            .px_8()
+                            .pt_6()
+                            .child(
+                                Input::new(&self.search)
+                                    .cleanable(true)
+                                    .prefix(icon(IconName::Search, 14.).text_color(ink(cx).muted)),
+                            ),
                     )
                     .child(
                         div()

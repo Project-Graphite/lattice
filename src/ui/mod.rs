@@ -1467,44 +1467,76 @@ impl RenderOnce for Segments {
 #[derive(IntoElement)]
 pub struct Setting {
     name: &'static str,
-    row: Div,
+    about: Option<SharedString>,
+    is_below: bool,
+    controls: Div,
+}
+
+impl Setting {
+    pub fn about(mut self, about: impl Into<SharedString>) -> Self {
+        self.about = Some(about.into());
+        self
+    }
+
+    pub fn below(mut self) -> Self {
+        self.is_below = true;
+        self
+    }
 }
 
 impl ParentElement for Setting {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.row.extend(elements);
-    }
-}
-
-impl Styled for Setting {
-    fn style(&mut self) -> &mut StyleRefinement {
-        self.row.style()
+        self.controls.extend(elements);
     }
 }
 
 impl RenderOnce for Setting {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let wanted = wanted::setting(self.name, cx);
-        self.row.id(self.name).when(!wanted, |row| row.hidden())
+        settings_row(cx)
+            .id(self.name)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .gap_0p5()
+                    .child(self.name)
+                    .children(self.about.map(|about| parts::quiet(12., about, cx))),
+            )
+            .child(if self.is_below {
+                self.controls.w_full()
+            } else {
+                self.controls.max_w_full()
+            })
+            .when(!wanted, |row| row.hidden())
     }
 }
 
 pub fn setting(name: &'static str) -> Setting {
     Setting {
         name,
-        row: h_flex()
-            .min_h(px(32.))
-            .gap_4()
-            .text_size(px(13.))
-            .child(div().w(px(190.)).flex_shrink_0().child(name)),
+        about: None,
+        is_below: false,
+        controls: h_flex().gap_3(),
     }
+}
+
+pub fn settings_row(cx: &App) -> Div {
+    h_flex()
+        .flex_wrap()
+        .min_h(px(46.))
+        .py(px(7.))
+        .gap_x_6()
+        .gap_y_2()
+        .border_t_1()
+        .border_color(ink(cx).outline)
+        .text_size(px(13.))
 }
 
 pub fn settings_section(title: &'static str, cx: &App) -> Div {
     v_flex()
-        .gap_3()
         .when(!wanted::section(title, cx), |section| section.hidden())
-        .child(heading(title, cx))
+        .child(div().pb_2().text_size(px(14.)).font_semibold().child(title))
 }
 
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {

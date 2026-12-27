@@ -1,6 +1,6 @@
 mod added;
 
-use super::controls::{columns, ticks, toggle};
+use super::controls::{columns, sections, ticks, toggle};
 use super::customised::{Item, ModPart, mod_icon};
 use super::parts::{
     HubExt, ask_for_folders, button, confirm, headline, one_line, picks, quiet, small_button,
@@ -1497,6 +1497,7 @@ impl Customise {
                         cx,
                     ))
                     .child(Textarea::new(&self.request).text_size(px(13.)))
+                    .child(v_flex()
                     .child(setting("Agent").map(|this| match agent {
                         Some(agent) => this.child(segments(&options, agent, cx, pick_agent)),
                         None => this.child(note("No agent is installed and turned on", cx)),
@@ -1510,7 +1511,7 @@ impl Customise {
                         self.level,
                         cx,
                         pick_level,
-                    )))
+                    ))))
                     .child(note(
                         match self.level {
                             Level::Decide => "The agent makes a mod if a mod can do it, and tells you if the app itself has to change.",
@@ -1575,12 +1576,10 @@ impl Customise {
                             ),
                     )
                     .when(!self.ready, |this| this.child(note("No newer build yet", cx)));
-        div().child(columns(
-            "asking",
-            520.,
-            size(px(48.), px(32.)),
-            [request, version],
-        ))
+        sections(
+            vec![request.into_any_element(), version.into_any_element()],
+            cx,
+        )
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {

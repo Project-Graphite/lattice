@@ -60,6 +60,7 @@ icon_assets!(
         CornerUpLeft,
         Save,
         TextCursor,
+        Type,
         Bookmark,
         FoldVertical,
         TextWrap,

@@ -1,6 +1,6 @@
 use super::parts::{HubExt, ask_for_folders, button, picks, quiet, spawn_then};
 use super::preferences::wanted;
-use super::{Hub, agent_icon, icon, segments, setting, settings_section};
+use super::{Hub, agent_icon, icon, segments, setting, settings_row, settings_section};
 use crate::away::{self, Service};
 use crate::beacon::{self, Source};
 use crate::live::Live;
@@ -15,7 +15,6 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
@@ -141,7 +140,6 @@ impl BeaconSettings {
         });
         let mut this = Self {
             _subscriptions: vec![
-                cx.observe(&hub, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&url, window, |this, url, event, window, cx| {
                     if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         let typed = url.read(cx).value().trim().to_owned();
@@ -316,19 +314,21 @@ impl BeaconSettings {
             HooksState::NeedsRepair => "Connected, but incomplete or out of date".to_owned(),
         };
         let who = agent.who.clone();
-        h_flex()
-            .min_h(px(32.))
-            .gap_4()
-            .text_size(px(13.))
+        settings_row(cx)
             .child(
                 h_flex()
-                    .w(px(190.))
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(agent_icon(agent.who.agent(), 14.))
-                    .child(div().min_w_0().truncate().child(agent.name.clone())),
+                    .flex_1()
+                    .min_w(px(200.))
+                    .gap_3()
+                    .child(agent_icon(agent.who.agent(), 16.))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().truncate().child(agent.name.clone()))
+                            .child(quiet(12., about, cx)),
+                    ),
             )
-            .child(quiet(12.5, about, cx).flex_1().min_w_0())
             .children(agent.added.clone().map(|folder| {
                 button(("forget", at), "Remove")
                     .ghost()
@@ -353,6 +353,7 @@ impl BeaconSettings {
         let ink = ink(cx);
         let who = who.clone();
         v_flex()
+            .mb_3()
             .gap_3()
             .p_3()
             .rounded(corner(8.))
@@ -392,64 +393,108 @@ impl BeaconSettings {
             )
     }
 
-    fn away(&self, away: &away::Settings, cx: &mut Context<Self>) -> Div {
-        let rows = v_flex().gap_3().child(
-            setting("When I am away").child(
-                Switch::new("away")
-                    .small()
-                    .label("Send what needs me to my phone")
-                    .checked(away.enabled)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+    pub fn away_section(&self, cx: &mut Context<Self>) -> Div {
+        let section = settings_section("Away from the PC", cx);
+        let switch = setting("When I am away").about("Send what needs me to my phone");
+        let away = match &self.away {
+            Ok(away) => away,
+            Err(problem) => {
+                return section
+                    .child(switch.child(div().text_color(ink(cx).danger).child(problem.clone())));
+            }
+        };
+        let section =
+            section.child(
+                switch.child(Switch::new("away").small().checked(away.enabled).on_click(
+                    cx.listener(|this, on: &bool, _, cx| {
                         let on = *on;
                         this.setting_up = on;
                         this.change_away(|away| away.enabled = on, cx);
-                    })),
-            ),
-        );
+                    }),
+                )),
+            );
         if !(away.enabled || self.setting_up || wanted::searching(cx)) {
-            return rows;
+            return section;
         }
-        rows.child(
-            setting("Send it through")
-                .child(segments(
-                    &[("ntfy", Service::Ntfy), ("Webhook", Service::Webhook)],
-                    away.service,
-                    cx,
-                    picks(cx, |this: &mut Self, service, cx| {
-                        this.change_away(|away| away.service = service, cx);
-                    }),
-                ))
-                .child(div().flex_1().child(Input::new(&self.url).small())),
-        )
-        .child(
-            setting("Access token")
-                .child(div().flex_1().child(Input::new(&self.token).small()))
-                .children(self.has_token().then(|| {
-                    button("forget-token", "Remove")
-                        .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.change_away(|away| away.token.clear(), cx);
-                            this.empty_token(window, cx);
-                        }))
-                })),
-        )
-        .child(
-            setting("Away means idle for")
-                .child(segments(
-                    &away::IDLE_MINUTES,
-                    away.idle_minutes,
-                    cx,
-                    picks(cx, |this: &mut Self, minutes, cx| {
-                        this.change_away(|away| away.idle_minutes = minutes, cx);
-                    }),
-                ))
-                .child(
-                    button("test-away", "Send a test")
-                        .loading(self.testing)
-                        .disabled(away.problem().is_some())
-                        .on_click(cx.listener(|this, _, _, cx| this.test_away(cx))),
+        section
+            .child(
+                setting("Send it through")
+                    .child(segments(
+                        &[("ntfy", Service::Ntfy), ("Webhook", Service::Webhook)],
+                        away.service,
+                        cx,
+                        picks(cx, |this: &mut Self, service, cx| {
+                            this.change_away(|away| away.service = service, cx);
+                        }),
+                    ))
+                    .child(div().w(px(240.)).child(Input::new(&self.url).small())),
+            )
+            .child(
+                setting("Access token")
+                    .children(self.has_token().then(|| {
+                        button("forget-token", "Remove")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.change_away(|away| away.token.clear(), cx);
+                                this.empty_token(window, cx);
+                            }))
+                    }))
+                    .child(div().w(px(240.)).child(Input::new(&self.token).small())),
+            )
+            .child(
+                setting("Away means idle for")
+                    .child(
+                        button("test-away", "Send a test")
+                            .loading(self.testing)
+                            .disabled(away.problem().is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.test_away(cx))),
+                    )
+                    .child(segments(
+                        &away::IDLE_MINUTES,
+                        away.idle_minutes,
+                        cx,
+                        picks(cx, |this: &mut Self, minutes, cx| {
+                            this.change_away(|away| away.idle_minutes = minutes, cx);
+                        }),
+                    )),
+            )
+    }
+
+    pub fn section(&self, cx: &mut Context<Self>) -> Div {
+        let hub = self.hub.read(cx);
+        let running = hub.live.source != Source::Files;
+        let whereabouts = whereabouts(&hub.live, &hub.settings, &hub.paths.beacon);
+        let agents = if wanted::setting("Connected agents", cx) {
+            self.agents.as_slice()
+        } else {
+            &[]
+        };
+        settings_section("Beacon", cx)
+            .child(setting("Beacon runs").about(whereabouts).child(icon(
+                if running {
+                    IconName::RadioTower
+                } else {
+                    IconName::Unplug
+                },
+                14.,
+            )))
+            .children(agents.iter().enumerate().flat_map(|(at, agent)| {
+                let plan = self
+                    .plan
+                    .as_ref()
+                    .filter(|(who, ..)| *who == agent.who)
+                    .map(|(who, connect, text)| self.plan(who, *connect, text, cx));
+                [Some(self.agent(at, agent, cx)), plan]
+                    .into_iter()
+                    .flatten()
+            }))
+            .child(
+                setting("Another Claude folder").child(
+                    button("add-claude", "Add folder")
+                        .tooltip("One that CLAUDE_CONFIG_DIR points to")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 ),
-        )
+            )
     }
 }
 
@@ -472,62 +517,5 @@ fn whereabouts(live: &Live, settings: &Settings, home: &Path) -> String {
                 "Waiting for an agent. Connect one below".to_owned()
             }
         }),
-    }
-}
-
-impl Render for BeaconSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = ink(cx);
-        let hub = self.hub.read(cx);
-        let settings = hub.settings.clone();
-        let running = hub.live.source != Source::Files;
-        let whereabouts = whereabouts(&hub.live, &settings, &hub.paths.beacon);
-        let agents = if wanted::setting("Connected agents", cx) {
-            self.agents.as_slice()
-        } else {
-            &[]
-        };
-        settings_section("Beacon", cx)
-            .child(
-                setting("Beacon runs").child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(icon(
-                            if running {
-                                IconName::RadioTower
-                            } else {
-                                IconName::Unplug
-                            },
-                            13.,
-                        ))
-                        .child(whereabouts),
-                ),
-            )
-            .children(agents.iter().enumerate().flat_map(|(at, agent)| {
-                let plan = self
-                    .plan
-                    .as_ref()
-                    .filter(|(who, ..)| *who == agent.who)
-                    .map(|(who, connect, text)| self.plan(who, *connect, text, cx));
-                [Some(self.agent(at, agent, cx)), plan]
-                    .into_iter()
-                    .flatten()
-            }))
-            .child(
-                setting("Another Claude folder").child(
-                    button("add-claude", "Add folder")
-                        .tooltip("One that CLAUDE_CONFIG_DIR points to")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
-                ),
-            )
-            .map(|this| match &self.away {
-                Ok(away) => this.child(self.away(away, cx)),
-                Err(problem) => this.child(
-                    setting("When I am away")
-                        .child(div().flex_1().text_color(ink.danger).child(problem.clone())),
-                ),
-            })
     }
 }

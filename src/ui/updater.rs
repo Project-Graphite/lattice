@@ -1,6 +1,6 @@
 use super::parts::{button, quiet, spawn_then};
 use super::preferences::{SettingsExt, wanted};
-use super::{Hub, HubEvent, Open, icon, setting, settings_section};
+use super::{Hub, HubEvent, Open, icon, setting, settings_row, settings_section};
 use crate::theme::ink;
 use crate::updates::{self, RUNNING, Release};
 use crate::versions::{self, Install, is_installed};
@@ -306,11 +306,14 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
 pub fn about(hub: &Entity<Hub>, cx: &mut App) -> Div {
     let by_itself = hub.switch("Look by itself", |now| &mut now.check_updates, cx);
     let (cx, update) = (&*cx, &hub.read(cx).update);
-    let note = |text: String| quiet(12., text, cx).flex_1().min_w_0();
     settings_section("About", cx)
         .child(
             setting("Version")
-                .child(RUNNING)
+                .about(if is_installed() {
+                    update.says()
+                } else {
+                    "Only an installed Lattice can update itself".to_owned()
+                })
                 .child(next_step(hub, cx).unwrap_or_else(|| {
                     button("look", "Look for updates")
                         .disabled(
@@ -319,43 +322,40 @@ pub fn about(hub: &Entity<Hub>, cx: &mut App) -> Div {
                         )
                         .on_click(act(hub, |hub, cx| hub.look_for_update(true, cx)))
                 }))
-                .child(note(if is_installed() {
-                    update.says()
-                } else {
-                    "Only an installed Lattice can update itself".to_owned()
-                })),
+                .child(RUNNING),
         )
-        .child(
-            by_itself.child(note(
-                "Asks GitHub for the newest version twice a day and never installs on its own."
-                    .to_owned(),
-            )),
-        )
+        .child(by_itself.about(
+            "Asks GitHub for the newest version twice a day and never installs on its own.",
+        ))
         .when(wanted::setting("Licence", cx), |section| {
-            section
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .children(DOCUMENTS.map(|(id, label, file)| {
-                            button(id, label)
-                                .on_click(act(hub, move |hub, cx| {
-                                    match versions::program() {
-                                        Ok(exe) => hub.open(Open::File(exe.with_file_name(file)), cx),
-                                        Err(error) => hub.fail(error.to_string(), cx),
-                                    }
-                                }))
-                        }))
-                        .child(
-                            button("source-code", "Source code")
-                                .on_click(act(hub, |hub, cx| {
-                                    hub.open(Open::Web(crate::ask::REPOSITORY.to_owned()), cx);
-                                })),
-                        ),
-                )
-                .child(note(
-                    "Lattice is free, open-source software from Project Graphite, under the MIT licence and without a warranty. It is independent: Anthropic, OpenAI, Google and Microsoft did not make it and do not endorse it. Their product names belong to them."
-                        .to_owned(),
-                ))
+            section.child(
+                settings_row(cx)
+                    .child(quiet(
+                        12.,
+                        "Lattice is free, open-source software from Project Graphite, under the MIT licence and without a warranty. It is independent: Anthropic, OpenAI, Google and Microsoft did not make it and do not endorse it. Their product names belong to them.",
+                        cx,
+                    ).w_full())
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(DOCUMENTS.map(|(id, label, file)| {
+                                button(id, label)
+                                    .on_click(act(hub, move |hub, cx| {
+                                        match versions::program() {
+                                            Ok(exe) => hub.open(Open::File(exe.with_file_name(file)), cx),
+                                            Err(error) => hub.fail(error.to_string(), cx),
+                                        }
+                                    }))
+                            }))
+                            .child(
+                                button("source-code", "Source code")
+                                    .on_click(act(hub, |hub, cx| {
+                                        hub.open(Open::Web(crate::ask::REPOSITORY.to_owned()), cx);
+                                    })),
+                            ),
+                    ),
+            )
         })
 }
 

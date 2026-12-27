@@ -1,10 +1,9 @@
 use super::icon;
-use super::motion::{fade, turned};
 use super::preferences::wanted;
 use crate::theme::{Ink, corner, ink};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::button::{Toggle, ToggleVariants};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -42,13 +41,15 @@ pub fn tick(
 }
 
 pub fn ticks(ticks: impl IntoIterator<Item = Toggle>) -> Div {
-    h_flex().flex_1().flex_wrap().gap_2().children(ticks)
+    h_flex().flex_wrap().gap_2().children(ticks)
 }
 
 #[derive(IntoElement)]
 pub struct Columns {
     id: &'static str,
     least: f32,
+    most: Option<f32>,
+    is_filled_down: bool,
     gap: Size<Pixels>,
     parts: Vec<AnyElement>,
 }
@@ -62,6 +63,8 @@ pub fn columns<E: IntoElement>(
     Columns {
         id,
         least,
+        most: None,
+        is_filled_down: false,
         gap,
         parts: parts
             .into_iter()
@@ -70,8 +73,19 @@ pub fn columns<E: IntoElement>(
     }
 }
 
-pub fn sections(sections: impl IntoIterator<Item = AnyElement>) -> Columns {
-    columns("sections", 520., size(px(48.), px(32.)), sections)
+pub const COLUMN: f32 = 680.;
+const GUTTER: f32 = 64.;
+pub const TWO_COLUMNS: f32 = 2. * COLUMN + GUTTER;
+
+pub fn sections(sections: Vec<AnyElement>, cx: &App) -> Div {
+    let is_single = sections.len() < 2 || wanted::searching(cx);
+    div()
+        .max_w(px(if is_single { COLUMN } else { TWO_COLUMNS }))
+        .child(Columns {
+            most: Some(COLUMN),
+            is_filled_down: true,
+            ..columns("sections", 480., size(px(GUTTER), px(36.)), sections)
+        })
 }
 
 impl RenderOnce for Columns {
@@ -84,8 +98,14 @@ impl RenderOnce for Columns {
         let fit = ((width + gap) / (self.least + gap)) as usize;
         let count = fit.min(self.parts.len()).max(1);
         let mut columns = (0..count).map(|_| Vec::new()).collect::<Vec<_>>();
+        let total = self.parts.len();
         for (at, part) in self.parts.into_iter().enumerate() {
-            columns[at % count].push(part);
+            let column = if self.is_filled_down {
+                ((at + 1) * count - 1) / total
+            } else {
+                at % count
+            };
+            columns[column].push(part);
         }
         div()
             .relative()
@@ -116,6 +136,7 @@ impl RenderOnce for Columns {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .when_some(self.most, |this, most| this.max_w(px(most)))
                             .gap(self.gap.height)
                             .children(parts)
                     })),
@@ -220,68 +241,4 @@ pub fn small_window(ink: &Ink, strip: &[&'static str], place: Option<&'static st
                 .text_color(ink.text)
                 .child(place)
         }))
-}
-
-#[derive(IntoElement)]
-pub struct Fold {
-    title: &'static str,
-    holds: &'static str,
-    inside: Div,
-}
-
-pub fn fold(title: &'static str, holds: &'static str, inside: Div) -> Fold {
-    Fold {
-        title,
-        holds,
-        inside,
-    }
-}
-
-impl RenderOnce for Fold {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let searching = wanted::searching(cx);
-        let open = window.use_keyed_state(self.title, cx, |_, _| false);
-        let shown = searching || *open.read(cx);
-        v_flex()
-            .gap_3()
-            .when(!searching, |this| {
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .ml(px(-8.))
-                        .child(
-                            Button::new(self.title)
-                                .ghost()
-                                .small()
-                                .icon(turned(
-                                    format!("{} turned", self.title),
-                                    shown,
-                                    13.,
-                                    window,
-                                    cx,
-                                ))
-                                .label(self.title)
-                                .aria_expanded(shown)
-                                .on_click(move |_, _, cx| {
-                                    open.update(cx, |open, cx| {
-                                        *open = !*open;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .when(!shown, |this| {
-                            this.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(ink(cx).muted)
-                                    .child(self.holds),
-                            )
-                        }),
-                )
-            })
-            .when(shown, |this| this.child(fade("inside", self.inside)))
-    }
 }

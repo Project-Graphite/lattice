@@ -8,7 +8,7 @@ use crate::theme::{self, Ink, corner, corner_of, ink};
 use crate::ui::controls::{PICTURE, choice, pictured, sections, small_window};
 use crate::ui::motion::{glide_as, working_as};
 use crate::ui::parts::{HubExt, quiet, tip};
-use crate::ui::{Hub, Setting, setting, settings_section};
+use crate::ui::{Hub, Setting, setting, settings_row, settings_section};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -18,25 +18,6 @@ use std::time::Duration;
 
 const SMALL_PICTURE: Size<Pixels> = size(px(94.), px(56.));
 const PUCK: f32 = 20.;
-const CODE_FONTS: [&str; 16] = [
-    "Cascadia Mono",
-    "Cascadia Code",
-    "JetBrains Mono",
-    "Fira Code",
-    "IBM Plex Mono",
-    "Source Code Pro",
-    "Geist Mono",
-    "Commit Mono",
-    "Iosevka",
-    "Hack",
-    "Consolas",
-    "Lucida Console",
-    "Ubuntu Mono",
-    "Noto Sans Mono",
-    "DejaVu Sans Mono",
-    "Liberation Mono",
-];
-
 const BANDS: [(&str, u32); 10] = [
     ("Charcoal", 0x2B_2B31),
     ("Graphite", 0x50_505A),
@@ -72,17 +53,6 @@ impl Part {
             Self::Accent => Some(side.accent),
         }
     }
-}
-
-fn code_fonts(cx: &App) -> Vec<SharedString> {
-    let installed = cx.text_system().all_font_names();
-    let usual = SharedString::from(theme::MONO_FONT);
-    let others = CODE_FONTS
-        .into_iter()
-        .filter(|font| usual != *font && installed.iter().any(|known| known == font));
-    std::iter::once(usual.clone())
-        .chain(others.map(SharedString::from))
-        .collect()
 }
 
 fn sample(ink: &Ink) -> Div {
@@ -227,7 +197,6 @@ fn filled(colour: Hsla) -> Div {
 
 pub struct LookSettings {
     hub: Entity<Hub>,
-    fonts: Vec<SharedString>,
     pickers: [Entity<ColorPickerState>; 4],
     _picked: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -256,7 +225,6 @@ impl LookSettings {
         subscriptions.push(cx.observe(&hub, |_, _, cx| cx.notify()));
         Self {
             hub,
-            fonts: code_fonts(cx),
             pickers,
             _picked: None,
             _subscriptions: subscriptions,
@@ -313,8 +281,45 @@ impl LookSettings {
             .accessibility_label(name)
     }
 
-    fn themes(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
-        let (chosen, appearance) = (settings.theme, settings.appearance);
+    fn themes(&self, chosen: ThemeName, cx: &mut Context<Self>) -> Div {
+        settings_section("Themes", cx).child(
+            settings_row(cx).child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_2()
+                    .ml(px(-6.))
+                    .children(ThemeName::ALL.into_iter().zip(theme::themes(cx)).map(
+                        |(name, theme)| {
+                            let side = theme::side(theme, cx);
+                            choice(
+                                &theme.name,
+                                name == chosen,
+                                size(px(212.), px(116.)),
+                                sample(&side.ink),
+                                cx,
+                            )
+                            .child(
+                                v_flex()
+                                    .w(px(212.))
+                                    .px_1()
+                                    .child(div().font_medium().child(theme.name.as_str()))
+                                    .child(quiet(12., side.about.as_str(), cx)),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.hub.change_settings(|now| now.theme = name, cx);
+                                },
+                            ))
+                        },
+                    )),
+            ),
+        )
+    }
+
+    fn colours(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+        let chosen = settings.theme;
         let themes = theme::themes(cx);
         let [dark, light] = {
             let theme = &themes[chosen as usize];
@@ -327,8 +332,8 @@ impl LookSettings {
                 .overflow_hidden()
                 .child(small_window(ink, &["Code"], None).w(px(130.)).h_full())
         };
-        settings_section("Themes", cx)
-            .child(setting("Appearance").items_start().child(pictured(
+        settings_section("Colours", cx)
+            .child(setting("Appearance").below().child(pictured(
                 [
                     (
                         system::LIKE_IT,
@@ -347,47 +352,19 @@ impl LookSettings {
                     ),
                 ],
                 PICTURE,
-                appearance,
+                settings.appearance,
                 cx,
                 self.hub.set(|now| &mut now.appearance),
             )))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_2()
-                    .ml(px(-6.))
-                    .children(ThemeName::ALL.into_iter().zip(themes).map(|(name, theme)| {
-                        let side = theme::side(theme, cx);
-                        choice(
-                            &theme.name,
-                            name == chosen,
-                            size(px(212.), px(116.)),
-                            sample(&side.ink),
-                            cx,
-                        )
-                        .child(
-                            v_flex()
-                                .w(px(212.))
-                                .px_1()
-                                .child(div().font_medium().child(theme.name.as_str()))
-                                .child(quiet(12., side.about.as_str(), cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.change_settings(|now| now.theme = name, cx);
-                        }))
-                    })),
-            )
             .when(chosen == ThemeName::Own, |this| {
                 let part = |name, part| {
                     h_flex()
                         .gap_2()
-                        .child(self.picker(part, name))
                         .child(quiet(12.5, name, cx))
+                        .child(self.picker(part, name))
                 };
                 this.child(
                     setting("Your own theme")
-                        .gap_6()
                         .child(part("Background", Part::Background))
                         .child(part("Accent colour", Part::Accent)),
                 )
@@ -411,40 +388,42 @@ impl LookSettings {
         } else {
             OF_THE_THEME
         });
-        setting("Your messages")
-            .child(
-                h_flex()
-                    .gap_1()
-                    .ml(px(-4.))
-                    .children(
-                        bands
-                            .map(|(name, band)| {
-                                let colour = band.map_or(usual, |band| rgb(band.0).into());
-                                swatch(name, band == now, cx)
-                                    .child(filled(colour))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.paint(Part::Band, band, cx);
-                                    }))
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                    .child(
-                        self.picker(Part::Band, "Any other colour")
-                            .featured_colors(BANDS.map(|(_, band)| rgb(band).into()).to_vec())
-                            .when(!is_new, |this| this.icon(IconName::Plus)),
-                    ),
-            )
-            .child(quiet(12.5, shown, cx))
+        setting("Your messages").about(shown).child(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(
+                    bands
+                        .map(|(name, band)| {
+                            let colour = band.map_or(usual, |band| rgb(band.0).into());
+                            swatch(name, band == now, cx)
+                                .child(filled(colour))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.paint(Part::Band, band, cx);
+                                }))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .child(
+                    self.picker(Part::Band, "Any other colour")
+                        .featured_colors(BANDS.map(|(_, band)| rgb(band).into()).to_vec())
+                        .when(!is_new, |this| this.icon(IconName::Plus)),
+                ),
+        )
     }
 
     fn your_words(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
         let ink = ink(cx);
         let now = settings.your_words;
         setting("Text of your messages")
+            .about(if now.is_none() {
+                FITTING
+            } else {
+                "Your own colour"
+            })
             .child(
                 h_flex()
                     .gap_1()
-                    .ml(px(-4.))
                     .child(
                         swatch(FITTING, now.is_none(), cx)
                             .child(
@@ -465,15 +444,6 @@ impl LookSettings {
                             .when(now.is_none(), |this| this.icon(IconName::Plus)),
                     ),
             )
-            .child(quiet(
-                12.5,
-                if now.is_none() {
-                    FITTING
-                } else {
-                    "Your own colour"
-                },
-                cx,
-            ))
     }
 
     fn accents(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
@@ -481,10 +451,14 @@ impl LookSettings {
             .into_iter()
             .find_map(|(name, accent)| (accent == settings.accent).then_some(name));
         setting("Accent")
+            .map(|this| match chosen {
+                Some(name) => this.about(name),
+                None => this,
+            })
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_1()
-                    .ml(px(-4.))
                     .children(Accent::CHOICES.map(|(name, accent)| {
                         let on = accent == settings.accent;
                         let [colour, yours] = theme::accent_and_yours(settings.theme, accent, cx);
@@ -502,14 +476,13 @@ impl LookSettings {
                             }))
                     })),
             )
-            .children(chosen.map(|name| quiet(12.5, name, cx)))
     }
 
     fn window(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         settings_section("Window", cx)
             .child(
-                setting("Corners").items_start().child(pictured(
+                setting("Corners").below().child(pictured(
                     [
                         ("Sharp", Corners::Sharp),
                         ("Usual", Corners::Usual),
@@ -549,7 +522,7 @@ impl LookSettings {
         let ink = ink(cx);
         settings_section("Motion", cx)
             .child(
-                setting("Animations").items_start().child(pictured(
+                setting("Animations").below().child(pictured(
                     [
                         ("Off", Motion::Off),
                         ("Calm", Motion::Calm),
@@ -563,73 +536,19 @@ impl LookSettings {
                     self.hub.set(|now| &mut now.motion),
                 )),
             )
-            .child(
-                setting("While an agent works")
-                    .items_start()
-                    .child(pictured(
-                        WorkingMark::CHOICES.map(|(name, mark)| {
-                            let picture = h_flex()
-                                .justify_center()
-                                .bg(ink.background)
-                                .child(working_as(mark, 22., ink.text));
-                            (name, mark, picture)
-                        }),
-                        SMALL_PICTURE,
-                        settings.working_mark,
-                        cx,
-                        self.hub.set(|now| &mut now.working_mark),
-                    )),
-            )
-    }
-
-    fn code(&self, cx: &mut Context<Self>) -> Div {
-        let ink = ink(cx);
-        let now = cx.theme().mono_font_family.clone();
-        let is_new = !self.fonts.contains(&now);
-        let fonts = self.fonts.iter().cloned().enumerate();
-        settings_section("Code", cx).child(
-            setting("Code font").items_start().child(
-                h_flex().flex_1().flex_wrap().gap_2().children(
-                    fonts
-                        .map(|(at, font)| (font, at == 0))
-                        .chain(is_new.then(|| (now.clone(), false)))
-                        .map(|(font, is_usual)| {
-                            let on = font == now;
-                            let picked = (!is_usual).then(|| font.to_string());
-                            v_flex()
-                                .id(font.clone())
-                                .role(Role::RadioButton)
-                                .aria_label(font.clone())
-                                .aria_selected(on)
-                                .tab_index(0)
-                                .w(px(164.))
-                                .px_3()
-                                .py_2()
-                                .gap_0p5()
-                                .rounded(corner(8.))
-                                .border_1()
-                                .border_color(if on { ink.text } else { ink.outline_strong })
-                                .focus_visible(|style| style.border_color(ink.muted))
-                                .hover(|style| style.bg(ink.raised))
-                                .cursor_pointer()
-                                .child(
-                                    div()
-                                        .font_family(font.clone())
-                                        .text_size(px(13.))
-                                        .child("if (l1 != 0O) {}"),
-                                )
-                                .child(
-                                    quiet(11.5, font, cx)
-                                        .when(on, |this| this.text_color(ink.text)),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let picked = picked.clone();
-                                    this.hub.change_settings(|now| now.code_font = picked, cx);
-                                }))
-                        }),
-                ),
-            ),
-        )
+            .child(setting("While an agent works").below().child(pictured(
+                WorkingMark::CHOICES.map(|(name, mark)| {
+                    let picture = h_flex()
+                        .justify_center()
+                        .bg(ink.background)
+                        .child(working_as(mark, 22., ink.text));
+                    (name, mark, picture)
+                }),
+                SMALL_PICTURE,
+                settings.working_mark,
+                cx,
+                self.hub.set(|now| &mut now.working_mark),
+            )))
     }
 }
 
@@ -638,15 +557,15 @@ impl Render for LookSettings {
         let settings = self.hub.read(cx).settings.clone();
         self.fill_pickers(&settings, window, cx);
         v_flex()
-            .gap_8()
-            .child(self.themes(&settings, cx))
+            .gap(px(36.))
+            .child(self.themes(settings.theme, cx))
             .child(sections(
-                [
-                    self.window(&settings, cx),
-                    self.movement(&settings, cx),
-                    self.code(cx),
-                ]
-                .map(IntoElement::into_any_element),
+                vec![
+                    self.colours(&settings, cx).into_any_element(),
+                    self.window(&settings, cx).into_any_element(),
+                    self.movement(&settings, cx).into_any_element(),
+                ],
+                cx,
             ))
     }
 }
