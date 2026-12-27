@@ -123,7 +123,33 @@ icon_assets!(
         Paperclip,
         Plug,
         Slash,
-        Wrench
+        Wrench,
+        Bluetooth,
+        Clipboard,
+        Download,
+        Grip,
+        Keyboard,
+        Lightbulb,
+        Link,
+        Monitor,
+        MousePointer,
+        Music,
+        Phone,
+        PhoneOff,
+        Pointer,
+        Power,
+        Reply,
+        Scissors,
+        ScreenShare,
+        Signal,
+        SkipBack,
+        SkipForward,
+        Speaker,
+        Upload,
+        Volume1,
+        Volume2,
+        VolumeX,
+        Wifi
     ]
 );
 
@@ -168,6 +194,14 @@ material!(
     "users",
     "zap",
 );
+
+pub fn material(icon: &str) -> Option<String> {
+    let path = icon.replacen("icons", "material", 1);
+    MATERIAL
+        .iter()
+        .any(|(known, _)| *known == path)
+        .then_some(path)
+}
 
 pub struct AppAssets;
 

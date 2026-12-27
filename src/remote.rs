@@ -1,4 +1,5 @@
 use crate::agents::Agent;
+use crate::features::CONNECTED;
 use crate::live;
 use crate::mailbox::{Mailbox, locked};
 use crate::pipe::{self, Listener, Pipe};
@@ -259,8 +260,15 @@ impl Shared {
 
 fn caller(pipe: &Pipe) -> String {
     pipe::peer(pipe)
-        .ok()
-        .and_then(|client| Some(stem(&system::lineage(client).first()?.1)))
+        .map(|client| speaks_for(&system::lineage(client)))
+        .unwrap_or_default()
+}
+
+fn speaks_for(lineage: &[(u32, String)]) -> String {
+    let names = || lineage.iter().map(|(_, name)| stem(name));
+    names()
+        .find(|name| CONNECTED.contains(&name.as_str()))
+        .or_else(|| names().next())
         .unwrap_or_default()
 }
 
@@ -292,7 +300,11 @@ fn holds_a_start(lineage: &[(u32, String)]) -> bool {
         .any(|(pid, name)| *pid == 1 || STARTS.contains(&stem(name).as_str()))
 }
 
-fn read(request: &Value, held: &Arc<OnceLock<()>>) -> Result<Ask, String> {
+pub fn not_there(folder: &Path) -> String {
+    format!("{} is not there any more", folder.display())
+}
+
+pub fn read(request: &Value, held: &Arc<OnceLock<()>>) -> Result<Ask, String> {
     let id = || {
         request["id"]
             .as_str()
@@ -323,7 +335,7 @@ fn read(request: &Value, held: &Arc<OnceLock<()>>) -> Result<Ask, String> {
         Some("start") => {
             let folder = PathBuf::from(request["folder"].as_str().ok_or("a folder is needed")?);
             if !folder.is_dir() {
-                return Err(format!("{} is not there any more", folder.display()));
+                return Err(not_there(&folder));
             }
             Ask::Start {
                 agent: request["agent"]
@@ -581,6 +593,25 @@ mod tests {
         let lineage = system::lineage(std::process::id());
         assert!(lineage.len() > 1);
         assert_eq!(lineage[0].0, std::process::id());
+    }
+
+    #[test]
+    fn a_mod_speaks_for_the_app_that_started_it() {
+        let line = |names: &[&str]| {
+            speaks_for(
+                &names
+                    .iter()
+                    .map(|name| (1, (*name).to_owned()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            line(&["graphite-agents.exe", "Duet.exe", "explorer.exe"]),
+            "duet"
+        );
+        assert_eq!(line(&["Slate.exe", "explorer.exe"]), "slate");
+        assert_eq!(line(&["tool.exe", "explorer.exe"]), "tool");
+        assert_eq!(line(&[]), "");
     }
 
     #[test]

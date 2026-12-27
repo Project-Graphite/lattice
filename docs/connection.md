@@ -1,13 +1,14 @@
 # Connecting another program
 
 This page describes the connection that other programs on the same PC can use to follow Lattice's sessions, open and
-start them, and send them messages. [Slate](https://github.com/Project-Graphite/slate) and
-[Duet](https://github.com/Project-Graphite/duet) use it. It is for Windows; on Linux Lattice has no mods that use it.
+start them, and send them messages. [Slate](https://github.com/Project-Graphite/slate) uses it, and so does
+[Duet](https://github.com/Project-Graphite/duet) through its **Agents** mod, which has to be on there. It is for Windows; on
+Linux Lattice has no mods that use it.
 
 It exists only while Lattice is open and at least one of the **Slate** and **Duet** mods is on, under
-**Customise > Mods**. Lattice knows Slate and Duet by the name of the program that connects, and refuses the one whose
-mod is off. That is a preference, not a protection: any program that runs as you can read the token. Any other program
-is let in while either mod is on.
+**Customise > Mods**. Lattice knows Slate and Duet by the name of the program that connects, or of the one that
+started it, as Duet does with its Agents mod, and refuses the one whose mod is off. That is a preference, not a
+protection: any program that runs as you can read the token. Any other program is let in while either mod is on.
 
 ## Opening the connection
 

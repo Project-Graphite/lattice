@@ -132,9 +132,9 @@ impl HubExt for Entity<Hub> {
 
 pub fn confirm<T: 'static>(
     this: &Entity<T>,
-    title: &'static str,
+    title: impl Into<SharedString>,
     told: String,
-    ok: &'static str,
+    ok: impl Into<SharedString>,
     then: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
     window: &mut Window,
     cx: &mut App,

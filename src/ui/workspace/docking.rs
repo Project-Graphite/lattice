@@ -5,12 +5,14 @@ use crate::docks::{Area, BOTH_SIDES_FIT, Docks, End, RAIL};
 use crate::live::Activity;
 use crate::panes::Rect;
 use crate::settings::Shared;
+use crate::shared_mods::Part;
 use crate::theme::{corner, ink};
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::motion::{fade, rise, slide_in};
 use crate::ui::parts::{Pressed, dispatches, menu_item};
+use crate::ui::shared_panel::SharedPanel;
 use crate::ui::{empty, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -225,16 +227,38 @@ impl Workspace {
         panel
     }
 
+    pub(super) fn shared_panel(
+        &mut self,
+        key: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Entity<SharedPanel> {
+        if let Some(panel) = self.shared_panels.get(key) {
+            return panel.clone();
+        }
+        let hub = self.hub.clone();
+        let panel = cx.new(|cx| SharedPanel::new(hub, key, cx));
+        self.shared_panels.insert(key.clone(), panel.clone());
+        panel
+    }
+
     pub(super) fn watch_mod_panels(
         &mut self,
         shown: &[SharedString],
         awake: bool,
+        visible: bool,
         cx: &mut Context<Self>,
     ) {
         for key in shown {
-            if Panel::of(key) == Some(Panel::Mods) {
+            if Part::read(key).is_some() {
+                self.shared_panel(key, cx);
+            } else if Panel::of(key) == Some(Panel::Mods) {
                 self.mod_panel(key, cx);
             }
+        }
+        for (key, panel) in &self.shared_panels {
+            panel.update(cx, |panel, cx| {
+                panel.set_watching(visible && shown.contains(key), cx);
+            });
         }
         for (key, panel) in &self.mod_panels {
             panel.update(cx, |panel, cx| {
@@ -251,6 +275,9 @@ impl Workspace {
             Panel::Git => self.source.clone().into_any_element(),
             Panel::Scripts => self.scripts.clone().into_any_element(),
             Panel::Groups => self.groups.clone().into_any_element(),
+            Panel::Mods if Part::read(key).is_some() => {
+                self.shared_panel(key, cx).into_any_element()
+            }
             Panel::Mods => self.mod_panel(key, cx).into_any_element(),
             Panel::Notes => self.notes.clone().into_any_element(),
         })
@@ -1308,9 +1335,11 @@ mod tests {
     use crate::docks::Dock;
     use crate::settings::{Settings, State};
     use crate::theme;
+    use crate::ui::shared_mods::tests::{asked, dice, hears_of};
     use crate::ui::{Hub, Paths};
     use gpui_kit::component::Root;
     use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+    use graphite_mods::Listed;
     use std::path::{Path, PathBuf};
     use std::prelude::v1::test;
     use std::time::{Duration, Instant};
@@ -1410,6 +1439,48 @@ mod tests {
             Modifiers::default(),
         );
         window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_widget_of_a_shared_mod_is_a_panel_while_the_mod_is_on(cx: &mut TestAppContext) {
+        let folder = folder("shared", cx);
+        let (workspace, mut window) = open(&folder, quiet(), State::default(), cx);
+        let shared = workspace.read_with(&window, |this, cx| this.hub.read(cx).shared.clone());
+        let lists = |mods: Vec<Listed>, window: &mut VisualTestContext| {
+            shared.update(window, |shared, cx| hears_of(shared, mods, cx));
+            window.run_until_parked();
+        };
+        lists(vec![dice()], &mut window);
+        let key = SharedString::from(Part::Widget.key("dice", "last"));
+        workspace.update_in(&mut window, |this, window, cx| {
+            let sheet = Open::Sheet {
+                key: key.clone(),
+                with: Some("four".into()),
+            };
+            this.open(sheet, window, cx);
+        });
+        window.run_until_parked();
+        let is_shown = |window: &mut VisualTestContext| {
+            workspace.update_in(window, |this, window, cx| {
+                Area::SHOWN
+                    .into_iter()
+                    .any(|area| this.shown_in(area, window, cx).as_ref() == Some(&key))
+            })
+        };
+        assert!(is_shown(&mut window));
+        let sent = shared.read_with(&window, |shared, _| asked(shared));
+        assert_eq!(sent.last().unwrap().1["with"], "four");
+        lists(
+            vec![Listed {
+                on: false,
+                ..dice()
+            }],
+            &mut window,
+        );
+        assert!(!is_shown(&mut window));
+        drop(shared);
+        close(workspace, window);
+        remove(folder);
     }
 
     #[gpui_kit::test]

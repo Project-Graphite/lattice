@@ -209,7 +209,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Duet",
         about: "Start, continue, message and stop your sessions from your phone.",
         icon: IconName::Smartphone,
-        needs: "Duet on this PC with Agents on your phone switched on",
+        needs: "Duet on this PC with its Agents mod switched on",
         check: Check::Duet,
         get: Some("https://github.com/Project-Graphite/duet/releases/latest"),
         is_mod: true,

@@ -1,6 +1,8 @@
 use super::parts::spawn_then;
+use super::shared_icons::shared_icon;
 use super::{Hub, HubEvent, Open, icon};
 use crate::agents::{Agent, launch};
+use crate::assets;
 use crate::beacon::Source;
 use crate::custom::{self, Custom};
 use crate::discord::{Discord, Shown};
@@ -11,6 +13,7 @@ use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
 use crate::settings::Icons;
+use crate::shared_mods::{self, Brought, Key, Part, Widget};
 use crate::terminal::Launch;
 use crate::theme;
 use crate::watch;
@@ -77,6 +80,51 @@ impl Hub {
         self.mods
             .iter()
             .filter_map(|found| Some((found, found.active(&self.custom().mods)?)))
+            .chain(self.brought.iter().filter_map(|brought| {
+                let part = brought.part.as_ref()?;
+                Some((part, part.manifest.as_ref().ok()?))
+            }))
+    }
+
+    pub fn follow_shared_mods(&mut self, cx: &mut Context<Self>) {
+        if let Ok(place) = graphite_mods::root()
+            && !self.plain
+        {
+            self.shared
+                .update(cx, |shared, cx| shared.follow(place, cx));
+        }
+    }
+
+    fn brought(&self, mod_id: &str) -> Option<&Brought> {
+        self.brought.iter().find(|brought| brought.id == mod_id)
+    }
+
+    pub fn shared_widget(&self, mod_id: &str, id: &str) -> Option<&Widget> {
+        let mut widgets = self.brought(mod_id)?.widgets.iter();
+        widgets.find(|widget| widget.id == id)
+    }
+
+    pub fn shared_keys(&self, mod_id: &str) -> &[Key] {
+        self.brought(mod_id)
+            .map_or(&[], |brought| brought.keys.as_slice())
+    }
+
+    pub fn shared_shortcuts(&self) -> impl Iterator<Item = (SharedString, SharedString)> {
+        self.brought.iter().flat_map(|brought| {
+            brought.keys.iter().map(|key| {
+                (
+                    Part::Key.key(&brought.id, &key.id).into(),
+                    key.title.clone().into(),
+                )
+            })
+        })
+    }
+
+    pub(super) fn bring(&mut self, brought: Vec<Brought>, cx: &mut Context<Self>) {
+        self.brought = brought;
+        self.follow_tables(cx);
+        cx.emit(HubEvent::Customised);
+        cx.notify();
     }
 
     pub fn look(&self) -> Look {
@@ -471,7 +519,10 @@ impl Hub {
         let drawn = icon(name, size);
         match self.settings.icons {
             Icons::Lucide => drawn,
-            Icons::Material => drawn.path(name.path().replacen("icons", "material", 1)),
+            Icons::Material => match assets::material(&name.path()) {
+                Some(path) => drawn.path(path),
+                None => drawn,
+            },
         }
     }
 
@@ -521,12 +572,38 @@ impl Hub {
                 }
             }
         }
+        for brought in &self.brought {
+            let mut add = |part: Part, id: &str, own: &str, title: &String| {
+                let name = Some(own).filter(|own| !own.is_empty());
+                items.push(item(
+                    part.key(&brought.id, id),
+                    shared_icon(name.unwrap_or(&brought.icon)),
+                    title.clone(),
+                    "",
+                ));
+            };
+            match wanted {
+                ModPart::Command => {
+                    for key in &brought.keys {
+                        add(Part::Key, &key.id, &key.icon, &key.title);
+                    }
+                }
+                ModPart::Panel => {
+                    for widget in &brought.widgets {
+                        add(Part::Widget, &widget.id, &widget.icon, &widget.name);
+                    }
+                }
+                ModPart::Page | ModPart::Place => {}
+            }
+        }
         items
     }
 
     pub fn offers(&self, key: &str, space: u64) -> bool {
-        let Some((found, manifest)) = ModPart::read(key)
-            .and_then(|(id, ..)| self.active_mods().find(|(found, _)| found.id == id))
+        let own = ModPart::read(key).map(|(id, ..)| id.to_owned());
+        let id = own.or_else(|| Some(shared_mods::key(Part::read(key)?.0)));
+        let Some((found, manifest)) =
+            id.and_then(|id| self.active_mods().find(|(found, _)| found.id == id))
         else {
             return true;
         };
@@ -755,6 +832,11 @@ impl Hub {
     }
 
     pub fn run_item(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some((mod_id, Part::Key, id)) = Part::read(key) {
+            self.shared
+                .update(cx, |shared, cx| shared.press_key(mod_id, id, cx));
+            return;
+        }
         let Some((id, part, at)) = ModPart::read(key) else {
             return;
         };

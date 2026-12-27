@@ -54,6 +54,7 @@ mod seats;
 mod settings;
 mod setup;
 mod shades;
+mod shared_mods;
 #[cfg_attr(target_os = "linux", path = "linux/shortcut.rs")]
 mod shortcut;
 mod snippets;
@@ -91,7 +92,7 @@ pub const IDENTITY: &str = "ProjectGraphite.Lattice";
 const PROVEN_AFTER: Duration = Duration::from_secs(3);
 
 fn keep_named_folders_in_place() {
-    for name in ["LATTICE_DATA", "BEACON_HOME"] {
+    for name in ["LATTICE_DATA", "BEACON_HOME", "GRAPHITE_MODS"] {
         let named = std::env::var_os(name).and_then(|named| std::path::absolute(named).ok());
         if let Some(folder) = named {
             unsafe { std::env::set_var(name, folder) };
@@ -266,7 +267,7 @@ fn main() {
         let left = beacon_core::home_dir()
             .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))
             .and_then(|home| beacon::leave(&home));
-        std::process::exit(match left {
+        std::process::exit(match left.and(shared_mods::leave()) {
             Ok(()) => 0,
             Err(problem) => {
                 eprintln!("{problem}");
@@ -365,6 +366,7 @@ fn main() {
             cards::start(cx);
             let options = ui::window_options(state.window.as_ref(), !background, cx);
             let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
+            hub.update(cx, |hub, cx| hub.follow_shared_mods(cx));
             let open = hub.downgrade();
             cx.on_window_closed(move |cx, _| {
                 if open

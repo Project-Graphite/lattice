@@ -309,8 +309,17 @@ impl Notifier {
     }
 
     fn answered(&mut self, heard: Heard, cx: &mut Context<Self>) {
-        let Heard::Pressed { tag, decision } = heard else {
-            return self.hub.update(cx, |_, cx| cx.notify());
+        let (tag, decision) = match heard {
+            Heard::Pressed { tag, decision } => (tag, decision),
+            Heard::OfMod { tag, button, typed } => {
+                let shared = self.hub.read(cx).shared.clone();
+                return shared.update(cx, |shared, cx| shared.pressed(&tag, button, typed, cx));
+            }
+            Heard::Closed { tag } => {
+                let shared = self.hub.read(cx).shared.clone();
+                return shared.update(cx, |shared, _| shared.closed(&tag));
+            }
+            Heard::Moved => return self.hub.update(cx, |_, cx| cx.notify()),
         };
         let notice = self.notice.take_if(|_| tag == TAG);
         match decision {
