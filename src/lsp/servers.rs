@@ -6,12 +6,12 @@ use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const EDITORS: [&str; 5] = [
-    ".vscode",
-    ".vscode-insiders",
-    ".cursor",
-    ".windsurf",
-    ".antigravity",
+const EDITORS: [(&str, &str); 5] = [
+    (".vscode", "VS Code"),
+    (".vscode-insiders", "VS Code Insiders"),
+    (".cursor", "Cursor"),
+    (".windsurf", "Windsurf"),
+    (".antigravity", "Antigravity"),
 ];
 const PYTHONS: [&str; 3] = [".venv", "venv", "env"];
 const PYTHON_PROGRAMS: &str = if cfg!(windows) { "Scripts" } else { "bin" };
@@ -421,17 +421,30 @@ pub fn local(name: &str, root: &Path, folder: &Path, places: &Places) -> Option<
 pub fn extensions(prefix: &str, inside: &str, home: &Path) -> Option<PathBuf> {
     EDITORS
         .iter()
-        .flat_map(|editor| fs::read_dir(home.join(editor).join("extensions")))
+        .flat_map(|(editor, _)| fs::read_dir(home.join(editor).join("extensions")))
         .flatten()
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
         .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let version = name
+                .strip_prefix(prefix)?
+                .split(['.', '-'])
+                .map_while(|part| part.parse::<u64>().ok())
+                .collect::<Vec<_>>();
             let mut found = entry.path();
             found.extend(inside.split('/'));
-            Some((fs::metadata(&found).ok()?.modified().ok()?, found))
+            let modified = fs::metadata(&found).ok()?.modified().ok()?;
+            Some((version, modified, found))
         })
         .max()
-        .map(|(_, found)| found)
+        .map(|(.., found)| found)
+}
+
+pub fn editor_of(program: &Path, home: &Path) -> Option<&'static str> {
+    EDITORS
+        .iter()
+        .find(|(editor, _)| program.starts_with(home.join(editor).join("extensions")))
+        .map(|(_, name)| *name)
 }
 
 fn native_typescript(root: &Path, folder: &Path) -> Option<Command> {

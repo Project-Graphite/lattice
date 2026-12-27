@@ -225,6 +225,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ZoomReset", "Normal size", &["ctrl-0"]),
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
+    shortcut("lattice::SetUpAgents", "Set up your agents", &[]),
     shortcut(
         "lattice::SwitchWorkspace",
         "Switch or arrange workspaces",

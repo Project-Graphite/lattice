@@ -118,7 +118,7 @@ request back, over a connection that only your account can open. Through it, Cla
 commands of your terminals, the open tabs and the problems, only of the workspace its session is in, and by the same
 permission rules as its other tools. It draws the board of its own session through it too, without asking, because that
 changes nothing outside Lattice. Codex and Antigravity have no board. They run as `codex app-server` and `agy acp`
-while their session is in the conversation. All three are the programs you installed, with the sign-in they already have. Switch
+while their session is in the conversation. All three are the programs on your PC, with the sign-in they already have. Switch
 **Live conversations** off in **Settings > Agents** to go without it.
 
 Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Agents**.
@@ -168,6 +168,19 @@ Most things work as on Windows. These don't:
 - Beacon can't jump to an agent's own window and doesn't notice when you step away.
 - The tray icon needs a desktop that shows them. GNOME needs its AppIndicator extension.
 - WSL, Slate and Duet are for Windows only.
+
+### Set up your agents
+
+The first time Lattice starts, it shows Claude Code, Codex and Antigravity and what each one still needs.
+**Install** shows the official command of its maker and runs it in a terminal in that window, only after you
+press **Run it**. **Sign in** opens the agent's own sign-in, and **Connect** is described below. Then pick a
+folder and start your first session. When everything is ready already, the window doesn't open. It opens once by
+itself. After that you find it under **Settings > Agents > Set up**, or as **Set up your agents** in the command
+palette.
+
+If you use Claude Code or Codex only through its extension in VS Code, VS Code Insiders, Cursor, Windsurf or
+Antigravity, there is nothing to install: Lattice uses the program inside the newest version of that extension. One you
+installed yourself comes first. In WSL the agent has to be installed in the distribution itself.
 
 ### Connect your agents
 
@@ -369,6 +382,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/councils.rs`, `src/councils/` | Which running agents another session started, found from the processes of this computer |
 | `src/seats.rs` | Who sits at the round table and at its bar, and each session's helpers |
 | `src/ui/play.rs`, `src/ui/toss.rs` | The paper ball and what the characters do about it, and how something is picked up, thrown and bounces |
+| `src/installing.rs` | The official install command of each agent, its sign-in, and whether it is signed in |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
 | `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |
@@ -408,7 +422,7 @@ MIT licensed, without a warranty; see [LICENSE](LICENSE). Read what Lattice conn
 
 Lattice is an independent project. Anthropic, OpenAI, Google and Microsoft did not make it and do not
 endorse it. Claude, Codex, Gemini, Antigravity, Windows, Edge and the other product names belong to
-their owners and are used only to say what Lattice works with. The agents are not included: install them
-yourself and use them under their own terms.
+their owners and are used only to say what Lattice works with. The agents are not included: they come
+from their makers, and you use them under their own terms.
 
 Part of [Project Graphite](https://project-graphite.com).

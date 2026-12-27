@@ -10,14 +10,15 @@ use super::controls::{
 };
 use super::motion::{fade, glide};
 use super::notes::NotesPanel;
-use super::parts::{HubExt, Pressed, ask_for_folders, button, headline, quiet, tip};
+use super::parts::{HubExt, Pressed, ask_for_folders, button, dispatches, headline, quiet, tip};
 use super::setup::SetupPage;
 use super::viewer::sample::Sample;
+use super::workspace::SetUpAgents;
 use super::{
     Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_row,
     settings_section, tool, updater,
 };
-use crate::agents::{Agent, launch};
+use crate::agents::Agent;
 use crate::ask::REPOSITORY;
 use crate::autostart::Start;
 use crate::browsers::is_local;
@@ -113,7 +114,6 @@ pub struct Preferences {
     home_page: Entity<InputState>,
     strata: Entity<InputState>,
     args: [Entity<InputState>; 3],
-    found: [Option<String>; 3],
     fonts: Vec<SharedString>,
     look: Entity<LookSettings>,
     setup: Entity<SetupPage>,
@@ -269,7 +269,6 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let home = hub.read(cx).paths.home.clone();
         let (texts, arguments) = texts(&hub.read(cx).settings);
         let mut field = |placeholder: &'static str, value: String| {
             cx.new(|cx| {
@@ -325,8 +324,6 @@ impl Preferences {
             home_page,
             strata,
             args,
-            found: Agent::ALL
-                .map(|agent| launch::binary(agent, &home).map(|path| path.display().to_string())),
             fonts: text::code_fonts(cx),
             #[cfg(windows)]
             in_explorer: crate::explorer_menu::is_on(),
@@ -670,6 +667,15 @@ impl Preferences {
 
     fn agents(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let hub = self.hub.read(cx);
+        let own = settings_section("Your agents", cx).child(
+            setting("Set up")
+                .about(if hub.has_no_agent() {
+                    "No agent is installed yet"
+                } else {
+                    "Install, sign in and connect them"
+                })
+                .child(button("set-up", "Open").on_click(dispatches(SetUpAgents))),
+        );
         let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
         let claude = hub.on(Agent::Claude.key());
         let headless = hub.live.config.filter(|_| hub.on("beacon"));
@@ -681,11 +687,10 @@ impl Preferences {
                 .filter(|(at, _)| agents[*at])
                 .map(|(at, agent)| {
                     setting(agent.name())
-                        .about(
-                            self.found[at]
-                                .clone()
-                                .unwrap_or_else(|| "Not installed".to_owned()),
-                        )
+                        .about(hub.programs[at].as_ref().map_or_else(
+                            || "Not installed".to_owned(),
+                            |program| program.display().to_string(),
+                        ))
                         .below()
                         .child(div().flex_1().child(Input::new(&self.args[at]).small()))
                 }),
@@ -719,9 +724,10 @@ impl Preferences {
                     .about("While an agent works or something it started still runs"),
             )
             .children(headless.map(|config| self.headless(config.answer_unattended, cx)));
-        beacon
-            .map(|beacon| beacon.update(cx, |beacon, cx| beacon.section(cx)))
+        let beacon = beacon.map(|beacon| beacon.update(cx, |beacon, cx| beacon.section(cx)));
+        [own]
             .into_iter()
+            .chain(beacon)
             .chain([self.conversations(cx), sessions, arguments])
             .collect()
     }

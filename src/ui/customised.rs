@@ -46,6 +46,14 @@ impl Hub {
             .filter(|agent| self.on(agent.key()))
     }
 
+    pub fn connects(&self) -> bool {
+        self.on("beacon") && self.settings.beacon_inside
+    }
+
+    pub fn has_no_agent(&self) -> bool {
+        self.lacks_an_agent() && self.agents().next().is_none()
+    }
+
     pub fn lacks_an_agent(&self) -> bool {
         Agent::ALL
             .iter()
@@ -58,10 +66,11 @@ impl Hub {
 
     pub fn look_for_agents(&mut self, cx: &mut Context<Self>) {
         let home = self.paths.home.clone();
-        let looking = async move { launch::installed(&home) };
-        spawn_then(cx, looking, |this, installed, cx| {
-            if this.installed != installed {
-                this.installed = installed;
+        let looking = async move { launch::programs(&home) };
+        spawn_then(cx, looking, |this, programs, cx| {
+            let installed = launch::installed(&programs);
+            if this.programs != programs || this.installed != installed {
+                (this.programs, this.installed) = (programs, installed);
                 cx.notify();
             }
             this.connect.update(cx, |connect, cx| connect.read(cx));

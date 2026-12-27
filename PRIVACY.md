@@ -20,6 +20,7 @@ Lattice goes on the internet only for the things listed below.
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
 | GitHub, through the GitHub CLI | Only if `gh` is installed and signed in: at most once a minute while the Git panel shows a GitHub repository, and when you press a pull request button | `gh` asks for that repository's pull requests with its own sign-in, and sends what you type when you create one. Lattice doesn't see the sign-in. |
 | Anthropic or OpenAI, through Claude Code or Codex | Only when you press the button that lets an agent write a commit message or a pull request | For a commit message, the staged changes, or every change with the contents of new files when nothing is staged. For a pull request, the changes on its branch. Also the names of the changed files, recent commit messages, the repository's pull request template and what you typed. Lattice starts the agent's own program with the sign-in it already has, and doesn't see that sign-in. |
+| Anthropic, OpenAI or Google | Only when you press **Run it** to install Claude Code, Codex or Antigravity | The maker's own install command, which Lattice shows you first, downloads the agent from `claude.ai`, `chatgpt.com` or `antigravity.google`. What else it sends is up to the maker. |
 | Your repository's remote, through Git | When you press **Fetch**, **Pull** or **Push**, and in the background only if you turn that on in the Git panel | Git sends the commits you push and asks for new ones, with the sign-in it already has. Lattice doesn't see that sign-in. |
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity's own program | Every 15 minutes while Lattice is open and when you open Usage, only if you have Antigravity sessions. Switch **Usage** or **Antigravity** off in **Customise** to stop it. | Lattice runs `agy usage`, which asks for your plan limits with the sign-in Antigravity already has. Lattice doesn't see that sign-in. |
@@ -53,6 +54,10 @@ not add to it. When you continue a session in another agent, that agent reads th
   and keeps nothing else of it. It looks every 3 seconds while Lattice is in front and an agent works,
   and when you open the round table. Switch **Round table** off in **Customise** to stop it.
 - The folders you open.
+- The names of the Claude Code and Codex extensions of VS Code and the editors built on it, to use the agent
+  inside them when you haven't installed it on its own.
+- Whether each agent is signed in, which Lattice asks the agent's own program while **Set up your agents** is open
+  and at the first start.
 - In VS Code's own folder, your snippets. Also the session groups of its Claude Code panel, only when
   you bring them in.
 - In a running WSL distribution, the sessions of the same agents, if you use WSL. While Claude Code runs

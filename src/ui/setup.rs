@@ -4,6 +4,7 @@ use super::parts::{HubExt, button, confirm, menu_item, picks, quiet, spawn_then}
 use super::parts::{small_button, tip};
 use super::saying::Message;
 use super::session::{SessionTab, standing};
+use super::welcome::offer;
 use super::{Hub, Open, heading, motion, segments, tool, wanted};
 use crate::agents::Agent;
 use crate::agents::accounts;
@@ -984,7 +985,7 @@ impl Render for SetupPage {
         }
         let name = self.place.agent.name();
         if self.agents(cx).is_empty() {
-            return quiet(13., "No agent is installed and turned on", cx);
+            return offer("No agent is installed and turned on", cx);
         }
         let page = v_flex().gap_4().child(self.top(cx));
         let read = match self.read.take() {

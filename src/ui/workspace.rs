@@ -24,6 +24,8 @@ mod spaces;
 mod switcher;
 mod tabs;
 mod trail;
+#[cfg(test)]
+mod welcome_tests;
 
 use super::parts::{HubExt, Pressed};
 use super::plan::PlanTab;
@@ -74,6 +76,7 @@ use super::updater;
 use super::usage::UsageTab;
 use super::viewer::{self, FileEvent, FileTab};
 use super::web::{self, WebEvent, WebTab};
+use super::welcome::{self, Welcome};
 use super::windows::{self, Contents};
 use super::{Hub, HubEvent, Open, agent_icon, icon, meter, state_mark};
 use crate::TITLE;
@@ -153,6 +156,7 @@ actions!(
         ShowPreferences,
         ShowStrata,
         ShowCustomise,
+        SetUpAgents,
         TogglePanel,
         ToggleNotes,
         SendToStrata,
@@ -209,7 +213,7 @@ fn bring_forward(window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 67] = [
+const COMMANDS: [(IconName, &dyn Action); 68] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
@@ -223,6 +227,7 @@ const COMMANDS: [(IconName, &dyn Action); 67] = [
     (IconName::Users, &ShowTable),
     (IconName::Settings, &ShowPreferences),
     (IconName::Blocks, &ShowCustomise),
+    (IconName::Bot, &SetUpAgents),
     (IconName::FileSearch, &QuickOpen),
     (IconName::Search, &SearchFiles),
     (IconName::ArrowDown, &NextResult),
@@ -307,9 +312,10 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 48] = [
+const DEEDS: [(&dyn Action, Deed); 49] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
+    (&SetUpAgents, Workspace::set_up_agents),
     (&SendToStrata, Workspace::send_to_strata),
     (&CloseTab, Workspace::close_active),
     (&QuickOpen, Workspace::quick_open),
@@ -983,6 +989,7 @@ pub struct Workspace {
     palette: Option<(AnyView, Subscription)>,
     closing: Option<(AnyView, Task<()>)>,
     veil: Entity<Veil>,
+    welcome: Option<Entity<Welcome>>,
     searching: Option<Mode>,
     switching: Option<Switching>,
     trails: BTreeMap<u64, trail::Trail>,
@@ -996,6 +1003,7 @@ pub struct Workspace {
     leaving: bool,
     held: Option<u64>,
     pulled_from: Option<(u64, usize)>,
+    _greeting: Option<Subscription>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     spaces: Vec<Space>,
@@ -1035,6 +1043,48 @@ impl Workspace {
         let shown = this.space_at(contents.current).unwrap_or_default();
         this.enter_space(shown, window, cx);
         this
+    }
+
+    fn welcome(&mut self, cx: &mut Context<Self>) -> Entity<Welcome> {
+        let desk = self.desk.clone();
+        self.welcome
+            .get_or_insert_with(|| cx.new(|cx| Welcome::new(desk, cx)))
+            .clone()
+    }
+
+    pub fn greet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let is_empty = hub.has_no_agent();
+        if hub.plain || hub.state.welcomed.unwrap_or(!is_empty) {
+            return;
+        }
+        if is_empty {
+            return cx.defer_in(window, Self::set_up_agents);
+        }
+        let welcome = self.welcome(cx);
+        self._greeting = Some(
+            cx.observe_in(&welcome, window, |this, welcome, window, cx| {
+                let Some(has_everything) = welcome.read(cx).has_everything(cx) else {
+                    return;
+                };
+                this._greeting = None;
+                if has_everything {
+                    welcome.update(cx, |welcome, cx| welcome.finish(cx));
+                } else {
+                    this.set_up_agents(window, cx);
+                }
+            }),
+        );
+    }
+
+    fn set_up_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let welcome = self.welcome(cx);
+        welcome.update(cx, |welcome, cx| welcome.look(cx));
+        self.hub.update(cx, |hub, cx| hub.look_for_agents(cx));
+        welcome::show(welcome, window, cx);
     }
 
     fn open_waiting(&self, cx: &mut Context<Self>) {
@@ -1249,6 +1299,7 @@ impl Workspace {
             palette: None,
             closing: None,
             veil: cx.new(|cx| Veil::new(cx)),
+            welcome: None,
             searching: None,
             switching: None,
             trails: BTreeMap::new(),
@@ -1262,6 +1313,7 @@ impl Workspace {
             leaving: false,
             held: None,
             pulled_from: None,
+            _greeting: None,
             _message: None,
             _subscriptions: subscriptions,
             spaces: Vec::new(),

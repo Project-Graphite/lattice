@@ -1,13 +1,13 @@
 use super::desk::Desk;
 use super::motion::glide;
 use super::palette::{Act, PaletteEvent};
-use super::workspace::{NewWebTab, ShowCustomise};
+use super::workspace::{NewWebTab, SetUpAgents};
 use super::{Hub, Open, icon};
 use crate::agents::background::Start;
 use crate::agents::{Agent, accounts, launch};
 use crate::files;
 use crate::theme::{DISPLAY_FONT, corner, ink};
-use crate::ui::parts::Pressed;
+use crate::ui::parts::{Pressed, quiet};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -158,7 +158,7 @@ impl Launcher {
     fn start(&mut self, tile: usize, cx: &mut Context<Self>) {
         let what = self.tiles[tile];
         if what == What::Add {
-            let act = Act::Dispatch(Box::new(ShowCustomise));
+            let act = Act::Dispatch(Box::new(SetUpAgents));
             return cx.emit(PaletteEvent::Chosen(act));
         }
         let name = self.typed_name(cx);
@@ -467,7 +467,14 @@ impl Render for Launcher {
                 cx.stop_propagation();
             }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(title("Open a new"))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(title("Open a new"))
+                    .when(self.hub.read(cx).has_no_agent(), |this| {
+                        this.child(quiet(12., "No agent is installed yet", cx))
+                    }),
+            )
             .child(self.tiles(window, cx))
             .child(
                 v_flex()

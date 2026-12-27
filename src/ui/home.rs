@@ -7,6 +7,7 @@ use super::motion::{glide, lit, rise, settle};
 use super::parts::{Pressed, dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
+use super::welcome::offer;
 use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, parts, row, state_mark,
     tool, workspace,
@@ -134,7 +135,7 @@ impl Home {
             tiles.push(lit(
                 "add",
                 tile("add", icon(IconName::Plus, 18.), "Add an agent")
-                    .on_click(dispatches(workspace::ShowCustomise)),
+                    .on_click(dispatches(workspace::SetUpAgents)),
             ));
         }
         let rows = (tiles.len() as f32 * TILE / room.max(TILE)).ceil() as usize;
@@ -583,6 +584,7 @@ impl Render for Home {
         let recent = shows("overview-recent") && Agent::ALL.iter().any(|agent| hub.on(agent.key()));
         let groups = shows("overview-groups") && hub.on("groups");
         let table = shows("overview-table") && hub.on("table");
+        let has_no_agent = hub.has_no_agent();
         let connect = card(&hub.connect, hub, cx);
         let compact = look.compact == Some(true);
         let strength = glide(
@@ -664,13 +666,21 @@ impl Render for Home {
                                         .border_1()
                                         .border_color(ink.outline_strong)
                                         .rounded(corner(10.))
-                                        .child(empty(
-                                            IconName::Bot,
-                                            "No agent is running",
-                                            "Sessions appear here wherever you start them.",
-                                            None,
-                                            cx,
-                                        ))
+                                        .child(if has_no_agent {
+                                            v_flex()
+                                                .size_full()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(offer("No agent is installed yet", cx))
+                                        } else {
+                                            empty(
+                                                IconName::Bot,
+                                                "No agent is running",
+                                                "Sessions appear here wherever you start them.",
+                                                None,
+                                                cx,
+                                            )
+                                        })
                                 } else {
                                     lattice(ink.outline_strong)
                                         .grid()

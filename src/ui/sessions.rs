@@ -1031,10 +1031,10 @@ impl SessionsPanel {
             }
             let (pin, renamed, ids) = (id.clone(), id.clone(), [id.clone()]);
             let command = match &job {
-                Some(job) if job.running => job
-                    .account
-                    .is_none()
-                    .then(|| ("Copy attach command", attach_command(job))),
+                Some(job) if job.running => job.account.is_none().then(|| {
+                    let home = &hub.read(cx).paths.home;
+                    ("Copy attach command", attach_command(job, home))
+                }),
                 _ => record
                     .as_ref()
                     .filter(|record| can_resume(record))
