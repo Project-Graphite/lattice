@@ -13,10 +13,14 @@ struct Known {
 impl Known {
     fn is_here(&self, off: &[&str]) -> bool {
         let feature = match (self.section, self.name) {
-            (_, "Open with Lattice" | "Extensions") => return cfg!(windows),
-            (_, "They show" | "They stay at least" | "Over full-screen games and videos")
-                if !cfg!(windows) =>
-            {
+            (_, "Open with Lattice") => return cfg!(windows),
+            (
+                _,
+                "They show"
+                | "They stay at least"
+                | "Over full-screen games and videos"
+                | "Extensions",
+            ) if !cfg!(windows) => {
                 return false;
             }
             ("Beacon" | "Notifications" | "The pill" | "Away from the PC", _)
