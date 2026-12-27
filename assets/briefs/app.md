@@ -10,7 +10,7 @@ close, replace or overwrite it, and never write to its settings.
 
 ## Code rules
 
-- Read `README.md` first, then the files nearest to what you change, and follow their patterns.
+- Read `docs/develop.md` first, then the files nearest to what you change, and follow their patterns.
 - No comments in code. Names carry the meaning.
 - The least code that fully solves the request. No options nobody asked for.
 - No new dependency without asking them first.
