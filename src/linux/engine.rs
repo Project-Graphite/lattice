@@ -1,9 +1,11 @@
+use crate::extensions::Kept;
 use std::io;
 use wry::{Theme, WebView, WebViewBuilder};
 
 pub const OFFICE: &str = "office://localhost/";
 pub const TAKES_PICTURES: bool = false;
 pub const DOCKS_TOOLS: bool = false;
+pub const TAKES_EXTENSIONS: bool = false;
 
 pub struct Tools;
 
@@ -33,6 +35,18 @@ pub fn begin() {
         gtk::gdk::set_allowed_backends("x11");
         gtk::init().expect("GTK starts on the display Lattice is on");
     }
+}
+
+pub fn extensible(builder: WebViewBuilder) -> WebViewBuilder {
+    builder
+}
+
+pub fn extend(
+    _: &WebView,
+    _: Kept,
+    _: impl Fn(Result<bool, String>) + 'static,
+) -> Result<(), String> {
+    Err(io::ErrorKind::Unsupported.to_string())
 }
 
 pub fn prepared(builder: WebViewBuilder, _: Theme) -> WebViewBuilder {

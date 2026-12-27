@@ -284,6 +284,7 @@ impl Page {
             WebView::build(
                 builder
                     .with_url("office://localhost/")
+                    .with_incognito(engine::TAKES_EXTENSIONS)
                     .with_background_color(back)
                     .with_hotkeys_zoom(true)
                     .with_focused(false)

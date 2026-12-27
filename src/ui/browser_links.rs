@@ -47,13 +47,17 @@ pub fn targets(found: &[Browser]) -> Vec<Target> {
     [windows].into_iter().chain(browsers).collect()
 }
 
-pub fn labelled(target: &Target) -> Div {
+pub fn pictured(label: impl IntoElement, icon: Option<Arc<Image>>) -> Div {
     h_flex()
         .gap_1p5()
-        .when_some(target.icon.clone(), |this, icon| {
-            this.child(img(icon).size(px(14.)))
+        .when_some(icon, |this, icon| {
+            this.child(img(icon).flex_shrink_0().size(px(14.)))
         })
-        .child(target.label.clone())
+        .child(label)
+}
+
+pub fn labelled(target: &Target) -> Div {
+    pictured(target.label.clone(), target.icon.clone())
 }
 
 impl Hub {

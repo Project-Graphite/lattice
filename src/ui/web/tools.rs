@@ -5,14 +5,19 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use std::time::Duration;
-use wry::NewWindowResponse;
+use wry::{NewWindowResponse, WebViewBuilder};
 
 pub(super) const SHARE: f32 = 0.45;
 const NARROWEST: Pixels = px(240.);
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
 
+pub(super) enum What {
+    Tools(engine::Tools),
+    Extension(String),
+}
+
 pub(super) struct Beside {
-    link: engine::Tools,
+    pub(super) what: What,
     pub(super) view: Entity<WebView>,
     pub(super) starting: Option<Task<()>>,
 }
@@ -26,19 +31,31 @@ impl Render for Edge {
 }
 
 impl WebTab {
+    pub(super) fn has_tools(&self) -> bool {
+        self.beside
+            .as_ref()
+            .is_some_and(|beside| matches!(beside.what, What::Tools(_)))
+    }
+
     pub(super) fn toggle_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tools.take().is_none() {
+        if self.has_tools() {
+            self.beside = None;
+        } else {
             self.open_tools(window, cx);
         }
         cx.notify();
     }
 
     pub(super) fn inspect(&mut self, at: (i32, i32), window: &mut Window, cx: &mut Context<Self>) {
-        if self.tools.is_none() {
+        if !self.has_tools() {
             self.open_tools(window, cx);
         }
-        if let Some(tools) = &self.tools {
-            tools.link.inspect(at);
+        if let Some(Beside {
+            what: What::Tools(link),
+            ..
+        }) = &self.beside
+        {
+            link.inspect(at);
         }
     }
 
@@ -48,7 +65,7 @@ impl WebTab {
         }
         match self.tools_beside(window, cx) {
             Ok(tools) => {
-                self.tools = Some(tools);
+                self.beside = Some(tools);
                 self.cover(cx);
             }
             Err(error) => {
@@ -62,16 +79,21 @@ impl WebTab {
         self.with_view(cx, |view| engine::open_tools(view.raw()));
     }
 
-    fn tools_beside(&self, window: &mut Window, cx: &mut Context<Self>) -> Result<Beside, String> {
-        let page = self.view.clone().ok_or("No page is open")?;
+    pub(super) fn side_view(
+        &self,
+        url: &str,
+        fit: impl FnOnce(WebViewBuilder) -> WebViewBuilder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<WebView, String> {
         let theme = theme(cx);
         let background = cx.theme().background.to_rgb();
-        let [windows, ready, focus, keys] = std::array::from_fn(|_| self.said.clone());
+        let windows = self.said.clone();
         let private = self.private;
-        let view = with_engine(&self.hub, cx, |builder, cx| {
+        with_engine(&self.hub, cx, |builder, cx| {
             WebView::build(
-                engine::prepared(builder, theme)
-                    .with_url(super::START)
+                fit(engine::prepared(builder, theme))
+                    .with_url(url)
                     .with_incognito(private)
                     .with_background_color((
                         (background.r * 255.) as u8,
@@ -88,7 +110,13 @@ impl WebTab {
                 cx,
             )
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+    }
+
+    fn tools_beside(&self, window: &mut Window, cx: &mut Context<Self>) -> Result<Beside, String> {
+        let page = self.view.clone().ok_or("No page is open")?;
+        let [ready, focus, keys] = std::array::from_fn(|_| self.said.clone());
+        let view = self.side_view(super::START, |builder| builder, window, cx)?;
         let link = engine::Tools::link(
             page.read(cx).raw(),
             view.raw(),
@@ -97,12 +125,12 @@ impl WebTab {
         )?;
         engine::on_tools_key(view.raw(), "I", move || keys.send(Said::Tools))?;
         Ok(Beside {
-            link,
+            what: What::Tools(link),
             view: cx.new(|_| view),
             starting: Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(STARTS_WITHIN).await;
                 this.update(cx, |this, cx| {
-                    this.tools = None;
+                    this.beside = None;
                     this.open_tools_window(cx);
                     cx.notify();
                 })
@@ -111,9 +139,14 @@ impl WebTab {
         })
     }
 
-    pub(super) fn with_tools(&self, shown: Div, cx: &mut Context<Self>) -> Div {
-        let Some(tools) = &self.tools else {
+    pub(super) fn with_beside(&self, shown: Div, cx: &mut Context<Self>) -> Div {
+        let Some(beside) = &self.beside else {
             return shown;
+        };
+        let view = page(&beside.view, cx);
+        let (side, share) = match &beside.what {
+            What::Tools(_) => (view, self.tools_share),
+            What::Extension(id) => (self.extension_shown(id, view, cx), self.extension_share),
         };
         let ink = ink(cx);
         let own = cx.entity_id();
@@ -127,7 +160,12 @@ impl WebTab {
                         let width = event.bounds.size.width;
                         let least = (NARROWEST / width).min(0.5);
                         let share = (event.bounds.right() - event.event.position.x) / width;
-                        this.tools_share = share.clamp(least, 1. - least);
+                        let share = share.clamp(least, 1. - least);
+                        if this.has_tools() {
+                            this.tools_share = share;
+                        } else {
+                            this.extension_share = share;
+                        }
                         cx.notify();
                     }
                 }),
@@ -152,11 +190,6 @@ impl WebTab {
                     )
                     .on_drag(Edge(own), |edge, _, _, cx| cx.new(|_| Edge(edge.0))),
             )
-            .child(
-                page(&tools.view, cx)
-                    .flex_none()
-                    .w(relative(self.tools_share))
-                    .h_full(),
-            )
+            .child(side.flex_none().w(relative(share)).h_full())
     }
 }

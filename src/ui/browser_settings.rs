@@ -1,9 +1,10 @@
-use super::browser_links::{Target, labelled, targets};
+use super::browser_links::{Target, labelled, pictured, targets};
 use super::controls::{ticks, toggle};
 use super::parts::{HubExt, Pressed};
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Setting, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
+use crate::engine::TAKES_EXTENSIONS;
 use crate::theme::{corner, ink};
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
@@ -17,6 +18,9 @@ pub struct BrowserSettings {
 impl BrowserSettings {
     pub fn new(hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
         let browsing = browsing(&hub, cx);
+        if TAKES_EXTENSIONS {
+            browsing.update(cx, |browsing, cx| browsing.find_extensions(cx));
+        }
         Self {
             _changed: cx.observe(&browsing, |_, _, cx| cx.notify()),
             hub,
@@ -122,11 +126,38 @@ impl BrowserSettings {
                 .child(labelled(&target))
                 .tooltip(target.label)
             });
-        section.child(
-            setting("Suggest addresses from")
-                .about("Reads bookmarks and history only, and keeps no copy.")
+        let extensions = &self.browsing.read(cx).found;
+        let extensions = (!extensions.is_empty()).then(|| {
+            let toggles = extensions.iter().enumerate().map(|(at, (source, addon))| {
+                let (hub, source) = (self.hub.clone(), source.clone());
+                let on = settings.extensions.contains(&source);
+                toggle(("extension", at), on, cx, move |on, cx| {
+                    let source = source.clone();
+                    hub.change_settings(
+                        |settings| {
+                            if on {
+                                settings.extensions.insert(source);
+                            } else {
+                                settings.extensions.remove(&source);
+                            }
+                        },
+                        cx,
+                    );
+                })
+                .child(pictured(addon.extension.name.clone(), addon.icon.clone()))
+            });
+            setting("Extensions")
+                .about("From your browsers. They start signed out, and stay out of private tabs.")
                 .below()
-                .child(ticks(profiles)),
-        )
+                .child(ticks(toggles))
+        });
+        section
+            .child(
+                setting("Suggest addresses from")
+                    .about("Reads bookmarks and history only, and keeps no copy.")
+                    .below()
+                    .child(ticks(profiles)),
+            )
+            .children(extensions)
     }
 }

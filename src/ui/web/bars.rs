@@ -141,7 +141,7 @@ impl WebTab {
             move |menu, _, cx| {
                 let (blank, has_tools) = {
                     let tab = this.read(cx);
-                    (tab.view.is_none(), tab.tools.is_some())
+                    (tab.view.is_none(), tab.has_tools())
                 };
                 let zoomed = this.clone();
                 menu.item(

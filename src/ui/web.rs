@@ -1,4 +1,5 @@
 mod bars;
+mod extensions;
 mod pages;
 mod tools;
 
@@ -55,7 +56,10 @@ pub fn with_engine<T>(
         cx.set_global(Engine(WebContext::new(Some(folder))));
     }
     cx.update_global::<Engine, _>(|engine, cx| {
-        build(WebViewBuilder::new_with_web_context(&mut engine.0), cx)
+        build(
+            engine::extensible(WebViewBuilder::new_with_web_context(&mut engine.0)),
+            cx,
+        )
     })
 }
 
@@ -72,6 +76,8 @@ enum Said {
     Tools,
     Inspect((i32, i32)),
     ToolsReady,
+    CloseExtension,
+    Extended(Vec<String>, Result<bool, String>),
 }
 
 pub enum WebEvent {
@@ -94,8 +100,9 @@ pub struct WebTab {
     hub: Entity<Hub>,
     browsing: Entity<Browsing>,
     view: Option<Entity<WebView>>,
-    tools: Option<Beside>,
+    beside: Option<Beside>,
     tools_share: f32,
+    extension_share: f32,
     address: Entity<InputState>,
     find: Entity<InputState>,
     pub url: String,
@@ -164,7 +171,8 @@ impl WebTab {
                         this.find(false, cx);
                     }
                 }),
-                cx.observe(&browsing, |_, _, cx| {
+                cx.observe(&browsing, |this, _, cx| {
+                    this.extend(cx);
                     cx.emit(WebEvent::Changed);
                     cx.notify();
                 }),
@@ -185,8 +193,9 @@ impl WebTab {
             hub,
             browsing,
             view: None,
-            tools: None,
+            beside: None,
             tools_share: tools::SHARE,
+            extension_share: extensions::SHARE,
             address,
             find,
             url,
@@ -277,10 +286,12 @@ impl WebTab {
             Said::Tools => self.toggle_tools(window, cx),
             Said::Inspect(at) => self.inspect(at, window, cx),
             Said::ToolsReady => {
-                if let Some(tools) = &mut self.tools {
+                if let Some(tools) = &mut self.beside {
                     tools.starting = None;
                 }
             }
+            Said::CloseExtension => self.close_extension(cx),
+            Said::Extended(off, result) => self.extended(off, result, cx),
             Said::Key(_) if !self.shown => return,
             Said::Key(key) => {
                 if key == "address" {
@@ -328,6 +339,7 @@ impl WebTab {
             }
         });
         self.url = url;
+        self.tell_extension(cx);
     }
 
     pub fn go(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,8 +371,8 @@ impl WebTab {
 
     fn cover(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown && self.suggestions.is_none();
-        let tools = self.tools.as_ref().map(|tools| &tools.view);
-        for view in self.view.iter().chain(tools) {
+        let beside = self.beside.as_ref().map(|beside| &beside.view);
+        for view in self.view.iter().chain(beside) {
             let view = view.read(cx);
             if view.visible() != shown {
                 if let Err(error) = view
@@ -387,8 +399,8 @@ impl WebTab {
     pub fn restyle(&mut self, cx: &mut Context<Self>) {
         let theme = theme(cx);
         self.with_view(cx, |view| view.set_theme(theme));
-        if let Some(tools) = &self.tools
-            && let Err(error) = tools.view.read(cx).set_theme(theme)
+        if let Some(beside) = &self.beside
+            && let Err(error) = beside.view.read(cx).set_theme(theme)
         {
             self.hub.fail(error.to_string(), cx);
         }
@@ -462,6 +474,7 @@ impl WebTab {
                     .unwrap_or_else(|error| eprintln!("Inspect opens a window: {error}"));
                 self.view = Some(cx.new(|_| view));
                 self.loading = true;
+                self.extend(cx);
                 if cfg!(unix) {
                     self.restyle(cx);
                 }
@@ -605,6 +618,7 @@ impl Render for WebTab {
                                 this.show_strip(Strip::OpenIn, cx);
                             })),
                     )
+                    .children(self.extensions_menu(cx))
                     .child(self.page_menu(cx)),
             )
             .children(self.strip.map(|strip| match strip {
@@ -626,7 +640,7 @@ impl Render for WebTab {
                         |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
                     )))
                 } else if let Some(view) = &self.view {
-                    this.child(self.with_tools(page(view, cx), cx))
+                    this.child(self.with_beside(page(view, cx), cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
                 } else {

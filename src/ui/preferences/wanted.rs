@@ -14,9 +14,13 @@ impl Known {
     fn is_here(&self, off: &[&str]) -> bool {
         let feature = match (self.section, self.name) {
             (_, "Open with Lattice") => return cfg!(windows),
-            (_, "They show" | "They stay at least" | "Over full-screen games and videos")
-                if !cfg!(windows) =>
-            {
+            (
+                _,
+                "They show"
+                | "They stay at least"
+                | "Over full-screen games and videos"
+                | "Extensions",
+            ) if !cfg!(windows) => {
                 return false;
             }
             ("Beacon" | "Notifications" | "The pill" | "Away from the PC", _)
@@ -260,6 +264,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "New web tab shows: start page home page",
             "Home page: address start web browser tabs",
             "Suggest addresses from: bookmarks history profile privacy",
+            "Extensions: add-ons plugins ad blocker edge chrome web tabs",
         ],
     ),
     (
