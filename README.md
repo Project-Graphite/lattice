@@ -169,9 +169,17 @@ Most things work as on Windows. These don't:
 
 ### Connect your agents
 
-Open **Settings > Agents** and choose **Connect** for each agent. It shows what changes in that
-agent's settings before it writes, and keeps a backup. If you already use the Beacon app, its
+The start page lists the agents it found that aren't connected yet, with the file each one keeps its
+settings in. **Connect** connects them all, backs those files up first and has Codex trust the new hooks.
+**Show the changes** shows every line before anything is written, and **Not now** puts the list away.
+
+**Settings > Agents** connects, repairs and disconnects each agent. If you already use the Beacon app, its
 connections work here as they are.
+
+Lattice knows a Claude Code account by its folder: the usual one, the one `CLAUDE_CONFIG_DIR` points to,
+those in `~/.claude-profiles` and any you add under **Settings > Agents > Another Claude folder**. The past
+sessions of all of them are listed, and one goes on under the account it belongs to. For Codex, Lattice
+follows `CODEX_HOME`.
 
 ### Update
 

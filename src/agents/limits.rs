@@ -1,4 +1,4 @@
-use super::{Agent, launch, text};
+use super::{Agent, accounts, launch, text};
 use crate::files;
 use crate::lsp::process;
 use crate::wsl;
@@ -6,7 +6,7 @@ use beacon_core::AccountUsage;
 pub use graphite_usage_limits::Window;
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -108,30 +108,6 @@ pub fn one_for_each_plan(found: impl IntoIterator<Item = Limits>) -> Vec<Limits>
     plans
 }
 
-pub struct Account {
-    pub name: Option<String>,
-    pub config: PathBuf,
-}
-
-pub fn claude_accounts(home: &Path) -> Vec<Account> {
-    let mut accounts = vec![Account {
-        name: None,
-        config: home.join(".claude.json"),
-    }];
-    let mut others = files::entries(&home.join(".claude-profiles"))
-        .filter_map(|entry| {
-            let config = entry.path().join(".claude.json");
-            config.is_file().then(|| Account {
-                name: entry.file_name().into_string().ok(),
-                config,
-            })
-        })
-        .collect::<Vec<_>>();
-    others.sort_by(|a, b| a.name.cmp(&b.name));
-    accounts.extend(others);
-    accounts
-}
-
 pub fn from_beacon(usage: &AccountUsage) -> Option<Limits> {
     let window = |minutes, percent: Option<f64>, resets: &Option<String>| {
         Some(Window {
@@ -159,7 +135,7 @@ pub fn from_beacon(usage: &AccountUsage) -> Option<Limits> {
 }
 
 pub fn claude(home: &Path) -> Vec<Limits> {
-    claude_accounts(home)
+    accounts::claude(home)
         .into_iter()
         .filter_map(|account| read_claude(account.name, &files::json(&account.config)?))
         .collect()
@@ -185,14 +161,21 @@ pub fn ask_claude(distro: Option<String>, home: &Path, now_ms: u64) -> Option<Li
         "--settings",
         r#"{"disableAllHooks":true}"#,
     ];
-    let own = match &distro {
-        Some(distro) => wsl::home_of(distro)?.1,
-        None => home.to_owned(),
+    let (own, config) = match &distro {
+        Some(distro) => {
+            let own = wsl::home_of(distro)?.1;
+            let config = own.join(".claude.json");
+            (own, config)
+        }
+        None => (
+            home.to_owned(),
+            accounts::claude(home).into_iter().next()?.config,
+        ),
     };
     let args = args.map(str::to_owned).to_vec();
-    let launch = launch::call(Agent::Claude, args, Some(own.clone()), home).ok()?;
+    let launch = launch::call(Agent::Claude, args, Some(own), home).ok()?;
     let said = answer(Path::new(&launch.program), &launch.args, home, QUESTION)?;
-    let config = files::json(&own.join(".claude.json")).unwrap_or_default();
+    let config = files::json(&config).unwrap_or_default();
     read_usage(distro, &config, &answered(&said)?, now_ms)
 }
 

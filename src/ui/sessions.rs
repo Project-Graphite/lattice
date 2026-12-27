@@ -1038,7 +1038,10 @@ impl SessionsPanel {
                 _ => record
                     .as_ref()
                     .filter(|record| can_resume(record))
-                    .map(|record| ("Copy resume command", resume_command(record))),
+                    .map(|record| {
+                        let home = &hub.read(cx).paths.home;
+                        ("Copy resume command", resume_command(record, home))
+                    }),
             };
             let (pins, pin_glyph) = if pinned {
                 ("Unpin", IconName::PinOff)

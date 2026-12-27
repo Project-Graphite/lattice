@@ -44,9 +44,6 @@ pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             let uris: String = row.get(4)?;
             let home: String = row.get(5)?;
             let home = if home.is_empty() { folder } else { &home };
-            let delegated = ["job delegated by", "delegated-job-"]
-                .iter()
-                .any(|mark| preview.contains(mark));
             Ok(SessionRecord {
                 agent: Agent::Antigravity,
                 title: text::titled([&title, &preview]),
@@ -58,7 +55,6 @@ pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
                 model: None,
                 updated_ms: text::iso_ms(&modified).unwrap_or_default(),
                 origin: match home {
-                    _ if delegated => Origin::Headless,
                     "antigravity-cli" => Origin::Terminal,
                     _ => Origin::App,
                 },

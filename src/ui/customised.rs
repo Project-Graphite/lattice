@@ -64,6 +64,7 @@ impl Hub {
                 this.installed = installed;
                 cx.notify();
             }
+            this.connect.update(cx, |connect, cx| connect.read(cx));
         })
         .detach();
     }

@@ -10,6 +10,7 @@ pub mod cast;
 mod changes;
 mod companions;
 mod composer;
+mod connect;
 mod context;
 mod controls;
 mod copies;
@@ -354,6 +355,7 @@ pub struct Hub {
     pub plain: bool,
     pub mods: Vec<Mod>,
     pub shared: Entity<shared_mods::SharedMods>,
+    pub connect: Entity<connect::Connect>,
     brought: Vec<Brought>,
     gathered: Vec<gathered::Gathered>,
     pub update: updater::Update,
@@ -405,6 +407,7 @@ impl Hub {
         );
         indexer.refresh();
         let (hub, texts) = (cx.weak_entity(), state.mod_texts.clone());
+        let (own, beacon) = (paths.home.clone(), paths.beacon.clone());
         let mut this = Self {
             log: Log::load(&paths.data),
             runs: HashMap::new(),
@@ -444,6 +447,7 @@ impl Hub {
             opened_ms: now_ms(),
             plain,
             mods: Vec::new(),
+            connect: cx.new(|cx| connect::Connect::new(hub.clone(), own, beacon, cx)),
             shared: cx.new(|cx| shared_mods::SharedMods::new(hub, texts, cx)),
             brought: Vec::new(),
             gathered: Vec::new(),
