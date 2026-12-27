@@ -50,6 +50,7 @@ icon_assets!(
         Send,
         Shield,
         ShieldAlert,
+        SquareKanban,
         SquarePen,
         Trash,
         Triangle,

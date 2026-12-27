@@ -310,9 +310,15 @@ impl Shared {
         let (sees, seen) = channel();
         let key = text(&said["at"]);
         locked(&self.sights).insert(key.clone(), sees);
-        self.told.send(Event::Sees {
-            key: key.clone(),
-            surrounding: surrounding(said),
+        self.told.send(match said["what"].as_str() {
+            Some("board") => Event::Draws {
+                key: key.clone(),
+                said: said.clone(),
+            },
+            _ => Event::Sees {
+                key: key.clone(),
+                surrounding: surrounding(said),
+            },
         });
         let seen = seen.recv_timeout(SEEN_WITHIN);
         locked(&self.sights).remove(&key);
@@ -640,6 +646,17 @@ mod tests {
             seen: "$ npm test".to_owned(),
         });
         assert_eq!(said(looks), json!({"seen": "$ npm test"}));
+        let reads = json!({"role": "see", "at": "9", "what": "board", "action": "read"});
+        let draws = say(reads);
+        let Event::Draws { key, said: asked } = heard.next() else {
+            panic!("it did not ask for the board");
+        };
+        assert_eq!((key.as_str(), &asked["action"]), ("9", &json!("read")));
+        connection.tell(Command::Seen {
+            key,
+            seen: "{}".to_owned(),
+        });
+        assert_eq!(said(draws), json!({"seen": "{}"}));
         connection.tell(Command::Front(false));
         let hold = |front: bool| say(json!({"role": "hold", "at": front, "front": front}));
         let (here, elsewhere) = (hold(true), hold(false));

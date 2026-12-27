@@ -13,9 +13,12 @@ const heard = []
 const asks = []
 const orders = []
 const steps = []
+const tools = []
+const boards = []
 const open = new Map()
 let key = ''
 let folder = '/orchard'
+let recalled = ''
 let hears = () => {}
 
 const pause = (time = 1) => new Promise((resolve) => setTimeout(resolve, time))
@@ -39,6 +42,10 @@ function lattice({ role, list, at, ...asked }) {
     if (role === 'ask') asks.push({ at, ...asked, answer: (given) => open.get(at)(given) })
     return answer
   }
+  if (role === 'see') {
+    boards.push(asked)
+    return { seen: { show: 'Up to date', recall: recalled }[asked.action] }
+  }
   if (role === 'unask') {
     asks.filter((ask) => ask.at === at).forEach((ask) => (ask.isWithdrawn = true))
     open.get(at)({})
@@ -61,7 +68,7 @@ const $ = {
     usage: async () => ({ context: { tokens: 1, window: 2 } }),
   },
   command: { list: async () => [] },
-  tool: { register: async () => {} },
+  tool: { register: async (tool) => tools.push(tool) },
   clock: { sleep: () => pause(0) },
   http: {
     fetch: async (_, { body }) => {
@@ -300,4 +307,30 @@ assert.deepEqual(plans, [undefined, 'Oil it first'])
 
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
+
+const named = 'mcp__lattice__board'
+assert.deepEqual(
+  tools.filter(({ isDeferred }) => isDeferred === false).map(({ name }) => name),
+  ['board'],
+)
+for (const { whenToUse, searchHint } of tools) assert.ok(whenToUse.length <= 400 && searchHint.length <= 256)
+assert.equal(await check({ action: 'show' }, { tool: named }), 'allow')
+assert.equal(await check({ action: 'show' }, { tool: named, approver: undefined }), 'allow')
+const forbids = fire('tool.check', { tool: named, input: {}, approver: 'person' }, async () => ({ decision: 'deny' }))
+assert.equal((await forbids).decision, 'deny')
+const harvest = { action: 'show', title: 'Harvest', parts: [{ text: 'Plums' }] }
+const draw = (more) => fire('tool.run', { tool: named, tool_use_id: 'b1', ...harvest, ...more }, async () => ({}))
+assert.deepEqual(await draw(), { result: 'Up to date' })
+assert.deepEqual({ ...boards[0], number: 0 }, { number: 0, what: 'board', session: 's1', ...harvest })
+assert.ok((await draw({ agentId: 'h1' })).deny)
+assert.ok((await draw({ action: 'read' })).deny)
+assert.equal(boards.length, 2)
+const row = (props) => fire('ui.render', { component: 'ToolUse', props: { input: harvest, ...props } }, async (e) => Object.keys(e.props.input))
+assert.deepEqual(await row({ tool: named }), ['action', 'title'])
+for (const props of [{ tool: named, isExpanded: true }, { tool: 'Read' }]) assert.equal((await row(props)).length, 3)
+const day = { name: 'currentDate', text: 'Monday' }
+const remembers = () => fire('prompt.context', {}, async () => ({ blocks: [day] }))
+assert.deepEqual(await remembers(), { blocks: [day] })
+recalled = 'Your board still stands'
+assert.deepEqual(await remembers(), { blocks: [day, { name: 'board', text: recalled }] })
 process.exit()

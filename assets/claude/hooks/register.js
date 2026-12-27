@@ -27,6 +27,50 @@ const SIGHTS = {
   },
 }
 
+const card = (more, required) => ({
+  type: 'object',
+  properties: {
+    ...more,
+    text: { type: 'string', description: 'A few words, Markdown' },
+    note: { type: 'string', description: 'One quiet line below it, Markdown' },
+    state: { enum: ['done', 'doing', 'waiting', 'stuck'], description: 'Shown as a mark in its colour' },
+  },
+  required,
+})
+const BOARD = {
+  name: 'board',
+  title: 'Board',
+  description: 'Draws a board that stays beside this conversation in Lattice, the program the person works in, so they can follow at a glance without scrolling back. Use it on your own, without being asked and without announcing it, when the work has several parts to follow, options to compare, dates or steps in order, or a structure to keep in view. Call it again with the whole board as soon as something on it changes, and remove it when it no longer helps. Leave it alone for a short answer or a single small change. Keep it short: it is a narrow panel, and Lattice gives it its look. It never replaces your answer.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: { enum: ['show', 'read', 'remove'], description: 'show puts this board in place of the last one, read returns what stands on it, remove takes it away' },
+      title: { type: 'string', description: 'What the board is about, in two to five words' },
+      parts: {
+        type: 'array',
+        description: 'What is on the board, from top to bottom. Each part has one of these.',
+        items: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', description: 'Markdown: a few lines, a list, or a table of two to four columns. Pictures and HTML are not shown.' },
+            columns: {
+              type: 'array',
+              description: 'A task board, or options side by side: two to four columns of cards',
+              items: { type: 'object', properties: { name: { type: 'string' }, cards: { type: 'array', items: card({}, ['text']) } }, required: ['name', 'cards'] },
+            },
+            timeline: { type: 'array', description: 'Steps or dates in order', items: card({ when: { type: 'string', description: 'A date, a time or a phase' } }, ['text']) },
+            diagram: { type: 'string', description: 'The source of a small Mermaid flowchart or sequence diagram. A flowchart fits best from top to bottom.' },
+          },
+        },
+      },
+    },
+    required: ['action'],
+  },
+  whenToUse: 'When work has several parts to follow, options to compare, or steps, dates or a structure to keep in view, without being asked, and again whenever something on the board changes. Not for a short answer.',
+  searchHint: 'board tasks kanban table timeline comparison diagram side panel Lattice',
+}
+const ON_BOARD = `mcp__lattice__${BOARD.name}`
+
 const key = crypto.randomUUID() + crypto.randomUUID()
 const allowed = new Set()
 const retried = new Map()
@@ -109,6 +153,7 @@ async function introduce($) {
   tell({ k: 'commands', list: (await $.command.list()).map(({ name, description, source }) => ({ name, description, source })) })
   await measure($)
   for (const [name, { why, ...sight }] of Object.entries(SIGHTS)) await $.tool.register({ name, ...sight, isReadOnly: true, isConcurrencySafe: true })
+  await $.tool.register({ ...BOARD, isDeferred: false, isReadOnly: true })
 }
 
 async function proof(...said) {
@@ -251,6 +296,11 @@ async function consult($, asked, signal) {
   return {}
 }
 
+async function board($, { action, title, parts }) {
+  const { seen } = await post($, { role: 'see', at: crypto.randomUUID(), what: 'board', session: await $.session.id(), action, title, parts }).catch(() => ({}))
+  return seen
+}
+
 async function save($, e) {
   if (isUnsaved) await post($, { role: 'save', path: e.file_path ?? e.notebook_path }).catch(() => {})
 }
@@ -364,6 +414,7 @@ export function register(on) {
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
     if (e.tool === 'ExitPlanMode') tell({ k: 'plan', text: e.input.plan }, e.agentId)
+    if (verdict.decision === 'ask' && e.tool === ON_BOARD) return { decision: 'allow' }
     if (verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
     const call = exactly(e.tool, e.input)
     if (allowed.has(e.tool) || allowed.has(call)) return { decision: 'allow' }
@@ -451,6 +502,24 @@ export function register(on) {
       return seen ? { result: seen } : { deny: 'Lattice did not answer' }
     })
   }
+
+  on('tool.run', { tool: ON_BOARD }, async ($, e) => {
+    if (e.agentId !== undefined) return { deny: 'Only the main conversation draws on the board' }
+    const seen = await board($, e)
+    return seen ? { result: seen } : { deny: 'Lattice did not answer' }
+  })
+
+  on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
+    if (e.props.tool !== ON_BOARD || e.props.isExpanded) return next(e)
+    const { parts, ...input } = e.props.input
+    return next({ ...e, props: { ...e.props, input } })
+  })
+
+  on('prompt.context', async ($, e, next) => {
+    const context = await next(e)
+    const text = line && (await board($, { action: 'recall' }))
+    return text ? { ...context, blocks: [...context.blocks, { name: 'board', text }] } : context
+  })
 
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const here = new Promise((resolve) => questions.set(e.tool_use_id, resolve))

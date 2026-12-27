@@ -779,6 +779,7 @@ impl SessionTab {
                 Event::Sees { key, surrounding } => {
                     self.tell_surrounding(key.clone(), surrounding.clone(), cx)
                 }
+                Event::Draws { key, said } => self.draw_board(key.clone(), said, cx),
                 Event::Asks(asked) => {
                     if let Some(link) = &mut self.direct.link {
                         link.asks.push(asked.clone());
@@ -950,6 +951,7 @@ impl SessionTab {
         if !self.composer.read(cx).is_empty(cx) {
             self.keep_draft(cx);
         }
+        self.fetch_board(cx);
         self.offer(cx);
         cx.emit(SessionEvent::Changed);
     }
