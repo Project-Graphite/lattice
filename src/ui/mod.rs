@@ -464,6 +464,7 @@ impl Hub {
                     this.publish(cx);
                     this.show_on_discord(cx);
                     cx.notify();
+                    this.meet_linked(cx);
                     this.meet_started(cx);
                 }),
                 on_mail(watched, cx, |this, mut updates, cx| {
@@ -701,14 +702,7 @@ impl Hub {
             self.save_state(cx);
             cx.notify();
         }
-        let is_linked = self.has_taken_over(id);
-        if let Some(link) = self
-            .links
-            .get_mut(id)
-            .filter(|link| link.activity == Activity::Finished)
-        {
-            link.activity = Activity::Idle;
-        }
+        self.saw_link(id);
         let live = &mut self.live;
         let mut sessions = live.sessions.iter_mut().chain(&mut live.hidden);
         let session = sessions.find(|session| session.id == id);
@@ -716,10 +710,13 @@ impl Hub {
             return;
         };
         let beacon = session.beacon.as_ref().map(|beacon| beacon.key.clone());
-        if beacon.is_none() && session.wsl.is_none() && !is_linked {
+        if beacon.is_none() && session.wsl.is_none() && session.lattice.is_none() {
             return;
         }
         session.activity = Activity::Idle;
+        if let Some(here) = &mut session.lattice {
+            here.needs = None;
+        }
         if let Some(inside) = &mut session.wsl {
             inside.needs = None;
         }

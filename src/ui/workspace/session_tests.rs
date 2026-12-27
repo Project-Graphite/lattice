@@ -11,6 +11,7 @@ use crate::live::LiveSession;
 use crate::settings::State;
 use crate::ui::asker::About;
 use crate::ui::parts::entry;
+use crate::ui::session::tests::rests_with;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
 
@@ -583,6 +584,66 @@ fn an_agent_at_work_goes_on_without_its_tab_and_comes_back(cx: &mut TestAppConte
         let back = this.active().and_then(|tab| this.view(tab));
         assert!(matches!(back, Some(View::Session(view)) if view == agent));
         assert!(this.hub.read(cx).without_tab.is_empty());
+        this.drop_tab(this.active().unwrap(), window, cx);
+    });
+    drop((agent, workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_session_whose_command_still_runs_is_closed_like_one_at_work(cx: &mut TestAppContext) {
+    let rig = Rig::new("command-runs-on", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, _| {
+        hub.index.sessions = vec![record("one")];
+    });
+    let (tab, agent) = run(&workspace, &rig.at("one"), &mut window);
+    let runs = |count, window: &mut VisualTestContext| {
+        agent.update(window, |agent, _| rests_with(agent, count));
+    };
+    agent.update(&mut window, |agent, _| agent.id = Some("one".to_owned()));
+    runs(0, &mut window);
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert_eq!((this.at_risk(tab, cx), this.risks(cx).busy), (None, 0));
+        assert!(this.nothing_is_lost(false, window, cx));
+    });
+    runs(1, &mut window);
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(
+            this.at_risk(tab, cx)
+                .unwrap()
+                .starts_with("Something the agent started")
+        );
+        assert_eq!(this.risks(cx).busy, 1);
+        this.close(tab, window, cx);
+        assert!(window.has_active_dialog(cx) && this.session_in(tab, cx).is_some());
+        window.close_dialog(cx);
+        this.hub
+            .update(cx, |hub, _| hub.settings.keep_closed = true);
+        this.close(tab, window, cx);
+        assert!(this.tabs.is_empty() && !this.nothing_is_lost(false, window, cx));
+    });
+    for count in [1, 0] {
+        runs(count, &mut window);
+        hub.update(&mut window, |hub, cx| hub.hear(hub.live.clone(), cx));
+        window.run_until_parked();
+        hub.read_with(&window, |hub, cx| {
+            assert_eq!(
+                hub.kept_running("one").as_deref(),
+                Some("Runs without a tab")
+            );
+            assert!(agent.read(cx).is_running(cx));
+        });
+    }
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.open(Open::Session("one".to_owned()), window, cx);
+        assert_eq!(this.hub.read(cx).kept_running("one"), None);
         this.drop_tab(this.active().unwrap(), window, cx);
     });
     drop((agent, workspace, hub));

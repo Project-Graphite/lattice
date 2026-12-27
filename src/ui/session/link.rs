@@ -5,11 +5,12 @@ use crate::ui::parts::HubExt;
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
 use crate::agents::{Agent, codex, launch, options};
-use crate::alerts::risky_script;
+use crate::alerts::{self, FINISHED, risky_script};
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::{
-    Answer, Asked, Command, Connection, Event, Offers, Sandbox, Status, Until, bridge, claude, rpc,
+    Answer, Asked, Command, Connection, Event, Offers, Sandbox, Status, Surrounding, Until, bridge,
+    claude, rpc,
 };
 use crate::live::{Activity, first_line};
 use crate::settings::Settings;
@@ -22,6 +23,7 @@ use crate::ui::now_ms;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
 use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
 use crate::wsl;
+use beacon_core::PermissionKind;
 use gpui_kit::*;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -48,8 +50,18 @@ pub struct Link {
     is_unsaved: bool,
     beside: Option<String>,
     asks: Vec<Asked>,
+    in_terminal: Vec<Asked>,
+    shown: Option<(String, Entity<RequestCard>)>,
     pub cards: Vec<(String, Entity<RequestCard>)>,
     _hearing: Option<Task<()>>,
+}
+
+#[derive(PartialEq)]
+struct Moment {
+    activity: Activity,
+    over: Option<Instant>,
+    needs: Option<&'static str>,
+    about: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -99,14 +111,31 @@ pub struct Direct {
     is_unchecked: bool,
     pub ending: Option<u32>,
     pub left: Option<u64>,
+    pub still_runs: Option<usize>,
     known_ms: u64,
     said_at: Option<Instant>,
     sent: usize,
-    told: Option<(Activity, Option<Instant>)>,
+    told: Option<(Moment, Linked)>,
     terminal_told: Option<Told>,
     meant: Option<String>,
     wants_mode: Option<(String, u8, Instant)>,
     _taking: Option<Task<()>>,
+}
+
+fn needs(asked: &Asked) -> &'static str {
+    match asked.kind {
+        PermissionKind::Tool => "needs permission",
+        PermissionKind::Question => "has a question",
+        PermissionKind::Plan => "wants plan approval",
+    }
+}
+
+fn about(asked: &Asked) -> Option<String> {
+    match asked.kind {
+        PermissionKind::Tool => Some(alerts::asks(&asked.tool, &asked.input)),
+        PermissionKind::Question => first_line(asked.input["questions"][0]["question"].as_str()?),
+        PermissionKind::Plan => first_line(asked.plan.as_deref()?),
+    }
 }
 
 impl Direct {
@@ -226,6 +255,18 @@ impl SessionTab {
     pub(super) fn asks_here(&self) -> &[(String, Entity<RequestCard>)] {
         let link = self.direct.link.as_ref();
         link.map(|link| &link.cards[..]).unwrap_or_default()
+    }
+
+    pub(super) fn shown_from_terminal(&self) -> Option<&Entity<RequestCard>> {
+        let link = self.direct.link.as_ref()?;
+        let (key, card) = link.shown.as_ref()?;
+        let asked = link.in_terminal.iter().find(|asked| asked.key == *key)?;
+        let question = self.direct.question.as_ref();
+        let is_it = question.is_none_or(|question| {
+            let command = asked.input["command"].as_str();
+            command.is_some_and(|command| question.is_about(command))
+        });
+        is_it.then_some(card)
     }
 
     pub(super) fn asks_in_terminal(&self, cx: &App) -> bool {
@@ -432,6 +473,8 @@ impl SessionTab {
             is_unsaved: false,
             beside: None,
             asks: Vec::new(),
+            in_terminal: Vec::new(),
+            shown: None,
             cards: Vec::new(),
             _hearing: None,
         });
@@ -492,6 +535,8 @@ impl SessionTab {
         self.direct.is_returning = false;
         self.direct.notices.clear();
         self.direct.sandbox = None;
+        self.direct.still_runs = None;
+        self.work.blocked.clear();
         if let Some(id) = self.id.clone() {
             self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
         }
@@ -559,7 +604,11 @@ impl SessionTab {
                     self.adopt_meant(cx);
                 }
                 Event::Saved => is_saved = true,
-                Event::Left(left) => self.direct.left = *left,
+                Event::Left(left) => {
+                    self.direct.left = *left;
+                    self.direct.still_runs = None;
+                }
+                Event::StillRuns(count) => self.direct.still_runs = Some(*count),
                 Event::Fills(fills) => self.direct.fills.clone_from(fills),
                 Event::Servers(servers) => self.direct.servers.clone_from(servers),
                 Event::Taken(id) => {
@@ -582,6 +631,9 @@ impl SessionTab {
                     self.direct.left = None;
                     self.composer
                         .update(cx, |composer, cx| composer.propose(None, cx));
+                    if !self.has_taken_over() {
+                        self.direct.still_runs = None;
+                    }
                     self.adopt_meant(cx);
                 }
                 Event::Suggested(words) => {
@@ -625,14 +677,25 @@ impl SessionTab {
                     self.direct.offers.take(offers.clone());
                     self.show_offers(cx);
                 }
+                Event::Sees { key, surrounding } => {
+                    self.tell_surrounding(key.clone(), surrounding.clone(), cx)
+                }
                 Event::Asks(asked) => {
                     if let Some(link) = &mut self.direct.link {
                         link.asks.push(asked.clone());
                     }
                 }
+                Event::Shown(asked) => {
+                    if let Some(link) = &mut self.direct.link {
+                        link.in_terminal.push(asked.clone());
+                    }
+                }
+                Event::Blocked { id, why } => self.was_blocked(id, why),
+                Event::Allowed(id) => self.was_allowed(id, cx),
                 Event::Settled(key) => {
                     if let Some(link) = &mut self.direct.link {
                         link.asks.retain(|asked| asked.key != *key);
+                        link.in_terminal.retain(|asked| asked.key != *key);
                     }
                 }
                 Event::Step(step) => {
@@ -645,6 +708,12 @@ impl SessionTab {
                 Event::AsksInTerminal(asks) => {
                     self.direct.asks_in_terminal = *asks;
                     self.direct.plan = self.direct.plan.take().filter(|_| *asks);
+                }
+                Event::Ended(id) => {
+                    self.has_ended(id);
+                    self.direct.left = self.direct.left.map(|left| left.saturating_sub(1));
+                    let running = self.direct.still_runs;
+                    self.direct.still_runs = running.map(|count| count.saturating_sub(1));
                 }
                 Event::Applied(is_applied) => {
                     if !self.direct.picked.is_empty() {
@@ -716,6 +785,22 @@ impl SessionTab {
             .update(cx, |_, cx| cx.emit(HubEvent::Save(path, until.clone())));
     }
 
+    fn tell_surrounding(&self, key: String, what: Surrounding, cx: &mut Context<Self>) {
+        let (tab, hub) = (cx.entity(), self.hub.clone());
+        cx.defer(move |cx| {
+            let screens = hub.read(cx).screens.all().iter();
+            let seen = screens
+                .filter_map(|screen| screen.workspace.upgrade())
+                .find_map(|workspace| workspace.read(cx).seen_from(&tab, &what, cx));
+            tab.read(cx).tell_agent(Command::Seen {
+                key,
+                seen: seen.unwrap_or_else(|| {
+                    "The tab of this conversation is closed in Lattice, so nothing is open beside it".to_owned()
+                }),
+            });
+        });
+    }
+
     fn ready(&mut self, cx: &mut Context<Self>) {
         if let Some(link) = &mut self.direct.link {
             link.is_ready = true;
@@ -758,6 +843,7 @@ impl SessionTab {
         if old.is_some() {
             self.direct.over = None;
             self.direct.left = None;
+            self.direct.still_runs = None;
             self.direct.failed = None;
             self.start_over(cx);
         }
@@ -769,7 +855,7 @@ impl SessionTab {
         self.direct.meant.is_some()
     }
 
-    fn tell_hub(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn tell_hub(&mut self, cx: &mut Context<Self>) {
         let (Some(id), Some(link)) = (self.id.clone(), &self.direct.link) else {
             return;
         };
@@ -784,17 +870,46 @@ impl SessionTab {
             Some(over) if over.ending == Ending::Failed => Activity::Failed,
             _ => Activity::Idle,
         };
-        let told = (activity, over.map(|over| over.at));
-        if self.direct.told.replace(told) == Some(told) {
-            return;
-        }
-        let linked = Linked {
-            activity,
-            since_ms: now_ms(),
-            has_taken_over: link.has_taken_over,
-            takes_words: self.asks_after_the_turn(),
+        let plan = self.direct.plan.as_deref();
+        let (needs, doing) = match (activity, link.asks.first().or(link.in_terminal.first())) {
+            (Activity::NeedsYou, Some(asked)) => (Some(needs(asked)), about(asked)),
+            (Activity::NeedsYou, None) => (
+                Some(plan.map_or("needs you", |_| "wants plan approval")),
+                plan.and_then(first_line),
+            ),
+            (Activity::Finished, _) => (Some(FINISHED), self.direct.latest.clone()),
+            (Activity::Failed, _) => (Some("stopped with an error"), self.direct.failed.clone()),
+            _ => (None, None),
         };
-        self.hub.update(cx, |hub, cx| hub.link(&id, linked, cx));
+        let moment = Moment {
+            activity,
+            over: over.map(|over| over.at),
+            needs,
+            about: doing.clone().filter(|_| activity == Activity::NeedsYou),
+        };
+        let known = self.direct.told.as_ref();
+        let known = known.filter(|(known, _)| *known == moment);
+        let linked = Linked {
+            tasks: self.conversation.tasks(),
+            still_runs: self.still_runs(cx),
+            ..known.map_or_else(
+                || Linked {
+                    activity,
+                    since_ms: now_ms(),
+                    has_taken_over: link.has_taken_over,
+                    takes_words: self.asks_after_the_turn(),
+                    needs,
+                    doing,
+                    tasks: (0, 0),
+                    still_runs: false,
+                },
+                |(_, linked)| linked.clone(),
+            )
+        };
+        if known.is_none_or(|(_, known)| *known != linked) {
+            self.direct.told = Some((moment, linked.clone()));
+            self.hub.update(cx, |hub, cx| hub.link(&id, linked, cx));
+        }
     }
 
     pub(super) fn asks_after_the_turn(&self) -> bool {
@@ -857,26 +972,55 @@ impl SessionTab {
             .retain(|(key, _)| asks.iter().any(|asked| asked.key == *key));
         let is_new = |asked: &&Asked| link.cards.iter().all(|(key, _)| *key != asked.key);
         let new = asks.iter().filter(is_new).cloned().collect::<Vec<_>>();
-        for asked in new {
-            let (key, tab) = (asked.key.clone(), cx.weak_entity());
-            let answered = key.clone();
-            let answer = Rc::new(move |answer, cx: &mut App| {
-                let (tab, key) = (tab.clone(), answered.clone());
-                cx.defer(move |cx| {
-                    tab.update(cx, |tab, cx| tab.answer(key, answer, cx)).ok();
-                });
-            });
-            let agent = self.agent.unwrap_or(Agent::Claude);
-            let session = self.id.clone().unwrap_or_default();
-            let cwd = self.cwd.as_deref().map(wsl::shown);
-            let hub = self.hub.clone();
-            let card = cx
-                .new(|cx| RequestCard::here(hub, asked, (agent, session, cwd), answer, window, cx));
-            if let Some(link) = &mut self.direct.link {
-                link.cards.push((key, card));
+        let only = match &link.in_terminal[..] {
+            [only] if only.kind == PermissionKind::Tool => Some(only.clone()),
+            _ => None,
+        };
+        let shown = link.shown.take();
+        let shown = match only {
+            Some(only) if shown.as_ref().is_none_or(|(key, _)| *key != only.key) => {
+                Some((only.key.clone(), self.card(only, true, window, cx)))
             }
+            only => shown.filter(|_| only.is_some()),
+        };
+        let new = new.into_iter().map(|asked| {
+            let key = asked.key.clone();
+            (key, self.card(asked, false, window, cx))
+        });
+        let new = new.collect::<Vec<_>>();
+        if let Some(link) = &mut self.direct.link {
+            link.shown = shown;
+            link.cards.extend(new);
         }
         self.show_keys(cx);
+    }
+
+    fn card(
+        &self,
+        asked: Asked,
+        is_only_shown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RequestCard> {
+        let (tab, key) = (cx.weak_entity(), asked.key.clone());
+        let answer = Rc::new(move |answer, cx: &mut App| {
+            let (tab, key) = (tab.clone(), key.clone());
+            cx.defer(move |cx| {
+                tab.update(cx, |tab, cx| tab.answer(key, answer, cx)).ok();
+            });
+        });
+        let agent = self.agent.unwrap_or(Agent::Claude);
+        let session = self.id.clone().unwrap_or_default();
+        let cwd = self.cwd.as_deref().map(wsl::shown);
+        let hub = self.hub.clone();
+        cx.new(|cx| {
+            let card = RequestCard::here(hub, asked, (agent, session, cwd), answer, window, cx);
+            if is_only_shown {
+                card.only_shown()
+            } else {
+                card
+            }
+        })
     }
 
     pub(super) fn show_keys(&self, cx: &mut Context<Self>) {
@@ -888,16 +1032,17 @@ impl SessionTab {
     }
 
     fn answer(&mut self, key: String, answer: Answer, cx: &mut Context<Self>) {
-        let accepts_edits = answer == Answer::Lasting(claude::ACCEPT_EDITS.to_owned())
-            && self.agent == Some(Agent::Claude);
         let Some(link) = &mut self.direct.link else {
             return;
         };
-        if link.asks.iter().all(|asked| asked.key != key) {
+        let Some(at) = link.asks.iter().position(|asked| asked.key == key) else {
             return;
-        }
-        link.asks.retain(|asked| asked.key != key);
+        };
+        let asked = link.asks.remove(at);
         link.cards.retain(|(known, _)| *known != key);
+        link.in_terminal
+            .retain(|other| (&other.tool, &other.input) != (&asked.tool, &asked.input));
+        self.direct.asks_in_terminal &= !link.in_terminal.is_empty();
         self.show_keys(cx);
         let (window, composer) = (self.window, self.composer.clone());
         cx.defer(move |cx| {
@@ -910,9 +1055,6 @@ impl SessionTab {
         self.tell_agent(Command::Answer { key, answer });
         self.tell_hub(cx);
         cx.notify();
-        if accepts_edits {
-            self.pick_mode(claude::ACCEPT_EDITS.to_owned(), cx);
-        }
     }
 
     fn lost(&mut self, problem: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -922,7 +1064,10 @@ impl SessionTab {
         let began = self.direct.began.take();
         if !link.has_taken_over {
             link.asks.clear();
+            link.in_terminal.clear();
             link.is_ready = false;
+            self.work.blocked.clear();
+            self.direct.over = None;
             self.direct.status = Status::default();
             (self.direct.fills, self.direct.servers) = Default::default();
             self.direct.left = self.direct.left.filter(|_| self.is_asleep(cx));
@@ -1132,6 +1277,7 @@ impl SessionTab {
         let connection =
             connected.map_err(|error| format!("{} could not start: {error}", agent.name()))?;
         self.direct.is_unchecked = is_unchecked;
+        self.work.since_ms = now_ms();
         self.connect(connection, true, window, cx);
         Ok(())
     }
@@ -1166,6 +1312,10 @@ impl SessionTab {
                 since_ms: now_ms(),
                 has_taken_over: true,
                 takes_words: false,
+                needs: None,
+                doing: None,
+                tasks: (0, 0),
+                still_runs: false,
             };
             self.hub.update(cx, |hub, cx| hub.link(id, linked, cx));
         }
@@ -1566,8 +1716,8 @@ pub(super) mod tests {
     use crate::ui::composer::{Adding, Beside};
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::READ_OUT_FOR;
+    use crate::ui::session::entries::Row;
     use crate::ui::session::tests::Told;
-    use beacon_core::PermissionKind;
     use gpui_kit::{Empty, TestAppContext};
     use serde_json::json;
     use std::prelude::v1::test;
@@ -1575,7 +1725,7 @@ pub(super) mod tests {
 
     pub struct Wire {
         told: Mailbox<Event>,
-        commands: Arc<Mutex<Vec<Command>>>,
+        pub commands: Arc<Mutex<Vec<Command>>>,
         pub tab: Entity<SessionTab>,
     }
 
@@ -1931,6 +2081,8 @@ pub(super) mod tests {
             why: None,
             plan: None,
             lasting: Vec::new(),
+            offers: serde_json::Value::Null,
+            kept: None,
         };
         wire.say(&mut told, [Event::Asks(question)]);
         std::thread::sleep(Duration::from_millis(450));
@@ -2160,7 +2312,364 @@ pub(super) mod tests {
             why: None,
             plan: None,
             lasting: Vec::new(),
+            offers: serde_json::Value::Null,
+            kept: None,
         }
+    }
+
+    #[gpui_kit::test]
+    fn what_only_the_terminal_can_answer_is_shown_as_it_is(cx: &mut TestAppContext) {
+        let mut told = Told::new("only-shown", cx);
+        let settings = told.hub.read_with(told.cx, |hub, _| hub.settings.clone());
+        let terminal = told
+            .cx
+            .update(|_, cx| Terminal::open(echoing(), &settings, cx).unwrap());
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let shown = |told: &Told, key: &str| {
+            wire.tab.read_with(told.cx, |tab, cx| {
+                let link = tab.direct.link.as_ref().unwrap();
+                let key = Some(key).filter(|key| !key.is_empty());
+                assert_eq!(link.shown.as_ref().map(|(key, _)| key.as_str()), key);
+                assert_eq!(tab.asks_in_terminal(cx), link.cards.is_empty());
+            });
+        };
+        let waits = || Event::AsksInTerminal(true);
+        wire.say(&mut told, [Event::Ready, Event::Began, waits()]);
+        shown(&told, "");
+        wire.say(&mut told, [Event::Shown(asks_to_run("a"))]);
+        shown(&told, "a");
+        wire.say(&mut told, [Event::Shown(asks_to_run("b"))]);
+        shown(&told, "");
+        wire.say(&mut told, [Event::Settled("a".to_owned())]);
+        shown(&told, "b");
+        wire.tab.update(told.cx, |tab, _| {
+            assert!(tab.shown_from_terminal().is_some());
+            for (command, is_it) in [("cargo test", true), ("cargo test --release", false)] {
+                tab.direct.question = Some(Question {
+                    text: format!("Bash command\n\n{command}\n\nDo you want to proceed?"),
+                    choices: Vec::new(),
+                    marked: 0,
+                });
+                assert_eq!(tab.shown_from_terminal().is_some(), is_it);
+            }
+            tab.direct.question = None;
+        });
+        wire.say(&mut told, [Event::Asks(asks_to_run("1"))]);
+        shown(&told, "b");
+        wire.tab.update(told.cx, |tab, cx| {
+            tab.answer("1".to_owned(), Answer::Allow, cx);
+            assert!(!tab.asks_in_terminal(cx) && !tab.direct.asks_in_terminal);
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_was_blocked_gets_one_more_try(cx: &mut TestAppContext) {
+        let mut told = Told::new("once-more", cx);
+        let wire = Wire::new(&mut told, None);
+        let step = |id: &str, command: &str| {
+            Event::Step(Step::new(id, "Bash", &json!({"command": command})))
+        };
+        let (seen, step) = (step("c0", "git status"), step("c1", "git push --force"));
+        let blocked = Event::Blocked {
+            id: "c1".to_owned(),
+            why: "It pushes by force".to_owned(),
+        };
+        let events = [Event::Ready, Event::Began, seen, step, blocked];
+        wire.say(&mut told, events);
+        wire.say(&mut told, [Event::Over(Ending::Done)]);
+        let [steps, step, sent] = wire.tab.update(told.cx, |tab, _| {
+            assert_eq!(tab.work.blocked["c1"], "It pushes by force");
+            let [.., Row::Steps(from, to), Row::Entry(at)] = tab.rows[..] else {
+                panic!("the blocked step is hidden");
+            };
+            assert_eq!((to - from, to - at), (2, 1));
+            let folded = tab.rows.clone();
+            tab.opened.insert(from);
+            tab.arrange();
+            let opened = [Row::Steps(from, to), Row::Entry(from), Row::Entry(at)];
+            assert!(tab.rows.ends_with(&opened));
+            tab.opened.clear();
+            tab.arrange();
+            assert_eq!(tab.rows, folded);
+            tab.allow_once_more("c1");
+            [Row::Steps(from, to), Row::Entry(at), Row::Entry(to)]
+        });
+        let words =
+            "Try “Bash: git push --force” once more, exactly as it was. I allow it this time.";
+        let retry = Command::Retry {
+            id: "c1".to_owned(),
+            words: words.to_owned(),
+        };
+        assert!(locked(&wire.commands).contains(&retry));
+        let allowed = || Event::Allowed("c1".to_owned());
+        let refused = Event::Problem("It could not be allowed: too late".to_owned());
+        for (id, event) in [("gate", refused), ("elsewhere", allowed())] {
+            wire.tab
+                .update(told.cx, |tab, _| tab.id = Some(id.to_owned()));
+            wire.say(&mut told, [event]);
+            assert_eq!(wire.sent().len(), 0);
+            wire.tab.update(told.cx, |tab, _| {
+                assert_eq!(tab.rows.last(), Some(&step));
+                assert!(tab.work.blocked.contains_key("c1"));
+                tab.id = Some("gate".to_owned());
+            });
+        }
+        wire.say(&mut told, [allowed(), allowed()]);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(tab.rows.ends_with(&[steps, sent]));
+            assert!(tab.work.blocked.is_empty());
+        });
+        assert_eq!(wire.sent(), [words]);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn one_more_try_names_the_whole_command(cx: &mut TestAppContext) {
+        let mut told = Told::new("whole-command", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        let commands = ["oak", "elm"].map(|wood| format!("cd shed\n  saw {wood}"));
+        for (id, command) in commands.iter().enumerate() {
+            let id = id.to_string();
+            let step = Step::new(&id, "Bash", &json!({"command": command}));
+            let why = String::new();
+            wire.say(&mut told, [Event::Step(step), Event::Blocked { id, why }]);
+        }
+        wire.tab.update(told.cx, |tab, _| {
+            for id in ["0", "1"] {
+                tab.allow_once_more(id);
+            }
+        });
+        let tries = ["oak", "elm"].map(|wood| {
+            format!(
+                "Try “Bash: cd shed saw {wood}” once more, exactly as it was. I allow it this time."
+            )
+        });
+        let told_agent = locked(&wire.commands).clone();
+        let told_agent = told_agent.iter().filter_map(|command| match command {
+            Command::Retry { words, .. } => Some(words),
+            _ => None,
+        });
+        assert!(told_agent.eq(&tries));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_runs_in_one_session_is_not_told_of_the_next(cx: &mut TestAppContext) {
+        let mut told = Told::new("not-of-the-next", cx);
+        let wire = Wire::new(&mut told, None);
+        let closing_stops =
+            |told: &mut Told| wire.tab.read_with(told.cx, |tab, cx| tab.closing_stops(cx));
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        assert_eq!(
+            closing_stops(&mut told),
+            Some("The agent is still working.")
+        );
+        wire.say(&mut told, [Event::StillRuns(1), Event::Over(Ending::Done)]);
+        assert_eq!(
+            closing_stops(&mut told),
+            Some("Something the agent started still runs.")
+        );
+        wire.say(&mut told, [Event::Session("other".to_owned())]);
+        assert_eq!(closing_stops(&mut told), None);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_background_command_of_codex_is_stopped_by_its_step(cx: &mut TestAppContext) {
+        let mut told = Told::new("by-its-step", cx);
+        let wire = Wire::new(&mut told, None);
+        let step = Step::new("c1", "Bash", &json!({"command": "npm run dev"}));
+        let running = vec![("c1".to_owned(), "7".to_owned())];
+        let events = [Event::Ready, Event::Began, Event::Step(step)];
+        wire.say(&mut told, events);
+        wire.say(&mut told, [Event::Background(running)]);
+        wire.tab.update(told.cx, |tab, _| {
+            let step = tab.conversation.steps().next().unwrap();
+            assert_eq!(step.background().unwrap().id, "7");
+            assert_eq!(tab.task_of(step).as_deref(), Some("c1"));
+            tab.agent = Some(Agent::Claude);
+            let step = tab.conversation.steps().next().unwrap();
+            assert_eq!(tab.task_of(step).as_deref(), Some("7"));
+        });
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_a_session_needs_is_told_outside_it_with_its_tab_open_or_closed(
+        cx: &mut TestAppContext,
+    ) {
+        let mut told = Told::new("told-outside", cx);
+        let settings = told.hub.read_with(told.cx, |hub, _| hub.settings.clone());
+        let terminal = told
+            .cx
+            .update(|_, cx| Terminal::open(echoing(), &settings, cx).unwrap());
+        let ask = |kind: PermissionKind, input: serde_json::Value, plan: Option<&str>| {
+            Event::Asks(Asked {
+                kind,
+                input,
+                plan: plan.map(str::to_owned),
+                ..asks_to_run("1")
+            })
+        };
+        let options = [json!({"label": "Green"}), json!({"label": "Red"})];
+        let asked = json!({"questions": [{"question": "Which paint?", "options": options}]});
+        let over = |ending: Ending| vec![Event::Over(ending)];
+        let cases = [
+            (
+                vec![Event::Asks(asks_to_run("1"))],
+                Some(("needs permission", "Bash: cargo test")),
+            ),
+            (vec![Event::Settled("1".to_owned())], None),
+            (
+                vec![ask(PermissionKind::Question, asked, None)],
+                Some(("has a question", "Which paint?")),
+            ),
+            (vec![Event::Settled("1".to_owned())], None),
+            (
+                vec![ask(
+                    PermissionKind::Plan,
+                    json!({}),
+                    Some("# Oil the hinge"),
+                )],
+                Some(("wants plan approval", "Oil the hinge")),
+            ),
+            (vec![Event::Settled("1".to_owned())], None),
+            (over(Ending::Stopped), None),
+            (vec![Event::Began], None),
+            (
+                [
+                    vec![Event::Wrote {
+                        at: "a".to_owned(),
+                        text: Some("The gate is green".to_owned()),
+                        on_the_way: false,
+                    }],
+                    over(Ending::Done),
+                ]
+                .concat(),
+                Some((FINISHED, "The gate is green")),
+            ),
+            (vec![Event::Began], None),
+            (
+                [
+                    vec![Event::Problem("No paint left".to_owned())],
+                    over(Ending::Failed),
+                ]
+                .concat(),
+                Some(("stopped with an error", "No paint left")),
+            ),
+            (vec![Event::Began], None),
+        ];
+        for terminal in [None, Some(terminal.clone())] {
+            told.hub.clone().update(told.cx, |hub, _| {
+                hub.live.sessions = vec![live("gate", Activity::Working, 1)];
+            });
+            let wire = Wire::new(&mut told, terminal);
+            wire.say(&mut told, [Event::Ready, Event::Began]);
+            for is_closed in [false, true] {
+                if is_closed {
+                    let view = wire.tab.clone();
+                    told.cx.update(|window, cx| {
+                        view.update(cx, |tab, cx| tab.show(false, window, cx));
+                    });
+                    told.hub.clone().update(told.cx, |hub, _| {
+                        hub.without_tab.insert("gate".to_owned(), view);
+                    });
+                    let nothing = told.cx.update(|_, cx| cx.new(|_| Empty));
+                    told.show(&nothing);
+                }
+                for (events, needs) in cases.clone() {
+                    wire.say(&mut told, events);
+                    let known = told.hub.read_with(told.cx, |hub, _| {
+                        let here = hub.live_session("gate")?.lattice.clone()?;
+                        Some((here.needs?, here.about.unwrap_or_default()))
+                    });
+                    let known = known
+                        .as_ref()
+                        .map(|(needs, about)| (*needs, about.as_str()));
+                    assert_eq!(known, needs, "closed: {is_closed}");
+                }
+            }
+            wire.say(&mut told, [Event::Over(Ending::Done)]);
+            let needs = |told: &mut Told| {
+                told.hub.read_with(told.cx, |hub, _| {
+                    hub.live_session("gate")?.lattice.as_ref()?.needs
+                })
+            };
+            assert_eq!(needs(&mut told), Some(FINISHED));
+            told.hub
+                .clone()
+                .update(told.cx, |hub, cx| hub.saw("gate", cx));
+            told.cx.run_until_parked();
+            assert_eq!(needs(&mut told), None);
+            told.hub.clone().update(told.cx, |hub, cx| {
+                hub.without_tab.clear();
+                hub.unlink("gate", cx);
+            });
+        }
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop(terminal);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_new_session_is_listed_as_soon_as_its_file_is_known(cx: &mut TestAppContext) {
+        let mut told = Told::new("listed", cx);
+        let index = told
+            .hub
+            .clone()
+            .update(told.cx, |hub, _| std::mem::take(&mut hub.index));
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        let activity = |told: &mut Told| {
+            told.hub.read_with(told.cx, |hub, _| {
+                hub.live_session("gate").map(|session| session.activity)
+            })
+        };
+        assert_eq!(activity(&mut told), None);
+        told.hub.clone().update(told.cx, |hub, cx| {
+            hub.index = index;
+            hub.meet_linked(cx);
+        });
+        told.cx.run_until_parked();
+        assert_eq!(activity(&mut told), Some(Activity::Working));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_lost_link_keeps_the_session_listed_and_its_end_is_told_once(cx: &mut TestAppContext) {
+        let mut told = Told::new("lost-link", cx);
+        let settings = told.hub.read_with(told.cx, |hub, _| hub.settings.clone());
+        let terminal = told
+            .cx
+            .update(|_, cx| Terminal::open(echoing(), &settings, cx).unwrap());
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.live.sessions = vec![live("gate", Activity::Working, 1)];
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        let activity = |told: &mut Told| {
+            told.hub.read_with(told.cx, |hub, _| {
+                hub.live_session("gate").map(|session| session.activity)
+            })
+        };
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        wire.say(&mut told, [Event::Over(Ending::Done)]);
+        assert_eq!(activity(&mut told), Some(Activity::Finished));
+        wire.say(&mut told, [Event::Gone(None)]);
+        assert!(activity(&mut told).is_some());
+        wire.say(&mut told, [Event::Ready]);
+        assert_eq!(activity(&mut told), Some(Activity::Idle));
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
     }
 
     #[gpui_kit::test]

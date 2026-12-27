@@ -550,6 +550,7 @@ impl SessionsPanel {
                     .and_then(|beacon| beacon.snoozed_until_ms);
                 let detail = detail([
                     hub.job(&session.id).map(|_| "Background".to_owned()),
+                    hub.kept_running(&session.id),
                     snoozed.map(|until_ms| format!("Quiet for {}", until(until_ms))),
                     place(session.cwd.as_deref()),
                     session.doing.clone(),
@@ -590,7 +591,11 @@ impl SessionsPanel {
                 let Some(session) = hub.index.sessions.get(at) else {
                     return div().into_any_element();
                 };
-                let detail = detail([place(session.cwd.as_deref()), session.branch.clone()]);
+                let detail = detail([
+                    hub.kept_running(&session.id),
+                    place(session.cwd.as_deref()),
+                    session.branch.clone(),
+                ]);
                 self.session_row(
                     session.id.clone(),
                     None,
@@ -1088,7 +1093,9 @@ impl SessionsPanel {
         let finished = sessions
             .filter(|session| session.activity == Activity::Finished)
             .filter(|session| sight.calls(&session.id, session.cwd.as_deref()))
-            .filter(|session| session.beacon.is_some() || session.wsl.is_some())
+            .filter(|session| {
+                session.beacon.is_some() || session.wsl.is_some() || session.lattice.is_some()
+            })
             .map(|session| session.id.clone())
             .collect::<Vec<_>>();
         let (panel, alerts_open) = (cx.entity(), self.alerts_open);

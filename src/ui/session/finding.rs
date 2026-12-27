@@ -83,6 +83,7 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_helper();
         self.search(query, window, cx);
         self.find_again(Some(place), cx);
         self.reading = true;
@@ -227,7 +228,7 @@ impl SessionTab {
             });
         let known = search.wanted.clone();
         let known = known.map_or_else(Vec::new, |words| self.holding(&words));
-        let saved = self.transcript(cx);
+        let saved = self.transcript(cx).filter(|_| self.helper_said().is_none());
         let database = self.hub.read(cx).paths.index();
         let finding = cx.background_spawn(async move {
             let parts = saved.and_then(|(agent, path, _)| saved::parts(agent, &path).ok());

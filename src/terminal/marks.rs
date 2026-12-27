@@ -1,4 +1,4 @@
-use super::{Terminal, TerminalEvent, tail};
+use super::{LINES_READ, Terminal, TerminalEvent, tail};
 use crate::theme::ink;
 use crate::ui::asker::{About, LINES_SENT};
 use crate::ui::list::counted_problems;
@@ -25,6 +25,23 @@ impl Terminal {
             None => String::new(),
         };
         Some((passed, how + &took))
+    }
+
+    pub fn what_ran(&self, most: usize, lines: usize) -> Option<String> {
+        let term = self.term.lock();
+        let running = self.tags.latest(&term);
+        let running = running.filter(|&number| self.tags.ended(number).is_none());
+        let known = self.tags.recent(most).into_iter().chain(running);
+        let told = known.map(|number| {
+            let command = self.tags.command(&term, number).unwrap_or_default();
+            let how = self.how_it_ended(number);
+            let how = how.map_or_else(|| "Still running".to_owned(), |(_, how)| how);
+            let output = self.tags.output_end(&term, number, LINES_READ);
+            let output = output.unwrap_or_default();
+            format!("$ {command}\n{how}\n{}", tail(&output, lines))
+        });
+        let told = told.collect::<Vec<_>>();
+        (!told.is_empty()).then(|| told.join("\n\n"))
     }
 
     pub(super) fn copy_output(&mut self, number: u32, cx: &mut Context<Self>) {

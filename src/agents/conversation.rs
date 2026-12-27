@@ -1,11 +1,12 @@
 use super::steps::{Ending, Outcome, Step};
 use super::transcript::{Entry, STOPPED, Transcript, end_steps};
+use super::work::{Background, Progress, Settled, Todo};
 use crate::direct::Event;
 use std::collections::{HashMap, HashSet};
 
 const CUT: &str = "The answer was cut off here";
 const IMAGE: &str = "[Image #";
-const NOT_SAVED: u64 = u64::MAX;
+pub const NOT_SAVED: u64 = u64::MAX;
 const SHORTENED: &str = "<truncated ";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,12 +26,14 @@ struct Live {
 pub struct Conversation {
     pub entries: Vec<Entry>,
     pub truncated: bool,
+    pub todos: Vec<Todo>,
     places: Vec<u64>,
     times: HashMap<u64, u64>,
     live: Vec<Live>,
     gone: HashSet<String>,
     numbers: HashMap<String, String>,
     since: usize,
+    noted: Vec<usize>,
 }
 
 pub fn without_images(text: &str) -> String {
@@ -134,6 +137,7 @@ impl Conversation {
             places,
             times,
             outcomes,
+            settled,
             from_the_start,
             truncated,
             ..
@@ -156,6 +160,11 @@ impl Conversation {
         }
         let mut pieces = self.entries.split_off(self.saved());
         for (at, (entry, place)) in entries.into_iter().zip(places).enumerate() {
+            match &entry {
+                Entry::User(_) => self.clear_todos(),
+                Entry::Step(step) if !step.todos.is_empty() => self.todos = step.todos.clone(),
+                _ => {}
+            }
             if at < first {
                 self.keep(entry, place);
             } else {
@@ -164,6 +173,72 @@ impl Conversation {
         }
         self.entries.append(&mut pieces);
         end_steps(&mut self.entries, outcomes);
+        for (place, settled) in settled {
+            self.settled(&settled, place);
+        }
+        self.note_steps();
+    }
+
+    pub fn settled(&mut self, settled: &Settled, place: u64) {
+        let before = self.places.iter().rposition(|&at| at < place);
+        for (at, entry) in self.entries.iter_mut().enumerate() {
+            if let Entry::Step(step) = entry
+                && let Some(task) = step.background()
+                && match &settled.id {
+                    Some(id) => *id == task.id,
+                    None => Some(at) <= before,
+                }
+            {
+                step.settle(settled);
+            }
+        }
+    }
+
+    fn clear_todos(&mut self) {
+        let (done, all) = self.tasks();
+        if done == all {
+            self.todos.clear();
+        }
+    }
+
+    pub fn tasks(&self) -> (u32, u32) {
+        let done = self.todos.iter();
+        let done = done.filter(|todo| todo.progress == Progress::Done);
+        (done.count() as u32, self.todos.len() as u32)
+    }
+
+    pub fn steps(&self) -> impl Iterator<Item = &Step> {
+        self.entries.iter().filter_map(|entry| match entry {
+            Entry::Step(step) => Some(&**step),
+            _ => None,
+        })
+    }
+
+    pub fn noted(&self) -> impl Iterator<Item = (usize, &Step)> {
+        self.noted.iter().filter_map(|&at| match &self.entries[at] {
+            Entry::Step(step) => Some((at, &**step)),
+            _ => None,
+        })
+    }
+
+    fn note_steps(&mut self) {
+        let entries = self.entries.iter().enumerate();
+        let noted = entries.filter(|(_, entry)| {
+            matches!(entry, Entry::Step(step) if step.is_helper()
+                || step.background().is_some()
+                || step.ending() != Some(Ending::Done))
+        });
+        self.noted = noted.map(|(at, _)| at).collect();
+    }
+
+    pub fn print(&mut self, id: &str, printed: String) -> Option<usize> {
+        self.entries.iter_mut().rposition(|entry| match entry {
+            Entry::Step(step) if step.id == id => {
+                step.printed.clone_from(&printed);
+                true
+            }
+            _ => false,
+        })
     }
 
     pub fn said(&self) -> Vec<String> {
@@ -299,6 +374,7 @@ impl Conversation {
         }
         self.entries.append(&mut unsent);
         self.live = waiting;
+        self.note_steps();
     }
 
     pub fn forget(&mut self) {
@@ -312,6 +388,7 @@ impl Conversation {
                 self.gone.insert(live.key);
             }
         }
+        self.note_steps();
     }
 
     pub fn say(&mut self, key: String, text: String) {
@@ -329,6 +406,7 @@ impl Conversation {
                 self.live.remove(at);
             }
         }
+        self.note_steps();
         texts
     }
 
@@ -387,7 +465,12 @@ impl Conversation {
                 self.gone.clear();
                 self.numbers.clear();
             }
-            Event::Began => self.since = self.saved(),
+            Event::Began => {
+                self.since = self.saved();
+                self.clear_todos();
+            }
+            Event::Todos(todos) => self.todos = todos,
+            Event::Background(running) => self.background(&running),
             Event::Taken(key) => {
                 if let Some((_, live)) = self.piece(&key) {
                     live.state = State::Over;
@@ -397,6 +480,7 @@ impl Conversation {
                 if let Some(at) = self.live.iter().position(|live| live.key == key) {
                     self.live.remove(at);
                     self.entries.remove(self.saved() + at);
+                    self.note_steps();
                 }
             }
             Event::Text { at, piece } => self.write(at, &piece, Entry::Reply),
@@ -407,6 +491,9 @@ impl Conversation {
                 on_the_way,
             } => self.wrote(at, text, on_the_way),
             Event::Step(step) => {
+                if !step.todos.is_empty() {
+                    self.todos = step.todos.clone();
+                }
                 let is_gone = self.gone.contains(&step.id);
                 if !is_gone && self.step(&step.id).is_none() {
                     self.number(&step);
@@ -416,15 +503,42 @@ impl Conversation {
                     None if is_gone => {}
                     None => self.push(step.id.clone(), Entry::Step(Box::new(step)), State::Over),
                 }
+                self.note_steps();
             }
             Event::Printed { id, piece } => {
-                if let Some(step) = self.step(&id).filter(|step| step.outcome.is_none()) {
+                let is_open = |step: &&mut Step| step.outcome.is_none() || step.is_in_background();
+                if let Some(step) = self.step(&id).filter(is_open) {
                     step.print(&piece);
                 }
             }
             Event::Over(ending) => self.over(ending),
             _ => {}
         }
+    }
+
+    fn background(&mut self, running: &[(String, String)]) {
+        for entry in &mut self.entries {
+            let Entry::Step(step) = entry else {
+                continue;
+            };
+            match running.iter().find(|(step_id, _)| *step_id == step.id) {
+                Some(_) if step.is_in_background() => {}
+                Some((_, task)) => {
+                    step.outcome = None;
+                    step.end(Outcome {
+                        background: Some(Background::new(task, None)),
+                        raw: true,
+                        ..Outcome::default()
+                    });
+                }
+                None => step.settle(&Settled {
+                    id: None,
+                    ending: Ending::Stopped,
+                    at_ms: None,
+                }),
+            }
+        }
+        self.note_steps();
     }
 
     fn wrote(&mut self, at: String, text: Option<String>, on_the_way: bool) {
@@ -576,6 +690,172 @@ mod tests {
         assert_eq!(talk.entries.len(), 6);
         talk.take(read(vec![reply("Done")], false));
         assert_eq!((talk.entries.len(), talk.is_live()), (6, false));
+    }
+
+    #[test]
+    fn a_list_that_is_done_leaves_with_the_next_message() {
+        let plan = |status: &str| {
+            let steps = json!({"steps": [{"title": "Oil the hinge", "status": "done"},
+                {"title": "Paint the gate", "status": status}]});
+            Entry::Step(Box::new(Step::new("p", "update_steps", &steps)))
+        };
+        let mut talk = Conversation::default();
+        talk.take(read(vec![user("Go"), plan("in_progress")], true));
+        assert!(matches!(&talk.entries[1], Entry::Step(step) if step.detail == "Paint the gate"));
+        assert_eq!(talk.tasks(), (1, 2));
+        talk.take(read(vec![user("Go on")], false));
+        assert_eq!(talk.tasks(), (1, 2));
+        talk.take(read(vec![plan("done")], false));
+        assert_eq!(talk.tasks(), (2, 2));
+        talk.hear(Event::Began);
+        assert_eq!(talk.tasks(), (0, 0));
+    }
+
+    #[test]
+    fn the_few_steps_to_note_keep_their_places() {
+        let mut talk = Conversation::default();
+        let open = |id: &str| Event::Step(step(id));
+        let noted = |talk: &Conversation| {
+            let noted = talk.noted().map(|(at, step)| format!("{at}{}", step.id));
+            noted.collect::<Vec<_>>()
+        };
+        let done = |id: &str| Entry::Step(Box::new(ended(step(id), "ok")));
+        let helper = ended(Step::new("h", "Agent", &json!({})), "ok");
+        let saved = vec![
+            user("Go"),
+            done("a"),
+            Entry::Step(Box::new(step("b"))),
+            Entry::Step(Box::new(helper)),
+            done("c"),
+        ];
+        talk.take(read(saved, true));
+        assert_eq!(noted(&talk), ["2b", "3h"]);
+        talk.hear(Event::Background(vec![("c".to_owned(), "p1".to_owned())]));
+        assert_eq!(noted(&talk), ["2b", "3h", "4c"]);
+        talk.say("said-1".to_owned(), "One".to_owned());
+        talk.hear(open("d"));
+        assert_eq!(noted(&talk), ["2b", "3h", "4c", "6d"]);
+        talk.hear(Event::Refused("said-1".to_owned()));
+        assert_eq!(noted(&talk), ["2b", "3h", "4c", "5d"]);
+        talk.say("said-2".to_owned(), "Two".to_owned());
+        talk.hear(open("e"));
+        assert_eq!(talk.unsent(), ["Two"]);
+        assert_eq!(noted(&talk), ["2b", "3h", "4c", "5d", "6e"]);
+        talk.hear(text("half", "Half an"));
+        talk.hear(open("f"));
+        talk.finish();
+        assert_eq!(noted(&talk), ["2b", "3h", "4c", "5d", "6e", "9f"]);
+        talk.hear(open("g"));
+        talk.forget();
+        assert_eq!(noted(&talk), ["2b", "3h", "4c", "5d", "6e", "9f"]);
+    }
+
+    #[test]
+    fn a_command_in_the_background_runs_until_its_note_comes() {
+        let line = |line: serde_json::Value| line.to_string() + "\n";
+        let path = std::env::temp_dir().join(format!("lattice-behind-{}", std::process::id()));
+        let mut saved = line(
+            json!({"type":"assistant","timestamp":"1970-01-01T00:00:01Z",
+            "message":{"content":[{"type":"tool_use","id":"a","name":"Bash",
+            "input":{"command":"npm run dev"}}]}}),
+        ) + &line(json!({"type":"user","timestamp":"1970-01-01T00:00:02Z",
+            "message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"Running"}]},
+            "toolUseResult":{"backgroundTaskId":"b1","backgroundOutputPath":"/logs/b1",
+            "stdout":"","stderr":""}}));
+        let mut talk = Conversation::default();
+        let mut from = 0;
+        let mut look = |talk: &mut Conversation, saved: &str| {
+            std::fs::write(&path, saved).unwrap();
+            let read = super::super::transcript::read(crate::agents::Agent::Claude, &path, from);
+            let read = read.unwrap();
+            from = read.read_to;
+            talk.take(read);
+        };
+        look(&mut talk, &saved);
+        let step = talk.steps().next().unwrap();
+        assert!(step.is_in_background());
+        assert_eq!(
+            step.background().unwrap().log.as_deref(),
+            Some(std::path::Path::new("/logs/b1"))
+        );
+        assert_eq!(talk.print("a", "ready".to_owned()), Some(0));
+        saved += &line(json!({"type":"user","timestamp":"1970-01-01T00:00:09Z",
+            "origin":{"kind":"task-notification"},"message":{"content":
+            "<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>"}}));
+        look(&mut talk, &saved);
+        let step = talk.steps().next().unwrap();
+        assert!(!step.is_in_background() && step.printed == "ready");
+        let outcome = step.outcome.as_ref().unwrap();
+        assert_eq!(
+            (outcome.ending, outcome.took_ms),
+            (Ending::Failed, Some(8_000))
+        );
+        assert_eq!(talk.entries.len(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_command_that_outlives_a_stopped_turn_is_in_the_background() {
+        let mut talk = Conversation::default();
+        let command = Step {
+            id: "a".to_owned(),
+            ..Step::default()
+        };
+        talk.hear(Event::Began);
+        talk.hear(Event::Step(command));
+        talk.hear(Event::Over(Ending::Stopped));
+        assert!(!talk.steps().any(Step::is_in_background));
+        talk.hear(Event::Background(vec![("a".to_owned(), "p1".to_owned())]));
+        assert!(talk.steps().all(Step::is_in_background));
+        talk.hear(Event::Background(Vec::new()));
+        assert!(!talk.steps().any(Step::is_in_background));
+    }
+
+    #[test]
+    fn a_confirmed_stop_stays_whatever_is_saved_about_it() {
+        let ended = |ending: Ending, is_final: bool| Step {
+            outcome: Some(Outcome {
+                ending,
+                is_final,
+                ..Outcome::default()
+            }),
+            ..step("s1")
+        };
+        for (is_final, ending) in [(true, Ending::Stopped), (false, Ending::Failed)] {
+            let mut talk = Conversation::default();
+            talk.hear(Event::Step(ended(Ending::Stopped, is_final)));
+            for _ in 0..2 {
+                let saved = Entry::Step(Box::new(ended(Ending::Failed, false)));
+                talk.take(read(vec![saved], false));
+                let endings = talk.steps().map(Step::ending).collect::<Vec<_>>();
+                assert_eq!(endings, [Some(ending)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_notice_without_a_name_ends_only_what_ran_before_it() {
+        let command = |at: u64| {
+            [
+                json!({"type":"PLANNER_RESPONSE","step_index":at,"tool_calls":[
+                    {"name":"run_command","args":{"CommandLine":"\"npm run dev\""}}]}),
+                json!({"type":"GENERIC","step_index":at + 1,"status":"DONE","content":format!(
+                    "Tool is running as a background task with task id: c1/task-{at}\n")}),
+            ]
+        };
+        let notice = json!({"type":"SYSTEM_MESSAGE","content":
+            "[Notice] All your subagents and background tasks have been stopped due to server restart"});
+        let lines = [&command(1)[..], &[notice], &command(5)[..]].concat();
+        let lines = lines.iter().map(|line| format!("{line}\n"));
+        let path = std::env::temp_dir().join(format!("lattice-all-stopped-{}", std::process::id()));
+        std::fs::write(&path, lines.collect::<String>()).unwrap();
+        let mut talk = Conversation::default();
+        talk.take(
+            super::super::transcript::read(crate::agents::Agent::Antigravity, &path, 0).unwrap(),
+        );
+        std::fs::remove_file(path).unwrap();
+        let running = talk.steps().map(Step::is_in_background);
+        assert_eq!(running.collect::<Vec<_>>(), [false, true]);
     }
 
     #[test]

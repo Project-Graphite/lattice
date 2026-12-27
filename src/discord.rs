@@ -329,6 +329,7 @@ mod tests {
             headless: false,
             beacon: None,
             wsl: None,
+            lattice: None,
         }
     }
 

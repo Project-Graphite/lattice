@@ -8,8 +8,9 @@ use std::mem;
 impl Hub {
     pub(super) fn note_work(&mut self, cx: &mut Context<Self>) {
         let known = || self.live.sessions.iter().chain(&self.live.hidden);
-        let is_awake =
-            self.settings.keep_awake && known().any(|session| session.turn() == Activity::Working);
+        let is_at_work = known().any(|session| session.turn() == Activity::Working)
+            || self.links.values().any(|link| link.still_runs);
+        let is_awake = self.settings.keep_awake && is_at_work;
         if mem::replace(&mut self.is_awake, is_awake) != is_awake {
             system::stay_awake(is_awake);
         }

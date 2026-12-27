@@ -30,7 +30,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::index::{Boundary, Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, TermMode};
@@ -469,6 +469,18 @@ impl Terminal {
         let last = term.bottommost_line();
         let first = term.topmost_line().max(last - LINES_READ);
         tail(&text_of(&term, first, last), most)
+    }
+
+    pub fn printed(&self, most: usize) -> String {
+        let term = self.term.lock();
+        let end = GridPoint::new(term.bottommost_line(), term.last_column());
+        let draft = self.tags.draft(&term);
+        let end = draft.map_or(end, |draft| draft.sub(&*term, Boundary::Grid, 1));
+        let first = term.topmost_line().max(end.line - LINES_READ);
+        tail(
+            &term.bounds_to_string(GridPoint::new(first, Column(0)), end),
+            most,
+        )
     }
 
     pub fn is_busy(&self) -> bool {

@@ -54,6 +54,7 @@ mod names;
 mod place;
 mod sleep;
 mod talk;
+mod work;
 
 pub use entries::{forget_printed, image_of};
 pub use glance::{standing, with_own};
@@ -66,6 +67,7 @@ use finding::Search;
 use gallery::Gallery;
 use link::Direct;
 use place::Place;
+use work::Work;
 
 pub const PROMPT: &str = "Prompt";
 const CONVERSATION: &str = "Conversation";
@@ -113,6 +115,7 @@ pub struct SessionTab {
     seemed: Option<Activity>,
     conversation: Conversation,
     part: Option<Conversation>,
+    work: Work,
     direct: Direct,
     back: Back,
     aside: Option<Aside>,
@@ -217,6 +220,7 @@ impl SessionTab {
             seemed: None,
             conversation: Conversation::default(),
             part: None,
+            work: Work::default(),
             direct: Direct::default(),
             back: Back::default(),
             aside: None,
@@ -546,7 +550,19 @@ impl SessionTab {
                 .is_some_and(|terminal| terminal.read(cx).exit_code().is_none())
     }
 
-    pub fn is_busy(&self, cx: &App) -> bool {
+    pub fn closing_stops(&self, cx: &App) -> Option<&'static str> {
+        if self.is_busy(cx) {
+            Some(match self.agent {
+                Some(_) => "The agent is still working.",
+                None => "Something is still running in this terminal.",
+            })
+        } else {
+            let runs_on = self.is_running(cx) && self.job(cx).is_none() && self.still_runs(cx);
+            runs_on.then_some("Something the agent started still runs.")
+        }
+    }
+
+    fn is_busy(&self, cx: &App) -> bool {
         if self.has_taken_over() {
             return self.is_working;
         }
@@ -659,6 +675,7 @@ impl SessionTab {
         if let Some(typed) = typed
             && self.reading
             && self.gallery.is_none()
+            && self.helper_said().is_none()
             && (self.takes_messages(cx) || self.can_go_on(cx))
             && !window.has_focused_input(cx)
         {
@@ -811,6 +828,8 @@ impl SessionTab {
                 self.offer(cx);
                 self.keep_up(cx);
                 self.seen_ms = now_ms();
+                self.work.is_stale = true;
+                self.work.since_ms = self.job(cx).map_or(self.seen_ms, |_| 0);
                 self.direct.left = self.direct.left.filter(|_| self._waking.is_some());
                 self.rest(cx);
             }
@@ -876,6 +895,7 @@ impl SessionTab {
                     0
                 };
                 self.note_run(window, cx);
+                self.work.is_stale = true;
                 self.disconnect(cx);
                 self.give_back(window, cx);
                 self.hub.read(cx).indexer.refresh();
@@ -952,7 +972,7 @@ impl SessionTab {
                 cx,
             );
             self.show_keys(cx);
-            if self.reading {
+            if self.is_watched() {
                 self.read(cx);
             }
             self.keep_up(cx);
@@ -985,6 +1005,7 @@ impl SessionTab {
         }
         let has_rested = |since: Instant| since.elapsed() < READ_OUT_FOR;
         let answer = self.conversation.answer();
+        let answer = answer.filter(|_| self.helper_said().is_none());
         let answer = answer.filter(|_| self.rested.is_some_and(has_rested));
         answer.unwrap_or_default().to_owned()
     }
@@ -1017,8 +1038,9 @@ impl SessionTab {
 
     fn keep_up(&mut self, cx: &mut Context<Self>) {
         let here = self.is_running(cx) || self.activity(cx).is_some();
-        let is_quiet =
-            (!self.reading || self.is_out_of_sight) && self.awaits.is_none() && !self.is_unnamed();
+        let is_quiet = (!self.is_watched() || self.is_out_of_sight)
+            && self.awaits.is_none()
+            && !self.is_unnamed();
         if !self.shown || !here || is_quiet {
             self._keeping_up = None;
         } else if self._keeping_up.is_none() {
@@ -1073,10 +1095,14 @@ impl SessionTab {
                 None => indexer.refresh(),
             }
         }
-        if self.reading && self._reading.is_none() {
-            self.read_again(cx);
+        if self.is_watched() {
+            self.look_at_work(cx);
+            if self._reading.is_none() {
+                self.read_again(cx);
+            }
         }
         self.keep_up(cx);
+        self.tell_hub(cx);
     }
 
     fn read_again(&mut self, cx: &mut Context<Self>) {
@@ -1093,7 +1119,8 @@ impl SessionTab {
         self.composer
             .update(cx, |composer, cx| composer.propose(None, cx));
         self.part = None;
-        self.gallery = None;
+        self.work = Work::default();
+        self.work.since_ms = now_ms();
         self.search = None;
         self.rested = None;
         self.read_ms = None;
@@ -1103,6 +1130,7 @@ impl SessionTab {
     }
 
     fn show_anew(&mut self) {
+        self.gallery = None;
         self.opened.clear();
         self.unfolded.clear();
         (self.seen, self.reached) = (None, None);
@@ -1176,9 +1204,8 @@ impl SessionTab {
                 if this.transcript(cx).is_none_or(|(_, now, _)| now != path) {
                     return this.read_again(cx);
                 }
-                let same = read.as_ref().is_ok_and(|read| {
-                    read.entries.is_empty() && read.outcomes.is_empty() && !read.from_the_start
-                }) && !this.conversation.is_live();
+                let same = read.as_ref().is_ok_and(|read| !read.has_news())
+                    && !this.conversation.is_live();
                 match read {
                     Ok(read) if same => this.read_to = Some((path, read.read_to)),
                     read => this.take(read, path),
@@ -1202,8 +1229,10 @@ impl SessionTab {
                 let is_new = transcript.from_the_start;
                 self.read_to = Some((path, transcript.read_to));
                 self.conversation.take(transcript);
+                self.work.is_stale = true;
                 self.settle_turn();
                 if is_new {
+                    self.work.logs.clear();
                     self.show_anew();
                 } else {
                     self.arrange();
@@ -1269,6 +1298,7 @@ impl SessionTab {
             return;
         }
         self.awaits = None;
+        self.leave_helper();
         if self.has_taken_over() {
             return self.go_back(cx);
         }
@@ -1616,7 +1646,6 @@ impl Render for SessionTab {
         let way_down = self.way_down(window, cx);
         let ink = ink(cx);
         let asking = self.asking();
-        let is_alone = asking.len() == 1;
         let is_low = window.viewport_size().height < px(640.);
         let talk = self.talk(cx);
         let nap = self.nap(cx);
@@ -1648,7 +1677,14 @@ impl Render for SessionTab {
                     .on_scroll(cx.listener(move |this, _, _, cx| ends(this, cx)))
                     .capture_any_mouse_down(cx.listener(move |this, _, _, cx| ends(this, cx)))
             })
-            .on_key_down(cx.listener(Self::type_into_box))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.helper_said().is_some() {
+                    cx.stop_propagation();
+                    this.close_helper(window, cx);
+                } else {
+                    this.type_into_box(event, window, cx);
+                }
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let is_covered = this.composer.read(cx).is_choosing() || this.gallery.is_some();
                 let key = match event.keystroke.key.as_str() {
@@ -1697,11 +1733,12 @@ impl Render for SessionTab {
             .child({
                 let main = v_flex().flex_1().min_w_0().h_full().map(|this| {
                     if self.reading {
+                        let this = this.children(self.helper_bar(cx));
                         if self.said().entries.is_empty() {
                             return this.child(empty(
                                 IconName::MessageSquareText,
                                 "Nothing said yet",
-                                if self.takes_messages(cx) {
+                                if self.takes_messages(cx) && self.helper_said().is_none() {
                                     "Write the first message below."
                                 } else {
                                     "The conversation appears here once there is one."
@@ -1712,7 +1749,7 @@ impl Render for SessionTab {
                         }
                         return this
                             .children(self.search_bar(cx))
-                            .when(self.said().truncated || self.part.is_some(), |this| {
+                            .when(self.said().truncated || self.shows_part(), |this| {
                                 this.child(
                                     h_flex()
                                         .px_4()
@@ -1720,12 +1757,12 @@ impl Render for SessionTab {
                                         .gap_2()
                                         .text_size(px(13.))
                                         .text_color(ink.muted)
-                                        .child(if self.part.is_some() {
+                                        .child(if self.shows_part() {
                                             "Showing part of a long session"
                                         } else {
                                             "Showing the latest part of a long session"
                                         })
-                                        .when(self.part.is_some(), |this| {
+                                        .when(self.shows_part(), |this| {
                                             this.child(
                                                 div()
                                                     .id("latest")
@@ -1779,7 +1816,8 @@ impl Render for SessionTab {
                             .child(details)
                     }))
             })
-            .when(!asking.is_empty(), |this| {
+            .when_some(asking.first(), |this, card| {
+                let more = asking.len() - 1;
                 this.child(
                     v_flex()
                         .id("requests")
@@ -1789,12 +1827,18 @@ impl Render for SessionTab {
                         .border_t_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.surface)
-                        .children(asking.into_iter().map(|card| {
-                            v_flex()
-                                .min_h_0()
-                                .when(!is_alone, |this| this.flex_shrink_0())
-                                .child(card)
-                        })),
+                        .child(v_flex().min_h_0().child(card.clone()))
+                        .when(more > 0, |this| {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_4()
+                                    .pb_3()
+                                    .text_size(self.small())
+                                    .text_color(ink.muted)
+                                    .child(format!("{more} more after this")),
+                            )
+                        }),
                 )
             })
             .children(asks.map(|asks| {
@@ -1932,6 +1976,11 @@ pub(super) mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+    }
+
+    pub fn rests_with(tab: &mut SessionTab, runs: usize) {
+        (tab.agent, tab.program) = (Some(Agent::Claude), None);
+        tab.direct.still_runs = Some(runs);
     }
 
     #[gpui_kit::test]
