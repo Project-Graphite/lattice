@@ -1,3 +1,7 @@
+mod tools;
+
+pub use tools::{Tools, on_inspect, on_tools_key};
+
 use crate::pictures;
 use std::io;
 use wry::{
@@ -6,6 +10,7 @@ use wry::{
 
 pub const OFFICE: &str = "http://office.localhost/";
 pub const TAKES_PICTURES: bool = true;
+pub const DOCKS_TOOLS: bool = true;
 
 pub fn begin() {}
 
