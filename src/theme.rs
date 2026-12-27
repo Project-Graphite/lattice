@@ -480,7 +480,7 @@ mod tests {
                 let source = Source::of(theme, &look);
                 [(&source.dark, "dark"), (&source.light, "light")].map(|(side, mode)| {
                     let mut theme = side.filled(&source.name, mode);
-                    for name in ["yours", "yours_text", "mark", "surface"] {
+                    for name in ["yours", "yours_text", "mark", "surface", "overlay"] {
                         theme[name] = side.hex(&format!("${name}")).into();
                     }
                     theme
@@ -518,6 +518,10 @@ mod tests {
             assert!(contrast(own("yours"), own("yours_text")) >= 4.5, "{name}");
             assert!(contrast(own("yours"), colour("background")) >= 2., "{name}");
             assert!(contrast(own("mark"), own("surface")) >= 3., "{name}");
+            assert!(
+                contrast(colour("foreground"), own("overlay")) >= 4.5,
+                "{name}"
+            );
             for behind in ["background", "sidebar.background", "popover.background"] {
                 for words in ["foreground", "muted.foreground", "link"] {
                     let contrast = contrast(colour(words), colour(behind));
@@ -630,6 +634,7 @@ mod tests {
                 let of = |name: &str| made.hex(&format!("${name}"));
                 for (words, behind, least) in [
                     ("text", "raised", 7.),
+                    ("text", "overlay", 4.5),
                     ("muted", "raised", 4.5),
                     ("faint", "surface", 4.5),
                     ("link", "raised", 4.5),

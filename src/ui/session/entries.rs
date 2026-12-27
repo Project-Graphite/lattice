@@ -1,5 +1,6 @@
 use super::SessionTab;
 use super::code::Shape;
+use super::diagram::MERMAID;
 use super::finding::Search;
 use crate::agents::conversation::{Conversation, State};
 use crate::agents::edits::Kind;
@@ -498,6 +499,8 @@ impl SessionTab {
         let wide = self.wide().when(sought, |this| {
             this.rounded(corner(8.)).bg(ink.selection.opacity(0.6))
         });
+        let draws = state != Some(State::Open)
+            && matches!(self.said().entries.get(index), Some(Entry::Reply(text)) if text.contains(MERMAID));
         let markdown = |text: &String| {
             let (hub, folder) = (self.hub.clone(), self.cwd.clone());
             let key = self.key(index);
@@ -506,7 +509,10 @@ impl SessionTab {
                 .style(TextViewStyle::default().code_block(self.code_style(&key)))
                 .selectable(true)
                 .stream_fade(state == Some(State::Open) && self.is_going_on())
-                .code_block_actions(self.code_tools(key, at, cx))
+                .code_block_actions(self.code_tools(key, at, draws, cx))
+                .when(draws, |view| {
+                    view.markdown_extensions(self.drawn_blocks(at, cx))
+                })
                 .on_link_click(move |link, _, _, cx| {
                     let open = open_link(link, folder.as_deref());
                     hub.open(open, cx);

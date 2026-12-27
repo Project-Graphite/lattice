@@ -176,6 +176,7 @@ pub fn ending(format: ImageFormat) -> &'static str {
         ImageFormat::Jpeg => "jpg",
         ImageFormat::Gif => "gif",
         ImageFormat::Webp => "webp",
+        ImageFormat::Svg => "svg",
         _ => "png",
     }
 }

@@ -1,15 +1,19 @@
+use super::diagram::{MERMAID, near};
 use super::entries::copies_code;
 use super::{SessionEvent, SessionTab};
+use crate::theme::corner;
 use crate::ui::request_body::CODE_LINE;
 use crate::ui::tool;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 const LINES_KEPT: f32 = 12.5;
+const TOOL: Pixels = px(20.);
+const BESIDE_CODE: Pixels = px(16.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
@@ -42,12 +46,16 @@ impl SessionTab {
     }
 
     pub(super) fn code_style(&self, key: &str) -> StyleRefinement {
-        let mut style = StyleRefinement::default().text_size(self.small());
+        let is_folded = self.is_shaped(key, Shape::Folded);
+        let tools = if is_folded { TOOL * 2. } else { TOOL };
+        let mut style = StyleRefinement::default()
+            .text_size(self.small())
+            .pr(BESIDE_CODE + tools);
         if self.is_shaped(key, Shape::Unwrapped) {
-            style = style.whitespace_nowrap();
+            style = style.whitespace_nowrap().pt(BESIDE_CODE + TOOL);
             style.overflow.x = Some(Overflow::Scroll);
         }
-        if self.is_shaped(key, Shape::Folded) {
+        if is_folded {
             style = style.max_h(self.small() * (CODE_LINE * LINES_KEPT));
             style.overflow.y = Some(Overflow::Hidden);
         }
@@ -68,13 +76,16 @@ impl SessionTab {
         &self,
         key: String,
         at: usize,
+        draws: bool,
         cx: &Context<Self>,
     ) -> impl Fn(&CodeBlock, &mut Window, &mut App) -> Div + use<> {
         let this = cx.weak_entity();
         let is_unwrapped = self.is_shaped(&key, Shape::Unwrapped);
         let is_folded = self.is_shaped(&key, Shape::Folded);
-        move |block, _, _| {
+        move |block, window, cx| {
             let code = block.code();
+            let is_drawn =
+                draws && block.lang().as_deref() == Some(MERMAID) && near(&this, &code, window, cx);
             let is_long = code.lines().count() > LINES_KEPT as usize;
             let is_wide = code.lines().any(|line| line.chars().count() > 90);
             let shapes = |button: Button, shape: Shape| {
@@ -84,16 +95,28 @@ impl SessionTab {
                         .ok();
                 })
             };
-            let on_hover = |button: Button| {
-                div()
-                    .invisible()
-                    .group_hover("said", |style| style.visible())
-                    .child(button)
+            let fold = is_long.then(|| {
+                let (glyph, tip) = match is_folded {
+                    true => (IconName::UnfoldVertical, "Show all code"),
+                    false => (IconName::FoldVertical, "Fold long code"),
+                };
+                shapes(tool("fold-code", glyph, tip), Shape::Folded)
+            });
+            let (always, on_hover) = match is_folded {
+                true => (fold, None),
+                false => (None, fold),
             };
-            h_flex()
+            let on_hover = h_flex()
+                .absolute()
+                .top_0()
+                .right_full()
+                .rounded(corner(6.))
+                .bg(cx.theme().muted)
+                .invisible()
+                .group_hover("said", |style| style.visible())
                 .when(is_command(block.lang().as_deref()), |tools| {
                     let (this, code) = (this.clone(), code.clone());
-                    tools.child(on_hover(
+                    tools.child(
                         tool(
                             "insert-code",
                             IconName::SquareTerminal,
@@ -103,7 +126,7 @@ impl SessionTab {
                             this.update(cx, |_, cx| cx.emit(SessionEvent::Insert(code.clone())))
                                 .ok();
                         }),
-                    ))
+                    )
                 })
                 .when(is_wide, |tools| {
                     let tip = match is_unwrapped {
@@ -111,19 +134,24 @@ impl SessionTab {
                         false => "Keep long lines on one line",
                     };
                     let wrap = tool("wrap-code", IconName::TextWrap, tip);
-                    tools.child(on_hover(shapes(wrap, Shape::Unwrapped)))
+                    tools.child(shapes(wrap, Shape::Unwrapped))
                 })
-                .when(is_long, |tools| {
-                    let (glyph, tip) = match is_folded {
-                        true => (IconName::UnfoldVertical, "Show all code"),
-                        false => (IconName::FoldVertical, "Fold long code"),
-                    };
-                    let fold = shapes(tool("fold-code", glyph, tip), Shape::Folded);
-                    match is_folded {
-                        true => tools.child(fold),
-                        false => tools.child(on_hover(fold)),
-                    }
-                })
+                .children(on_hover)
+                .when(is_drawn, |tools| {
+                    let (this, code) = (this.clone(), code.clone());
+                    tools.child(
+                        tool("show-picture", IconName::Image, "Show the picture").on_click(
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| this.turn_diagram(&code, at, true, cx))
+                                    .ok();
+                            },
+                        ),
+                    )
+                });
+            h_flex()
+                .relative()
+                .child(on_hover)
+                .children(always)
                 .child(copies_code(code.to_string()))
         }
     }
@@ -167,6 +195,30 @@ mod tests {
             assert!(tab.code_style("#2").overflow.x.is_none());
         });
         drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn code_ends_before_the_buttons_that_always_show(cx: &mut TestAppContext) {
+        let told = Told::new("code-room", cx);
+        let hub = told.hub.clone();
+        let tab = told
+            .cx
+            .update(|window, cx| cx.new(|cx| SessionTab::past(hub, "gate".to_owned(), window, cx)));
+        tab.update(told.cx, |tab, cx| {
+            let room = |tab: &SessionTab| {
+                let padding = tab.code_style("#1").padding;
+                (padding.right, padding.top)
+            };
+            let one = BESIDE_CODE + TOOL;
+            assert_eq!(room(tab), (Some(one.into()), None));
+            tab.reshape("#1", 0, Shape::Folded, cx);
+            assert_eq!(room(tab), (Some((one + TOOL).into()), None));
+            tab.reshape("#1", 0, Shape::Folded, cx);
+            tab.reshape("#1", 0, Shape::Unwrapped, cx);
+            assert_eq!(room(tab), (Some(one.into()), Some(one.into())));
+        });
+        drop(tab);
         told.end();
     }
 }

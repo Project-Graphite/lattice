@@ -45,6 +45,7 @@ mod aside;
 mod back;
 mod cards;
 mod code;
+mod diagram;
 mod entries;
 mod finding;
 mod gallery;
@@ -64,6 +65,7 @@ pub use link::Notice;
 use answers::Answers;
 use aside::Aside;
 use back::Back;
+use diagram::Diagrams;
 use entries::{Row, Unfolded};
 use finding::Search;
 use gallery::Gallery;
@@ -136,6 +138,7 @@ pub struct SessionTab {
     opened: HashSet<usize>,
     unfolded: Unfolded,
     answers: Answers,
+    diagrams: Diagrams,
     seen: Option<usize>,
     arrived: Arrivals,
     unfolding: Arrivals,
@@ -242,6 +245,7 @@ impl SessionTab {
             opened: HashSet::new(),
             unfolded: Unfolded::default(),
             answers: Answers::default(),
+            diagrams: Diagrams::default(),
             seen: None,
             arrived: Arrivals::default(),
             unfolding: Arrivals::default(),

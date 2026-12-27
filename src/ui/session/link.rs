@@ -597,6 +597,7 @@ impl SessionTab {
     }
 
     pub(super) fn let_go(&mut self, cx: &mut App) {
+        self.diagrams.let_go(cx);
         let is_asleep = self.is_asleep(cx);
         let direct = &mut self.direct;
         let Some(id) = self

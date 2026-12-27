@@ -695,6 +695,8 @@ pub(super) mod tests {
         now(&mut told, Activity::Finished, 7);
         assert_eq!(waiting(&mut told), 0);
         assert_eq!(say(&mut told, "late"), Err(NOT_HERE.to_owned()));
+        drop(terminal);
+        told.end();
     }
 
     #[gpui_kit::test]
@@ -730,6 +732,8 @@ pub(super) mod tests {
             assert_eq!(hub.waiting_for("b").next().unwrap(), "second");
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop(terminal);
+        told.end();
     }
 
     #[gpui_kit::test]

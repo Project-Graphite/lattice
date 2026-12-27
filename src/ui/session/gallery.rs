@@ -57,10 +57,20 @@ impl SessionTab {
         let Some(at) = pictures.iter().position(|one| Arc::ptr_eq(one, picture)) else {
             return;
         };
+        self.open_large(pictures, at, Arc::new(image_of(picture)), window, cx);
+    }
+
+    pub(super) fn open_large(
+        &mut self,
+        pictures: Vec<Picture>,
+        at: usize,
+        image: Arc<Image>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (hub, folder) = (self.hub.clone(), self.cwd.clone());
         let folder = folder.unwrap_or_else(|| hub.read(cx).paths.home.clone());
         let known = self.unfolded.known_pictures();
-        let image = Arc::new(image_of(picture));
         let scroll = UniformListScrollHandle::new();
         scroll.scroll_to_item(at, ScrollStrategy::Center);
         let gallery = cx.new(|cx| Gallery {
@@ -121,7 +131,7 @@ impl Gallery {
         cx.stop_propagation();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         let (picture, image) = (self.pictures[self.at].clone(), self.image(self.at));
         let name = format!("picture-{}.{}", self.at + 1, ending(image.format));
         let chosen = cx.prompt_for_new_path(&self.folder, Some(&name));
