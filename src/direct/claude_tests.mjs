@@ -44,7 +44,7 @@ function lattice({ role, list, at, ...asked }) {
   if (role === 'tell') heard.push(...list)
   if (role === 'see' && asked.what !== 'board') return { seen: `${asked.what} ${asked.asked.do ?? ''}`.trim(), picture: asked.asked.picture && 'cGx1bQ==' }
   if (role === 'save') return pause(5).then(() => ({ saved: steps.push(`saved ${asked.path}`) }))
-  if (role === 'hear') return new Promise((resolve) => (hears = resolve)).then(() => ({ front: true, stop: false, ...orders.shift() }))
+  if (role === 'hear') return new Promise((resolve) => (orders.length ? resolve() : (hears = resolve))).then(() => ({ front: true, stop: false, ...orders.shift() }))
   if (role === 'ask' || role === 'hold') {
     const answer = new Promise((resolve) => open.set(at, resolve))
     if (role === 'ask') asks.push({ at, ...asked, answer: (given) => open.get(at)(given) })
