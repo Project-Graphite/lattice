@@ -51,6 +51,10 @@ impl Terminal {
         }
     }
 
+    pub fn last_ended(&self) -> Option<u32> {
+        self.tags.last()
+    }
+
     pub fn can_run(&self) -> bool {
         self.exit_code.is_none()
             && !self.in_full_screen()

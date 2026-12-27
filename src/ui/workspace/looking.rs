@@ -10,7 +10,7 @@ use std::path::Path;
 
 const MOST_COMMANDS: usize = 10;
 const MOST_PROBLEMS: usize = 100;
-const LINES_TOLD: usize = 80;
+pub(super) const LINES_TOLD: usize = 80;
 const SEVERITIES: [&str; 3] = ["error", "warning", "note"];
 
 fn or_else(said: Vec<String>, between: &str, nothing: &str) -> String {
@@ -22,7 +22,7 @@ fn or_else(said: Vec<String>, between: &str, nothing: &str) -> String {
 }
 
 impl Workspace {
-    fn tab_of_session(&self, session: &Entity<SessionTab>) -> Option<u64> {
+    pub(super) fn tab_of_session(&self, session: &Entity<SessionTab>) -> Option<u64> {
         let is_it = |view: &View| matches!(view, View::Session(view) if view == session);
         Some(self.tabs.iter().find(|tab| is_it(&tab.view))?.id)
     }
@@ -31,7 +31,7 @@ impl Workspace {
         self.tab_of_session(session).is_some()
     }
 
-    fn held_beside(&self, own: u64) -> Option<Vec<u64>> {
+    pub(super) fn held_beside(&self, own: u64) -> Option<Vec<u64>> {
         let lead = self.lead_of(self.space_of(own)?);
         let family = (0..self.spaces.len()).filter(|&at| self.lead_of(at) == lead);
         Some(family.flat_map(|at| self.tabs_of(at)).collect())
@@ -48,7 +48,7 @@ impl Workspace {
             .collect()
     }
 
-    pub fn visit_page(
+    pub(super) fn visit_page(
         &mut self,
         session: &Entity<SessionTab>,
         asked: PageAsk,
@@ -138,7 +138,11 @@ impl Workspace {
                     let folder = view.folder(cx).map(|folder| wsl::shown(&folder));
                     let folder = folder.map(|folder| format!(" in {folder}"));
                     let folder = folder.unwrap_or_default();
-                    Some(format!("# {}{folder}\n\n{ran}", view.title(cx)))
+                    Some(format!(
+                        "# {}{folder} (terminal {})\n\n{ran}",
+                        view.title(cx),
+                        tab.id
+                    ))
                 });
                 or_else(
                     told.collect(),
@@ -183,7 +187,7 @@ impl Workspace {
                     "Nothing else is open in this workspace",
                 )
             }
-            Surrounding::Page(_) => return None,
+            Surrounding::Page(_) | Surrounding::Terminal(_) => return None,
             Surrounding::Problems(file) => {
                 let mut own = self.spaces[lead].folders.clone();
                 if own.is_empty() {

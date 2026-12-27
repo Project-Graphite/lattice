@@ -18,6 +18,7 @@ pub mod packing;
 mod rules;
 mod running;
 pub mod saved;
+mod serving;
 #[cfg(test)]
 mod session_tests;
 mod spaces;

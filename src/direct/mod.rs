@@ -119,6 +119,16 @@ pub enum Surrounding {
     Tabs,
     Problems(Option<String>),
     Page(PageAsk),
+    Terminal(TerminalAsk),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerminalAsk {
+    pub what: String,
+    pub text: String,
+    pub terminal: Option<u64>,
+    pub folder: Option<String>,
+    pub wait: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

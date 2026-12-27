@@ -1,6 +1,6 @@
 use super::{
-    Answer, Asked, Event, Offer, Offers, PageAct, PageAsk, Status, Surrounding, codex, list, offer,
-    text,
+    Answer, Asked, Event, Offer, Offers, PageAct, PageAsk, Status, Surrounding, TerminalAsk, codex,
+    list, offer, text,
 };
 use crate::agents::proposal;
 use crate::agents::steps::{Ending, Step};
@@ -358,8 +358,18 @@ pub fn surrounding(said: &Value) -> Surrounding {
             Surrounding::Terminals(said["commands"].as_u64().unwrap_or(3) as usize)
         }
         Some("open_tabs") => Surrounding::Tabs,
+        Some("use_terminal") => {
+            let asked = &said["asked"];
+            Surrounding::Terminal(TerminalAsk {
+                what: text(&asked["do"]),
+                text: text(&asked["text"]),
+                terminal: asked["terminal"].as_u64(),
+                folder: asked["folder"].as_str().map(str::to_owned),
+                wait: asked["wait"].as_u64(),
+            })
+        }
         Some("read_page" | "use_page") => {
-            let asked = &said["page"];
+            let asked = &said["asked"];
             Surrounding::Page(PageAsk {
                 page: asked["page"].as_u64(),
                 part: asked["part"].as_u64().unwrap_or(1).max(1) as usize,
@@ -704,16 +714,26 @@ mod tests {
             Surrounding::Tabs
         );
         assert_eq!(
-            surrounding(&json!({"what": "read_page", "page": {"picture": true}})),
+            surrounding(&json!({"what": "read_page", "asked": {"picture": true}})),
             Surrounding::Page(PageAsk {
                 part: 1,
                 picture: true,
                 ..PageAsk::default()
             })
         );
+        let ran = json!({"do": "run", "text": "npm run dev", "folder": "app"});
+        assert_eq!(
+            surrounding(&json!({"what": "use_terminal", "asked": ran})),
+            Surrounding::Terminal(TerminalAsk {
+                what: "run".to_owned(),
+                text: "npm run dev".to_owned(),
+                folder: Some("app".to_owned()),
+                ..TerminalAsk::default()
+            })
+        );
         let typed = json!({"page": 4, "do": "type", "at": 9, "text": "Plum", "enter": true});
         assert_eq!(
-            surrounding(&json!({"what": "use_page", "page": typed})),
+            surrounding(&json!({"what": "use_page", "asked": typed})),
             Surrounding::Page(PageAsk {
                 page: Some(4),
                 part: 1,

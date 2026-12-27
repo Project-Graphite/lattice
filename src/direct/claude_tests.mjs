@@ -15,6 +15,13 @@ const orders = []
 const steps = []
 const tools = []
 const boards = []
+const rules = {
+  'PowerShell npm run dev': { decision: 'allow' },
+  'Bash npm run dev': { decision: 'allow' },
+  'Bash npm test': { decision: 'allow' },
+  'Bash git push': { decision: 'deny', reason: 'Not that one' },
+}
+let shells = ['PowerShell', 'Read', 'Bash']
 const open = new Map()
 let key = ''
 let folder = '/orchard'
@@ -35,7 +42,7 @@ async function until(what) {
 
 function lattice({ role, list, at, ...asked }) {
   if (role === 'tell') heard.push(...list)
-  if (role === 'see' && asked.what !== 'board') return { seen: `${asked.what} ${asked.page.do ?? ''}`.trim(), picture: asked.page.picture && 'cGx1bQ==' }
+  if (role === 'see' && asked.what !== 'board') return { seen: `${asked.what} ${asked.asked.do ?? ''}`.trim(), picture: asked.asked.picture && 'cGx1bQ==' }
   if (role === 'save') return pause(5).then(() => ({ saved: steps.push(`saved ${asked.path}`) }))
   if (role === 'hear') return new Promise((resolve) => (hears = resolve)).then(() => ({ front: true, stop: false, ...orders.shift() }))
   if (role === 'ask' || role === 'hold') {
@@ -69,7 +76,11 @@ const $ = {
     usage: async () => ({ context: { tokens: 1, window: 2 } }),
   },
   command: { list: async () => [] },
-  tool: { register: async (tool) => tools.push(tool) },
+  tool: {
+    register: async (tool) => tools.push(tool),
+    list: async () => shells.map((name) => ({ name })),
+    check: async ({ tool, input }) => rules[`${tool} ${input.command}`] ?? { decision: 'ask', reason: 'No rule' },
+  },
   clock: { sleep: () => pause(0) },
   http: {
     fetch: async (_, { body }) => {
@@ -307,11 +318,24 @@ await until(() => plans.length === 2)
 assert.deepEqual(plans, [undefined, 'Oil it first'])
 
 await until(() => tools.some(({ name }) => name === 'use_page'))
-assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_page'])
+assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_terminal', 'use_page'])
 const sees = (what, input) => fire('tool.run', { tool: `mcp__lattice__${what}`, ...input }, async () => ({}))
 assert.deepEqual(await sees('use_page', { do: 'click', at: 4 }), { result: 'use_page click' })
 const pictured = await sees('read_page', { picture: true })
 assert.deepEqual(pictured.content.map(({ type, source }) => [type, source?.data]), [['text', undefined], ['image', 'cGx1bQ==']])
+
+const types = (text, verdict = { decision: 'ask' }, what = 'run') =>
+  fire('tool.check', { tool: 'mcp__lattice__use_terminal', input: { do: what, text }, tool_use_id: 'n' }, async () => verdict)
+const [passes, allows, declines] = ['ask', 'allow', 'deny'].map((decision) => ({ decision }))
+assert.deepEqual(await types('npm run dev'), allows)
+assert.deepEqual(await types('npm test'), passes)
+assert.deepEqual(await types('npm test', allows), { decision: 'ask', reason: 'No rule' })
+assert.deepEqual(await types('npm test', { ...allows, rule: 'mcp__lattice__use_terminal' }), { ...allows, rule: 'mcp__lattice__use_terminal' })
+assert.deepEqual(await types('npm run dev', passes, 'type'), passes)
+assert.deepEqual(await types('npm run dev', declines), declines)
+for (const what of ['run', 'type']) assert.equal((await types('git push', allows, what)).reason, 'Not that one')
+shells = ['Read']
+assert.equal((await types('npm run dev', allows)).decision, 'deny')
 
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
@@ -319,7 +343,7 @@ await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && 
 const named = 'mcp__lattice__board'
 assert.deepEqual(
   tools.filter(({ isDeferred }) => isDeferred === false).map(({ name }) => name),
-  ['board'],
+  ['use_terminal', 'board'],
 )
 for (const { whenToUse, searchHint } of tools) assert.ok(whenToUse.length <= 400 && searchHint.length <= 256)
 assert.equal(await check({ action: 'show' }, { tool: named }), 'allow')
