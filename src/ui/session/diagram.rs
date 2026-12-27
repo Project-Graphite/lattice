@@ -580,7 +580,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_diagram_that_failed_is_drawn_again_in_another_look(cx: &mut TestAppContext) {
-        let wide = format!("sequenceDiagram\n    A->>B: {}", vec!["plum"; 90].join(" "));
+        let wide = format!("sequenceDiagram\n    A->>B: {}", vec!["plum"; 60].join(" "));
         let (mut told, tab) = answered("diagram-again", [], cx);
         let write = |larger: f32, told: &mut Told| {
             told.hub.update(told.cx, |hub, cx| {
@@ -589,7 +589,7 @@ mod tests {
             });
             told.cx.run_until_parked();
         };
-        write(8., &mut told);
+        write(25., &mut told);
         tab.update(told.cx, |tab, cx| {
             let answer = Entry::Reply(block(MERMAID, &wide));
             tab.conversation.entries.push(answer);
@@ -602,7 +602,7 @@ mod tests {
                 known.any(|diagram| diagram.refused.is_some())
             })
         });
-        write(-8., &mut told);
+        write(-25., &mut told);
         told.until(|cx| tab.read_with(cx, |tab, _| picture(tab, &wide).is_some()));
         end(told, tab);
     }
