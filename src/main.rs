@@ -51,6 +51,7 @@ mod panes;
 mod pictures;
 #[cfg_attr(target_os = "linux", path = "linux/pipe.rs")]
 mod pipe;
+mod playwright;
 mod remote;
 mod risk;
 mod scopes;

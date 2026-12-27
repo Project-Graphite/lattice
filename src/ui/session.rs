@@ -833,6 +833,7 @@ impl SessionTab {
             }
             bridge = self.offer_a_bridge(&mut launch, cx);
             told = self.listen_to_terminal(&mut launch, cx);
+            self.let_playwright_in(&mut launch, cx);
             let settings = self.hub.read(cx).settings.clone();
             Terminal::open(launch, &settings, cx)
                 .map_err(|error| format!("The terminal could not start: {error}"))

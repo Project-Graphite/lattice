@@ -2,7 +2,7 @@ mod extensions;
 mod tools;
 
 pub use extensions::extend;
-pub use tools::{Tools, on_inspect, on_tools_key, run, shoot};
+pub use tools::{Tools, on_inspect, on_tools_key, run, shoot, target};
 
 use crate::pictures;
 use std::io;
@@ -14,6 +14,8 @@ pub const OFFICE: &str = "http://office.localhost/";
 pub const TAKES_PICTURES: bool = true;
 pub const DOCKS_TOOLS: bool = true;
 pub const TAKES_EXTENSIONS: bool = true;
+pub const TAKES_PLAYWRIGHT: bool = true;
+const DRIVEN: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=0";
 
 pub fn begin() {}
 
@@ -25,6 +27,10 @@ pub fn prepared(builder: WebViewBuilder, theme: Theme) -> WebViewBuilder {
     builder
         .with_theme(theme)
         .with_browser_accelerator_keys(true)
+}
+
+pub fn driven(builder: WebViewBuilder) -> WebViewBuilder {
+    builder.with_additional_browser_args(DRIVEN)
 }
 
 pub fn rest(view: &WebView, resting: bool) -> wry::Result<()> {

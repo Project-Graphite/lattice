@@ -18,6 +18,7 @@ A line you leave out has its usual value, and Lattice adds it again the next tim
 | Setting | Usual value | What it does |
 | --- | --- | --- |
 | `reuse_preview_tabs` | `true` | Files, diffs, past sessions and links you only look at share one tab |
+| `playwright_in_tabs` | `true` | The pages of Playwright's MCP server open in Lattice, in a layout of their own, when Claude Code in Lattice uses it. Counts for sessions you start afterwards. Windows only |
 | `terminal_history` | `5000` | How many lines a terminal remembers after they scroll away. More lines use more memory |
 | `editor.indent_guides` | `true` | Thin lines that show how far the text is indented |
 | `editor.sticky_headers` | `true` | The function or class you are in stays at the top while you scroll |

@@ -37,7 +37,7 @@ impl Workspace {
         Some(family.flat_map(|at| self.tabs_of(at)).collect())
     }
 
-    fn pages_beside(&self, own: u64, cx: &App) -> Vec<(u64, Entity<WebTab>)> {
+    pub(super) fn pages_beside(&self, own: u64, cx: &App) -> Vec<(u64, Entity<WebTab>)> {
         let held = self.held_beside(own).unwrap_or_default();
         let beside = self.tabs.iter().filter(|tab| held.contains(&tab.id));
         beside
