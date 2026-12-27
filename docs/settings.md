@@ -81,7 +81,7 @@ Beacon keeps two times in its own file, `config.json` in `%LOCALAPPDATA%\Beacon`
 | `keep_closed` | `false` | Closing the tab of an agent at work, or of one that started something that still runs, keeps it running without asking, until you close Lattice |
 | `keep_awake` | `false` | Keeps the PC from going to sleep by itself while an agent works or something it started still runs. The screen can still turn off |
 | `sleep_after` | `"hour"` | How long a Claude Code session is idle before Lattice ends its program and keeps its tab: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. It needs `live_view`, and a session with work or a wake-up of its own ahead stays awake |
-| `companions` | `"nobody"` | Who walks along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the agents of the round table, `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
+| `companions` | `"nobody"` | Who walks along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the agents of the round table, `"bears"`, `"pups"`, `"cats"` or `"mixed"`. You can pick them up and throw them |
 | `notify_needs_you` | `true` | A notification when a session needs you |
 | `notify_finished` | `false` | A notification when a session finishes |
 | `sounds` | `false` | Notifications make a sound |
