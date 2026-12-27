@@ -1,3 +1,4 @@
+mod agent;
 mod bars;
 mod extensions;
 mod pages;
@@ -11,6 +12,8 @@ use crate::engine;
 use crate::frame::Frame;
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
+use agent::Guests;
+pub use agent::{Guest, Told, address};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -119,6 +122,7 @@ pub struct WebTab {
     download: Option<Download>,
     downloads: usize,
     last_window: Option<Instant>,
+    guests: Guests,
     said: Mailbox<Said>,
     _listening: Task<()>,
     _subscriptions: [Subscription; 3],
@@ -212,6 +216,7 @@ impl WebTab {
             download: None,
             downloads: 0,
             last_window: None,
+            guests: Guests::default(),
             said,
         }
     }
@@ -343,6 +348,14 @@ impl WebTab {
     }
 
     pub fn go(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.view.is_some();
+        self.leave_for(url, window, cx);
+        if was_open {
+            self.with_view(cx, |view| view.focus());
+        }
+    }
+
+    fn leave_for(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.browsed = true;
         self.url = url.clone();
         self.title = None;
@@ -351,11 +364,9 @@ impl WebTab {
         self.stop_suggesting(cx);
         if self.view.is_none() {
             self.build(window, cx);
+            self.cover(cx);
         } else {
-            self.with_view(cx, |view| {
-                view.load_url(&url);
-                view.focus()
-            });
+            self.with_view(cx, |view| view.raw().load_url(&url));
         }
         cx.emit(WebEvent::Changed);
         cx.notify();
@@ -591,6 +602,7 @@ impl Render for WebTab {
                                 ),
                             ),
                     )
+                    .children(self.guest_chip(cx))
                     .when(self.private, |this| {
                         this.child(
                             h_flex()

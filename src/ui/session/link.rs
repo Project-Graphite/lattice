@@ -890,6 +890,29 @@ impl SessionTab {
         let (tab, hub) = (cx.entity(), self.hub.clone());
         cx.defer(move |cx| {
             let screens = hub.read(cx).screens.all().iter();
+            if let Surrounding::Page(asked) = &what
+                && let Some(screen) = screens.clone().find(|screen| {
+                    let workspace = screen.workspace.upgrade();
+                    workspace.is_some_and(|workspace| workspace.read(cx).has(&tab))
+                })
+            {
+                let (screen, asked) = (screen.clone(), asked.clone());
+                screen.update(cx, move |workspace, window, cx| {
+                    let told = workspace.visit_page(&tab, asked, window, cx);
+                    cx.spawn(async move |_, cx| {
+                        let told = told.await;
+                        tab.update(cx, |tab, _| {
+                            tab.tell_agent(Command::Seen {
+                                key,
+                                seen: told.text,
+                                picture: told.picture,
+                            });
+                        });
+                    })
+                    .detach();
+                });
+                return;
+            }
             let seen = screens
                 .filter_map(|screen| screen.workspace.upgrade())
                 .find_map(|workspace| workspace.read(cx).seen_from(&tab, &what, cx));
@@ -898,6 +921,7 @@ impl SessionTab {
                 seen: seen.unwrap_or_else(|| {
                     "The tab of this conversation is closed in Lattice, so nothing is open beside it".to_owned()
                 }),
+                picture: None,
             });
         });
     }

@@ -1,7 +1,9 @@
 use super::saved::home_of;
 use super::{View, Workspace};
-use crate::direct::Surrounding;
+use crate::direct::{PageAsk, Surrounding};
+use crate::ui::Open;
 use crate::ui::session::SessionTab;
+use crate::ui::web::{self, Guest, Told, WebTab};
 use crate::wsl;
 use gpui_kit::*;
 use std::path::Path;
@@ -20,17 +22,99 @@ fn or_else(said: Vec<String>, between: &str, nothing: &str) -> String {
 }
 
 impl Workspace {
+    fn tab_of_session(&self, session: &Entity<SessionTab>) -> Option<u64> {
+        let is_it = |view: &View| matches!(view, View::Session(view) if view == session);
+        Some(self.tabs.iter().find(|tab| is_it(&tab.view))?.id)
+    }
+
+    pub fn has(&self, session: &Entity<SessionTab>) -> bool {
+        self.tab_of_session(session).is_some()
+    }
+
+    fn held_beside(&self, own: u64) -> Option<Vec<u64>> {
+        let lead = self.lead_of(self.space_of(own)?);
+        let family = (0..self.spaces.len()).filter(|&at| self.lead_of(at) == lead);
+        Some(family.flat_map(|at| self.tabs_of(at)).collect())
+    }
+
+    fn pages_beside(&self, own: u64, cx: &App) -> Vec<(u64, Entity<WebTab>)> {
+        let held = self.held_beside(own).unwrap_or_default();
+        let beside = self.tabs.iter().filter(|tab| held.contains(&tab.id));
+        beside
+            .filter_map(|tab| match &tab.view {
+                View::Web(view) if !view.read(cx).private => Some((tab.id, view.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn visit_page(
+        &mut self,
+        session: &Entity<SessionTab>,
+        asked: PageAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Told> {
+        match self.page_for(session, asked, window, cx) {
+            Ok(told) => told,
+            Err(problem) => Task::ready(problem.into()),
+        }
+    }
+
+    fn page_for(
+        &mut self,
+        session: &Entity<SessionTab>,
+        mut asked: PageAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Told>, String> {
+        let own = self.tab_of_session(session);
+        let own = own.ok_or("The tab of this conversation is closed in Lattice")?;
+        let guest = Guest {
+            id: session.entity_id(),
+            agent: session.read(cx).agent,
+            name: session.read(cx).title(cx),
+        };
+        if let Some(act) = asked.act.take_if(|act| act.what == "open") {
+            let url = web::address(&act.text.unwrap_or_default())?;
+            let open = Open::Kept(Box::new(Open::Tab {
+                url,
+                private: false,
+            }));
+            let at = self.space_of(own).unwrap_or(self.shown);
+            let id = self.within(at, |this| this.place(open, None, window, cx));
+            asked.page = Some(id.ok_or("Web pages are switched off in Lattice")?);
+            self.remember(cx);
+            cx.notify();
+        }
+        let pages = self.pages_beside(own, cx);
+        let shown = self.shown_tabs(cx);
+        let mut in_front = pages.iter().filter(|(id, _)| shown.contains(id));
+        let found = match asked.page {
+            Some(page) => pages.iter().find(|(id, _)| *id == page),
+            None if pages.len() == 1 => pages.first(),
+            None => in_front.next().filter(|_| in_front.next().is_none()),
+        };
+        let Some((id, page)) = found else {
+            let listed = pages.iter().map(|(id, page)| {
+                let page = page.read(cx);
+                format!("- page {id}: {} {}", page.title(), page.url)
+            });
+            let listed = or_else(listed.collect(), "\n", "None. Private tabs are not told");
+            return Err(format!("Say which page. Open in this workspace:\n{listed}"));
+        };
+        Ok(page.update(cx, |page, cx| page.serve(*id, guest, asked, window, cx)))
+    }
+
     pub fn seen_from(
         &self,
         session: &Entity<SessionTab>,
         surrounding: &Surrounding,
         cx: &App,
     ) -> Option<String> {
-        let is_it = |view: &View| matches!(view, View::Session(view) if view == session);
-        let own = self.tabs.iter().find(|tab| is_it(&tab.view))?.id;
+        let own = self.tab_of_session(session)?;
         let lead = self.lead_of(self.space_of(own)?);
-        let family = (0..self.spaces.len()).filter(|&at| self.lead_of(at) == lead);
-        let held = family.flat_map(|at| self.tabs_of(at)).collect::<Vec<_>>();
+        let held = self.held_beside(own)?;
         let shown = self.shown_tabs(cx);
         let beside = self
             .tabs
@@ -63,7 +147,9 @@ impl Workspace {
                 )
             }
             Surrounding::Tabs => {
-                let told = beside.map(|tab| {
+                let is_private =
+                    |view: &View| matches!(view, View::Web(view) if view.read(cx).private);
+                let told = beside.filter(|tab| !is_private(&tab.view)).map(|tab| {
                     let front = shown.contains(&tab.id).then_some("in front");
                     let (what, more) = match &tab.view {
                         View::File(view) => {
@@ -76,7 +162,13 @@ impl Workspace {
                             let kind = if is_agent { "conversation" } else { "terminal" };
                             (tab.view.title(cx), Some(kind))
                         }
-                        View::Web(_) => (tab.view.title(cx), Some("page")),
+                        View::Web(view) => {
+                            let view = view.read(cx);
+                            (
+                                format!("page {}: {} {}", tab.id, view.title(), view.url),
+                                None,
+                            )
+                        }
                         _ => (tab.view.title(cx), None),
                     };
                     let more = more.into_iter().chain(front).collect::<Vec<_>>();
@@ -91,6 +183,7 @@ impl Workspace {
                     "Nothing else is open in this workspace",
                 )
             }
+            Surrounding::Page(_) => return None,
             Surrounding::Problems(file) => {
                 let mut own = self.spaces[lead].folders.clone();
                 if own.is_empty() {
@@ -146,7 +239,7 @@ impl Workspace {
 mod tests {
     use super::super::spaces::tests::{Rig, pane, run, shut};
     use super::super::*;
-    use crate::direct::Surrounding;
+    use crate::direct::{PageAsk, Surrounding};
     use crate::settings::State;
     use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
@@ -198,6 +291,47 @@ mod tests {
             assert_eq!(this.seen_from(&other, &Surrounding::Tabs, cx), None);
         });
         drop((workspace, session, beside, other));
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_is_told_of_the_pages_beside_it_but_not_of_private_ones(cx: &mut TestAppContext) {
+        let rig = Rig::new("pages", cx);
+        let state = State {
+            panes: pane(vec![rig.file("one/a.md")], 0),
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let (own, session) = run(&workspace, &rig.at("one"), &mut window);
+        let told = workspace.update_in(&mut window, |this, window, cx| {
+            for private in [false, true] {
+                let url = crate::ui::web::START.to_owned();
+                this.place(Open::Tab { url, private }, None, window, cx);
+            }
+            let pages = this.pages_beside(own, cx);
+            assert_eq!(pages.len(), 1);
+            let tabs = this.seen_from(&session, &Surrounding::Tabs, cx).unwrap();
+            let page = format!("- page {}: New tab about:blank", pages[0].0);
+            assert_eq!(
+                tabs.lines()
+                    .filter(|line| line.starts_with("- page "))
+                    .collect::<Vec<_>>(),
+                [page]
+            );
+            let asked = PageAsk {
+                page: Some(pages[0].0 + 1),
+                ..PageAsk::default()
+            };
+            [asked, PageAsk::default()].map(|asked| this.visit_page(&session, asked, window, cx))
+        });
+        let [unknown, blank] = told;
+        let unknown = gpui_kit::block_on(unknown).text;
+        assert!(unknown.starts_with("Say which page. Open in this workspace:\n- page "));
+        let blank = gpui_kit::block_on(blank).text;
+        assert_eq!(blank, "This tab is empty. Go to an address first");
+        drop((workspace, session));
         shut(&mut window);
         rig.remove();
     }

@@ -21,7 +21,7 @@ use std::time::Duration;
 pub const ARG: &str = "--bridge";
 const ANSWERED_WITHIN: Duration = Duration::from_secs(590);
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
-const SEEN_WITHIN: Duration = Duration::from_secs(10);
+const SEEN_WITHIN: Duration = Duration::from_secs(60);
 
 struct Asking {
     at: Value,
@@ -61,7 +61,7 @@ struct Shared {
     is_closed: AtomicBool,
     session: Mutex<Session>,
     asked: Mutex<HashMap<String, Asking>>,
-    sights: Mutex<HashMap<String, Sender<String>>>,
+    sights: Mutex<HashMap<String, Sender<Value>>>,
 }
 
 pub fn open(data: &Path) -> io::Result<(String, Connection)> {
@@ -322,7 +322,7 @@ impl Shared {
         });
         let seen = seen.recv_timeout(SEEN_WITHIN);
         locked(&self.sights).remove(&key);
-        json!({"seen": seen.ok()})
+        seen.unwrap_or_else(|_| json!({}))
     }
 
     fn stand_by(&self, said: &Value) {
@@ -408,9 +408,9 @@ impl Shared {
                 session.retries.push(json!({"id": id, "words": words}));
                 let _ = session.say();
             }
-            Command::Seen { key, seen } => {
+            Command::Seen { key, seen, picture } => {
                 if let Some(sees) = locked(&self.sights).remove(&key) {
-                    let _ = sees.send(seen);
+                    let _ = sees.send(json!({"seen": seen, "picture": picture}));
                 }
             }
             Command::Answer { key, answer } => {
@@ -644,8 +644,9 @@ mod tests {
         connection.tell(Command::Seen {
             key: "5".to_owned(),
             seen: "$ npm test".to_owned(),
+            picture: None,
         });
-        assert_eq!(said(looks), json!({"seen": "$ npm test"}));
+        assert_eq!(said(looks), json!({"seen": "$ npm test", "picture": null}));
         let reads = json!({"role": "see", "at": "9", "what": "board", "action": "read"});
         let draws = say(reads);
         let Event::Draws { key, said: asked } = heard.next() else {
@@ -655,8 +656,9 @@ mod tests {
         connection.tell(Command::Seen {
             key,
             seen: "{}".to_owned(),
+            picture: None,
         });
-        assert_eq!(said(draws), json!({"seen": "{}"}));
+        assert_eq!(said(draws), json!({"seen": "{}", "picture": null}));
         connection.tell(Command::Front(false));
         let hold = |front: bool| say(json!({"role": "hold", "at": front, "front": front}));
         let (here, elsewhere) = (hold(true), hold(false));

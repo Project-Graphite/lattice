@@ -408,7 +408,11 @@ impl SessionTab {
             if has_failed {
                 seen += ". A diagram on it could not be drawn, so its source shows instead. Lattice draws Mermaid flowcharts and sequence diagrams";
             }
-            this.tell_agent(Command::Seen { key, seen });
+            this.tell_agent(Command::Seen {
+                key,
+                seen,
+                picture: None,
+            });
         })
         .detach();
     }

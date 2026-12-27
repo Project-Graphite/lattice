@@ -12,6 +12,7 @@ use crate::agents::steps::{Ending, Step};
 use crate::agents::work::Todo;
 use crate::mailbox::Mailbox;
 use beacon_core::PermissionKind;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -117,6 +118,24 @@ pub enum Surrounding {
     Terminals(usize),
     Tabs,
     Problems(Option<String>),
+    Page(PageAsk),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageAsk {
+    pub page: Option<u64>,
+    pub part: usize,
+    pub picture: bool,
+    pub act: Option<PageAct>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct PageAct {
+    #[serde(rename = "do")]
+    pub what: String,
+    pub at: Option<u64>,
+    pub text: Option<String>,
+    pub enter: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,6 +261,7 @@ pub enum Command {
     Seen {
         key: String,
         seen: String,
+        picture: Option<String>,
     },
     SetUpSandbox {
         as_admin: bool,

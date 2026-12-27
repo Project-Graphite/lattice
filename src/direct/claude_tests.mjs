@@ -35,6 +35,7 @@ async function until(what) {
 
 function lattice({ role, list, at, ...asked }) {
   if (role === 'tell') heard.push(...list)
+  if (role === 'see' && asked.what !== 'board') return { seen: `${asked.what} ${asked.page.do ?? ''}`.trim(), picture: asked.page.picture && 'cGx1bQ==' }
   if (role === 'save') return pause(5).then(() => ({ saved: steps.push(`saved ${asked.path}`) }))
   if (role === 'hear') return new Promise((resolve) => (hears = resolve)).then(() => ({ front: true, stop: false, ...orders.shift() }))
   if (role === 'ask' || role === 'hold') {
@@ -304,6 +305,13 @@ await until(() => asks.length === 12)
 asks[11].answer({ decision: 'deny', reason: 'Oil it first' })
 await until(() => plans.length === 2)
 assert.deepEqual(plans, [undefined, 'Oil it first'])
+
+await until(() => tools.some(({ name }) => name === 'use_page'))
+assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_page'])
+const sees = (what, input) => fire('tool.run', { tool: `mcp__lattice__${what}`, ...input }, async () => ({}))
+assert.deepEqual(await sees('use_page', { do: 'click', at: 4 }), { result: 'use_page click' })
+const pictured = await sees('read_page', { picture: true })
+assert.deepEqual(pictured.content.map(({ type, source }) => [type, source?.data]), [['text', undefined], ['image', 'cGx1bQ==']])
 
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))

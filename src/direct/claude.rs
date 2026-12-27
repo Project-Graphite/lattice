@@ -1,4 +1,7 @@
-use super::{Answer, Asked, Event, Offer, Offers, Status, Surrounding, codex, list, offer, text};
+use super::{
+    Answer, Asked, Event, Offer, Offers, PageAct, PageAsk, Status, Surrounding, codex, list, offer,
+    text,
+};
 use crate::agents::proposal;
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
@@ -355,6 +358,20 @@ pub fn surrounding(said: &Value) -> Surrounding {
             Surrounding::Terminals(said["commands"].as_u64().unwrap_or(3) as usize)
         }
         Some("open_tabs") => Surrounding::Tabs,
+        Some("read_page" | "use_page") => {
+            let asked = &said["page"];
+            Surrounding::Page(PageAsk {
+                page: asked["page"].as_u64(),
+                part: asked["part"].as_u64().unwrap_or(1).max(1) as usize,
+                picture: asked["picture"] == true,
+                act: asked["do"].as_str().map(|what| PageAct {
+                    what: what.to_owned(),
+                    at: asked["at"].as_u64(),
+                    text: asked["text"].as_str().map(str::to_owned),
+                    enter: asked["enter"] == true,
+                }),
+            })
+        }
         _ => Surrounding::Problems(said["file"].as_str().map(str::to_owned)),
     }
 }
@@ -685,6 +702,29 @@ mod tests {
         assert_eq!(
             surrounding(&json!({"what": "open_tabs"})),
             Surrounding::Tabs
+        );
+        assert_eq!(
+            surrounding(&json!({"what": "read_page", "page": {"picture": true}})),
+            Surrounding::Page(PageAsk {
+                part: 1,
+                picture: true,
+                ..PageAsk::default()
+            })
+        );
+        let typed = json!({"page": 4, "do": "type", "at": 9, "text": "Plum", "enter": true});
+        assert_eq!(
+            surrounding(&json!({"what": "use_page", "page": typed})),
+            Surrounding::Page(PageAsk {
+                page: Some(4),
+                part: 1,
+                picture: false,
+                act: Some(PageAct {
+                    what: "type".to_owned(),
+                    at: Some(9),
+                    text: Some("Plum".to_owned()),
+                    enter: true,
+                }),
+            })
         );
         assert_eq!(
             surrounding(&json!({"what": "problems"})),

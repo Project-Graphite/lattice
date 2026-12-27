@@ -1,3 +1,4 @@
+use crate::mailbox::Mailbox;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -289,6 +290,45 @@ fn ask(view: &ICoreWebView2, method: &str, params: &Value, done: impl FnOnce(Val
     if let Err(error) = asked {
         eprintln!("{method} was not asked: {error}");
     }
+}
+
+fn request(
+    view: &WebView,
+    method: &str,
+    params: &Value,
+    answers: Mailbox<Answered>,
+    find: fn(&Value) -> Answered,
+) -> Result<(), String> {
+    call(
+        &view.webview(),
+        "",
+        method,
+        &params.to_string(),
+        move |answered| {
+            answers.send(answered.and_then(|answered| {
+                let answered = serde_json::from_str::<Value>(&answered);
+                find(&answered.map_err(|error| error.to_string())?)
+            }));
+        },
+    )
+    .map_err(|error| error.message())
+}
+
+pub fn run(view: &WebView, script: &str, answers: Mailbox<Answered>) -> Result<(), String> {
+    let asked = json!({ "expression": script, "returnByValue": true, "userGesture": true });
+    request(view, "Runtime.evaluate", &asked, answers, |found| {
+        match found["exceptionDetails"]["exception"]["description"].as_str() {
+            Some(problem) => Err(problem.to_owned()),
+            None => Ok(found["result"]["value"].to_string()),
+        }
+    })
+}
+
+pub fn shoot(view: &WebView, answers: Mailbox<Answered>) -> Result<(), String> {
+    let asked = json!({ "format": "jpeg", "quality": 80 });
+    request(view, "Page.captureScreenshot", &asked, answers, |found| {
+        Ok(found["data"].to_string())
+    })
 }
 
 impl Tools {

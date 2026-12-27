@@ -2,7 +2,7 @@ mod extensions;
 mod tools;
 
 pub use extensions::extend;
-pub use tools::{Tools, on_inspect, on_tools_key};
+pub use tools::{Tools, on_inspect, on_tools_key, run, shoot};
 
 use crate::pictures;
 use std::io;
@@ -33,6 +33,10 @@ pub fn rest(view: &WebView, resting: bool) -> wry::Result<()> {
     } else {
         MemoryUsageLevel::Normal
     })
+}
+
+pub fn wake(view: &WebView, awake: bool) -> Result<(), String> {
+    unsafe { view.controller().SetIsVisible(awake) }.map_err(|error| error.to_string())
 }
 
 pub fn stop(view: &WebView) -> Result<(), String> {

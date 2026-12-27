@@ -923,6 +923,11 @@ struct Tab {
 impl Tab {
     fn icon(&self, cx: &App) -> AnyElement {
         if let View::Web(view) = &self.view
+            && let Some(guest) = view.read(cx).guest()
+        {
+            return agent_icon(guest.agent, 13.).into_any_element();
+        }
+        if let View::Web(view) = &self.view
             && let Some(picture) = view.read(cx).icon(cx)
         {
             return img(picture).size(px(13.)).into_any_element();
