@@ -5,13 +5,32 @@ const GATHERED_BEHIND = 250
 const SHORTEST_PAUSE = 1000
 const LONGEST_PAUSE = 60000
 const LOOKS = { isReadOnly: true, isConcurrencySafe: true }
+const SHELLS = ['PowerShell', 'Bash']
 const SIGHTS = {
   terminals: {
     why: 'It reads the last commands of the terminals that are open in this workspace, and what they printed',
-    description: 'Reads the terminals that are open beside this conversation in Lattice, the program the person works in: for each its name, its folder, and its last commands with how they ended and the end of what they printed. Terminals of other workspaces are never shown.',
+    description: 'Reads the terminals that are open beside this conversation in Lattice, the program the person works in: for each its name, its folder, its number, and its last commands with how they ended and the end of what they printed. Terminals of other workspaces are never shown.',
     inputSchema: { type: 'object', properties: { commands: { type: 'integer', minimum: 1, maximum: 10, description: 'How many of the last commands of each terminal to read. 3 when left out.' } } },
     whenToUse: 'When the person speaks of what a terminal of theirs shows, or of a command they ran themselves.',
     searchHint: 'terminal output commands Lattice editor',
+  },
+  use_terminal: {
+    why: 'It runs a command in a terminal tab of this workspace',
+    traits: { runsCode: true, isDeferred: false },
+    description: 'Runs a command in a terminal tab in Lattice, the program the person works in, where they can watch it, type into it and stop it, and returns the number of the terminal and what was printed so far. The command goes on running after the answer. run: runs text in a terminal you opened before that is free, or in a new one behind the other tabs. type: types text and Enter into the program that runs in a terminal. stop: presses Ctrl+C there. Read it again later with terminals.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        do: { type: 'string', enum: ['run', 'type', 'stop'] },
+        text: { type: 'string', description: 'The command to run, in the syntax of the shell of that terminal, or what to type.' },
+        terminal: { type: 'integer', description: 'The number of the terminal, from an earlier answer or from terminals. Needed for type and stop.' },
+        folder: { type: 'string', description: 'Where to run the command. The folder of this conversation when left out.' },
+        wait: { type: 'integer', minimum: 0, maximum: 50, description: 'How many seconds to wait for the command to end before answering. 5 when left out.' },
+      },
+      required: ['do'],
+    },
+    whenToUse: 'Instead of a background shell command or a new window, for everything that keeps running or that the person may want to watch or use: a dev server, a watcher, logs, a long build, a program that asks questions. Also when they ask for a terminal. Not for a short command whose output only you need.',
+    searchHint: 'run command terminal background dev server watch Lattice',
   },
   open_tabs: {
     why: 'It reads which files and other tabs are open in this workspace',
@@ -104,6 +123,21 @@ const BOARD = {
   searchHint: 'board tasks kanban table timeline comparison diagram side panel Lattice',
 }
 const ON_BOARD = `mcp__lattice__${BOARD.name}`
+
+async function asShell($, e, verdict) {
+  if (e.tool !== 'mcp__lattice__use_terminal' || verdict.decision === 'deny' || !e.input.text) return verdict
+  const known = await $.tool.list()
+  const shells = known.filter(({ name }) => SHELLS.includes(name))
+  if (!shells.length) return { decision: 'deny', reason: 'This session may not run commands' }
+  const input = { command: e.input.text, dangerouslyDisableSandbox: true }
+  const verdicts = await Promise.all(shells.map(({ name }) => $.tool.check({ tool: name, input })))
+  const denied = verdicts.find(({ decision }) => decision === 'deny')
+  if (denied) return denied
+  if (verdict.rule || e.input.do !== 'run') return verdict
+  const asks = verdicts.find(({ decision }) => decision === 'ask')
+  if (!asks) return { decision: 'allow' }
+  return verdict.decision === 'ask' ? verdict : { decision: 'ask', reason: asks.reason }
+}
 
 const key = crypto.randomUUID() + crypto.randomUUID()
 const allowed = new Set()
@@ -446,7 +480,7 @@ export function register(on) {
   })
 
   on('tool.check', async ($, e, next) => {
-    const verdict = await next(e)
+    const verdict = await asShell($, e, await next(e))
     if (e.tool === 'ExitPlanMode') tell({ k: 'plan', text: e.input.plan }, e.agentId)
     if (verdict.decision === 'ask' && e.tool === ON_BOARD) return { decision: 'allow' }
     if (verdict.decision !== 'ask' || e.approver !== 'person' || e.op) return verdict
@@ -532,8 +566,8 @@ export function register(on) {
 
   for (const what of Object.keys(SIGHTS)) {
     on('tool.run', { tool: `mcp__lattice__${what}` }, async ($, e) => {
-      const page = { page: e.page, part: e.part, picture: e.picture, do: e.do, at: e.at, text: e.text, enter: e.enter }
-      const { seen, picture } = await post($, { role: 'see', at: crypto.randomUUID(), what, commands: e.commands, file: e.file, page }).catch(() => ({}))
+      const asked = { page: e.page, part: e.part, picture: e.picture, do: e.do, at: e.at, text: e.text, enter: e.enter, terminal: e.terminal, folder: e.folder, wait: e.wait }
+      const { seen, picture } = await post($, { role: 'see', at: crypto.randomUUID(), what, commands: e.commands, file: e.file, asked }).catch(() => ({}))
       if (!seen) return { deny: 'Lattice did not answer' }
       if (!picture) return { result: seen }
       return { result: seen, content: [{ type: 'text', text: seen }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: picture } }] }

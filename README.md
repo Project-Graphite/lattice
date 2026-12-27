@@ -118,9 +118,11 @@ request back, over a connection that only your account can open. Through it, Cla
 commands of your terminals, the open tabs and the problems, and read and use the web pages you have open, signed in
 as you are. It only reaches the workspace its session is in, never a private tab, and it asks by the same permission
 rules as for its other tools. While it uses a page, its icon stands on the tab and its name in the page's bar, with a
-button that stops it from using that page. It draws the board of its own session through the same plugin, without asking,
-because that changes nothing outside Lattice. Codex and Antigravity have no board and none of these tools. They run as
-`codex app-server` and `agy acp` while their session is in the conversation. All three are the programs on your PC, with the sign-in they already have. Switch
+button that stops it from using that page. It can also run a command in a terminal tab instead of out of sight, such as
+a dev server, where you can watch it, type into it and stop it. Your rules for its shell commands count there too. It
+draws the board of its own session through the same plugin, without asking, because that changes nothing outside Lattice.
+Codex and Antigravity have no board and none of these tools. They run as `codex app-server` and `agy acp` while their
+session is in the conversation. All three are the programs on your PC, with the sign-in they already have. Switch
 **Live conversations** off in **Settings > Agents** to go without it.
 
 Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Agents**.

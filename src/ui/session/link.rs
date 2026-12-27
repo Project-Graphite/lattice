@@ -876,12 +876,7 @@ impl SessionTab {
         let Some(folder) = &self.cwd else {
             return;
         };
-        let path = path.unwrap_or_default();
-        let path = match wsl::split(folder) {
-            Some((distro, _)) if path.starts_with('/') => wsl::outside(&distro, path),
-            Some((distro, inside)) => wsl::outside(&distro, &format!("{inside}/{path}")),
-            None => folder.join(path),
-        };
+        let path = wsl::joined(folder, path.unwrap_or_default());
         self.hub
             .update(cx, |_, cx| cx.emit(HubEvent::Save(path, until.clone())));
     }
@@ -890,15 +885,15 @@ impl SessionTab {
         let (tab, hub) = (cx.entity(), self.hub.clone());
         cx.defer(move |cx| {
             let screens = hub.read(cx).screens.all().iter();
-            if let Surrounding::Page(asked) = &what
+            if matches!(what, Surrounding::Page(_) | Surrounding::Terminal(_))
                 && let Some(screen) = screens.clone().find(|screen| {
                     let workspace = screen.workspace.upgrade();
                     workspace.is_some_and(|workspace| workspace.read(cx).has(&tab))
                 })
             {
-                let (screen, asked) = (screen.clone(), asked.clone());
+                let screen = screen.clone();
                 screen.update(cx, move |workspace, window, cx| {
-                    let told = workspace.visit_page(&tab, asked, window, cx);
+                    let told = workspace.serve(&tab, what, window, cx);
                     cx.spawn(async move |_, cx| {
                         let told = told.await;
                         tab.update(cx, |tab, _| {

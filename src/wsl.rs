@@ -219,6 +219,14 @@ pub fn outside(distro: &str, inside: &str) -> PathBuf {
     on_windows.unwrap_or_else(|| unc(distro, inside))
 }
 
+pub fn joined(folder: &Path, path: &str) -> PathBuf {
+    match split(folder) {
+        Some((distro, _)) if path.starts_with('/') => outside(&distro, path),
+        Some((distro, inside)) => outside(&distro, &format!("{inside}/{path}")),
+        None => folder.join(path),
+    }
+}
+
 pub fn shown(path: &Path) -> String {
     split(path).map_or_else(|| path.display().to_string(), |(_, inside)| inside)
 }
