@@ -551,6 +551,7 @@ impl Hub {
         self.live = next;
         self.without_tab
             .retain(|_, view| view.read(cx).is_running(cx));
+        self.follow_called(cx);
         self.note_work(cx);
         self.type_held(cx);
         self.publish(cx);

@@ -45,6 +45,10 @@ impl Hub {
                 })
                 .collect();
         }
+        self.follow_called(cx);
+    }
+
+    pub(super) fn follow_called(&mut self, cx: &mut Context<Self>) {
         if !self.on("table") {
             self.called = Called::default();
         } else if self.called._following.is_none() {
