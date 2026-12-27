@@ -361,6 +361,7 @@ pub struct Hub {
     pub connect: Entity<connect::Connect>,
     brought: Vec<Brought>,
     gathered: Vec<gathered::Gathered>,
+    called: gathered::Called,
     pub update: updater::Update,
     left: Left,
     _asks: Option<Task<()>>,
@@ -454,6 +455,7 @@ impl Hub {
             shared: cx.new(|cx| shared_mods::SharedMods::new(hub, texts, cx)),
             brought: Vec::new(),
             gathered: Vec::new(),
+            called: Default::default(),
             update: Default::default(),
             left,
             _asks: None,
@@ -552,6 +554,7 @@ impl Hub {
         self.live = next;
         self.without_tab
             .retain(|_, view| view.read(cx).is_running(cx));
+        self.follow_called(cx);
         self.note_work(cx);
         self.type_held(cx);
         self.publish(cx);
