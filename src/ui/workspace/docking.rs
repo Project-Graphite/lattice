@@ -906,7 +906,7 @@ impl Workspace {
 
     fn panel_body(&mut self, area: Area, key: &SharedString, cx: &mut Context<Self>) -> Div {
         let panel = self.panel_view(key, cx);
-        let holder = div().size_full();
+        let holder = self.pointed_at(key, div().size_full(), cx);
         self.takes_panels(area, holder, cx)
             .overflow_hidden()
             .children(panel.map(|panel| {

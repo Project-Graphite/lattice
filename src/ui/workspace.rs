@@ -25,6 +25,7 @@ mod session_tests;
 mod spaces;
 mod switcher;
 mod tabs;
+mod tour;
 mod trail;
 #[cfg(test)]
 mod welcome_tests;
@@ -160,6 +161,7 @@ actions!(
         ShowStrata,
         ShowCustomise,
         SetUpAgents,
+        TakeTour,
         TogglePanel,
         ToggleNotes,
         SendToStrata,
@@ -216,7 +218,7 @@ fn bring_forward(window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 68] = [
+const COMMANDS: [(IconName, &dyn Action); 69] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
@@ -231,6 +233,7 @@ const COMMANDS: [(IconName, &dyn Action); 68] = [
     (IconName::Settings, &ShowPreferences),
     (IconName::Blocks, &ShowCustomise),
     (IconName::Bot, &SetUpAgents),
+    (IconName::Lightbulb, &TakeTour),
     (IconName::FileSearch, &QuickOpen),
     (IconName::Search, &SearchFiles),
     (IconName::ArrowDown, &NextResult),
@@ -315,10 +318,11 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 49] = [
+const DEEDS: [(&dyn Action, Deed); 50] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SetUpAgents, Workspace::set_up_agents),
+    (&TakeTour, Workspace::take_tour),
     (&SendToStrata, Workspace::send_to_strata),
     (&CloseTab, Workspace::close_active),
     (&QuickOpen, Workspace::quick_open),
@@ -1013,6 +1017,7 @@ pub struct Workspace {
     closing: Option<(AnyView, Task<()>)>,
     veil: Entity<Veil>,
     welcome: Option<Entity<Welcome>>,
+    tour: Option<tour::Tour>,
     searching: Option<Mode>,
     switching: Option<Switching>,
     trails: BTreeMap<u64, trail::Trail>,
@@ -1068,11 +1073,18 @@ impl Workspace {
         this
     }
 
-    fn welcome(&mut self, cx: &mut Context<Self>) -> Entity<Welcome> {
+    fn welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Welcome> {
+        if let Some(welcome) = &self.welcome {
+            return welcome.clone();
+        }
         let desk = self.desk.clone();
-        self.welcome
-            .get_or_insert_with(|| cx.new(|cx| Welcome::new(desk, cx)))
-            .clone()
+        let welcome = cx.new(|cx| Welcome::new(desk, cx));
+        let closed = cx.subscribe_in(&welcome, window, |_, _, _: &welcome::Closed, window, cx| {
+            cx.defer_in(window, Self::first_tour);
+        });
+        self._subscriptions.push(closed);
+        self.welcome = Some(welcome.clone());
+        welcome
     }
 
     pub fn greet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1084,7 +1096,7 @@ impl Workspace {
         if is_empty {
             return cx.defer_in(window, Self::set_up_agents);
         }
-        let welcome = self.welcome(cx);
+        let welcome = self.welcome(window, cx);
         self._greeting = Some(
             cx.observe_in(&welcome, window, |this, welcome, window, cx| {
                 let Some(has_everything) = welcome.read(cx).has_everything(cx) else {
@@ -1104,7 +1116,7 @@ impl Workspace {
         if window.has_active_dialog(cx) {
             return;
         }
-        let welcome = self.welcome(cx);
+        let welcome = self.welcome(window, cx);
         welcome.update(cx, |welcome, cx| welcome.look(cx));
         self.hub.update(cx, |hub, cx| hub.look_for_agents(cx));
         welcome::show(welcome, window, cx);
@@ -1323,6 +1335,7 @@ impl Workspace {
             closing: None,
             veil: cx.new(|cx| Veil::new(cx)),
             welcome: None,
+            tour: None,
             searching: None,
             switching: None,
             trails: BTreeMap::new(),
@@ -2310,7 +2323,7 @@ impl Workspace {
     }
 
     fn covers(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.is_covered(window, cx) || cx.has_active_drag()
+        self.is_covered(window, cx) || self.tour.is_some() || cx.has_active_drag()
     }
 
     fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -3770,6 +3783,8 @@ impl Render for Workspace {
         });
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
+        let tour_ring = self.tour_ring(window, cx);
+        let tour_card = self.tour_card(window, cx);
         Self::side_buttons(Self::actions(cx), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -3803,6 +3818,8 @@ impl Render for Workspace {
             .when(!self.hub.read(cx).hides("status-bar"), |this| {
                 this.child(self.status_bar(cx))
             })
+            .children(tour_ring)
+            .children(tour_card)
             .children(self.menu.as_ref().map(|(at, menu, _)| {
                 deferred(
                     anchored()
