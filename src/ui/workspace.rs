@@ -2386,7 +2386,11 @@ impl Workspace {
     }
 
     fn covers(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.is_covered(window, cx) || self.tour.is_some() || cx.has_active_drag()
+        let is_resizing = matches!(
+            cx.active_drag_cursor_style(),
+            Some(CursorStyle::ResizeColumn | CursorStyle::ResizeRow)
+        );
+        self.is_covered(window, cx) || self.tour.is_some() || (cx.has_active_drag() && !is_resizing)
     }
 
     fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
