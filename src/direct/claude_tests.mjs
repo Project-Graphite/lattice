@@ -319,6 +319,7 @@ assert.deepEqual(plans, [undefined, 'Oil it first'])
 
 await until(() => tools.some(({ name }) => name === 'use_page'))
 assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_terminal', 'use_page', 'page_script'])
+assert.ok(tools.every(({ isReadOnly, isConcurrencySafe }) => isReadOnly !== false && isConcurrencySafe !== false))
 const sees = (what, input) => fire('tool.run', { tool: `mcp__lattice__${what}`, ...input }, async () => ({}))
 assert.deepEqual(await sees('use_page', { do: 'click', at: 4 }), { result: 'use_page click' })
 const pictured = await sees('read_page', { picture: true })

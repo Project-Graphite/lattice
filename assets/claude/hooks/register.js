@@ -108,7 +108,7 @@ async function introduce($) {
   tell({ k: 'commands', list: (await $.command.list()).map(({ name, description, source }) => ({ name, description, source })) })
   await measure($)
   for (const { why, reads, asks, runs, always, ...tool } of TOOLS) {
-    await $.tool.register({ ...tool, isReadOnly: reads, isConcurrencySafe: reads, ...(runs && { runsCode: true }), ...(always && { isDeferred: false }) })
+    await $.tool.register({ ...tool, ...(reads && { isReadOnly: true, isConcurrencySafe: true }), ...(runs && { runsCode: true }), ...(always && { isDeferred: false }) })
   }
 }
 
