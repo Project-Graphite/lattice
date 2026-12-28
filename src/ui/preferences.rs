@@ -7,14 +7,13 @@ use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::changelog::ChangelogView;
 use super::controls::{
-    COLUMN, PICTURE, TWO_COLUMNS, pictured, sections, small_window, tick, ticks,
+    COLUMN, PAGES_FIT, PICTURE, page_link, page_list, pictured, sections, small_window, tick, ticks,
 };
-use super::motion::{fade, glide};
+use super::motion::fade;
 use super::notes::NotesPanel;
-use super::parts::{HubExt, Pressed, ask_for_folders, button, dispatches, headline, quiet, tip};
+use super::parts::{HubExt, ask_for_folders, button, follow_width, quiet};
 use super::setup::SetupPage;
 use super::viewer::sample::Sample;
-use super::workspace::SetUpAgents;
 use super::{
     Hub, HubEvent, Open, Setting, drag, empty, icon, segments, setting, settings_row,
     settings_section, tool, updater,
@@ -36,10 +35,10 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use look::LookSettings;
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
-const PAGE: f32 = 34.;
-const NARROW: f32 = 640.;
 const FIELD: f32 = 260.;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -49,7 +48,6 @@ enum Page {
     Text,
     Editor,
     Agents,
-    Setup,
     Alerts,
     Workspaces,
     Web,
@@ -58,13 +56,12 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 10] = [
         Self::General,
         Self::Look,
         Self::Text,
         Self::Editor,
         Self::Agents,
-        Self::Setup,
         Self::Alerts,
         Self::Workspaces,
         Self::Web,
@@ -79,7 +76,6 @@ impl Page {
             Self::Text => ("Text", IconName::Type),
             Self::Editor => ("Editor", IconName::TextCursor),
             Self::Agents => ("Agents", IconName::Bot),
-            Self::Setup => ("Agent setup", IconName::Plug),
             Self::Alerts => ("Alerts", IconName::Bell),
             Self::Workspaces => ("Workspaces", IconName::AppWindow),
             Self::Web => ("Web", IconName::Globe),
@@ -104,7 +100,7 @@ impl Render for CarriedPart {
 pub struct Preferences {
     page: Page,
     search: Entity<InputState>,
-    width: f32,
+    wide: Rc<Cell<bool>>,
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
     beacon: Entity<BeaconSettings>,
@@ -114,7 +110,6 @@ pub struct Preferences {
     shell: Entity<InputState>,
     home_page: Entity<InputState>,
     strata: Entity<InputState>,
-    args: [Entity<InputState>; 3],
     fonts: Vec<SharedString>,
     look: Entity<LookSettings>,
     setup: Entity<SetupPage>,
@@ -211,7 +206,7 @@ impl SettingsExt for Entity<Hub> {
     }
 }
 
-fn joined(args: &[String]) -> String {
+pub fn joined(args: &[String]) -> String {
     args.iter()
         .map(|arg| {
             if arg.is_empty() || arg.starts_with('"') || arg.contains(char::is_whitespace) {
@@ -242,20 +237,12 @@ pub fn split(line: &str) -> Vec<String> {
     args
 }
 
-fn texts(settings: &Settings) -> ([String; 3], [String; 3]) {
-    let args = Agent::ALL.map(|agent| {
-        settings
-            .agent_args
-            .get(agent.key())
-            .map(|args| joined(args))
-            .unwrap_or_default()
-    });
-    let typed = [
+fn texts(settings: &Settings) -> [String; 3] {
+    [
         settings.shell.clone().unwrap_or_default(),
         settings.home_page.clone(),
         settings.strata_url.clone(),
-    ];
-    (typed, args)
+    ]
 }
 
 fn told(text: &'static str, action: impl IntoElement, cx: &App) -> Div {
@@ -271,7 +258,7 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (texts, arguments) = texts(&hub.read(cx).settings);
+        let [shell, home_page, strata] = texts(&hub.read(cx).settings);
         let mut field = |placeholder: &'static str, value: String| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -280,22 +267,20 @@ impl Preferences {
             })
         };
         let search = field("Search settings", String::new());
-        let [shell, home_page, strata] = texts;
         let shell = field(system::USUAL_SHELL, shell);
         let home_page = field("https://", home_page);
         let strata = field("https://", strata);
-        let args = arguments.map(|arguments| field("Extra arguments", arguments));
         let mut subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&notes, |_, _, cx| cx.notify()),
-            cx.observe(&search, |_, _, cx| cx.notify()),
+            cx.observe(&search, |this, _, cx| this.turn_to_agent(cx)),
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
                 if matches!(event, HubEvent::SettingsChanged) {
                     this.refill(window, cx);
                 }
             }),
         ];
-        for input in [&shell, &home_page, &strata].into_iter().chain(&args) {
+        for input in [&shell, &home_page, &strata] {
             subscriptions.push(cx.subscribe(input, |this, input, event, cx| {
                 if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     this.keep(&input, cx);
@@ -313,7 +298,7 @@ impl Preferences {
         Self {
             page: Page::General,
             search,
-            width: 0.,
+            wide: Rc::new(Cell::new(true)),
             beacon,
             alerts,
             browser,
@@ -326,7 +311,6 @@ impl Preferences {
             shell,
             home_page,
             strata,
-            args,
             fonts: text::code_fonts(cx),
             #[cfg(windows)]
             in_explorer: crate::explorer_menu::is_on(),
@@ -336,24 +320,11 @@ impl Preferences {
 
     fn keep(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let typed = input.read(cx).value().trim().to_owned();
-        let agent = self
-            .args
-            .iter()
-            .zip(Agent::ALL)
-            .find_map(|(args, agent)| (args == input).then_some(agent));
         let (is_shell, is_home_page) = (*input == self.shell, *input == self.home_page);
         self.hub.update(cx, |hub, cx| {
             hub.reread_settings(cx);
             let mut next = hub.settings.clone();
-            if let Some(agent) = agent {
-                let args = next.agent_args.entry(agent.key().to_owned()).or_default();
-                if typed != joined(args) {
-                    *args = split(&typed);
-                }
-                if args.is_empty() {
-                    next.agent_args.remove(agent.key());
-                }
-            } else if is_shell {
+            if is_shell {
                 next.shell = Some(typed).filter(|shell| !shell.is_empty());
             } else if !typed.is_empty() {
                 let scheme = match &typed {
@@ -375,11 +346,9 @@ impl Preferences {
     }
 
     fn refill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (texts, arguments) = texts(&self.hub.read(cx).settings);
-        let inputs = [&self.shell, &self.home_page, &self.strata]
-            .into_iter()
-            .chain(&self.args);
-        for (input, text) in inputs.zip(texts.into_iter().chain(arguments)) {
+        let texts = texts(&self.hub.read(cx).settings);
+        let inputs = [&self.shell, &self.home_page, &self.strata];
+        for (input, text) in inputs.into_iter().zip(texts) {
             input.update(cx, |input, cx| {
                 if !input.focus_handle(cx).is_focused(window) && input.value() != text {
                     input.set_value(text, window, cx);
@@ -410,7 +379,7 @@ impl Preferences {
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.stop_searching(window, cx);
-        if page == Page::Setup {
+        if page == Page::Agents {
             self.setup.update(cx, |setup, cx| setup.refresh(cx));
         }
         if page == Page::About {
@@ -432,10 +401,25 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.page = Page::Setup;
+        self.page = Page::Agents;
         self.stop_searching(window, cx);
         self.setup
             .update(cx, |setup, cx| setup.show(wanted, window, cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn set_up_at(&self, cx: &App) -> Option<(Agent, Option<Kind>)> {
+        (self.page == Page::Agents).then(|| self.setup.read(cx).at())
+    }
+
+    fn turn_to_agent(&self, cx: &mut Context<Self>) {
+        let typed = self.search.read(cx).value().to_lowercase();
+        let mut words = typed.split_whitespace();
+        let named = |word| Agent::ALL.into_iter().find(|agent| agent.key() == word);
+        if let Some(agent) = words.find_map(named) {
+            self.setup.update(cx, |setup, cx| setup.turn_to(agent, cx));
+        }
         cx.notify();
     }
 
@@ -462,8 +446,16 @@ impl Preferences {
             Page::Look => return vec![self.look.clone().into_any_element()],
             Page::Text => self.text(cx),
             Page::Editor => self.editor(cx),
-            Page::Agents => self.agents(cx),
-            Page::Setup => return vec![self.setup.clone().into_any_element()],
+            Page::Agents => {
+                return [self.setup.clone().into_any_element()]
+                    .into_iter()
+                    .chain(
+                        self.agents(cx)
+                            .into_iter()
+                            .map(IntoElement::into_any_element),
+                    )
+                    .collect();
+            }
             Page::Alerts => {
                 let [notifications, pill] =
                     self.alerts.update(cx, |alerts, cx| alerts.sections(cx));
@@ -680,34 +672,9 @@ impl Preferences {
 
     fn agents(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let hub = self.hub.read(cx);
-        let own = settings_section("Your agents", cx).child(
-            setting("Set up")
-                .about(if hub.has_no_agent() {
-                    "No agent is installed yet"
-                } else {
-                    "Install agents, sign in and connect them"
-                })
-                .child(button("set-up", "Open").on_click(dispatches(SetUpAgents))),
-        );
-        let agents = Agent::ALL.map(|agent| hub.on(agent.key()));
         let claude = hub.on(Agent::Claude.key());
         let headless = hub.live.config.filter(|_| hub.on("beacon"));
-        let beacon = hub.on("beacon").then(|| self.beacon.clone());
-        let arguments = settings_section("Extra arguments", cx).children(
-            Agent::ALL
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| agents[*at])
-                .map(|(at, agent)| {
-                    setting(agent.name())
-                        .about(hub.programs[at].as_ref().map_or_else(
-                            || "Not installed".to_owned(),
-                            |program| program.display().to_string(),
-                        ))
-                        .below()
-                        .child(div().flex_1().child(Input::new(&self.args[at]).small()))
-                }),
-        );
+        let has_beacon = hub.on("beacon");
         let sessions = settings_section("Sessions", cx)
             .children(claude.then(|| {
                 self.hub
@@ -735,13 +702,12 @@ impl Preferences {
                 self.hub
                     .switch("Keep the PC awake", |now| &mut now.keep_awake, cx)
                     .about("While an agent or a task it started is running"),
-            )
-            .children(headless.map(|config| self.headless(config.answer_unattended, cx)));
-        let beacon = beacon.map(|beacon| beacon.update(cx, |beacon, cx| beacon.section(cx)));
-        [own]
+            );
+        let headless = headless.map(|config| self.headless(config.answer_unattended, cx));
+        let beacon = has_beacon.then(|| self.beacon.read(cx).section(headless, cx));
+        [self.conversations(cx), sessions]
             .into_iter()
             .chain(beacon)
-            .chain([self.conversations(cx), sessions, arguments])
             .collect()
     }
 
@@ -993,100 +959,6 @@ impl Preferences {
             cx,
         ))
     }
-
-    fn side(
-        &self,
-        pages: &[Page],
-        searching: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let ink = ink(cx);
-        let narrow = self.is_narrow();
-        let at = pages
-            .iter()
-            .position(|page| *page == self.page)
-            .unwrap_or(0);
-        let entry = |page: Page, on: bool| {
-            let (name, glyph) = page.shown();
-            h_flex()
-                .id(name)
-                .pressable(name, ink)
-                .aria_selected(on)
-                .h(px(PAGE - 2.))
-                .px_2p5()
-                .gap_2p5()
-                .rounded(corner(7.))
-                .cursor_pointer()
-                .text_size(px(13.))
-                .text_color(if on { ink.text } else { ink.muted })
-                .hover(|style| style.text_color(ink.text))
-                .child(icon(glyph, 14.))
-                .map(|this| {
-                    if narrow {
-                        this.tooltip(tip(name))
-                    } else {
-                        this.child(name)
-                    }
-                })
-        };
-        v_flex()
-            .h_full()
-            .flex_shrink_0()
-            .w(px(if narrow { 52. } else { 196. }))
-            .border_r_1()
-            .border_color(ink.outline)
-            .p_2()
-            .when(!narrow, |this| {
-                this.child(headline(18., "Settings").px_2().pt_2().pb_3())
-            })
-            .child(
-                div()
-                    .relative()
-                    .h(px(PAGE * pages.len() as f32))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .h(px(PAGE - 2.))
-                            .top(glide("page", at as f32 * PAGE, true, window, cx))
-                            .rounded(corner(7.))
-                            .when(!searching, |this| this.bg(ink.overlay)),
-                    )
-                    .children(pages.iter().enumerate().map(|(at, &page)| {
-                        entry(page, page == self.page && !searching)
-                            .absolute()
-                            .top(px(at as f32 * PAGE))
-                            .left_0()
-                            .right_0()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.go(page, window, cx);
-                            }))
-                    })),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(ink.outline)
-                    .child(
-                        entry(Page::Customise, false)
-                            .when(!narrow, |this| {
-                                this.child(div().flex_1())
-                                    .child(icon(IconName::ExternalLink, 12.))
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.hub.open(Open::Customise, cx);
-                            })),
-                    ),
-            )
-    }
-
-    fn is_narrow(&self) -> bool {
-        self.width > 0. && self.width < NARROW
-    }
 }
 
 impl Focusable for Preferences {
@@ -1122,7 +994,7 @@ impl Render for Preferences {
             ),
             None => (vec![self.page], self.page as usize),
         };
-        if !shown.contains(&Page::Setup) {
+        if !shown.contains(&Page::Agents) {
             self.setup.update(cx, |setup, _| setup.leave());
         }
         let body = if shown.is_empty() {
@@ -1134,45 +1006,45 @@ impl Render for Preferences {
                 cx,
             )
         } else {
-            let is_whole = !searching && matches!(self.page, Page::Look | Page::Setup);
-            let parts = shown
-                .into_iter()
-                .flat_map(|page| self.body(page, cx))
-                .collect::<Vec<_>>();
-            if is_whole {
-                div().max_w(px(TWO_COLUMNS)).children(parts)
-            } else {
-                sections(parts, cx)
-            }
+            let parts = shown.into_iter().flat_map(|page| self.body(page, cx));
+            sections(parts.collect())
         };
+        let is_wide = self.wide.get();
         let this = cx.weak_entity();
-        let known = self.width;
-        h_flex()
-            .relative()
+        let listed = pages.into_iter().map(|page| (page, page.shown()));
+        let now = (!searching).then_some(self.page);
+        let (name, glyph) = Page::Customise.shown();
+        let customise = page_link(name, glyph, false, is_wide, cx)
+            .when(is_wide, |this| {
+                this.child(div().flex_1())
+                    .child(icon(IconName::ExternalLink, 12.))
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.hub.open(Open::Customise, cx)));
+        let list = page_list(
+            "Settings",
+            &listed.collect::<Vec<_>>(),
+            now,
+            is_wide,
+            window,
+            cx,
+            move |page, window, cx| {
+                this.update(cx, |this, cx| this.go(page, window, cx)).ok();
+            },
+        )
+        .child(
+            div()
+                .mt_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(ink(cx).outline)
+                .child(customise),
+        );
+        let around = if is_wide { px(32.) } else { px(16.) };
+        follow_width(h_flex(), px(PAGES_FIT), &self.wide, cx)
             .size_full()
             .items_start()
             .capture_key_down(cx.listener(Self::key))
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let width = f32::from(bounds.size.width);
-                        if width != known {
-                            let this = this.clone();
-                            window.defer(cx, move |_, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.width = width;
-                                    cx.notify();
-                                })
-                                .ok();
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(self.side(&pages, searching, window, cx))
+            .child(list)
             .child(
                 v_flex()
                     .flex_1()
@@ -1181,8 +1053,8 @@ impl Render for Preferences {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .max_w(px(COLUMN + 64.))
-                            .px_8()
+                            .max_w(px(COLUMN) + 2. * around)
+                            .px(around)
                             .pt_6()
                             .child(
                                 Input::new(&self.search)
@@ -1196,10 +1068,13 @@ impl Render for Preferences {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .when(!searching && self.page == Page::About, |this| {
+                            .when(now == Some(Page::About), |this| {
                                 this.track_scroll(&self.changelog.read(cx).scroll)
                             })
-                            .child(fade(("page-in", at), div().px_8().py_6().child(body))),
+                            .when(now == Some(Page::Agents), |this| {
+                                this.track_scroll(&self.setup.read(cx).scroll)
+                            })
+                            .child(fade(("page-in", at), div().px(around).py_6().child(body))),
                     ),
             )
     }
@@ -1260,7 +1135,7 @@ mod tests {
         ];
         for leave in leaves {
             let secret = view.update_in(cx, |view, window, cx| {
-                view.go(Page::Setup, window, cx);
+                view.go(Page::Agents, window, cx);
                 view.setup.update(cx, |page, cx| fill_in(page, window, cx))
             });
             cx.run_until_parked();
@@ -1268,6 +1143,17 @@ mod tests {
             view.update_in(cx, leave);
             cx.run_until_parked();
             assert!(secret.upgrade().is_none(), "a key goes with its page");
+        }
+        for (typed, agent) in [("codex hooks", Agent::Codex), ("claude mcp", Agent::Claude)] {
+            view.update_in(cx, |view, window, cx| {
+                view.search
+                    .update(cx, |search, cx| search.set_value(typed, window, cx));
+            });
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                assert!(wanted::setting(Kind::Hooks.name(), cx) == (agent == Agent::Codex));
+                assert_eq!(view.setup.read(cx).at().0, agent);
+            });
         }
         view.update_in(cx, |view, window, cx| {
             view.stop_searching(window, cx);

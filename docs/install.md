@@ -45,11 +45,14 @@ The first time Lattice starts, it lists Claude Code, Codex and Antigravity and w
 - **Install** shows the official install command and runs it in a built-in terminal when you choose **Run installer**.
 - **Sign in** opens the agent's sign-in flow.
 - **Connect** links the agent to Lattice, as described below.
+- **Try again** appears when an agent doesn't answer within 15 seconds. Lattice ends the program it asked.
 
-Then pick a folder and start your first session. After setup, a short tour highlights the main parts of the window in up to
-five steps while you keep working. Choose **Skip** to end it. You can reopen setup under
-**Settings > Agents > Set up** (or **Set up your agents** in search), and replay the tour from search (`Ctrl+K`) with
-**Take the tour**.
+If every agent is ready, setup is skipped. Otherwise pick a folder and start your first session. You can reopen setup from
+search (`Ctrl+K`) with **Set up your agents**.
+
+After setup, a short tour highlights the main parts of the window in up to five steps while you keep working. Choose
+**Skip** to end it. If you already have tabs open or used an earlier version, a line at the bottom offers the tour instead.
+Replay it from search with **Take the tour**.
 
 If you use Claude Code or Codex only through its extension in VS Code, VS Code Insiders, Cursor, Windsurf or Antigravity,
 there is nothing extra to install: Lattice uses the program inside the newest version of that extension. A standalone
@@ -57,18 +60,18 @@ install takes priority. In WSL, install the agent inside the distribution.
 
 ## Connect your agents
 
-The start page lists agents that aren't connected yet, with the settings file of each one.
+**Finish setting up** on the start page lists what is still missing: no agent installed, an agent that is signed out or one
+that isn't connected yet. The cross on a line hides it for good. For an agent that isn't connected:
 
-- **Connect** backs up those files, connects every listed agent and marks the new hooks as trusted in Codex.
+- **Connect** backs up its settings file, adds the hooks and marks them as trusted in Codex.
 - **Preview changes** shows every line before anything is written.
-- **Not now** hides the list.
 
 Connect, repair or disconnect each agent later under **Settings > Agents**. Connections made by the Beacon app work here
 as they are.
 
 Lattice finds Claude Code accounts by their folder: the default one, the one in `CLAUDE_CONFIG_DIR`, those in
-`~/.claude-profiles` and any you add under **Settings > Agents > Another Claude folder**. Past sessions of every account
-are listed, and each one continues under its own account. For Codex, Lattice follows `CODEX_HOME`.
+`~/.claude-profiles` and any you add under **Settings > Agents > Claude Code > Another Claude folder**. Past sessions of
+every account are listed, and each one continues under its own account. For Codex, Lattice follows `CODEX_HOME`.
 
 ## Update
 

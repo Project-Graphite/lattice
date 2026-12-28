@@ -1,6 +1,6 @@
 use super::super::cast::{self, Persona, Tones};
 use super::super::motion::glide;
-use super::super::parts::{button, headline, quiet};
+use super::super::parts::{button, headline, one_line, quiet};
 use super::*;
 use crate::seats::Mood;
 use crate::settings::ShowPill;
@@ -93,25 +93,69 @@ fn beside(target: Option<Bounds<Pixels>>, room: f32) -> (f32, f32) {
         (left, bottom + GAP)
     } else if right + GAP + WIDTH <= room {
         (right + GAP, (top + bottom) / 2. - HALF)
-    } else {
+    } else if left >= EDGE + WIDTH + GAP {
         (left - GAP - WIDTH, (top + bottom) / 2. - HALF)
+    } else {
+        (room - EDGE - WIDTH, (top + bottom) / 2. - HALF)
     };
     (left.max(EDGE), top)
 }
 
 impl Workspace {
     pub(super) fn first_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hub.read(cx).state.toured == Some(false) {
+        if self.hub.read(cx).state.toured == Some(false) && self.active().is_none() {
             self.take_tour(window, cx);
+        } else {
+            self.offers_tour = true;
+            cx.notify();
         }
     }
 
-    pub(super) fn take_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_tour(window, cx);
+    pub(super) fn see_tour(&self, cx: &mut Context<Self>) {
         self.hub.update(cx, |hub, cx| {
             hub.state.toured = Some(true);
             hub.save_state(cx);
+            cx.notify();
         });
+    }
+
+    pub(super) fn tour_offer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let hub = self.hub.read(cx);
+        let is_quiet = self.offers_tour && self.tour.is_none() && !hub.update.shown;
+        if !is_quiet || hub.state.toured == Some(true) || window.has_active_dialog(cx) {
+            return None;
+        }
+        let ink = ink(cx);
+        Some(
+            h_flex()
+                .h(px(38.))
+                .flex_shrink_0()
+                .px_3()
+                .gap_3()
+                .bg(ink.raised)
+                .border_t_1()
+                .border_color(ink.outline_strong)
+                .text_size(px(12.5))
+                .child(icon(IconName::Sparkles, 14.))
+                .child(one_line("Take a short tour of Lattice"))
+                .child(
+                    button("no-tour", "No thanks")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.see_tour(cx))),
+                )
+                .child(
+                    button("show-tour", "Show me")
+                        .on_click(cx.listener(|this, _, window, cx| this.take_tour(window, cx))),
+                ),
+        )
+    }
+
+    pub(super) fn take_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.end_tour(window, cx);
+        self.see_tour(cx);
         let hub = self.hub.read(cx);
         let panels = self.offered(hub.panels(), cx);
         let has_pill = hub.on("beacon") && hub.settings.pill != ShowPill::Never;
@@ -157,7 +201,7 @@ impl Workspace {
         self.reach_stop(window, cx);
     }
 
-    fn end_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn end_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tour) = self.tour.take() else {
             return;
         };

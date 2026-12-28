@@ -46,6 +46,7 @@ pub enum ComposerEvent {
     Beside,
     LooksAround,
     Send { now: bool },
+    Call,
     Stop,
     Recall(isize),
     Model(String),
@@ -63,6 +64,8 @@ pub struct Situation {
     pub label: &'static str,
     pub hint: Option<&'static str>,
     pub is_sending: bool,
+    pub can_call: bool,
+    pub on_call: bool,
     pub can_stop: bool,
     pub takes_pictures: bool,
     pub takes_media: bool,
@@ -1584,6 +1587,16 @@ impl Render for Composer {
                                         .small()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.browse(window, cx);
+                                        })),
+                                )
+                            })
+                            .when(self.situation.can_call || self.situation.on_call, |this| {
+                                this.child(
+                                    tool("call", IconName::Phone, "Call")
+                                        .small()
+                                        .disabled(self.situation.on_call)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(ComposerEvent::Call);
                                         })),
                                 )
                             })

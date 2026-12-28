@@ -40,7 +40,7 @@ pub struct Update {
     step: Step,
     release: Option<Release>,
     received: Arc<AtomicU64>,
-    shown: bool,
+    pub shown: bool,
     custom: bool,
     _watching: Option<Task<()>>,
 }

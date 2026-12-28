@@ -46,6 +46,7 @@ mod around;
 mod aside;
 mod back;
 mod board;
+mod call;
 mod cards;
 mod code;
 mod desk;
@@ -65,6 +66,7 @@ mod start;
 mod talk;
 mod work;
 
+pub use call::call_item;
 pub use entries::{forget_printed, image_of};
 pub use glance::{standing, with_own};
 pub use link::Notice;
@@ -590,7 +592,9 @@ impl SessionTab {
     }
 
     pub fn closing_stops(&self, cx: &App) -> Option<&'static str> {
-        if self.is_busy(cx) {
+        if self.is_on_call() {
+            Some("You are on a call.")
+        } else if self.is_busy(cx) {
             Some(match self.agent {
                 Some(_) => "The agent is still working.",
                 None => "Something still running in terminal.",
@@ -1898,7 +1902,14 @@ impl Render for SessionTab {
                             );
                     }
                     this.when_some(self.terminal.clone(), |this, terminal| {
-                        let screen = div().flex_1().min_h_0().child(terminal);
+                        let screen = div()
+                            .flex_1()
+                            .min_h_0()
+                            .capture_key_down(cx.listener(|this, _, _, cx| this.doubt_the_mute(cx)))
+                            .capture_any_mouse_down(
+                                cx.listener(|this, _, _, cx| this.doubt_the_mute(cx)),
+                            )
+                            .child(terminal);
                         this.child(screen.when(is_asleep, |this| this.opacity(0.6)))
                     })
                 });
@@ -1950,6 +1961,7 @@ impl Render for SessionTab {
             }))
             .children(elsewhere.then(|| self.question_in_terminal(cx)))
             .children(self.aside_card(window, cx))
+            .children(self.call_strip(cx))
             .children(talk)
             .children(ending)
             .child(

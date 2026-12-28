@@ -1,7 +1,8 @@
 use super::connect::Connect;
 use super::desk::Desk;
+use super::missing::Stage;
 use super::motion::working;
-use super::parts::{ask_for_folders, button, dispatches, one_line, picks, quiet, spawn_then};
+use super::parts::{ask_for_folders, button, dispatches, one_line, picks, quiet};
 use super::workspace::SetUpAgents;
 use super::{Hub, HubEvent, Open, agent_icon, icon, segments};
 use crate::agents::Agent;
@@ -16,7 +17,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const LOOKS_AGAIN: Duration = Duration::from_secs(2);
@@ -27,27 +28,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", NoAction, typing),
         KeyBinding::new("escape", NoAction, typing),
     ]);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stage {
-    Missing,
-    Unread,
-    SignedOut,
-    Unconnected,
-    Ready,
-}
-
-impl Stage {
-    fn of(is_installed: bool, is_signed_out: Option<bool>, can_connect: bool) -> Self {
-        match is_signed_out {
-            _ if !is_installed => Self::Missing,
-            None => Self::Unread,
-            Some(true) => Self::SignedOut,
-            Some(false) if can_connect => Self::Unconnected,
-            Some(false) => Self::Ready,
-        }
-    }
 }
 
 struct Running {
@@ -67,8 +47,6 @@ pub struct Welcome {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
     connect: Entity<Connect>,
-    programs: [Option<PathBuf>; 3],
-    signed_out: [Option<bool>; 3],
     shows_command: Option<Agent>,
     running: Option<Running>,
     picked: Option<Agent>,
@@ -80,9 +58,12 @@ impl Welcome {
     pub fn new(desk: Entity<Desk>, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
         let connect = hub.read(cx).connect.clone();
-        let mut this = Self {
+        Self {
             _observations: [
-                cx.observe(&hub, |this, _, cx| this.follow(cx)),
+                cx.observe(&hub, |this, _, cx| {
+                    this.settle(cx);
+                    cx.notify();
+                }),
                 cx.observe(&connect, |_, _, cx| cx.notify()),
                 cx.observe(&desk, |_, _, cx| cx.notify()),
                 cx.subscribe(&hub, |this, _, event, cx| {
@@ -92,8 +73,6 @@ impl Welcome {
                     }
                 }),
             ],
-            programs: hub.read(cx).programs.clone(),
-            signed_out: [None; 3],
             shows_command: None,
             running: None,
             picked: None,
@@ -101,56 +80,27 @@ impl Welcome {
             hub,
             desk,
             connect,
-        };
-        this.look(cx);
-        this
-    }
-
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        let programs = &self.hub.read(cx).programs;
-        if self.programs != *programs {
-            self.programs = programs.clone();
-            self.look(cx);
         }
-        cx.notify();
     }
 
     pub fn look(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
-        for (at, agent) in Agent::ALL.into_iter().enumerate() {
-            let hub = self.hub.read(cx);
-            if self.programs[at].is_none() || !hub.on(agent.key()) {
-                self.signed_out[at] = None;
-                continue;
+        self.hub.update(cx, |hub, cx| {
+            for agent in Agent::ALL {
+                hub.ask_sign_in(agent, cx);
             }
-            let home = hub.paths.home.clone();
-            let asking = async move { installing::is_signed_out(agent, &home) };
-            spawn_then(cx, asking, move |this, is_signed_out, cx| {
-                this.signed_out[at] = Some(is_signed_out);
-                this.settle();
-                cx.notify();
-            })
-            .detach();
-        }
-        self.settle();
+            hub.look_for_agents(cx);
+        });
     }
 
-    fn settle(&mut self) {
+    fn settle(&mut self, cx: &App) {
         let is_done = |running: &Running| {
-            running.has_ended && self.reached(running.agent, false) != running.from
+            running.has_ended
+                && self.hub.read(cx).reached(running.agent, Some(false)) != running.from
         };
         if self.running.as_ref().is_some_and(is_done) {
             self.running = None;
         }
-    }
-
-    fn reached(&self, agent: Agent, can_connect: bool) -> Stage {
-        let at = agent as usize;
-        Stage::of(
-            self.programs[at].is_some(),
-            self.signed_out[at],
-            can_connect,
-        )
     }
 
     fn unconnected(&self, agent: Agent, cx: &App) -> Vec<(Who, String)> {
@@ -164,22 +114,17 @@ impl Welcome {
 
     fn stages(&self, cx: &App) -> Vec<(Agent, Stage)> {
         let hub = self.hub.read(cx);
-        Agent::ALL
-            .into_iter()
-            .filter(|agent| hub.on(agent.key()))
-            .map(|agent| {
-                let can_connect = !self.unconnected(agent, cx).is_empty();
-                (agent, self.reached(agent, can_connect))
-            })
-            .collect()
+        let agents = Agent::ALL.into_iter().filter(|agent| hub.on(agent.key()));
+        agents.map(|agent| (agent, hub.stage(agent, cx))).collect()
     }
 
     pub fn has_everything(&self, cx: &App) -> Option<bool> {
-        let hub = self.hub.read(cx);
         let stages = self.stages(cx);
-        let is_read = self.connect.read(cx).is_read(hub)
-            && stages.iter().all(|(_, stage)| *stage != Stage::Unread);
-        is_read.then(|| stages.iter().all(|(_, stage)| *stage == Stage::Ready))
+        let all = |wanted: &[Stage]| stages.iter().all(|(_, stage)| wanted.contains(stage));
+        match all(&[Stage::Ready]) {
+            false if all(&[Stage::Ready, Stage::Unread]) => None,
+            has_everything => Some(has_everything),
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -207,7 +152,7 @@ impl Welcome {
         window.focus(&terminal.focus_handle(cx), cx);
         self.running = Some(Running {
             agent,
-            from: self.reached(agent, false),
+            from: self.hub.read(cx).reached(agent, Some(false)),
             has_ended: false,
             _heard: cx.subscribe(&terminal, |this, _, event, cx| match event {
                 TerminalEvent::Exited => {
@@ -215,7 +160,6 @@ impl Welcome {
                         running.has_ended = true;
                     }
                     this.look(cx);
-                    this.hub.update(cx, |hub, cx| hub.look_for_agents(cx));
                     cx.notify();
                 }
                 TerminalEvent::OpenUrl(url) if !Path::new(url).is_absolute() => cx.open_url(url),
@@ -258,8 +202,19 @@ impl Welcome {
                 self.connect
                     .update(cx, |connect, cx| connect.change(whom, true, cx));
             }
+            Stage::Silent => self.hub.update(cx, |hub, cx| hub.ask_sign_in(agent, cx)),
             Stage::Unread | Stage::Ready => {}
         }
+    }
+
+    pub fn set_up(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
+        let stage = self.hub.read(cx).reached(agent, Some(false));
+        self.act(agent, stage, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn shows_command(&self) -> Option<Agent> {
+        self.shows_command
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,14 +251,16 @@ impl Welcome {
 
     fn row(&self, agent: Agent, stage: Stage, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let home = &self.hub.read(cx).paths.home;
-        let place = self.programs[agent as usize]
+        let hub = self.hub.read(cx);
+        let home = &hub.paths.home;
+        let place = hub.programs[agent as usize]
             .as_ref()
             .and_then(|program| editor_of(program, home))
             .map_or_else(|| "Installed".to_owned(), |name| format!("Found in {name}"));
         let about = match stage {
             Stage::Missing => "Not installed".to_owned(),
             Stage::Unread | Stage::Ready => place,
+            Stage::Silent => format!("{place}, but it didn't answer"),
             Stage::SignedOut => format!("{place}, not signed in"),
             Stage::Unconnected => {
                 let files = self.unconnected(agent, cx).into_iter();
@@ -314,12 +271,6 @@ impl Welcome {
                     files.join(" and ")
                 )
             }
-        };
-        let act = match stage {
-            Stage::Missing => Some("Install"),
-            Stage::SignedOut => Some("Sign in"),
-            Stage::Unconnected => Some("Connect"),
-            Stage::Unread | Stage::Ready => None,
         };
         let is_open = self.shows_command == Some(agent)
             || self
@@ -350,7 +301,7 @@ impl Welcome {
                         .child(quiet(12., "Ready", cx)),
                 )
             })
-            .children(act.filter(|_| !is_open).map(|label| {
+            .children(stage.act().filter(|_| !is_open).map(|label| {
                 button(SharedString::from(format!("set-up-{}", agent.key())), label)
                     .disabled(self.is_running() || is_changing)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -568,20 +519,4 @@ pub fn offer(text: &'static str, cx: &App) -> Div {
         .gap_3()
         .child(quiet(13., text, cx))
         .child(button("set-up-agents", "Set up your agents").on_click(dispatches(SetUpAgents)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn each_agent_is_asked_only_for_its_next_step() {
-        assert_eq!(Stage::of(false, None, true), Stage::Missing);
-        assert_eq!(Stage::of(false, Some(false), true), Stage::Missing);
-        assert_eq!(Stage::of(true, None, true), Stage::Unread);
-        assert_eq!(Stage::of(true, Some(true), true), Stage::SignedOut);
-        assert_eq!(Stage::of(true, Some(false), true), Stage::Unconnected);
-        assert_eq!(Stage::of(true, Some(false), false), Stage::Ready);
-    }
 }

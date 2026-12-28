@@ -58,7 +58,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `terminal_line_spacing` | `1.0` | Terminal line spacing, from `1.0` to `1.6` |
 | `terminal_cursor` | `"block"` | Terminal cursor: `"block"`, `"bar"` or `"underline"`. Programs can override it |
 | `conversation_first` | `false` | Opens new sessions, and sessions you continue, in the conversation instead of the terminal |
-| `live_view` | `true` | Connects conversation view directly to the agent to stream replies, answer requests and change models; when off, shows saved history only. Changes apply on next start for open Claude Code and Antigravity sessions. When on, each Antigravity terminal runs standalone (not via shared `agy server`) so sessions can switch between terminal and conversation view |
+| `live_view` | `true` | Connects conversation view directly to the agent to stream replies, answer requests and change models; when off, shows saved history only and offers no voice calls. Changes apply on next start for open Claude Code and Antigravity sessions. When on, each Antigravity terminal runs standalone (not via shared `agy server`) so sessions can switch between terminal and conversation view |
 | `tell_open_file` | `true` | Shares the open file and selected lines with the agent beside a conversation or Claude Code terminal. Click the eye icon to exclude it |
 | `ctrl_enter_sends` | `false` | When on, `Ctrl+Enter` sends a message and `Enter` starts a new line. When off, `Enter` sends it and `Ctrl+Enter` sends it immediately, even during a turn |
 | `conversation_text_size` | `14.0` | Conversation text size, from `10` to `32` |

@@ -151,6 +151,10 @@ impl Conversation {
             entries
                 .iter()
                 .rposition(|entry| matches!(entry, Entry::User(_)))
+                .or_else(|| {
+                    let mut entries = entries.iter();
+                    entries.position(|entry| matches!(entry, Entry::Spoken { .. }))
+                })
                 .unwrap_or(entries.len())
         } else {
             0

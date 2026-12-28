@@ -33,6 +33,7 @@ struct Line {
     is_meta: Option<bool>,
     is_compact_summary: Option<bool>,
     is_sidechain: Option<bool>,
+    spoken_on_call: Option<Value>,
     compact_metadata: Option<Compacted>,
     total_lines_added: Option<u64>,
     total_lines_removed: Option<u64>,
@@ -123,7 +124,10 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
     }
     let message = line.message?;
     if line.kind == "user" {
-        if line.is_meta != Some(true) && line.is_compact_summary != Some(true) {
+        if line.is_meta != Some(true)
+            && line.is_compact_summary != Some(true)
+            && line.spoken_on_call.is_none()
+        {
             head.prompt = message.content.as_ref().and_then(first_text);
         }
         return None;
@@ -269,6 +273,18 @@ mod tests {
             ("abc", "Repair login", Origin::Terminal)
         );
         assert_eq!(head.prompt.as_deref(), Some("Fix the login page"));
+    }
+
+    #[test]
+    fn a_session_is_not_named_after_words_said_on_a_call() {
+        let mut head = Head::default();
+        for line in [
+            r#"{"type":"user","spokenOnCall":{"lineUuids":["l1"]},"message":{"content":"Um, hello"}}"#,
+            r#"{"type":"user","message":{"content":"Mend the gate"}}"#,
+        ] {
+            read_line(line, &mut head);
+        }
+        assert_eq!(head.prompt.as_deref(), Some("Mend the gate"));
     }
 
     #[test]

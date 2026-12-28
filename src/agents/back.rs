@@ -100,9 +100,10 @@ fn find(
             for entry in transcript::entries(agent, &here) {
                 begins |= entry.begins_an_answer();
                 match entry {
-                    Entry::User(text) | Entry::Summary(text) | Entry::Heard { text, .. } => {
-                        texts.push(text);
-                    }
+                    Entry::User(text)
+                    | Entry::Summary(text)
+                    | Entry::Heard { text, .. }
+                    | Entry::Spoken { by_you: true, text } => texts.push(text),
                     Entry::Picture(picture) => pictures.push(picture),
                     _ => {}
                 }

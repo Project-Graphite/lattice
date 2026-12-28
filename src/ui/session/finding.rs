@@ -37,6 +37,7 @@ fn holds(entry: &Entry, wanted: &Regex) -> bool {
         | Entry::Note(text)
         | Entry::Thought(text)
         | Entry::Heard { text, .. }
+        | Entry::Spoken { text, .. }
         | Entry::Summary(text) => wanted.is_match(text),
         Entry::Step(step) => {
             let printed = step.outcome.as_ref().map(|outcome| &outcome.output);

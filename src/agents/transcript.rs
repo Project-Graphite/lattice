@@ -3,13 +3,21 @@ use super::steps::{self, Outcome, Picture, Step};
 use super::work::{self, Settled};
 use super::{Agent, text};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 const TAIL_BYTES: u64 = 6 * 1024 * 1024;
 pub(super) const STOPPED: &str = "You stopped the turn";
 const SUMMARISED: &str = "What was said before is summarised from here on";
+const ON_A_CALL: &str = "voice-call";
+const YOU_ON_A_CALL: &str = "User (voice): ";
+const SPEAKERS: [(&str, Option<bool>); 4] = [
+    (YOU_ON_A_CALL, Some(true)),
+    ("Claude (voice): ", Some(false)),
+    ("Voice assistant: ", Some(false)),
+    ("Tool call: ", None),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
@@ -20,6 +28,7 @@ pub enum Entry {
     Mark(String),
     Summary(String),
     Heard { from: String, text: String },
+    Spoken { by_you: bool, text: String },
     Picture(Picture),
     Step(Box<Step>),
 }
@@ -38,7 +47,13 @@ impl Entry {
     }
 
     pub fn begins_an_answer(&self) -> bool {
-        matches!(self, Self::User(_) | Self::Picture(_) | Self::Heard { .. })
+        matches!(
+            self,
+            Self::User(_)
+                | Self::Picture(_)
+                | Self::Heard { .. }
+                | Self::Spoken { by_you: true, .. }
+        )
     }
 }
 
@@ -48,6 +63,7 @@ struct Found {
     outcomes: Vec<(String, Outcome)>,
     settled: Vec<Settled>,
     inherits: bool,
+    asked_aloud: HashSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -137,6 +153,14 @@ fn part(
     let ended = reader.fill_buf()?.is_empty();
     let (mut read, mut places, mut times) = (Found::default(), Vec::new(), Vec::new());
     let mut notes = Vec::new();
+    let whole = String::from_utf8_lossy(&bytes);
+    let aloud = whole.lines().filter(|line| {
+        line.contains(r#""requestUuid":""#) && line.contains(&format!("\\n{YOU_ON_A_CALL}"))
+    });
+    read.asked_aloud = aloud
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| Some(line["origin"]["requestUuid"].as_str()?.to_owned()))
+        .collect();
     for text in bytes.split_inclusive(|&byte| byte == b'\n') {
         match serde_json::from_str::<Value>(&String::from_utf8_lossy(text)) {
             Ok(mut line) => {
@@ -147,7 +171,10 @@ fn part(
                 let is_said = read.entries[places.len()..].iter().any(|entry| {
                     matches!(
                         entry,
-                        Entry::User(_) | Entry::Reply(_) | Entry::Heard { .. }
+                        Entry::User(_)
+                            | Entry::Reply(_)
+                            | Entry::Heard { .. }
+                            | Entry::Spoken { .. }
                     )
                 });
                 if is_said {
@@ -293,10 +320,48 @@ fn heard(origin: &Value) -> Option<Entry> {
     })
 }
 
+fn spoken(line: &Value, content: &Value) -> Vec<Entry> {
+    let blocks = text::each(content).map(|block| text::of(&block["text"]));
+    let whole = blocks.chain([text::of(content)]).collect::<Vec<_>>();
+    let mut said = Vec::<(Option<bool>, String)>::new();
+    for words in whole.iter().flat_map(|text| text.lines()) {
+        let begins = SPEAKERS.iter().find_map(|(name, by_you)| {
+            let words = words.strip_prefix(name)?;
+            Some((*by_you, words.to_owned()))
+        });
+        match (begins, said.last_mut()) {
+            (Some(begins), _) => said.push(begins),
+            (None, Some((_, text))) => *text += &format!("\n{words}"),
+            (None, None) if line["isMeta"] != true => said.push((Some(true), words.to_owned())),
+            (None, None) => {}
+        }
+    }
+    let said = said.into_iter().filter_map(|(by_you, text)| {
+        let (by_you, text) = (by_you?, text.trim().to_owned());
+        (!text.is_empty()).then_some(Entry::Spoken { by_you, text })
+    });
+    said.collect()
+}
+
 fn claude(line: &Value, read: &mut Found) {
     let kind = text::of(&line["type"]);
     let entries = &mut read.entries;
     if line["isSidechain"] == true {
+        return;
+    }
+    let queued = &line["attachment"];
+    for (origin, content) in [
+        (&line["origin"], &line["content"]),
+        (&line["origin"], &line["message"]["content"]),
+        (&queued["origin"], &queued["prompt"]),
+    ] {
+        if origin["kind"] == ON_A_CALL && !content.is_null() {
+            return entries.extend(spoken(line, content));
+        }
+    }
+    let mut lines = text::each(&line["spokenOnCall"]["lineUuids"]);
+    let id = line["uuid"].as_str();
+    if lines.next().is_some() || id.is_some_and(|id| read.asked_aloud.contains(id)) {
         return;
     }
     if line["isMeta"] == true {
@@ -752,6 +817,48 @@ mod tests {
             assert_eq!(read(started(origin(other.clone()))), []);
             assert_eq!(read(queued(origin(other))), []);
         }
+    }
+
+    #[test]
+    fn words_of_a_call_are_shown_once_and_never_as_typed() {
+        let talk = |words: &str, origin: Value| {
+            json!({"type":"system","subtype":"voice_call_talk","isMeta":true,"uuid":"l1","origin":origin,
+                "content":format!("[TALK FROM A VOICE CALL - NOT USER INPUT]\n{words}")})
+        };
+        let on_a_call = || json!({"kind":"voice-call"});
+        let asks = |id: &str, more: Value| json!({"type":"user","uuid":id,"spokenOnCall":more,"message":{"content":"Oil it"}});
+        let lines = [
+            talk("User (voice): Oil it", json!({"kind":"voice-call"})),
+            asks("p1", json!({"lineUuids":["l1"]})),
+            asks("p2", Value::Null),
+            talk(
+                "User (voice): Oil it\nTwice",
+                json!({"kind":"voice-call","requestUuid":"p2"}),
+            ),
+            talk("Tool call: Bash\nClaude (voice): On it", on_a_call()),
+            json!({"type":"attachment","isMeta":true,"attachment":{"type":"queued_command","origin":on_a_call(),
+                "prompt":"[TALK FROM A VOICE CALL - NOT USER INPUT]\nVoice assistant: Done"}}),
+            json!({"type":"user","message":{"content":"Typed"}}),
+        ];
+        let (path, read) = written("on-a-call", Agent::Claude, &lines);
+        let spoken = |by_you: bool, text: &str| Entry::Spoken {
+            by_you,
+            text: text.to_owned(),
+        };
+        assert_eq!(
+            read.entries,
+            [
+                spoken(true, "Oil it"),
+                spoken(true, "Oil it\nTwice"),
+                spoken(false, "On it"),
+                spoken(false, "Done"),
+                Entry::User("Typed".to_owned()),
+            ]
+        );
+        for line in [&lines[..2], &lines[3..6]].concat() {
+            assert_eq!(said_in(Agent::Claude, &line), None);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use super::call::Call;
 use super::desk::Desk;
 use super::glance::Glance;
 use super::{SessionEvent, SessionTab};
@@ -96,6 +97,8 @@ pub struct Direct {
     pub failed_with: Option<Message>,
     pub latest: Option<String>,
     pub failed: Option<String>,
+    pub call: Option<Call>,
+    pub call_over: Option<String>,
     pub notice: Option<Notice>,
     pub notices: Vec<(String, bool)>,
     pub sandbox: Option<Sandbox>,
@@ -646,6 +649,7 @@ impl SessionTab {
         self.direct.link = None;
         self.direct.told = None;
         self.direct.began = None;
+        (self.direct.call, self.direct.call_over) = (None, None);
         self.direct.wants_mode = None;
         self.direct.is_returning = false;
         self.direct.notices.clear();
@@ -723,6 +727,7 @@ impl SessionTab {
                     self.adopt_meant(cx);
                 }
                 Event::Saved => is_saved = true,
+                Event::Called(called) => self.called(called, cx),
                 Event::Left(left) => {
                     self.direct.left = *left;
                     self.direct.still_runs = None;

@@ -40,6 +40,7 @@ impl SessionTab {
             && self.job(cx).is_none()
             && !hub.without_tab.contains_key(id)
             && !self.has_taken_over()
+            && !self.is_on_call()
             && is_at_rest
             && terminal.exit_code().is_none()
             && terminal.held().is_none()

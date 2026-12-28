@@ -354,6 +354,17 @@ assert.deepEqual(await scripts({ ...allows, rule: 'mcp__lattice__page_script' })
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
 
+const calls = () => heard.filter((said) => said.k === 'call').map(({ k, ...said }) => said)
+const voice = (args, text) => fire('command.run', { command: 'voice', args }, async () => ({ text }))
+assert.deepEqual(await voice(' call ', 'Started a call with Claude.'), { text: 'Started a call with Claude.' })
+const notes = (text) => fire('session.append', { door: 'notice', message: { content: [{ type: 'text', text }] } }, async () => {})
+await notes('Compacted')
+await notes('<local-command-stdout>Call ended after a long silence.</local-command-stdout>')
+const hints = (hint) => fire('ui.render', { component: 'PromptHint', props: { hint } }, async () => 'drawn')
+for (const hint of ['? for shortcuts', 'Call muted', 'Call muted', '']) assert.equal(await hints(hint), 'drawn')
+await until(() => calls().length === 5)
+assert.deepEqual(calls(), [{ asked: 'call' }, { asked: 'call', said: 'Started a call with Claude.' }, { said: 'Call ended after a long silence.' }, { muted: true }, { muted: false }])
+
 const named = 'mcp__lattice__board'
 assert.deepEqual(
   tools.filter(({ isDeferred }) => isDeferred === false).map(({ name }) => name),

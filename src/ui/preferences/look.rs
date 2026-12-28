@@ -296,13 +296,13 @@ impl LookSettings {
                             choice(
                                 &theme.name,
                                 name == chosen,
-                                size(px(212.), px(116.)),
+                                size(px(204.), px(116.)),
                                 sample(&side.ink),
                                 cx,
                             )
                             .child(
                                 v_flex()
-                                    .w(px(212.))
+                                    .w(px(204.))
                                     .px_1()
                                     .child(div().font_medium().child(theme.name.as_str()))
                                     .child(quiet(12., side.about.as_str(), cx)),
@@ -556,16 +556,11 @@ impl Render for LookSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.hub.read(cx).settings.clone();
         self.fill_pickers(&settings, window, cx);
-        v_flex()
-            .gap(px(36.))
-            .child(self.themes(settings.theme, cx))
-            .child(sections(
-                vec![
-                    self.colours(&settings, cx).into_any_element(),
-                    self.window(&settings, cx).into_any_element(),
-                    self.movement(&settings, cx).into_any_element(),
-                ],
-                cx,
-            ))
+        sections(vec![
+            self.themes(settings.theme, cx).into_any_element(),
+            self.colours(&settings, cx).into_any_element(),
+            self.window(&settings, cx).into_any_element(),
+            self.movement(&settings, cx).into_any_element(),
+        ])
     }
 }

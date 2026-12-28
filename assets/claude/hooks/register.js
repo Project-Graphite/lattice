@@ -5,6 +5,7 @@ const GATHERED_BEHIND = 250
 const SHORTEST_PAUSE = 1000
 const LONGEST_PAUSE = 60000
 const SHELLS = ['PowerShell', 'Bash']
+const OF_A_CALL = /\bcall\b|microphone|speaker|voice service/i
 const ON_BOARD = 'mcp__lattice__board'
 const ON_SCRIPT = 'mcp__lattice__page_script'
 const CLOSES_ITS_OWN = ['mcp__lattice__use_page', 'mcp__lattice__use_terminal']
@@ -48,6 +49,7 @@ let beside
 let running = ''
 let status = ''
 let mode = ''
+let isMuted = false
 
 const exactly = (tool, input) => JSON.stringify([tool, ...Object.entries(tool.startsWith('mcp__') ? input : { ...input, description: undefined }).sort()])
 
@@ -343,9 +345,25 @@ export function register(on) {
     on('session.append', { door }, ($, e, next) => {
       const said = e.message.content.find(({ text }) => text?.startsWith('<local-command-stdout>'))
       if (said) tell({ k: 'ran', text: said.text }, e.agentId)
+      const called = e.message.content.find(({ text }) => OF_A_CALL.test(text))
+      if (called) tell({ k: 'call', said: called.text.replace(/<\/?local-command-stdout>/g, '') }, e.agentId)
       return next(e)
     })
   }
+
+  on('command.run', { command: 'voice' }, async ($, e, next) => {
+    const asked = e.args.trim()
+    tell({ k: 'call', asked })
+    const ran = await next(e)
+    tell({ k: 'call', asked, said: ran.text ?? '' })
+    return ran
+  })
+
+  on('ui.render', { component: 'PromptHint' }, ($, e, next) => {
+    const isShown = e.props.hint.includes('Call muted')
+    if (line && isShown !== isMuted) tell({ k: 'call', muted: (isMuted = isShown) })
+    return next(e)
+  })
 
   on('state.set', { plugin: 'engine', key: 'mode' }, ($, e, next) => {
     mode = e.value
