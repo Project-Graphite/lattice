@@ -503,10 +503,20 @@ impl Play {
         self.aloft.iter().map(|(key, flight)| (*key, flight))
     }
 
-    pub fn returning(&self) -> impl Iterator<Item = u64> {
+    fn returning(&self) -> impl Iterator<Item = u64> {
         let returns = |errand: &Errand| matches!(errand, Errand::Returns(_));
         let errands = self.errands.iter();
         errands.filter_map(move |(key, (errand, _))| returns(errand).then_some(*key))
+    }
+
+    pub fn on_the_way_back(&self, now: Instant) -> Vec<(Act, At)> {
+        self.returning()
+            .filter_map(|key| {
+                let (figure, seat) = self.figures.get(&key).zip(self.places.get(&key))?;
+                let (act, moved) = self.act(key, figure, now)?;
+                Some((act, (seat.0 + moved.by.0, seat.1 + moved.by.1)))
+            })
+            .collect()
     }
 
     pub fn is_away(&self, key: u64) -> bool {
@@ -1397,6 +1407,26 @@ mod tests {
             });
             assert!(!play.is_away(1));
         }
+    }
+
+    #[test]
+    fn whoever_comes_back_is_drawn_while_the_page_lays_its_seats_out_anew() {
+        let mut play = play(&[Mood::Typing, Mood::Dozing]);
+        let now = until_quiet(&mut play, Instant::now(), |_| ());
+        play.figures.insert(
+            1,
+            Figure {
+                persona: Persona::Sonnet,
+                mood: Mood::Dozing,
+                phase: 0.,
+                helpers: Vec::new(),
+            },
+        );
+        play.errands.insert(1, (Errand::Returns((200., 40.)), now));
+        play.stage.borrow_mut().clear();
+        let way = |after: f32| play.on_the_way_back(now + seconds(after))[0].1;
+        assert_eq!(way(0.), (476., 180.));
+        assert!((way(LANDS).0 - 276.).abs() < 0.01 && (way(LANDS).1 - 140.).abs() < 0.01);
     }
 
     #[test]

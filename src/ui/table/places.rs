@@ -234,7 +234,7 @@ pub fn alive(pen: &mut Pen, place: TablePlace, room: &Room, time: f32, light: Hs
     for one in 0..(room.width / apart * room.taller()) as usize {
         let key = |part: &str| chance((one, part));
         let from = (
-            key("fx") * room.width,
+            30. + key("fx") * (room.width - 60.),
             room.top + 24. + key("fy") * (room.high() - 30.),
         );
         let glow = 0.5 + 0.5 * (time * (0.7 + key("quick")) + key("phase") * 6.).sin();

@@ -387,14 +387,8 @@ impl Play {
                     .into_any_element(),
             );
         }
-        for key in self.returning() {
-            let stage = self.stage.borrow();
-            if let Some((figure, spot)) = self.figures.get(&key).zip(stage.spot(key))
-                && let Some((act, moved)) = self.act(key, figure, now)
-            {
-                let at = (spot.at.0 + moved.by.0, spot.at.1 + moved.by.1);
-                shown.push(framed(at).child(figured(act, tones)).into_any_element());
-            }
+        for (act, at) in self.on_the_way_back(now) {
+            shown.push(framed(at).child(figured(act, tones)).into_any_element());
         }
         for left in &self.left {
             let passed = left.passed(now);

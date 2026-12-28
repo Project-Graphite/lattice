@@ -36,6 +36,7 @@ use work::{Station, Work, at_the_front, before_seat, pages};
 
 const SLOT: f32 = 176.;
 const NARROWEST: f32 = 132.;
+const WIDEST: f32 = 240.;
 const MOST_BEHIND: usize = 7;
 const PLATE: f32 = 38.;
 const HEIGHT: f32 = SURFACE + 2. * DEPTH + BASE;
@@ -44,8 +45,8 @@ const AROUND: f32 = 116.;
 const TITLED: f32 = 60.;
 const EARLIER: f32 = 38.;
 const ROUNDEST: f32 = 0.42;
-const MOST_ABOVE: f32 = 280.;
-const MOST_BELOW: f32 = 180.;
+const MOST_ABOVE: f32 = 420.;
+const MOST_BELOW: f32 = 140.;
 const QUIET_FRAME: Duration = Duration::from_millis(400);
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 
@@ -68,9 +69,10 @@ impl Places {
     fn around(count: usize, width: f32, most: f32) -> Self {
         let beside = |least: f32| count.min(((width / least) as usize).clamp(2, MOST_BEHIND));
         let high = |behind: usize| HEIGHT + (count - behind).div_ceil(per_row(width)) as f32 * ROW;
-        let behind = Some(beside(SLOT)).filter(|behind| high(*behind) <= most);
-        let behind = behind.unwrap_or_else(|| beside(NARROWEST));
-        let slot = (width / behind.max(2) as f32).min(SLOT);
+        let roomy = Some(beside(SLOT)).filter(|behind| high(*behind) <= most);
+        let widest = if roomy.is_some() { WIDEST } else { SLOT };
+        let behind = roomy.unwrap_or_else(|| beside(NARROWEST));
+        let slot = (width / behind.max(2) as f32).min(widest);
         let half = (behind.max(2) as f32 * slot / 2. + 20.).min(width / 2.);
         let mut steps = (0..behind)
             .map(|at| {
@@ -98,13 +100,20 @@ impl Places {
             slot,
             half,
             depth,
-            above: (rest * 0.6).min(MOST_ABOVE),
-            below: (rest * 0.4).min(MOST_BELOW),
+            above: (rest * 0.75).min(MOST_ABOVE),
+            below: (rest * 0.25).min(MOST_BELOW),
         }
     }
 
     fn table(&self) -> f32 {
         HEIGHT + 2. * (self.depth - DEPTH)
+    }
+
+    fn laid(&self) -> Option<f32> {
+        match self.front {
+            0 => Some(1.),
+            _ => (self.depth > DEPTH * 1.5).then_some(0.2),
+        }
     }
 
     fn room(&self, width: f32, place: TablePlace) -> Room {
@@ -157,8 +166,8 @@ fn floats(seat: &Seat) -> bool {
 
 fn top_of_table(x: f32, (half, depth): (f32, f32)) -> Ledge {
     Ledge {
-        from: x - half * 0.8,
-        to: x + half * 0.8,
+        from: x - half * 0.92,
+        to: x + half * 0.92,
         y: SURFACE + depth + 20.,
     }
 }
@@ -646,13 +655,13 @@ impl TableTab {
         div().absolute().size_full().child(painting)
     }
 
-    fn table(&self, x: f32, places: &Places, is_laid: bool, cx: &App) -> (Table, Div) {
+    fn table(&self, x: f32, places: &Places, laid: Option<f32>, cx: &App) -> (Table, Div) {
         let table = Table {
             place: self.hub.read(cx).settings.table_place,
             x,
             half: places.half,
             depth: places.depth,
-            is_laid,
+            laid,
             ink: ink(cx),
             dark: cx.theme().is_dark(),
         };
@@ -738,7 +747,7 @@ impl TableTab {
                 window,
                 cx,
             ));
-            let lies = at_the_front(order, places.front, places.slot, shape);
+            let lies = at_the_front(order, places.front, places.slot.min(SLOT), shape);
             stations.push(self.station((key, seat), lies, None));
         }
         let ledges = vec![top_of_table(width / 2., shape)];
@@ -753,7 +762,7 @@ impl TableTab {
             }
         });
         let keys = placed.iter().map(|one| one.key).collect();
-        let (table, furniture) = self.table(width / 2., &places, places.front == 0, cx);
+        let (table, furniture) = self.table(width / 2., &places, places.laid(), cx);
         let room = places.room(width, table.place);
         let work = Work {
             table,
@@ -968,7 +977,7 @@ impl TableTab {
         let asleep: Paint = Rc::new(move |pen, play, _| {
             asleep_on_the_table(pen, (middle, SURFACE + depth), play.time, shades.tones);
         });
-        let (table, furniture) = self.table(middle, &places, false, cx);
+        let (table, furniture) = self.table(middle, &places, None, cx);
         let room = places.room(width, table.place);
         let ledges = vec![top_of_table(middle, (half, depth))];
         let asleep = self.painting(Vec::new(), false, asleep, cx);

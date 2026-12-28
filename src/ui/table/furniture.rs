@@ -16,7 +16,7 @@ pub struct Table {
     pub x: f32,
     pub half: f32,
     pub depth: f32,
-    pub is_laid: bool,
+    pub laid: Option<f32>,
     pub ink: &'static Ink,
     pub dark: bool,
 }
@@ -311,10 +311,10 @@ impl Table {
         let pool = hsla(0.12, 0.75, 0.82, self.pick(0.032, 0.042));
         let radii = (self.half * 0.52, self.depth * 0.54);
         glow(pen, (self.x, middle + 26.), radii, pool);
-        if self.is_laid {
+        if let Some(laid) = self.laid {
             self.lamp(
                 pen,
-                (self.x + self.wide(22.), middle + self.depth * 0.61),
+                (self.x + self.wide(22.), middle + self.depth * 0.61 * laid),
                 brass,
             );
         }
@@ -376,8 +376,11 @@ impl Table {
         let sun = hsla(0.12, 0.6, 0.92, self.pick(0.018, 0.05));
         let radii = (self.half * 0.62, self.depth * 0.62);
         glow(pen, (self.x - self.half * 0.22, middle - 8.), radii, sun);
-        if self.is_laid {
-            self.lantern(pen, (self.x + self.wide(14.), middle + self.depth * 0.68));
+        if let Some(laid) = self.laid {
+            self.lantern(
+                pen,
+                (self.x + self.wide(14.), middle + self.depth * 0.68 * laid),
+            );
         }
         self.rim(pen, stuff.lit(0.16));
     }
@@ -548,8 +551,11 @@ impl Table {
                 pen.dot(at, 2., bright);
             }
         }
-        if self.is_laid {
-            let (x, y) = (self.x + self.wide(6.), self.middle() + self.depth * 0.37);
+        if let Some(laid) = self.laid {
+            let (x, y) = (
+                self.x + self.wide(6.),
+                self.middle() + self.depth * 0.37 * laid,
+            );
             pen.dot((x, y), 19., shine.opacity(0.12));
             pen.dot((x, y), 12.5, shine.opacity(0.45));
             pen.dot((x - 3.5, y - 3.5), 5.5, bright.opacity(0.7));
@@ -559,12 +565,13 @@ impl Table {
 }
 
 fn glow(pen: &mut Pen, middle: At, (wide, high): At, color: Hsla) {
-    for step in 0..14 {
-        let share = 1. - step as f32 * 0.062;
+    let steps = (14. * (high / 60.).clamp(1., 2.)).round();
+    for step in 0..steps as usize {
+        let share = 1. - step as f32 * 0.868 / steps;
         let points = (0..40).map(|corner| {
             let (sin, cos) = (corner as f32 * TAU / 40.).sin_cos();
             (middle.0 + cos * wide * share, middle.1 + sin * high * share)
         });
-        pen.polygon(&points.collect::<Vec<_>>(), color.opacity(0.43));
+        pen.polygon(&points.collect::<Vec<_>>(), color.opacity(6. / steps));
     }
 }
