@@ -1279,7 +1279,7 @@ fn found(opened: &mut Opened) -> (Bounds<Pixels>, Bounds<Pixels>) {
 fn a_match_behind_the_find_box_comes_out_from_under_it(cx: &mut TestAppContext) {
     let far = " ".repeat(90);
     let line = format!("{far}plum plum plum plum plum plum plum plum\n");
-    let mut opened = open(cx, "behind.txt", &line.repeat(300));
+    let mut opened = open(cx, "far-right.txt", &line.repeat(300));
     let size = opened.cx.update(|window, _| window.viewport_size());
     look_for(&mut opened, "plum");
     for _ in 0..8 {
