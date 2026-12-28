@@ -52,7 +52,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Shift+P` | Run a command |
 | `Ctrl+Shift+F` | Search inside files (`F4` and `Shift+F4` step through results) |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
-| `A`, `D` | Allow or deny the first request on the overview or in the pill |
+| `A`, `D` | Allow or deny the first request on the overview or in the [floating pill](#floating-pill) |
 | `Ctrl+Alt+Space` | Open the floating pill from any app (configurable under **Settings > Alerts**) |
 
 In the Git panel, `Ctrl+Enter` commits. In a file:
@@ -92,8 +92,27 @@ On a session's board, after `Ctrl+Shift+D`:
 | `Shift+F10` or the menu key | Open the menu |
 | `Esc` | Go back to the session |
 
-Change any shortcut under **Customise > Shortcuts**. To start Lattice without your changes and mods, hold `Shift` while it
-opens, or start it with `--plain`.
+## Floating pill
+
+| Keys | Action |
+|---|---|
+| Any text, `Ctrl+F` | Filter the sessions |
+| `Up`, `Down`, `Enter` | Select a session and open it in the panel |
+| `[`, `]` | Previous or next session while one is open |
+| `Tab`, `Shift+Tab` | Next or previous request when several wait |
+| `A`, `D`, `M` | Allow, deny or deny with a message |
+| `A` | Without a request, acknowledge the selected session |
+| `S`, `Shift+S` | Snooze the selected session for 5 minutes or an hour, or end its snooze |
+| `J` | Jump to the session |
+| `X` | Hide the session until its next prompt |
+| `/` | Write a prompt to the session |
+| `Left`, `Backspace`, `Esc` | Back; `Esc` also closes the panel |
+
+Keys that answer a request do nothing for 0.4 seconds after the request in front changes. Right-click the pill for its
+menu, and middle-click it to acknowledge everything that finished.
+
+These keys are fixed. Change any other shortcut under **Customise > Shortcuts**. To start Lattice without your changes and
+mods, hold `Shift` while it opens, or start it with `--plain`.
 
 ## Open files from a terminal
 

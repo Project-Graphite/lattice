@@ -39,7 +39,7 @@ it its own Beacon engine.
 | `src/live.rs` | Live session state from Beacon or Claude Code's files |
 | `src/beacon.rs` | Embedded Beacon engine and client |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | Alert rules, destructive-command detection and away alerts to your phone |
-| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | Global shortcut, autostart, system tray icon and window placement |
+| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/tray_menu.rs`, `src/frame.rs` | Global shortcut, autostart, system tray icon and window placement |
 | `src/linux/`, `src/system.rs` | Platform layer for Windows and Linux: each file in `src/linux/` replaces the matching file on Linux |
 | `src/worktime.rs` | Working and waiting time totals from Beacon's history |
 | `src/remote.rs` | Local named pipe server for Slate and Duet |

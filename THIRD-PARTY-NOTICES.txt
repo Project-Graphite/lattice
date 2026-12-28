@@ -219,15 +219,15 @@ base64 0.23.1
     MIT OR Apache-2.0
     https://github.com/marshallpierce/rust-base64
 
-beacon-cli 0.2.4
+beacon-cli 1.1.0
     MIT
     https://github.com/Project-Graphite/beacon
 
-beacon-core 0.2.4
+beacon-core 1.1.0
     MIT
     https://github.com/Project-Graphite/beacon
 
-beacon-protocol 0.2.4
+beacon-protocol 1.1.0
     MIT
     https://github.com/Project-Graphite/beacon
 
@@ -4097,7 +4097,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-beacon-cli 0.2.4, beacon-core 0.2.4, beacon-protocol 0.2.4, graphite-mods 0.2.0, graphite-notifications 0.2.0, graphite-usage-limits 0.1.0
+beacon-cli 1.1.0, beacon-core 1.1.0, beacon-protocol 1.1.0, graphite-mods 0.2.0, graphite-notifications 0.2.0, graphite-usage-limits 0.1.0
 --------------------------------------------------------------------------------
 
 MIT License

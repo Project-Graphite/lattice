@@ -288,6 +288,55 @@ pub enum PillOpens {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PillLook {
+    #[default]
+    Solid,
+    Clear,
+    Edge,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillSignal {
+    Colour,
+    Pulse,
+    #[default]
+    Label,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PillAnchor {
+    pub x: f32,
+    pub y: f32,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PillTab {
+    pub edge: Edge,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PillSpot {
+    pub anchor: Option<PillAnchor>,
+    pub tab: Option<PillTab>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Companions {
     #[default]
     Nobody,
@@ -579,8 +628,18 @@ pub struct Settings {
     pub sounds: bool,
     pub pill: ShowPill,
     pub pill_size: PillSize,
+    pub pill_compact: bool,
     pub pill_opens: PillOpens,
     pub pill_place: PillPlace,
+    pub pill_look: PillLook,
+    pub pill_opacity: u32,
+    pub pill_signal: PillSignal,
+    pub pill_repeat_seconds: u64,
+    pub pill_label_seconds: u64,
+    pub pill_stays_open: bool,
+    pub pill_reveals: bool,
+    pub pill_over_games: bool,
+    pub pill_avoids: BTreeSet<String>,
     pub shortcut: Option<String>,
     pub keep_running: bool,
     pub reuse_preview_tabs: bool,
@@ -673,8 +732,18 @@ impl Default for Settings {
             sounds: false,
             pill: ShowPill::WhileWorking,
             pill_size: PillSize::Medium,
+            pill_compact: false,
             pill_opens: PillOpens::OnClick,
             pill_place: PillPlace::WhereDragged,
+            pill_look: PillLook::Solid,
+            pill_opacity: 60,
+            pill_signal: PillSignal::Label,
+            pill_repeat_seconds: 60,
+            pill_label_seconds: 4,
+            pill_stays_open: false,
+            pill_reveals: false,
+            pill_over_games: false,
+            pill_avoids: BTreeSet::new(),
             shortcut: Some("ctrl-alt-space".to_owned()),
             keep_running: false,
             reuse_preview_tabs: true,
@@ -833,6 +902,7 @@ pub struct State {
     pub deleted: BTreeSet<String>,
     pub seen_jobs: BTreeMap<String, u64>,
     pub pill: Option<(f32, f32)>,
+    pub pill_spots: BTreeMap<String, PillSpot>,
     pub panes: Option<Tree<SavedPane>>,
     pub focused_pane: usize,
     pub folders_used: Vec<PathBuf>,
@@ -1061,6 +1131,28 @@ mod tests {
     fn a_pill_saved_to_open_while_agents_work_opens_on_a_click() {
         let saved = serde_json::from_str::<Settings>(r#"{"pill_opens": "while_working"}"#);
         assert_eq!(saved.unwrap().pill_opens, PillOpens::OnClick);
+    }
+
+    #[test]
+    fn pill_choices_of_an_older_version_keep_working() {
+        let older = r#"{"pill": "when_needed", "pill_size": "large", "pill_opens": "on_hover",
+            "pill_place": "top_right"}"#;
+        let saved = serde_json::from_str::<Settings>(older).unwrap();
+        assert_eq!(
+            saved,
+            Settings {
+                pill: ShowPill::WhenNeeded,
+                pill_size: PillSize::Large,
+                pill_opens: PillOpens::OnHover,
+                pill_place: PillPlace::TopRight,
+                custom: saved.custom.clone(),
+                ..Settings::default()
+            }
+        );
+        assert!(!saved.pill_compact);
+        let state = serde_json::from_str::<State>(r#"{"pill": [1400.0, 900.0]}"#).unwrap();
+        assert_eq!(state.pill, Some((1_400., 900.)));
+        assert!(state.pill_spots.is_empty());
     }
 
     #[test]

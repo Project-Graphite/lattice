@@ -1,7 +1,9 @@
+use crate::mailbox::Mailbox;
 use crate::system::wide;
 use gpui_kit::{
     App, Application, Bounds, DisplayId, Pixels, PlatformDisplay, Point, Window, point,
 };
+use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
@@ -12,14 +14,17 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GetAncestor, GetClientRect, GetPropW, GetWindowRect, IsIconic, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
-    SetWindowPos, ShowWindow, WM_DPICHANGED, WindowFromPoint,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect, GetPropW,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+    SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_DPICHANGED,
+    WS_CAPTION, WS_POPUP, WindowFromPoint,
 };
 use windows_sys::core::BOOL;
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -163,6 +168,23 @@ impl Frame {
         }
     }
 
+    pub fn strip_title(self) {
+        let window = self.0 as HWND;
+        unsafe {
+            let style = GetWindowLongPtrW(window, GWL_STYLE) & !(WS_CAPTION as isize);
+            SetWindowLongPtrW(window, GWL_STYLE, style | WS_POPUP as isize);
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+
     pub fn place(self, bounds: Bounds<Pixels>, scale: f32) {
         let window = self.0 as HWND;
         let at = |length: Pixels| (f32::from(length) * scale).round() as i32;
@@ -215,4 +237,41 @@ pub fn screen_is_taken() -> bool {
         state,
         QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
     )
+}
+
+thread_local! {
+    static FRONT: RefCell<Option<Mailbox<()>>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn front_changed(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    FRONT.with_borrow(|front| {
+        if let Some(front) = front {
+            front.replace(());
+        }
+    });
+}
+
+pub fn follow_front() -> Mailbox<()> {
+    let changes = Mailbox::new();
+    FRONT.set(Some(changes.clone()));
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(front_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    changes
 }

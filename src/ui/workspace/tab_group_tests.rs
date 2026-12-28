@@ -340,6 +340,38 @@ fn a_call_keeps_its_tab_when_the_whole_group_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_session_opened_from_the_pill_unfolds_its_group_and_is_shown(cx: &mut TestAppContext) {
+    let (rig, state) = rig("tab-group-pill", 2, cx);
+    let session = SavedTab::Session {
+        id: "kept".to_owned(),
+    };
+    let state = State {
+        panes: pane(vec![rig.file("one/a.md"), rig.file("one/b.md"), session], 1),
+        ..state
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let (own, id) = workspace.update_in(&mut window, |this, window, cx| {
+        let own = *this.pane(this.focused).tabs.last().unwrap();
+        let both = vec![tab(this, "b", cx), own];
+        let id = this.group_tabs(both, "Web".to_owned(), window, cx).unwrap();
+        this.activate(Some(tab(this, "a", cx)), window, cx);
+        this.fold(id, window, cx);
+        assert!(this.tab_group(id).unwrap().folded && this.active() != Some(own));
+        this.notifier.update(cx, |_, cx| {
+            cx.emit(NotifierEvent::Open(Some("kept".to_owned())));
+        });
+        (own, id)
+    });
+    window.run_until_parked();
+    workspace.read_with(&window, |this, _| {
+        assert_eq!(this.active(), Some(own));
+        assert!(!this.tab_group(id).unwrap().folded);
+        assert_eq!(this.tab_group(id).unwrap().tabs.len(), 2);
+    });
+    done(rig, workspace, window);
+}
+
+#[gpui_kit::test]
 fn a_group_closes_and_reopens_whole_and_one_tab_goes_back_into_it(cx: &mut TestAppContext) {
     let (rig, state) = rig("tab-group-closes", 5, cx);
     let (workspace, mut window) = rig.open(state, cx);
