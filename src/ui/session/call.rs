@@ -121,6 +121,7 @@ impl SessionTab {
             if let Some(earlier) = hub.call.replace(this).and_then(|tab| tab.upgrade()) {
                 cx.defer(move |cx| earlier.update(cx, |tab, cx| tab.hang_up_elsewhere(cx)));
             }
+            cx.notify();
         });
         self.direct.call = Some(Call {
             since_ms: None,
@@ -172,6 +173,7 @@ impl SessionTab {
             Called::Over(why) => {
                 self.direct.call_over = why.clone().filter(|_| call.ending.is_none());
                 self.direct.call = None;
+                self.hub.update(cx, |_, cx| cx.notify());
             }
         }
         cx.emit(SessionEvent::Changed);

@@ -1,3 +1,5 @@
+mod line;
+
 use super::changes::{Proposal, Rewritten, open_proposal};
 use super::controls::scroll_bar;
 use super::motion::arriving;
@@ -1077,7 +1079,11 @@ impl Render for RequestCard {
                     .text_size(self.small())
                     .text_color(ink.danger)
                     .child(icon(IconName::TriangleAlert, 12.))
-                    .child(format!("Risk of data loss or damage: {reason}"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(format!("Risk of data loss or damage: {reason}")),
+                    )
             }))
             .map(|this| {
                 if self.is_only_shown {

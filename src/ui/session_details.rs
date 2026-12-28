@@ -308,8 +308,12 @@ fn spent_rows(spent: Spent) -> Vec<(&'static str, String)> {
     rows
 }
 
-impl Render for SessionDetails {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl SessionDetails {
+    pub fn steps(&self) -> usize {
+        self.detail.as_ref().map_or(0, |detail| detail.steps.len())
+    }
+
+    pub fn parts(&mut self, steps: usize, cx: &mut Context<Self>) -> Vec<Div> {
         self.look_for_documents(cx);
         let told = self
             .tab
@@ -346,7 +350,7 @@ impl Render for SessionDetails {
                         .steps
                         .iter()
                         .rev()
-                        .take(STEPS)
+                        .take(steps)
                         .map(|step| self.step(step, cx)),
                 ),
             );
@@ -369,6 +373,14 @@ impl Render for SessionDetails {
         if let Some(spent) = of_session(&hub.history, &self.id) {
             parts.push(self.numbers("Time in earlier runs", spent_rows(spent), cx));
         }
+        parts
+    }
+}
+
+impl Render for SessionDetails {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let parts = self.parts(STEPS, cx);
+        let hub = self.hub.read(cx);
         let agent = hub.session(&self.id).map(|record| record.agent);
         div()
             .id("details")

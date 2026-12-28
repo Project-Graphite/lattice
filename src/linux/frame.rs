@@ -1,3 +1,4 @@
+use crate::mailbox::Mailbox;
 use gpui_kit::{
     App, Application, Bounds, Pixels, PlatformDisplay, Point, Window, WindowingModes, platform,
     point, px, size,
@@ -263,6 +264,8 @@ impl Frame {
         screen.flush();
     }
 
+    pub fn strip_title(self) {}
+
     pub fn place(self, bounds: Bounds<Pixels>, scale: f32) {
         let at = |length: Pixels| (f32::from(length) * scale).round() as i32;
         if let Some(screen) = screen() {
@@ -324,6 +327,10 @@ pub fn screen_is_taken() -> bool {
                 window != 0 && screen.has_state(window, "_NET_WM_STATE_FULLSCREEN")
             })
     })
+}
+
+pub fn follow_front() -> Mailbox<()> {
+    Mailbox::new()
 }
 
 #[cfg(test)]

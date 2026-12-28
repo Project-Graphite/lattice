@@ -1,18 +1,21 @@
 use super::controls::ticks;
-use super::parts::{HubExt, Pressed, button, tip};
+use super::parts::{HubExt, Pressed, button, chevron, tip};
 use super::preferences::{SettingsExt, wanted};
+use super::windows::screen_name;
 use super::{Hub, Setting, setting, settings_section};
 #[cfg(windows)]
 use super::{parts::picks, segments};
 use crate::autostart::Start;
 use crate::beacon::Source;
-use crate::settings::{AlertsFrom, PillOpens, PillPlace, PillSize, Settings, ShowPill};
+use crate::settings::{
+    AlertsFrom, PillLook, PillOpens, PillPlace, PillSignal, PillSize, Settings, ShowPill,
+};
 use crate::shortcut;
 use crate::theme::{corner, ink};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 #[cfg(windows)]
@@ -31,6 +34,7 @@ const CARD_PLACES: [Place; 6] = [
 pub struct AlertSettings {
     hub: Entity<Hub>,
     recording: bool,
+    shows_more: bool,
     focus: FocusHandle,
     _unfocused: Subscription,
 }
@@ -42,6 +46,7 @@ impl AlertSettings {
             _unfocused: cx.on_blur(&focus, window, |this, _, cx| this.record(false, cx)),
             hub,
             recording: false,
+            shows_more: false,
             focus,
         }
     }
@@ -151,7 +156,8 @@ impl AlertSettings {
     }
 
     fn place(&self, settings: &Settings, cx: &mut Context<Self>) -> Setting {
-        let dragged = self.hub.read(cx).state.pill.is_some();
+        let state = &self.hub.read(cx).state;
+        let dragged = state.pill.is_some() || !state.pill_spots.is_empty();
         let now = match settings.pill_place {
             PillPlace::WhereDragged if !dragged => PillPlace::BottomRight,
             place => place,
@@ -174,6 +180,135 @@ impl AlertSettings {
                     );
                 }),
             )
+    }
+
+    fn more(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ink = ink(cx);
+        let is_open = self.shows_more || wanted::searching(cx);
+        let fold = h_flex()
+            .id("more-pill")
+            .pressable("More", ink)
+            .aria_expanded(is_open)
+            .min_h(px(40.))
+            .gap_2()
+            .cursor_pointer()
+            .text_color(ink.muted)
+            .hover(|style| style.text_color(ink.text))
+            .child(chevron("more", is_open, 14.))
+            .child("More")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shows_more = !this.shows_more;
+                cx.notify();
+            }));
+        if !is_open {
+            return vec![fold.into_any_element()];
+        }
+        let hub = &self.hub;
+        let calls = settings.pill_signal != PillSignal::Colour;
+        let names = cx
+            .displays()
+            .into_iter()
+            .filter_map(|display| screen_name(&*display));
+        let names = names.collect::<Vec<_>>();
+        let mut rows = vec![
+            fold.into_any_element(),
+            setting("Pill look")
+                .child(hub.choice(
+                    &[
+                        ("Solid", PillLook::Solid),
+                        ("No background", PillLook::Clear),
+                        ("Edge tab", PillLook::Edge),
+                    ],
+                    |now| &mut now.pill_look,
+                    cx,
+                ))
+                .into_any_element(),
+            setting("Opacity while idle")
+                .child(hub.choice(
+                    &[("40%", 40), ("60%", 60), ("80%", 80), ("100%", 100)],
+                    |now| &mut now.pill_opacity,
+                    cx,
+                ))
+                .into_any_element(),
+            setting("When an agent needs me")
+                .child(hub.choice(
+                    &[
+                        ("Colour", PillSignal::Colour),
+                        ("Pulse", PillSignal::Pulse),
+                        ("Pulse and name", PillSignal::Label),
+                    ],
+                    |now| &mut now.pill_signal,
+                    cx,
+                ))
+                .into_any_element(),
+        ];
+        if calls {
+            rows.push(
+                setting("Repeat the pulse")
+                    .child(hub.choice(
+                        &[("Never", 0), ("30 s", 30), ("1 min", 60), ("5 min", 300)],
+                        |now| &mut now.pill_repeat_seconds,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if settings.pill_signal == PillSignal::Label {
+            rows.push(
+                setting("Show the name for")
+                    .child(hub.choice(
+                        &[("2 s", 2), ("4 s", 4), ("8 s", 8)],
+                        |now| &mut now.pill_label_seconds,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        rows.extend([
+            hub.switch(
+                "Keep open while agents work",
+                |now| &mut now.pill_stays_open,
+                cx,
+            )
+            .into_any_element(),
+            hub.switch(
+                "Show at the screen edge on hover",
+                |now| &mut now.pill_reveals,
+                cx,
+            )
+            .into_any_element(),
+            hub.switch(
+                "Pill over full-screen apps",
+                |now| &mut now.pill_over_games,
+                cx,
+            )
+            .into_any_element(),
+        ]);
+        if names.len() > 1 {
+            let screens = names.into_iter().enumerate().map(|(at, name)| {
+                let is_on = !settings.pill_avoids.contains(&name);
+                button(("screen", at), format!("Screen {}", at + 1))
+                    .selected(is_on)
+                    .tooltip(name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hub.change_settings(
+                            |settings| {
+                                if !settings.pill_avoids.remove(&name) {
+                                    settings.pill_avoids.insert(name.clone());
+                                }
+                            },
+                            cx,
+                        );
+                    }))
+            });
+            let screens = h_flex().flex_wrap().gap_2().children(screens);
+            rows.push(
+                setting("Screens for the pill")
+                    .child(screens)
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     #[cfg(windows)]
@@ -370,6 +505,7 @@ impl AlertSettings {
                         |now| &mut now.pill_size,
                         cx,
                     )))
+                    .child(self.hub.switch("Compact", |now| &mut now.pill_compact, cx))
                     .child(setting("Open pill").child(self.hub.choice(
                         &[
                             ("On click", PillOpens::OnClick),
@@ -379,7 +515,10 @@ impl AlertSettings {
                         cx,
                     )))
             })
-            .child(self.shortcut(&settings, cx));
+            .child(self.shortcut(&settings, cx))
+            .when(settings.pill != ShowPill::Never, |section| {
+                section.children(self.more(&settings, cx))
+            });
         [notifications, pill]
     }
 }

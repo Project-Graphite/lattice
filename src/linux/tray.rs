@@ -1,10 +1,11 @@
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, locked};
+use crate::tray_menu::{Choice, Chosen, Told};
 use gtk::gdk_pixbuf::{InterpType, PixbufLoader};
 use gtk::prelude::PixbufLoaderExt;
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::Poll;
 use std::thread;
 use zbus::connection::Builder;
@@ -16,35 +17,39 @@ const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const ITEM: &str = "/StatusNotifierItem";
 const MENU: &str = "/StatusNotifierItem/Menu";
 const SIDE: i32 = 48;
-const CHOICES: [(&str, Chosen); 2] = [("Open Lattice", Chosen::Open), ("Quit", Chosen::Quit)];
 
 type Picture = (i32, i32, Vec<u8>);
 type Properties = HashMap<&'static str, Variant<'static>>;
 type Entry = (i32, Properties, Vec<Variant<'static>>);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Chosen {
-    Open,
-    Quit,
-}
+type Known = Arc<Mutex<(u32, Told)>>;
 
 pub struct Tray {
     stop: Mailbox<()>,
+    told: Known,
 }
 
 impl Tray {
     pub fn show() -> Option<(Self, Mailbox<Chosen>)> {
         let (chosen, stop) = (Mailbox::new(), Mailbox::new());
-        let (outbox, stopped) = (chosen.clone(), stop.clone());
+        let told = Known::default();
+        let (outbox, stopped, shown) = (chosen.clone(), stop.clone(), told.clone());
         thread::Builder::new()
             .name("tray".to_owned())
             .spawn(move || {
-                if let Err(error) = block_on(run(outbox, &stopped)) {
+                if let Err(error) = block_on(run(outbox, shown, &stopped)) {
                     eprintln!("Tray icon not shown: {error}");
                 }
             })
             .ok()?;
-        Some((Self { stop }, chosen))
+        Some((Self { stop, told }, chosen))
+    }
+
+    pub fn tell(&self, told: Told) {
+        let mut known = locked(&self.told);
+        if known.1 != told {
+            *known = (known.0 + 1, told);
+        }
     }
 }
 
@@ -54,10 +59,10 @@ impl Drop for Tray {
     }
 }
 
-async fn run(chosen: Mailbox<Chosen>, stopped: &Mailbox<()>) -> zbus::Result<()> {
+async fn run(chosen: Mailbox<Chosen>, told: Known, stopped: &Mailbox<()>) -> zbus::Result<()> {
     let connection = Builder::session()
         .serve_at(ITEM, Item(chosen.clone()))
-        .serve_at(MENU, Menu(chosen))
+        .serve_at(MENU, Menu(chosen, told))
         .build()
         .await?;
     let mut hosts = DBusProxy::new(&connection)
@@ -170,19 +175,48 @@ impl Item {
     }
 }
 
-fn entry(id: i32) -> Entry {
+fn listed(told: &Told) -> Vec<Option<Choice>> {
+    let mut listed = Vec::new();
+    for group in told.choices() {
+        if !listed.is_empty() {
+            listed.push(None);
+        }
+        listed.extend(group.into_iter().map(Some));
+    }
+    listed
+}
+
+fn entry(id: i32, listed: &[Option<Choice>]) -> Entry {
     let mut properties = Properties::new();
     let mut children = Vec::new();
     if id == 0 {
         properties.insert("children-display", "submenu".into());
-        children.extend((1..=CHOICES.len() as i32).map(|id| Variant::from(entry(id))));
-    } else if let Some((label, _)) = CHOICES.get(id as usize - 1) {
-        properties.insert("label", (*label).into());
+        children.extend((1..=listed.len() as i32).map(|id| Variant::from(entry(id, listed))));
+    } else {
+        match listed.get(id as usize - 1) {
+            Some(Some(choice)) => {
+                properties.insert("label", choice.label.clone().into());
+                if let Some(is_on) = choice.is_on {
+                    properties.insert("toggle-type", "checkmark".into());
+                    properties.insert("toggle-state", i32::from(is_on).into());
+                }
+            }
+            Some(None) => {
+                properties.insert("type", "separator".into());
+            }
+            None => {}
+        }
     }
     (id, properties, children)
 }
 
-struct Menu(Mailbox<Chosen>);
+struct Menu(Mailbox<Chosen>, Known);
+
+impl Menu {
+    fn listed(&self) -> Vec<Option<Choice>> {
+        listed(&locked(&self.1).1)
+    }
+}
 
 #[interface(name = "com.canonical.dbusmenu")]
 impl Menu {
@@ -198,18 +232,22 @@ impl Menu {
 
     #[zbus(out_args("revision", "layout"))]
     fn get_layout(&self, parent: i32, _depth: i32, _names: Vec<String>) -> (u32, Entry) {
-        (1, entry(parent))
+        let known = locked(&self.1);
+        (known.0 + 1, entry(parent, &listed(&known.1)))
     }
 
     fn get_group_properties(&self, ids: Vec<i32>, _names: Vec<String>) -> Vec<(i32, Properties)> {
-        ids.into_iter().map(|id| (id, entry(id).1)).collect()
+        let listed = self.listed();
+        ids.into_iter()
+            .map(|id| (id, entry(id, &listed).1))
+            .collect()
     }
 
     fn event(&self, id: i32, kind: &str, _data: OwnedVariant, _time: u32) {
         if kind == "clicked"
-            && let Some((_, chosen)) = CHOICES.get((id - 1) as usize)
+            && let Some(Some(choice)) = self.listed().get((id - 1) as usize)
         {
-            self.0.send(*chosen);
+            self.0.send(choice.chosen);
         }
     }
 
@@ -221,7 +259,7 @@ impl Menu {
     }
 
     fn about_to_show(&self, _id: i32) -> bool {
-        false
+        true
     }
 
     #[zbus(out_args("updatesNeeded", "idErrors"))]

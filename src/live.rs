@@ -118,6 +118,20 @@ pub struct InBeacon {
     pub usage: Option<SessionUsage>,
     pub took_ms: Option<u64>,
     pub result: Option<String>,
+    pub now: Now,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Now {
+    pub attention: bool,
+    pub in_view: bool,
+    pub task: Option<String>,
+    pub step: Option<String>,
+    pub command: Option<String>,
+    pub mode: Option<String>,
+    pub helpers: u32,
+    pub background: u32,
+    pub compacting: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -128,6 +142,7 @@ pub struct Live {
     pub config: Option<LiveConfig>,
     pub sessions: Vec<LiveSession>,
     pub hidden: Vec<LiveSession>,
+    pub ended: usize,
     pub quiet_until_ms: Option<u64>,
     pub notices: Vec<Notice>,
     pub requests: Vec<PendingDecision>,
@@ -267,6 +282,7 @@ fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>) -> Li
         config: Some(snapshot.config),
         sessions,
         hidden,
+        ended: snapshot.ended_count,
         quiet_until_ms: snapshot.snoozed_until_ms,
         notices: Vec::new(),
         limits: snapshot
@@ -277,7 +293,7 @@ fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>) -> Li
     }
 }
 
-fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
+pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
     let state = match session.state {
         SessionState::Stalled if session.overlays.background_tasks > 0 => SessionState::Working,
         state => state,
@@ -359,6 +375,20 @@ fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
                 .zip(session.turn_started_ms)
                 .map(|(ended, started)| ended.saturating_sub(started)),
             result: said.as_deref().and_then(first_line),
+            now: Now {
+                attention: session.attention,
+                in_view: session.in_view,
+                task: session.task_current.clone(),
+                step: session.step_current.as_ref().map(|step| step.label.clone()),
+                command: session.command_current.clone(),
+                mode: session
+                    .permission_mode
+                    .clone()
+                    .filter(|mode| mode != "default"),
+                helpers: session.overlays.subagents,
+                background: session.overlays.background_tasks,
+                compacting: session.overlays.compacting,
+            },
         }),
         wsl: None,
         lattice: None,

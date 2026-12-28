@@ -373,6 +373,7 @@ pub mod tests {
                 usage: None,
                 took_ms: None,
                 result: None,
+                now: Default::default(),
             }),
             wsl: None,
             lattice: None,

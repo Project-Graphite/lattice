@@ -89,6 +89,16 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `pill_opens` | `"on_click"` | How the pill opens: `"on_click"` or `"on_hover"` |
 | `pill_size` | `"medium"` | Pill size: `"small"`, `"medium"` or `"large"` |
 | `pill_place` | `"where_dragged"` | Pill position: `"where_dragged"`, `"top_left"`, `"top"`, `"top_right"`, `"bottom_left"`, `"bottom"` or `"bottom_right"` |
+| `pill_compact` | `false` | Shows only marks and counts in the pill, and one line for each session in its panel |
+| `pill_look` | `"solid"` | Pill look: `"solid"`, `"clear"` for no background, or `"edge"` for a tab at the edge of the screen |
+| `pill_opacity` | `60` | How visible the pill is while nothing needs you, in percent from `10` to `100` |
+| `pill_signal` | `"label"` | What the pill does when an agent needs you: `"colour"`, `"pulse"`, or `"label"` for the pulse and the session's name |
+| `pill_repeat_seconds` | `60` | Seconds until the pulse repeats while an agent waits. `0` never repeats it |
+| `pill_label_seconds` | `4` | Seconds the session's name stays beside the pill |
+| `pill_stays_open` | `false` | Keeps the panel open while agents work, without taking the focus |
+| `pill_reveals` | `false` | Shows the hidden pill when you point at its place on the edge of the screen |
+| `pill_over_games` | `false` | Shows the pill over full-screen apps |
+| `pill_avoids` | `[]` | Screens where the pill is not placed |
 | `shortcut` | `"ctrl-alt-space"` | The global shortcut that opens the pill. `null` turns it off |
 | `keep_running` | `false` | Keeps Lattice in the tray when you close the window |
 | `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` (your default browser), or a browser chosen under **Settings > Web** |

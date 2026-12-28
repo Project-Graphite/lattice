@@ -33,7 +33,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Read a board your way.** Click a heading to fold it, and a dot shows when something inside has changed. What you folded stays folded after an update and a restart. Point at a card or a heading to write a note about it. The note waits on the card and in the message box until you send it, and in terminal view it goes straight into the agent's prompt. Right-click to copy a card or the whole board, or to open the terminal or pull request a card follows. Only the agent changes what the board says.
 - **Go back.** Return to before any of your messages. Lattice lists the files that changed since then and lets you keep or undo those changes. The original session stays in the list, and **Redo file changes** restores them.
 - **Copy a session,** in full or up to any message. Codex copies and goes back by whole turns.
-- **Talk with Claude Code.** **Call** in the message box, the tab's menu or `Ctrl+K` starts Claude Code's own voice call. A line above the message box shows how long it runs, with **Mute** and **Hang up**, and a green phone marks the tab. What you both say appears as spoken words, apart from what you typed. There is one call at a time, and closing the tab ends it. The button shows only when your Claude Code offers calls.
+- **Talk with Claude Code.** **Call** in the message box, the tab's menu or `Ctrl+K` starts Claude Code's own voice call. A line above the message box shows how long it runs, with **Mute** and **Hang up**, and a green phone marks the tab and the session in the floating pill. What you both say appears as spoken words, apart from what you typed. There is one call at a time, and closing the tab ends it. The button shows only when your Claude Code offers calls.
 - **Ask a side question** with `/btw`. Claude Code or Codex answers without adding it to the session.
 
 ## The message box
@@ -126,9 +126,11 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 
 - **[Beacon](https://github.com/Project-Graphite/beacon) is built in.** Answer Claude Code's permissions, questions and plans, and review the full command or change before you allow it.
 - **Destructive commands** are marked and need a second press. Notifications only offer **Allow** when they show the whole request.
-- **A floating pill** shows what needs you over any program. Open it with `Ctrl+Alt+Space`, and place it under **Settings > Alerts** or by dragging.
+- **A floating pill** shows a mark for each session over any program, and names whoever needs you. Open it with `Ctrl+Alt+Space`, and place it under **Settings > Alerts** or by dragging. It remembers its place for each arrangement of your screens.
+- **Its panel** groups your sessions, answers requests, and opens a session with its plan, steps and a box for the next prompt. Type to filter, or use [its keys](shortcuts.md#floating-pill). Snooze one session or all of them, and hide what you are done with.
+- **Compact** makes the pill as small as it gets, with one line for each session in the panel. Right-click the pill to switch.
 - **Notifications** use [the shared Graphite cards](https://github.com/Project-Graphite/modules/tree/main/notifications) on Windows and your desktop's own on Linux. Drag a card to choose where they appear.
-- **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**.
+- **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**. The menu of the tray icon can then snooze and acknowledge, and on Windows, pointing at the icon shows how many need you.
 - **Codex and Antigravity** show their progress here and ask their questions in their own terminal or conversation.
 
 ## Usage and setup
