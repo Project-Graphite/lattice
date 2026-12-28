@@ -436,7 +436,7 @@ impl Added {
         }
         if is_own {
             tools.push(
-                tool(id("folder"), IconName::FolderOpen, "Open its folder")
+                tool(id("folder"), IconName::FolderOpen, "Open folder")
                     .on_click(move |_, _, cx| cx.open_with_system(&folder)),
             );
         }

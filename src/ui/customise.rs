@@ -1193,7 +1193,7 @@ impl Customise {
                     this.hub.open(Open::File(edited.clone()), cx);
                 }))
                 .into_any_element(),
-            tool(("mod-folder", at), IconName::FolderOpen, "Open its folder")
+            tool(("mod-folder", at), IconName::FolderOpen, "Open folder")
                 .on_click(move |_, _, cx| cx.open_with_system(&opened))
                 .into_any_element(),
             tool(("mod-remove", at), IconName::Trash, "Remove")
