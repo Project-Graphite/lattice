@@ -38,6 +38,7 @@ const KEYS: &str = include_str!("web_keys.js");
 const MOVES: &str = "window.navigation?.addEventListener('currententrychange', () => window.ipc.postMessage('lattice:moved'))";
 const ICON: &str = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || new URL('/favicon.ico', location.href).href";
 pub const START: &str = "about:blank";
+const PAPER: wry::RGBA = (255, 255, 255, 255);
 
 pub fn keys(kept: &Value) -> (String, String) {
     let token = format!("{:016x}:", RandomState::new().hash_one(0));
@@ -161,6 +162,14 @@ fn theme(cx: &App) -> wry::Theme {
     }
 }
 
+fn unpainted(cx: &App) -> wry::RGBA {
+    if cx.theme().is_dark() {
+        (12, 12, 14, 255)
+    } else {
+        PAPER
+    }
+}
+
 impl WebTab {
     pub fn new(
         hub: Entity<Hub>,
@@ -269,11 +278,16 @@ impl WebTab {
             Said::Started(url) => {
                 self.browsed |= self.loaded && url != self.url;
                 self.loading = true;
+                let background = unpainted(cx);
+                self.with_view(cx, |view| view.raw().set_background_color(background));
                 self.arrive(url, window, cx);
             }
             Said::Finished(url) => {
                 self.loaded = true;
                 self.loading = false;
+                if url != START {
+                    self.with_view(cx, |view| view.raw().set_background_color(PAPER));
+                }
                 self.arrive(url, window, cx);
                 if !self.private {
                     let (url, title) = (self.url.clone(), self.title());
@@ -454,8 +468,7 @@ impl WebTab {
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dark = cx.theme().is_dark();
-        let theme = theme(cx);
+        let (theme, background) = (theme(cx), unpainted(cx));
         let [titles, loads, windows, starts, downloads, keys] =
             std::array::from_fn(|_| self.said.clone());
         let url = self.url.clone();
@@ -474,11 +487,7 @@ impl WebTab {
                 engine::prepared(builder, theme)
                     .with_url(url)
                     .with_incognito(private && !is_driven)
-                    .with_background_color(if dark {
-                        (12, 12, 14, 255)
-                    } else {
-                        (255, 255, 255, 255)
-                    })
+                    .with_background_color(background)
                     .with_hotkeys_zoom(true)
                     .with_devtools(true)
                     .with_focused(false)

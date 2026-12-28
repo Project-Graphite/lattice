@@ -1,11 +1,11 @@
 use super::beside::tests::{enter, screens, started};
 use super::layout::Aim;
 use super::layouts::Shape;
-use super::spaces::tests::{Rig, files, names, run, shut};
+use super::spaces::tests::{Rig, files, names, pane, run, shut};
 use super::*;
 use crate::agents::{Agent, Origin, SessionRecord};
 use crate::groups::Member;
-use crate::settings::{self, Autosave, TopStrip};
+use crate::settings::{self, Autosave, State, TopStrip};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use saved::Spaces;
 use std::prelude::v1::test;
@@ -1114,4 +1114,47 @@ fn every_window_keeps_its_own_place_when_lattice_quits(cx: &mut TestAppContext) 
     drop(hub);
     cx.update(|_| {});
     rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_page_stays_in_sight_while_it_is_resized_and_hides_under_a_dragged_tab(
+    cx: &mut TestAppContext,
+) {
+    let rig = Rig::new("resized", cx);
+    let state = State {
+        panes: pane(vec![rig.file("one/a.md"), rig.file("one/b.md")], 2),
+        ..started(&rig)
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    window.simulate_keystrokes("ctrl-\\");
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.show_panel(Panel::Groups, window, cx);
+    });
+    window.run_until_parked();
+    let rects = |window: &mut VisualTestContext| {
+        workspace.update_in(window, |this, window, _| {
+            [0, 1].map(|at| this.rect_of(this.order()[at], window))
+        })
+    };
+    let is_covered = |window: &mut VisualTestContext| {
+        workspace.read_with(window, |this, cx| {
+            assert!(cx.has_active_drag());
+            this.covered
+        })
+    };
+    let [first, second] = rects(&mut window);
+    let divider = (first.x + first.w + second.x) / 2.;
+    for x in [first.x - 0.5, divider] {
+        let before = rects(&mut window).map(|rect| rect.w);
+        takes(&mut window, (x, 450.));
+        moves(&mut window, at((x + 60., 450.)));
+        assert!(!is_covered(&mut window));
+        assert_ne!(rects(&mut window).map(|rect| rect.w), before);
+        lets_go(&mut window, at((x, 450.)));
+    }
+    let [first, _] = rects(&mut window);
+    takes(&mut window, (first.x + 60., 18.));
+    assert!(is_covered(&mut window));
+    lets_go(&mut window, at((first.x + 60., 18.)));
+    close(rig, vec![(workspace, window)]);
 }
