@@ -2,16 +2,13 @@ use super::edit;
 use super::{Body, FileTab};
 use crate::search;
 use crate::theme::ink;
-use crate::ui::tool;
+use crate::ui::find_box::{CLEAR, FindBox, Placed, TOP, does, tally};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
-    Escape, Input, InputEvent, InputState, OverviewRulerDecoration,
+    EditorState, InputEvent, InputState, OverviewRulerDecoration,
     OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration, RangeDecorationStyle,
     RopeExt,
 };
-use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
@@ -34,6 +31,9 @@ pub struct Finder {
     matches: Vec<Range<usize>>,
     at: usize,
     problem: bool,
+    placed: Placed,
+    is_unseen: bool,
+    room: Pixels,
     ruler: OverviewRulerDecorationCollection,
     _changes: Subscription,
 }
@@ -110,6 +110,19 @@ fn replaced(
     result
 }
 
+fn shown_at(editor: &EditorState, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+    let [first, last] = [range.start, range.end].map(|at| editor.range_to_bounds(&(at..at)));
+    let (first, last) = (first?, last?);
+    let is_one_row = first.top() == last.top();
+    let row = editor.input_bounds();
+    let left = if is_one_row { first.left() } else { row.left() };
+    let right = if is_one_row { last.left() } else { row.right() };
+    Some(Bounds::from_corners(
+        point(left, first.top()),
+        point(right, last.bottom()),
+    ))
+}
+
 fn place(written: &str) -> Option<(u32, u32)> {
     let mut parts = written.trim().split([':', ',']);
     let line = parts.next()?.trim().parse().ok()?;
@@ -159,6 +172,9 @@ impl FileTab {
                 matches: Vec::new(),
                 at: 0,
                 problem: false,
+                placed: Placed::default(),
+                is_unseen: false,
+                room: px(0.),
                 ruler,
                 _changes: changes,
             })));
@@ -175,6 +191,14 @@ impl FileTab {
             window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
         }
         self.find_again(cx);
+        let selected = editor.read(cx).selected_range();
+        if let Some(Bar::Find(finder)) = &mut self.bar
+            && let Some(at) = finder.matches.iter().position(|range| *range == selected)
+        {
+            finder.at = at;
+            finder.is_unseen = true;
+            self.mark_matches(cx);
+        }
         cx.notify();
     }
 
@@ -264,6 +288,7 @@ impl FileTab {
             return;
         };
         finder.at = at;
+        finder.is_unseen = true;
         editor.update(cx, |editor, cx| {
             let position = editor.text().offset_to_position(range.start);
             editor.unfold_at(position, cx);
@@ -272,6 +297,56 @@ impl FileTab {
         });
         self.mark_matches(cx);
         cx.notify();
+    }
+
+    fn come_clear(&mut self, cx: &mut Context<Self>) {
+        let (Some(editor), Some(Bar::Find(finder))) = (self.editor(), &mut self.bar) else {
+            return;
+        };
+        finder.is_unseen = false;
+        let over = finder.placed.get();
+        let editor = editor.read(cx);
+        let hidden = finder
+            .matches
+            .get(finder.at)
+            .and_then(|range| shown_at(editor, range))
+            .filter(|found| found.intersects(&over));
+        if let Some(found) = hidden {
+            let top = finder.room + editor.scroll_offset().y;
+            self.put_text_at(top + over.bottom() + CLEAR - found.top(), cx);
+        }
+    }
+
+    pub(super) fn room(&self) -> Pixels {
+        match &self.bar {
+            Some(Bar::Find(finder)) => finder.room,
+            _ => px(0.),
+        }
+    }
+
+    pub(super) fn scroll_room(&mut self, up: Pixels, cx: &mut Context<Self>) -> bool {
+        let (Some(editor), room) = (self.editor(), self.room()) else {
+            return false;
+        };
+        let top = room + editor.read(cx).scroll_offset().y + up;
+        (room > px(0.) || top > px(0.)) && self.put_text_at(top, cx)
+    }
+
+    fn put_text_at(&mut self, top: Pixels, cx: &mut Context<Self>) -> bool {
+        let (Some(editor), Some(Bar::Find(finder))) = (self.editor(), &mut self.bar) else {
+            return false;
+        };
+        let most = TOP + finder.placed.get().size.height + CLEAR;
+        let room = top.clamp(px(0.), most);
+        let mut scroll = editor.read(cx).scroll_offset();
+        if (room, top.min(px(0.))) == (finder.room, scroll.y) {
+            return false;
+        }
+        finder.room = room;
+        scroll.y = top.min(px(0.));
+        editor.update(cx, |editor, cx| editor.set_scroll_offset(scroll, cx));
+        cx.notify();
+        true
     }
 
     fn step_from_cursor(&mut self, cx: &mut Context<Self>) {
@@ -406,135 +481,118 @@ impl FileTab {
         cx.notify();
     }
 
-    pub(super) fn bar_view(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
-        let bar = self.bar.as_ref()?;
-        let frame = v_flex()
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_bar(window, cx)))
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(ink.outline)
-            .text_size(px(12.));
-        let close = tool("close-bar", IconName::Close, "Close")
-            .on_click(cx.listener(|this, _, window, cx| this.close_bar(window, cx)));
-        let finder = match bar {
+    pub(super) fn bar_view(&self, beside: Pixels, cx: &mut Context<Self>) -> Option<FindBox> {
+        let close = does(cx, Self::close_bar);
+        let finder = match self.bar.as_ref()? {
             Bar::GoTo { place, .. } => {
                 let lines = self
                     .editor()
                     .map(|editor| editor.read(cx).text().lines_len());
-                return Some(
-                    frame.child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(220.)).child(Input::new(place).xsmall()))
-                            .child(div().flex_1().text_color(ink.muted).children(
-                                lines.map(|lines| format!("Go to a line from 1 to {lines}")),
-                            ))
-                            .child(close),
-                    ),
-                );
+                let shown = FindBox::new(place, close).beside(beside);
+                return Some(match lines {
+                    Some(lines) => shown.told(format!("1 to {lines}"), false),
+                    None => shown,
+                });
             }
             Bar::Find(finder) => finder,
         };
         let options = finder.options;
-        let count = if finder.problem {
-            "Not a valid pattern".to_owned()
-        } else if finder.matches.is_empty() {
-            "No matches".to_owned()
+        let told = if finder.problem {
+            "Invalid pattern".to_owned()
+        } else if finder.query.read(cx).value().is_empty() {
+            String::new()
         } else {
-            let more = if finder.matches.len() == MOST {
-                "+"
-            } else {
-                ""
-            };
-            format!("{} of {}{more}", finder.at + 1, finder.matches.len())
+            tally(finder.at, finder.matches.len(), MOST)
         };
-        let toggle = |id: &'static str, label: &'static str, tip: &'static str, on: bool| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .tooltip(tip)
-                .selected(on)
+        let switch = |flag: fn(&mut Options) -> &mut bool| {
+            does(cx, move |this, _, cx| this.switch(flag, cx))
         };
-        let switch = |button: Button, flag: fn(&mut Options) -> &mut bool| {
-            button.on_click(cx.listener(move |this, _, _, cx| this.switch(flag, cx)))
-        };
-        let find_row = h_flex()
-            .gap_1()
-            .child(div().w(px(260.)).child(Input::new(&finder.query).xsmall()))
-            .child(switch(
-                toggle("case", "Aa", "Match case", options.case),
-                |options| &mut options.case,
-            ))
-            .child(switch(
-                toggle("word", "Ab", "Whole words", options.word),
-                |options| &mut options.word,
-            ))
-            .child(switch(
-                toggle("regex", ".*", "Regular expression", options.regex),
-                |options| &mut options.regex,
-            ))
-            .child(
-                toggle(
-                    "within",
-                    "Sel",
-                    "Only in the selection",
-                    finder.within.is_some(),
+        let (this, placed, is_unseen) = (cx.weak_entity(), finder.placed.clone(), finder.is_unseen);
+        Some(
+            FindBox::new(&finder.query, close)
+                .beside(beside)
+                .switch(
+                    IconName::CaseSensitive,
+                    "Match case",
+                    options.case,
+                    switch(|options| &mut options.case),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.within_selection(cx))),
-            )
-            .child(
-                div()
-                    .min_w(px(96.))
-                    .px_2()
-                    .text_color(if finder.problem {
-                        ink.warning
-                    } else {
-                        ink.muted
-                    })
-                    .child(count),
-            )
-            .child(
-                tool("previous-match", IconName::ArrowUp, "Previous match")
-                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
-            )
-            .child(
-                tool("next-match", IconName::ArrowDown, "Next match")
-                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-            )
-            .child(div().flex_1())
-            .child(close);
-        Some(frame.child(find_row).when(finder.replacing, |this| {
-            this.child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(260.))
-                            .child(Input::new(&finder.replacement).xsmall()),
-                    )
-                    .child(
-                        Button::new("replace-one")
-                            .xsmall()
-                            .label("Replace")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.replace_found(false, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("replace-every")
-                            .xsmall()
-                            .label("Replace all")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.replace_found(true, window, cx);
-                            })),
-                    ),
-            )
-        }))
+                .switch(
+                    IconName::WholeWord,
+                    "Whole word",
+                    options.word,
+                    switch(|options| &mut options.word),
+                )
+                .switch(
+                    IconName::Regex,
+                    "Regular expression",
+                    options.regex,
+                    switch(|options| &mut options.regex),
+                )
+                .told(told, finder.problem)
+                .steps(
+                    ["Previous match. Shift+Enter", "Next match. Enter"],
+                    !finder.matches.is_empty(),
+                    does(cx, |this, _, cx| this.step(false, cx)),
+                    does(cx, |this, _, cx| this.step(true, cx)),
+                )
+                .within(
+                    finder.within.is_some(),
+                    does(cx, |this, _, cx| this.within_selection(cx)),
+                )
+                .replacing(
+                    finder.replacing.then_some(&finder.replacement),
+                    does(cx, Self::fold_replace),
+                    does(cx, |this, window, cx| this.replace_found(false, window, cx)),
+                    does(cx, |this, window, cx| this.replace_found(true, window, cx)),
+                )
+                .placed(move |bounds, cx| {
+                    let has_moved = placed.replace(bounds) != bounds;
+                    if is_unseen || has_moved {
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            this.update(cx, Self::come_clear).ok();
+                        });
+                    }
+                }),
+        )
+    }
+
+    fn fold_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Bar::Find(finder)) = &mut self.bar {
+            finder.replacing = !finder.replacing;
+            let input = if finder.replacing {
+                &finder.replacement
+            } else {
+                &finder.query
+            };
+            input.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+impl FileTab {
+    pub(super) fn find_box_bounds(&self) -> Bounds<Pixels> {
+        match &self.bar {
+            Some(Bar::Find(finder)) => finder.placed.get(),
+            _ => Bounds::default(),
+        }
+    }
+
+    pub(super) fn replace_every(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Bar::Find(finder)) = &self.bar {
+            finder.replacement.update(cx, |input, cx| {
+                input.set_value(text.to_owned(), window, cx);
+            });
+            self.replace_found(true, window, cx);
+        }
     }
 }
 

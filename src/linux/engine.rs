@@ -1,7 +1,9 @@
 use crate::extensions::Kept;
 use crate::mailbox::Mailbox;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::io;
+use std::sync::Arc;
 use std::time::Instant;
 use wry::{Theme, WebView, WebViewBuilder};
 
@@ -11,6 +13,51 @@ pub const DOCKS_TOOLS: bool = false;
 pub const TAKES_EXTENSIONS: bool = false;
 pub const TAKES_PLAYWRIGHT: bool = false;
 pub const TAKES_INPUT: bool = false;
+
+pub const FINDS_WORDS: bool = false;
+
+pub type Tally = Option<(usize, usize)>;
+
+pub struct Finding {
+    told: Arc<dyn Fn(Tally) + Send + Sync>,
+    wanted: RefCell<(String, bool)>,
+}
+
+impl Finding {
+    pub fn begin(_: &WebView, told: Arc<dyn Fn(Tally) + Send + Sync>) -> Result<Self, String> {
+        Ok(Self {
+            told,
+            wanted: RefCell::default(),
+        })
+    }
+
+    pub fn look(&self, view: &WebView, text: &str, case: bool, _: bool) -> Result<(), String> {
+        self.wanted.replace((text.to_owned(), case));
+        view.evaluate_script("getSelection().rangeCount && getSelection().collapseToStart()")
+            .map_err(|error| error.to_string())?;
+        self.step(view, false)
+    }
+
+    pub fn step(&self, view: &WebView, back: bool) -> Result<(), String> {
+        let (text, case) = &*self.wanted.borrow();
+        if text.is_empty() {
+            return Ok(());
+        }
+        let told = self.told.clone();
+        view.evaluate_script_with_callback(
+            &format!(
+                "window.find({}, {case}, {back}, true)",
+                Value::from(text.as_str())
+            ),
+            move |found| told((found != "true").then_some((0, 0))),
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+pub fn cut(_: &WebView, _: Option<[i32; 4]>, _: Option<([i32; 4], i32)>) -> Result<(), String> {
+    Ok(())
+}
 
 pub struct Tools;
 

@@ -624,14 +624,19 @@ impl FileTab {
                     }
                 });
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture
-                        || !event.modifiers.control
-                        || !bounds.contains(&window.mouse_position())
+                    if phase != DispatchPhase::Capture || !bounds.contains(&window.mouse_position())
                     {
                         return;
                     }
-                    cx.stop_propagation();
                     let turned = event.delta.pixel_delta(px(20.)).y;
+                    if !event.modifiers.control {
+                        let scrolled = this.update(cx, |this, cx| this.scroll_room(turned, cx));
+                        if scrolled.unwrap_or_default() {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    cx.stop_propagation();
                     if turned != px(0.) {
                         let step = if turned > px(0.) { 1. } else { -1. };
                         this.update(cx, |this, cx| {
@@ -653,6 +658,7 @@ impl FileTab {
             .flex_1()
             .min_w_0()
             .h_full()
+            .pt(self.room())
             .capture_key_down(cx.listener(Self::typed))
             .on_mouse_move(cx.listener(Self::point_at))
             .on_hover(cx.listener(|this, is_inside, _, cx| {
@@ -687,10 +693,12 @@ impl FileTab {
             .children(self.sticky(code, cx))
             .children(self.change_popover(code, cx));
         div()
+            .relative()
             .flex()
             .size_full()
             .child(text)
             .children(self.minimap(code, cx))
+            .children(self.bar_view(self.minimap_width(), cx))
     }
 
     pub(super) fn follow_preview(&mut self, cx: &mut Context<Self>) {

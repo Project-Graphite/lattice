@@ -3,12 +3,10 @@ use super::entries::Row;
 use crate::agents::transcript::{self, Entry};
 use crate::agents::{said, saved};
 use crate::terminal::Find;
-use crate::theme::ink;
+use crate::ui::find_box::{CLEAR, FindBox, Placed, does, tally};
 use crate::ui::parts::after;
-use crate::ui::{icon, tool};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Escape, IndentInline, Input, InputEvent, InputState, SelectAll};
-use gpui_kit::component::{Disableable, Sizable, h_flex};
+use gpui_kit::base::TextSelection;
+use gpui_kit::component::input::{IndentInline, InputEvent, InputState, SelectAll};
 use gpui_kit::*;
 use regex::{Regex, RegexBuilder};
 
@@ -20,6 +18,11 @@ pub struct Search {
     pub places: Vec<Spot>,
     at: usize,
     is_landed: bool,
+    placed: Placed,
+    found: Option<Row>,
+    is_unseen: bool,
+    room: Pixels,
+    rested: (usize, Pixels),
     _typed: Subscription,
     finding: Option<Task<()>>,
 }
@@ -72,6 +75,11 @@ impl SessionTab {
             places: Vec::new(),
             at: 0,
             is_landed: false,
+            placed: Placed::default(),
+            found: None,
+            is_unseen: false,
+            room: px(0.),
+            rested: (0, px(0.)),
             _typed: typed,
             finding: None,
         });
@@ -164,12 +172,22 @@ impl SessionTab {
     }
 
     pub(super) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = Some(TextSelection::selected_text(window, cx))
+            .filter(|text| !text.trim().is_empty() && !text.contains('\n'));
         if self.search.is_none() {
             self.search(String::new(), window, cx);
         }
         if let Some(search) = &self.search {
-            search.query.update(cx, |query, cx| query.focus(window, cx));
+            search.query.update(cx, |query, cx| {
+                if let Some(selected) = &selected {
+                    query.set_value(selected.clone(), window, cx);
+                }
+                query.focus(window, cx);
+            });
             window.dispatch_action(Box::new(SelectAll), cx);
+        }
+        if selected.is_some() {
+            self.find_again(None, cx);
         }
         cx.notify();
     }
@@ -305,11 +323,56 @@ impl SessionTab {
             self.opened.insert(self.keys[index].clone());
             self.arrange();
         }
-        if let Some(item_ix) = self.rows.iter().position(|&row| row == Row::Entry(index)) {
+        let row = Row::Entry(index);
+        if let Some(item_ix) = self.rows.iter().position(|&known| known == row) {
             self.list.remeasure_items(item_ix..item_ix + 1);
             self.scroll_to_row(item_ix);
         }
+        if let Some(search) = &mut self.search {
+            search.found = Some(row);
+            (search.is_unseen, search.room) = (true, px(0.));
+        }
         true
+    }
+
+    fn come_clear(&mut self, has_moved: bool, cx: &mut Context<Self>) {
+        let at = self.list.logical_scroll_top();
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let over = search.placed.get();
+        let item_ix = self.rows.iter().position(|&row| Some(row) == search.found);
+        let found = item_ix.and_then(|item_ix| self.list.bounds_for_item(item_ix));
+        let is_covered = search.room > px(0.) || found.is_some_and(|it| it.intersects(&over));
+        if std::mem::take(&mut search.is_unseen) {
+            let clear = over.bottom() + CLEAR;
+            let hidden = item_ix.filter(|_| found.is_some_and(|found| found.top() < clear));
+            if let Some(item_ix) = hidden {
+                search.room = clear - self.list.viewport_bounds().top();
+                self.scroll_to_row(item_ix);
+            }
+        } else if let Some(item_ix) = item_ix.filter(|_| has_moved && is_covered) {
+            (search.is_unseen, search.room) = (true, px(0.));
+            self.scroll_to_row(item_ix);
+            return cx.notify();
+        } else if (at.item_ix, at.offset_in_item) != search.rested {
+            let scrolled = search
+                .room
+                .min(-self.list.scroll_px_offset_for_scrollbar().y);
+            self.list.scroll_by(-scrolled);
+            search.room -= scrolled;
+        } else {
+            return;
+        }
+        let at = self.list.logical_scroll_top();
+        if let Some(search) = &mut self.search {
+            search.rested = (at.item_ix, at.offset_in_item);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn room(&self) -> Pixels {
+        self.search.as_ref().map_or(px(0.), |search| search.room)
     }
 
     pub(super) fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -325,63 +388,36 @@ impl SessionTab {
         cx.notify();
     }
 
-    pub(super) fn search_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
+    pub(super) fn search_bar(&self, cx: &mut Context<Self>) -> Option<FindBox> {
         let search = self.search.as_ref()?;
         let count = search.places.len();
         let is_blank = search.query.read(cx).value().trim().is_empty();
-        let step = |id, glyph, tip, by| {
-            tool(id, glyph, tip)
-                .small()
-                .disabled(count < 2)
-                .on_click(cx.listener(move |this, _, _, cx| this.step(by, cx)))
+        let told = match count {
+            _ if is_blank => String::new(),
+            0 if search.finding.is_some() => String::new(),
+            _ => tally(search.at, count, usize::MAX),
         };
+        let (this, placed) = (cx.weak_entity(), search.placed.clone());
+        let is_moving = search.is_unseen || search.room > px(0.);
         Some(
-            h_flex()
-                .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .border_b_1()
-                .border_color(ink.outline)
-                .bg(ink.surface)
-                .text_size(px(13.))
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
-                .child(icon(IconName::Search, 14.).text_color(ink.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&search.query).appearance(false).small()),
+            FindBox::new(&search.query, does(cx, Self::close_find))
+                .told(told, false)
+                .steps(
+                    ["Previous match. Enter", "Next match. Shift+Enter"],
+                    count > 1,
+                    does(cx, |this, _, cx| this.step(-1, cx)),
+                    does(cx, |this, _, cx| this.step(1, cx)),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(ink.muted)
-                        .child(match count {
-                            _ if is_blank => String::new(),
-                            0 if search.finding.is_some() => String::new(),
-                            0 => "Nothing found".to_owned(),
-                            _ => format!("{} of {count}", search.at + 1),
-                        }),
-                )
-                .child(step(
-                    "earlier",
-                    IconName::ArrowUp,
-                    "Previous match. Enter",
-                    -1,
-                ))
-                .child(step(
-                    "later",
-                    IconName::ArrowDown,
-                    "Next match. Shift+Enter",
-                    1,
-                ))
-                .child(
-                    tool("end-search", IconName::Close, "Close search. Esc")
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                ),
+                .placed(move |bounds, cx| {
+                    let has_moved = placed.replace(bounds) != bounds;
+                    if is_moving || has_moved {
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            this.update(cx, |this, cx| this.come_clear(has_moved, cx))
+                                .ok();
+                        });
+                    }
+                }),
         )
     }
 }
@@ -391,7 +427,8 @@ mod tests {
     use super::*;
     use crate::agents::steps::{Ending, Outcome, Step};
     use crate::ui::session::tests::Told;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::component::input::Enter;
+    use gpui_kit::{TestAppContext, VisualTestContext, size};
     use serde_json::json;
     use std::fs;
     use std::io::Write as _;
@@ -448,6 +485,80 @@ mod tests {
             assert_eq!(tab.search.as_ref().unwrap().places.len(), 1);
             assert_eq!(tab.line_found(121, "The hinge\nThe latch"), Some(1));
         });
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_found_message_is_shown_below_the_find_box(cx: &mut TestAppContext) {
+        let mut told = Told::new("found-below", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 121));
+        let top = |cx: &VisualTestContext| {
+            tab.read_with(cx, |tab, _| {
+                let at = tab.list.logical_scroll_top();
+                (at.item_ix, at.offset_in_item, tab.list.viewport_bounds())
+            })
+        };
+        let before = top(told.cx);
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| tab.open_find(&Find, window, cx));
+        });
+        told.cx.run_until_parked();
+        assert_eq!(top(told.cx), before);
+        told.cx.simulate_input("pears");
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| tab.search.as_ref().unwrap().places.len() == 60)
+        });
+        let press = |told: &mut Told, shift| {
+            let secondary = false;
+            told.cx.dispatch_action(Enter { secondary, shift });
+            told.cx.run_until_parked();
+        };
+        let is_clear = |cx: &VisualTestContext| {
+            tab.read_with(cx, |tab, _| {
+                let search = tab.search.as_ref().unwrap();
+                let row = tab.rows.iter().position(|&row| Some(row) == search.found);
+                let found = tab.list.bounds_for_item(row.unwrap()).unwrap();
+                let view = tab.list.viewport_bounds();
+                assert!(found.top() >= search.placed.get().bottom(), "{found:?}");
+                assert!(found.top() < view.bottom(), "{found:?}");
+            });
+        };
+        for at in (0..60).rev() {
+            press(&mut told, false);
+            tab.read_with(told.cx, |tab, _| {
+                let search = tab.search.as_ref().unwrap();
+                assert_eq!(search.at, (at + 59) % 60);
+                assert!(tab.is_at(
+                    tab.said().entries.len() - 60 + search.at,
+                    search.spot().unwrap()
+                ));
+            });
+            is_clear(told.cx);
+        }
+        press(&mut told, true);
+        tab.read_with(told.cx, |tab, _| assert!(tab.room() > px(0.)));
+        for width in [700., 420., 1_200.] {
+            told.cx.simulate_resize(size(px(width), px(600.)));
+            told.cx.run_until_parked();
+            is_clear(told.cx);
+        }
+        tab.update(told.cx, |tab, cx| {
+            tab.list.scroll_by(px(200.));
+            cx.notify();
+        });
+        told.cx.run_until_parked();
+        tab.read_with(told.cx, |tab, _| assert_eq!(tab.room(), px(0.)));
+        told.cx.simulate_keystrokes("escape");
+        told.cx.run_until_parked();
+        tab.read_with(told.cx, |tab, _| assert!(tab.search.is_none()));
         drop((tab, hub));
         told.end();
     }

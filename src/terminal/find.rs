@@ -1,6 +1,5 @@
 use super::{Terminal, links, shell_name};
-use crate::theme::ink;
-use crate::ui::tool;
+use crate::ui::find_box::{CLEAR, FindBox, Placed, does, tally};
 use crate::wsl;
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -11,8 +10,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Selectable, Sizable, h_flex};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -68,6 +66,9 @@ pub(super) struct Finder {
     valid: bool,
     matches: VecDeque<Match>,
     at: usize,
+    placed: Placed,
+    is_unseen: bool,
+    below: Pixels,
     history: usize,
     took: Duration,
     again: Option<Task<()>>,
@@ -282,6 +283,9 @@ impl Terminal {
                 valid: true,
                 matches: VecDeque::new(),
                 at: 0,
+                placed: Placed::default(),
+                is_unseen: false,
+                below: px(0.),
                 history: 0,
                 took: Duration::ZERO,
                 again: None,
@@ -383,88 +387,114 @@ impl Terminal {
             && let Some(found) = finder.matches.get(at)
         {
             finder.at = at;
+            finder.is_unseen = true;
             self.term.lock().scroll_to_point(*found.start());
         }
         cx.notify();
     }
 
-    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
+    fn come_clear(&mut self, cx: &mut Context<Self>) {
+        let Some(finder) = &mut self.finder else {
+            return;
+        };
+        finder.is_unseen = false;
+        let mut over = finder.placed.get();
+        over.origin.y -= finder.below;
+        let mut term = self.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        let cell = self.size.cell;
+        let hidden = finder.matches.get(finder.at).and_then(|found| {
+            let moved = shifted(found, term.history_size() as i32 - finder.history as i32);
+            let (start, end) = (moved.start(), moved.end());
+            let is_one_row = start.line == end.line;
+            let from = if is_one_row { start.column.0 } else { 0 };
+            let until = if is_one_row {
+                end.column.0 + 1
+            } else {
+                self.size.columns
+            };
+            let place = |column: usize, line: i32| {
+                self.bounds.origin
+                    + point(
+                        cell.width * column as f32,
+                        cell.height * (line + offset) as f32,
+                    )
+            };
+            let shown =
+                Bounds::from_corners(place(from, start.line.0), place(until, end.line.0 + 1));
+            shown.intersects(&over).then_some(shown)
+        });
+        let below = hidden.map_or(px(0.), |found| {
+            let rows = ((over.bottom() - found.top()) / cell.height).ceil() as i32;
+            let up = rows.min(term.history_size() as i32 - offset);
+            term.scroll_display(Scroll::Delta(up));
+            if up == rows {
+                px(0.)
+            } else {
+                found.bottom() + cell.height * up as f32 + CLEAR - over.top()
+            }
+        });
+        drop(term);
+        if hidden.is_some() || below != finder.below {
+            finder.below = below;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<FindBox> {
         let finder = self.finder.as_ref()?;
-        let count = finder.matches.len();
-        let switches: [(_, _, _, Flag); 3] = [
-            (
-                "terminal-case",
-                IconName::CaseSensitive,
-                "Match case",
-                |with| &mut with.case,
-            ),
-            ("terminal-word", IconName::WholeWord, "Whole word", |with| {
-                &mut with.word
+        let told = if !finder.valid {
+            "Invalid pattern".to_owned()
+        } else if finder.query.read(cx).value().is_empty() {
+            String::new()
+        } else {
+            tally(finder.at, finder.matches.len(), MOST)
+        };
+        let switches: [(_, _, Flag); 3] = [
+            (IconName::CaseSensitive, "Match case", |with| &mut with.case),
+            (IconName::WholeWord, "Whole word", |with| &mut with.word),
+            (IconName::Regex, "Regular expression", |with| {
+                &mut with.regex
             }),
-            (
-                "terminal-regex",
-                IconName::Regex,
-                "Regular expression",
-                |with| &mut with.regex,
-            ),
         ];
+        let (this, placed, is_unseen) = (cx.weak_entity(), finder.placed.clone(), finder.is_unseen);
+        let shown = FindBox::new(&finder.query, does(cx, Self::close_find))
+            .below(finder.below)
+            .told(told, !finder.valid)
+            .steps(
+                ["Previous match. Enter", "Next match. Shift+Enter"],
+                !finder.matches.is_empty(),
+                does(cx, |this, _, cx| this.step(true, cx)),
+                does(cx, |this, _, cx| this.step(false, cx)),
+            )
+            .placed(move |bounds, cx| {
+                let has_moved = placed.replace(bounds) != bounds;
+                if is_unseen || has_moved {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        this.update(cx, Self::come_clear).ok();
+                    });
+                }
+            });
         Some(
-            h_flex()
-                .absolute()
-                .top_2()
-                .right_4()
-                .p_1()
-                .gap_1()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(ink.outline_strong)
-                .bg(ink.surface)
-                .shadow_md()
-                .text_size(px(12.))
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
-                .child(div().w(px(200.)).child(Input::new(&finder.query).xsmall()))
-                .children(switches.map(|(id, glyph, tip, flag)| {
+            switches
+                .into_iter()
+                .fold(shown, |shown, (glyph, tip, flag)| {
                     let on = *flag(&mut finder.with.clone());
-                    tool(id, glyph, tip).selected(on).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    shown.switch(
+                        glyph,
+                        tip,
+                        on,
+                        does(cx, move |this, _, cx| {
                             if let Some(finder) = &mut this.finder {
                                 let flag = flag(&mut finder.with);
                                 *flag = !*flag;
                             }
                             this.find_again(cx);
                             this.go_to_lowest(cx);
-                        },
-                    ))
-                }))
-                .child(
-                    div()
-                        .min_w(px(76.))
-                        .px_1()
-                        .text_color(ink.muted)
-                        .child(match count {
-                            0 if !finder.valid => "Invalid".to_owned(),
-                            0 => "No matches".to_owned(),
-                            MOST => format!("{} of {count}+", finder.at + 1),
-                            _ => format!("{} of {count}", finder.at + 1),
                         }),
-                )
-                .child(
-                    tool("older-match", IconName::ArrowUp, "Previous match (Enter)")
-                        .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-                )
-                .child(
-                    tool(
-                        "newer-match",
-                        IconName::ArrowDown,
-                        "Next match (Shift+Enter)",
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
-                )
-                .child(
-                    tool("close-find", IconName::Close, "Close")
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                ),
+                }),
         )
     }
 }
@@ -663,5 +693,49 @@ mod tests {
             terminal.go_to_command(false, cx);
             assert_eq!(terminal.term.lock().grid().display_offset(), 0);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_match_behind_the_find_box_comes_out_from_under_it(cx: &mut TestAppContext) {
+        let (terminal, mut window) = printed(cx);
+        let width = window.update(|window, _| window.viewport_size().width);
+        let cell = terminal.read_with(&window, |terminal, _| terminal.size.cell);
+        let far = " ".repeat((width / cell.width) as usize - 20);
+        terminal.update(&mut window, |terminal, cx| {
+            terminal.feed(b"\x1b[H\x1b[2J\x1b[3J", cx);
+            terminal.replay.as_mut().unwrap().columns = 400;
+            terminal.feed(format!("{far}plum\r\n").as_bytes(), cx);
+        });
+        window.run_until_parked();
+        let shown = |window: &VisualTestContext| {
+            terminal.read_with(window, |terminal, _| {
+                let finder = terminal.finder.as_ref().unwrap();
+                let term = terminal.term.lock();
+                let line = finder.matches[finder.at].start().line.0;
+                let row = line + term.grid().display_offset() as i32;
+                let top = terminal.bounds.top() + cell.height * row as f32;
+                (top, top + cell.height, finder.placed.get())
+            })
+        };
+        search(&terminal, "plum", &mut window);
+        window.run_until_parked();
+        let (_, bottom, over) = shown(&window);
+        assert!(
+            over.top() >= bottom,
+            "{over:?} covers what ends at {bottom:?}"
+        );
+        terminal.update(&mut window, |terminal, cx| {
+            terminal.feed(format!("\r\n{far}plum\r\n").repeat(100).as_bytes(), cx);
+            terminal.find_again(cx);
+        });
+        for _ in 0..60 {
+            terminal.update(&mut window, |terminal, cx| terminal.step(true, cx));
+            window.run_until_parked();
+            let (top, bottom, over) = shown(&window);
+            assert!(
+                top >= over.bottom() || bottom <= over.top(),
+                "{top:?} {over:?}"
+            );
+        }
     }
 }

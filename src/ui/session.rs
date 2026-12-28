@@ -1843,7 +1843,6 @@ impl Render for SessionTab {
                             ));
                         }
                         return this
-                            .children(self.search_bar(cx))
                             .when(self.said().truncated || self.shows_part(), |this| {
                                 this.child(
                                     h_flex()
@@ -1878,6 +1877,7 @@ impl Render for SessionTab {
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
+                                    .pt(self.room())
                                     .on_mouse_down(
                                         MouseButton::Middle,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1901,6 +1901,7 @@ impl Render for SessionTab {
                                         .size_full(),
                                     )
                                     .child(scroll_bar(&self.list, cx))
+                                    .children(self.search_bar(cx))
                                     .children(way_down)
                                     .children(autoscroll),
                             );

@@ -1316,7 +1316,11 @@ impl Render for FileTab {
                 None => self.text_view(window, cx),
             },
         };
-        let bar = self.bar_view(cx);
+        let is_in_code = self.conflict.is_none()
+            && self.code().is_some_and(|code| {
+                code.comparing.is_none() && (self.shown != Shown::Preview || code.preview.is_none())
+            });
+        let bar = (!is_in_code).then(|| self.bar_view(px(0.), cx)).flatten();
         let status = (self.shown != Shown::Preview)
             .then(|| self.status(cx))
             .flatten();
@@ -1337,8 +1341,7 @@ impl Render for FileTab {
             .capture_action(cx.listener(Self::decide_again))
             .map(|this| self.bind_commands(this, cx))
             .child(header)
-            .children(bar)
-            .child(body)
+            .child(body.relative().children(bar))
             .children(status)
     }
 }

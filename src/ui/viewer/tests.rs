@@ -13,8 +13,9 @@ use crate::ui::{Hub, HubEvent, Open, Paths};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Position, Undo};
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, KeyBinding, Modifiers, MouseButton,
-    TestAppContext, VisualTestContext, WindowVisibility, point, px,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, Focusable as _, KeyBinding,
+    Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    WindowVisibility, point, px, size,
 };
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -1254,4 +1255,129 @@ fn a_file_that_changes_behind_another_window_is_read_again(cx: &mut TestAppConte
         .cx
         .simulate_visibility_change(WindowVisibility::Visible);
     assert_eq!(looks(&mut opened), "three very ripe plums");
+}
+
+fn look_for(opened: &mut Opened, query: &str) {
+    let file = opened.file.clone();
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.open_find(false, window, cx)));
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input(query);
+    opened.cx.run_until_parked();
+}
+
+fn found(opened: &mut Opened) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    opened.file.read_with(opened.cx, |file, cx| {
+        let editor = file.code().unwrap().editor.read(cx);
+        let found = editor.range_to_bounds(&editor.selected_range()).unwrap();
+        (found, file.find_box_bounds())
+    })
+}
+
+#[gpui_kit::test]
+fn a_match_behind_the_find_box_comes_out_from_under_it(cx: &mut TestAppContext) {
+    let far = " ".repeat(90);
+    let line = format!("{far}plum plum plum plum plum plum plum plum\n");
+    let mut opened = open(cx, "far-right.txt", &line.repeat(300));
+    let size = opened.cx.update(|window, _| window.viewport_size());
+    look_for(&mut opened, "plum");
+    for _ in 0..8 {
+        let (found, over) = found(&mut opened);
+        assert!(over.size.width > px(100.) && over.right() <= size.width);
+        assert!(!found.intersects(&over), "{found:?} is behind {over:?}");
+        opened.cx.simulate_keystrokes("enter");
+        opened.cx.run_until_parked();
+    }
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn finding_moves_nothing_and_the_first_lines_can_be_scrolled_below_the_box(
+    cx: &mut TestAppContext,
+) {
+    let mut opened = open(cx, "room.txt", &"one\ntwo\nthree\n".repeat(100));
+    let top = |opened: &mut Opened| {
+        opened.file.read_with(opened.cx, |file, cx| {
+            let editor = file.code().unwrap().editor.read(cx);
+            editor.range_to_bounds(&(0..3)).unwrap().top()
+        })
+    };
+    let before = top(&mut opened);
+    look_for(&mut opened, "");
+    assert_eq!(top(&mut opened), before);
+    let at = opened.cx.update(|window, _| {
+        let size = window.viewport_size();
+        point(size.width / 3., size.height / 2.)
+    });
+    let turn = |opened: &mut Opened, by: f32| {
+        opened.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        opened.cx.run_until_parked();
+    };
+    turn(&mut opened, 200.);
+    let below = opened
+        .file
+        .read_with(opened.cx, |file, _| file.find_box_bounds().bottom());
+    assert!(top(&mut opened) > below);
+    turn(&mut opened, -20.);
+    assert!(top(&mut opened) > before);
+    turn(&mut opened, 200.);
+    opened.cx.simulate_keystrokes("escape");
+    opened.cx.run_until_parked();
+    assert_eq!(top(&mut opened), before);
+    let file = opened.file.clone();
+    opened.cx.update(|window, cx| {
+        let editor = file.read(cx).code().unwrap().editor.clone();
+        assert!(!file.read(cx).finding());
+        assert!(editor.focus_handle(cx).contains_focused(window, cx));
+    });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn the_selected_words_are_looked_for_and_replaced(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "replace.txt", "plum pear plum\npear plum\n");
+    let file = opened.file.clone();
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| {
+            let editor = file.editor().unwrap();
+            editor.update(cx, |editor, cx| editor.set_selected_range(5..9, cx));
+            file.open_find(true, window, cx);
+        });
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_keystrokes("enter");
+    opened.cx.run_until_parked();
+    let selected = opened.file.read_with(opened.cx, |file, cx| {
+        file.code().unwrap().editor.read(cx).selected_range()
+    });
+    assert_eq!(selected, 15..19);
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.replace_every("fig", window, cx));
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(opened.text(), "plum fig plum\nfig plum\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn the_find_box_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "narrow.txt", &"plum\n".repeat(50));
+    look_for(&mut opened, "plum");
+    for width in [900., 420., 300., 220.] {
+        opened.cx.simulate_resize(size(px(width), px(500.)));
+        opened.cx.run_until_parked();
+        let over = opened
+            .file
+            .read_with(opened.cx, |file, _| file.find_box_bounds());
+        assert!(
+            over.left() >= px(0.) && over.right() <= px(width),
+            "{over:?} in {width}"
+        );
+    }
+    opened.done();
 }

@@ -28,6 +28,7 @@ const IN_FILE: &str = "FileTab";
 const IN_EDITOR: &str = "FileEditor > Input";
 const IN_TERMINAL: &str = "Terminal";
 const IN_CONVERSATION: [&str; 2] = ["Conversation", "Conversation > Input"];
+const IN_PAGE: [&str; 2] = [ANY, "WebTab > Input"];
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
@@ -97,6 +98,10 @@ pub fn bind_shortcuts(custom: &Custom, commands: &[(SharedString, String)], cx: 
         )
     });
     inside.extend(reading.flat_map(|shortcut| IN_CONVERSATION.map(|context| (shortcut, context))));
+    let find = TERMINAL_SHORTCUTS
+        .iter()
+        .filter(|shortcut| shortcut.action == "terminal::Find");
+    inside.extend(find.flat_map(|shortcut| IN_PAGE.map(|context| (shortcut, context))));
     if custom.on("files") {
         let file = FILE_SHORTCUTS
             .iter()
