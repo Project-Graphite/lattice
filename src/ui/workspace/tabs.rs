@@ -9,7 +9,7 @@ use crate::ui::groups::add_menu;
 use crate::ui::handover::continue_elsewhere;
 use crate::ui::motion::{fade, glide};
 use crate::ui::parts::{Pressed, cross, entry, menu_item};
-use crate::ui::session::SessionTab;
+use crate::ui::session::{SessionTab, call_item};
 use crate::ui::{Open, asleep_mark, icon, state_mark, tool, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -254,6 +254,7 @@ impl Workspace {
         };
         let asleep = tab.face.asleep;
         let can_sleep = |view: &Entity<SessionTab>| view.read(cx).can_sleep(cx);
+        let call = session.as_ref().and_then(|view| call_item(view, cx));
         let own = session.as_ref().and_then(|view| view.read(cx).id.clone());
         let record = own.as_ref().and_then(|id| hub.read(cx).session(id));
         let record = record.cloned();
@@ -289,6 +290,7 @@ impl Workspace {
                         cx,
                     )
                 })
+                .when_some(call, PopupMenu::item)
                 .when_some(rests, |menu, view| {
                     menu.item(if asleep {
                         entry(&view, "Wake", IconName::Play, |view, _, cx| view.wake(cx))
@@ -479,9 +481,10 @@ impl Workspace {
             })
             .map(|this| {
                 if pinned || strip.tab < LABELLED {
-                    return this
-                        .justify_center()
-                        .child(mark.unwrap_or_else(|| tab.icon(cx)));
+                    return this.justify_center().child(
+                        mark.filter(|_| !face.on_call)
+                            .unwrap_or_else(|| tab.icon(cx)),
+                    );
                 }
                 let tight = strip.tab < ROOMY;
                 this.pl_2p5()
@@ -556,7 +559,13 @@ impl Workspace {
                     ink.muted
                 })
                 .child(pill.when(held, |this| this.opacity(0.35)))
-                .tooltip(spoken(title.clone(), vec![face.place.to_string()]))
+                .tooltip(spoken(
+                    title.clone(),
+                    vec![
+                        face.place.to_string(),
+                        if face.on_call { "On a call" } else { "" }.to_owned(),
+                    ],
+                ))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.keep(id, cx);

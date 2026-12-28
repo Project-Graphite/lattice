@@ -6,6 +6,7 @@ use crate::agents::background::{self, Job};
 use crate::agents::{Origin, SessionRecord};
 use crate::alerts::Entry;
 use crate::alerts::tests::session as live_session;
+use crate::direct::call::Called;
 use crate::groups::Member;
 use crate::live::LiveSession;
 use crate::settings::State;
@@ -589,6 +590,52 @@ fn an_agent_at_work_goes_on_without_its_tab_and_comes_back(cx: &mut TestAppConte
         this.drop_tab(this.active().unwrap(), window, cx);
     });
     drop((agent, workspace, hub));
+    shut(&mut window);
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn a_call_never_goes_on_without_its_tab(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let rig = Rig::new("call-tab", cx);
+    let state = State {
+        folder: Some(rig.at("one")),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, _| {
+        hub.settings.keep_closed = true;
+        hub.index.sessions = vec![record("one")];
+    });
+    let view = workspace.update_in(&mut window, |this, window, cx| {
+        let run = Open::Run {
+            title: "Agent".to_owned(),
+            launch: crate::terminal::tests::waiting(&rig.at("one")),
+        };
+        this.open(run, window, cx);
+        let Some(View::Session(view)) = this.active_view() else {
+            panic!("a program opens in a terminal");
+        };
+        view.update(cx, |view, cx| {
+            view.id = Some("one".to_owned());
+            view.called(&Called::Calling, cx);
+        });
+        view.downgrade()
+    });
+    window.run_until_parked();
+    workspace.update_in(&mut window, |this, window, cx| {
+        let tab = this.active().unwrap();
+        assert!(this.entry(tab).face.on_call);
+        this.close(tab, window, cx);
+        assert!(this.tabs.iter().any(|known| known.id == tab));
+        assert!(this.hub.read(cx).without_tab.is_empty());
+        this.drop_tab(tab, window, cx);
+    });
+    window.run_until_parked();
+    assert!(view.upgrade().is_none());
+    assert!(hub.read_with(&window, |hub, cx| hub.on_call(None, cx).is_none()));
+    drop((workspace, hub));
     shut(&mut window);
     rig.remove();
 }

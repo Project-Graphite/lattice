@@ -9,6 +9,7 @@ use crate::discord::{Discord, Shown};
 use crate::docks::{Area, End};
 use crate::features::CONNECTED;
 use crate::handed;
+use crate::installing::SignIn;
 use crate::live::{Live, LiveSession};
 use crate::mods::{self, Look, Manifest, Mod, Run};
 use crate::remote::Remote;
@@ -21,6 +22,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
 use std::collections::HashSet;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -69,9 +71,19 @@ impl Hub {
         let looking = async move { launch::programs(&home) };
         spawn_then(cx, looking, |this, programs, cx| {
             let installed = launch::installed(&programs);
-            if this.programs != programs || this.installed != installed {
-                (this.programs, this.installed) = (programs, installed);
+            let before = mem::replace(&mut this.programs, programs);
+            if this.programs != before || this.installed != installed {
+                this.installed = installed;
                 cx.notify();
+            }
+            for (agent, before) in Agent::ALL.into_iter().zip(before) {
+                let at = agent as usize;
+                if this.programs[at] != before {
+                    (this.signed[at], this.asking[at]) = (None, None);
+                    this.ask_sign_in(agent, cx);
+                } else if this.signed[at] == Some(SignIn::Out) {
+                    this.ask_sign_in(agent, cx);
+                }
             }
             this.connect.update(cx, |connect, cx| connect.read(cx));
         })
@@ -222,7 +234,7 @@ impl Hub {
         self.host.listen(self.on("beacon"));
         self.host
             .want(self.on("beacon") && self.settings.beacon_inside);
-        let mut live = std::mem::take(&mut self.live);
+        let mut live = mem::take(&mut self.live);
         self.keep_what_is_on(&mut live);
         self.live = live;
         if let Some(inside) = self.in_wsl.clone() {

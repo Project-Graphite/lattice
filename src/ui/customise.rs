@@ -1,16 +1,17 @@
 mod added;
 
-use super::controls::{columns, sections, ticks, toggle};
+use super::controls::{PAGES_FIT, page_list, sections, ticks, toggle};
 use super::customised::{Item, ModPart, mod_icon};
+use super::motion::fade;
 use super::parts::{
-    HubExt, ask_for_folders, button, confirm, dispatches, headline, one_line, picks, quiet,
+    HubExt, ask_for_folders, button, confirm, dispatches, follow_width, one_line, picks, quiet,
     small_button, spawn_then, tinted,
 };
 use super::preferences::look::LookSettings;
 use super::preferences::wanted;
 use super::welcome::offer;
 use super::workspace::{ResetLayout, SetUpAgents};
-use super::{Hub, Open, heading, icon, lasted, now_ms, segments, setting, tool};
+use super::{Hub, Open, icon, lasted, now_ms, segments, setting, settings_section, tool};
 use crate::agents::Agent;
 use crate::agents::options::Picks;
 use crate::ask::{self, Level};
@@ -28,7 +29,7 @@ use crate::strata::{self, CREDENTIAL};
 use crate::theme::{corner, ink};
 use crate::versions::{self, Install};
 use crate::{beacon, settings, system};
-use added::{Added, Card, boxed, mod_card, runs};
+use added::{Added, Line, boxed, line, review, runs};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -38,12 +39,13 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 const EVERYDAY: usize = 8;
-const CARDS: Size<Pixels> = size(px(8.), px(8.));
 const PLACES: [(&str, Area, End); 5] = [
     ("Top of the bar", Area::Left, End::Top),
     ("Bottom of the bar", Area::Left, End::Bottom),
@@ -64,7 +66,7 @@ const EXAMPLES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Section {
     Look,
     SideBar,
@@ -72,6 +74,19 @@ enum Section {
     Shortcuts,
     Mods,
     Ask,
+    Save,
+}
+
+impl Section {
+    const ALL: [(Self, (&'static str, IconName)); 7] = [
+        (Self::Look, ("Look", IconName::Palette)),
+        (Self::SideBar, ("Side bar", IconName::PanelLeft)),
+        (Self::Features, ("Features", IconName::ToggleRight)),
+        (Self::Shortcuts, ("Shortcuts", IconName::Keyboard)),
+        (Self::Mods, ("Mods", IconName::Puzzle)),
+        (Self::Ask, ("Ask an agent", IconName::Sparkles)),
+        (Self::Save, ("Export and reset", IconName::Save)),
+    ];
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -136,6 +151,7 @@ impl Found {
 pub struct Customise {
     hub: Entity<Hub>,
     section: Section,
+    wide: Rc<Cell<bool>>,
     look: Entity<LookSettings>,
     landing: Option<(ElementId, bool)>,
     open: HashSet<String>,
@@ -195,11 +211,8 @@ fn place_id(key: &str, area: Area) -> SharedString {
     format!("{key} in {}", area.name()).into()
 }
 
-fn title_block(title: &'static str, text: &'static str, cx: &App) -> Div {
-    v_flex()
-        .gap_1()
-        .child(heading(title, cx))
-        .child(note(text, cx))
+fn titled(title: &'static str, text: &'static str, cx: &App) -> Div {
+    settings_section(title, cx).child(note(text, cx).pb_3())
 }
 
 impl Customise {
@@ -230,6 +243,7 @@ impl Customise {
             look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             hub,
             section: Section::Look,
+            wide: Rc::new(Cell::new(true)),
             landing: None,
             open: HashSet::new(),
             found: None,
@@ -256,6 +270,16 @@ impl Customise {
         }
         self.is_shown = shown;
         self.follow_shared(cx);
+    }
+
+    fn go(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        self.capturing = None;
+        if section == Section::Ask {
+            self.look_around(cx);
+        }
+        self.follow_shared(cx);
+        cx.notify();
     }
 
     fn stop_capturing(&mut self, cx: &mut Context<Self>) {
@@ -371,63 +395,65 @@ impl Customise {
         let on = self.hub.read(cx).settings.custom.on(feature.id);
         let state = self.standing(feature, cx);
         let is_met = feature.needs == "Nothing" || state.is_some_and(|(yes, _)| yes);
-        let remedy = self.remedy(feature, cx);
-        card(cx)
-            .p_3()
-            .gap_1p5()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_color(if on { ink.text } else { ink.muted })
-                    .child(icon(feature.icon, 15.))
-                    .child(div().text_size(px(13.5)).font_medium().child(feature.name))
-                    .children(state.map(|(yes, text)| {
-                        div()
-                            .px_1p5()
-                            .rounded(corner(4.))
-                            .bg(ink.raised)
-                            .text_size(px(11.))
-                            .text_color(if yes { ink.positive } else { ink.muted })
-                            .child(text)
-                    }))
-                    .child(div().flex_1())
-                    .child(
-                        Switch::new(feature.id)
-                            .small()
-                            .checked(on)
-                            .on_click(cx.listener(move |this, &on, _, cx| {
-                                this.hub
-                                    .update(cx, |hub, cx| hub.switch_feature(feature.id, on, cx));
-                            })),
-                    ),
-            )
-            .child(note(feature.about, cx))
-            .when(!is_met, |this| {
-                this.child(tinted(11.5, ink.faint, format!("Needs: {}", feature.needs)))
-            })
-            .children(remedy.map(|remedy| h_flex().pt_1().child(remedy)))
+        let is_discord = feature.check == Check::Discord && on;
+        let is_open = self.open.contains(feature.id);
+        let needs = (!is_met).then(|| tinted(12., ink.faint, format!("Needs: {}", feature.needs)));
+        let remedy = self.remedy(feature, cx).map(IntoElement::into_any_element);
+        let switch = Switch::new(feature.id)
+            .small()
+            .checked(on)
+            .on_click(cx.listener(move |this, &on, _, cx| {
+                this.hub
+                    .update(cx, |hub, cx| hub.switch_feature(feature.id, on, cx));
+            }));
+        line(
+            Line {
+                id: format!("feature {}", feature.id).into(),
+                icon: feature.icon,
+                name: feature.name.into(),
+                state,
+                about: feature.about.into(),
+                on,
+                is_indented: feature.is_mod,
+                fold: is_discord.then(|| {
+                    let turn = cx.listener(|this, _, _, cx| this.turn(feature.id, cx));
+                    (is_open, Box::new(turn) as _)
+                }),
+                acts: remedy
+                    .into_iter()
+                    .chain([switch.into_any_element()])
+                    .collect(),
+                notes: needs
+                    .map(IntoElement::into_any_element)
+                    .into_iter()
+                    .collect(),
+                inside: if is_discord && is_open {
+                    vec![self.on_discord(cx).into_any_element()]
+                } else {
+                    Vec::new()
+                },
+            },
+            cx,
+        )
     }
 
-    fn rows(&self, mods: bool, cx: &mut Context<Self>) -> Div {
-        let rows = FEATURES
+    fn turn(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.open.remove(id) {
+            self.open.insert(id.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn rows(&self, wanted: fn(&Feature) -> bool, cx: &mut Context<Self>) -> Vec<Div> {
+        FEATURES
             .iter()
             .filter(|feature| {
-                feature.is_mod == mods
+                wanted(feature)
                     && (system::RUNS_SLATE_AND_DUET
                         || !matches!(feature.check, Check::Slate | Check::Duet))
             })
             .map(|feature| self.feature(feature, cx))
-            .collect::<Vec<_>>();
-        let on_discord = mods && self.hub.read(cx).settings.custom.on("discord");
-        v_flex()
-            .gap_2()
-            .child(columns(
-                if mods { "built-in-mods" } else { "features" },
-                330.,
-                CARDS,
-                rows,
-            ))
-            .children(on_discord.then(|| self.on_discord(cx)))
+            .collect()
     }
 
     fn on_discord(&self, cx: &mut Context<Self>) -> Div {
@@ -508,14 +534,14 @@ impl Customise {
             })
             .label(name)
         });
-        card(cx).p_3().child(
-            h_flex()
+        h_flex()
+                .flex_wrap()
                 .items_start()
                 .gap_5()
                 .child(
                     v_flex()
-                        .w(px(300.))
-                        .flex_shrink_0()
+                        .flex_1()
+                        .min_w(px(240.))
                         .gap_2()
                         .child(note("What others see", cx))
                         .child(
@@ -529,7 +555,7 @@ impl Customise {
                 .child(
                     v_flex()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(240.))
                         .gap_2()
                         .child(note("What to show", cx))
                         .child(ticks(choices))
@@ -537,18 +563,22 @@ impl Customise {
                             "Folder names, branches and session titles can reveal your work, so they are off by default. Discord hides the link on your own profile.",
                             cx,
                         )),
-                ),
-        )
+                )
     }
 
-    fn features(&self, cx: &mut Context<Self>) -> Div {
-        v_flex()
-            .gap_3()
-            .child(note(
+    fn features(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        vec![
+            titled(
+                "Features",
                 "Turning off a feature immediately removes its controls, shortcuts and commands and stops its background tasks.",
                 cx,
-            ))
-            .child(self.rows(false, cx))
+            )
+            .children(self.rows(
+                |feature| !feature.is_mod && !matches!(feature.check, Check::Agent(_)),
+                cx,
+            )),
+            settings_section("Agents", cx).children(self.rows(|feature| matches!(feature.check, Check::Agent(_)), cx)),
+        ]
     }
 
     fn drop_in(
@@ -693,9 +723,6 @@ impl Customise {
                 let is_empty = items.is_empty();
                 v_flex()
                     .id(name)
-                    .flex_grow(1.)
-                    .flex_basis(px(200.))
-                    .min_h(px(132.))
                     .p_2()
                     .gap_0p5()
                     .rounded(corner(10.))
@@ -723,7 +750,7 @@ impl Customise {
                         this.child(note("Drag an icon here", cx).px_2())
                     })
                     .when(at == 1, |this| {
-                        this.child(div().flex_1()).child(
+                        this.child(
                             h_flex()
                                 .h(px(34.))
                                 .pl_2()
@@ -738,15 +765,14 @@ impl Customise {
                     })
             })
             .collect::<Vec<_>>();
-        v_flex()
-            .gap_3()
-            .child(note(
-                "Drag icons to rearrange or right-click to hide. Settings stays visible and opens here if Customise is hidden.",
-                cx,
-            ))
-            .child(h_flex().flex_wrap().items_stretch().gap_2().children(places))
+        titled(
+            "Side bar",
+            "Drag icons to rearrange or right-click to hide. Settings stays visible and opens here if Customise is hidden.",
+            cx,
+        )
+            .child(v_flex().gap_3().children(places))
             .child(
-                h_flex().child(
+                h_flex().pt_3().child(
                     button("reset-layout", "Reset the layout")
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(ResetLayout), cx);
@@ -958,15 +984,14 @@ impl Customise {
                     .children(clash.map(|clash| tinted(12., ink.warning, clash)))
             });
         let lines = lines.collect::<Vec<_>>();
-        v_flex()
-            .gap_3()
-            .child(note(
-                "Terminals handle Ctrl+letter shortcuts. Add Shift or Alt to use a Lattice shortcut in a terminal.",
-                cx,
-            ))
+        titled(
+            "Shortcuts",
+            "Terminals handle Ctrl+letter shortcuts. Add Shift or Alt to use a Lattice shortcut in a terminal.",
+            cx,
+        )
             .child(
                 Input::new(&self.find)
-                    .max_w(px(520.))
+                    .mb_2()
                     .cleanable(true)
                     .prefix(icon(IconName::Search, 14.).text_color(ink.muted)),
             )
@@ -974,11 +999,12 @@ impl Customise {
                 if lines.is_empty() {
                     this.child(note("No matches. Search by command name or shortcut.", cx))
                 } else {
-                    this.child(columns("shortcuts", 460., size(px(40.), px(0.)), lines))
+                    this.child(v_flex().children(lines))
                 }
             })
             .child(
                 h_flex()
+                    .pt_3()
                     .gap_2()
                     .when(typed.is_empty(), |this| {
                         this.child(
@@ -1163,42 +1189,39 @@ impl Customise {
         let on = found.active(consents).is_some();
         let changed = found.changed(consents);
         let manifest = found.manifest.as_ref().ok();
-        let shows = manifest.is_some() && (!on || self.open.contains(&found.id));
+        let is_open = self.open.contains(&found.id);
         let lines = manifest
-            .filter(|_| shows)
+            .filter(|_| is_open)
             .map(|manifest| mods::may_run(manifest, &found.files));
         let (id, fingerprint) = (found.id.clone(), found.fingerprint.clone());
-        let (toggle, edited, opened, removed) = (
+        let (turned, edited, opened, removed) = (
             found.id.clone(),
             found.folder.join(mods::MANIFEST),
             found.folder.clone(),
             found.clone(),
         );
-        let mut tools = Vec::new();
-        if on {
-            tools.push(
-                tool(("mod-what", at), IconName::Info, "What it may run")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.open.remove(&toggle) {
-                            this.open.insert(toggle.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        tools.extend([
-            tool(("mod-edit", at), IconName::SquarePen, "Edit mod.json")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.hub.open(Open::File(edited.clone()), cx);
-                }))
-                .into_any_element(),
-            tool(("mod-folder", at), IconName::FolderOpen, "Open folder")
-                .on_click(move |_, _, cx| cx.open_with_system(&opened))
-                .into_any_element(),
-            tool(("mod-remove", at), IconName::Trash, "Remove")
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(&removed, window, cx)))
-                .into_any_element(),
+        let tools = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                small_button(("mod-edit", at), "Edit mod.json").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.hub.open(Open::File(edited.clone()), cx);
+                    },
+                )),
+            )
+            .child(
+                small_button(("mod-folder", at), "Open folder")
+                    .on_click(move |_, _, cx| cx.open_with_system(&opened)),
+            )
+            .child(small_button(("mod-remove", at), "Remove").on_click(
+                cx.listener(move |this, _, window, cx| this.remove(&removed, window, cx)),
+            ));
+        let turn =
+            move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.turn(&turned, cx);
+            };
+        let act = if on || is_open || manifest.is_none() {
             Switch::new(("mod-on", at))
                 .small()
                 .checked(on)
@@ -1215,42 +1238,56 @@ impl Customise {
                         cx,
                     );
                 }))
-                .into_any_element(),
-        ]);
+                .into_any_element()
+        } else {
+            review(&found.id)
+                .on_click(cx.listener(turn.clone()))
+                .into_any_element()
+        };
         let problem = found.manifest.as_ref().err();
         let changed = changed.then_some("Mod changed. Review what it can run before re-enabling.");
-        let inside = problem
+        let notes = problem
             .map(|problem| tinted(12., ink.danger, problem.clone()))
             .into_iter()
-            .chain(changed.map(|changed| tinted(12., ink.warning, changed)))
-            .chain(lines.map(|lines| {
-                boxed(cx)
-                    .when(lines.is_empty(), |this| {
-                        this.child(note(
-                            "Changes appearance only. Runs no commands and opens no pages.",
-                            cx,
-                        ))
-                    })
-                    .children(lines.into_iter().map(|line| runs(line, cx)))
-            }));
-        let shown = Card {
+            .chain(changed.map(|changed| tinted(12., ink.warning, changed)));
+        let inside = lines.map(|lines| {
+            boxed(cx)
+                .when(lines.is_empty(), |this| {
+                    this.child(note(
+                        "Changes appearance only. Runs no commands and opens no pages.",
+                        cx,
+                    ))
+                })
+                .children(lines.into_iter().map(|line| runs(line, cx)))
+        });
+        let shown = Line {
+            id: found.id.clone().into(),
             icon: mod_icon(manifest.and_then(|manifest| manifest.icon.as_deref())),
-            name: found.name().to_owned(),
+            name: found.name().to_owned().into(),
+            state: None,
             about: manifest
                 .map(|manifest| manifest.about.clone())
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
             on,
-            tools,
-            inside: inside.map(IntoElement::into_any_element).collect(),
+            is_indented: true,
+            fold: Some((is_open, Box::new(cx.listener(turn)))),
+            acts: vec![act],
+            notes: notes.map(IntoElement::into_any_element).collect(),
+            inside: inside
+                .into_iter()
+                .chain([tools])
+                .map(IntoElement::into_any_element)
+                .collect(),
         };
-        mod_card(shown, cx)
+        line(shown, cx)
     }
 
-    fn mods(&self, cx: &mut Context<Self>) -> Div {
+    fn mods(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let found = self.hub.read(cx).mods.clone();
         let folder = self.hub.read(cx).mods_folder();
-        let mut cards = self.added.update(cx, |added, cx| added.cards(cx));
-        cards.extend(
+        let mut added = self.added.update(cx, |added, cx| added.lines(cx));
+        added.extend(
             found
                 .iter()
                 .enumerate()
@@ -1273,68 +1310,59 @@ impl Customise {
                     }))
             })
             .collect::<Vec<_>>();
-        v_flex()
-            .gap_3()
-            .child(title_block(
-                "Built in",
-                "Disabled mods don't appear or run.",
-                cx,
-            ))
-            .child(self.rows(true, cx))
-            .when(!cards.is_empty(), |this| {
-                this.child(
-                    title_block(
-                        "Added",
-                        "Each mod lists its permissions. Review them before enabling it.",
-                        cx,
-                    )
-                    .pt_3(),
-                )
-                .child(columns("own-mods", 480., CARDS, cards))
-            })
-            .when(is_shared, |this| {
-                this.child(
-                    title_block(
-                        "Add a mod",
-                        "Each compatible Graphite app asks for permission separately.",
-                        cx,
-                    )
-                    .pt_3(),
-                )
-                .child(self.added.update(cx, |added, cx| added.more(cx)))
-            })
-            .child(
-                title_block(
-                    "Your own",
-                    "A mod folder contains mod.json. Mods can add pages, commands, panels, round table entries or folder shortcuts, or change how Lattice looks.",
-                    cx,
-                )
-                .pt_3(),
-            )
-            .child(
+        let own = titled(
+            "Your own",
+            "A mod folder contains mod.json. Mods can add pages, commands, panels, round table entries or folder shortcuts, or change how Lattice looks.",
+            cx,
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(add("new-page", "Add a page", Adding::Page, cx))
+                .child(add("new-command", "Add a command", Adding::Command, cx))
+                .child(add("new-place", "Add a folder or file", Adding::Place, cx))
+                .child(
+                    button("open-mods", "Open the mods folder")
+                        .ghost()
+                        .on_click(move |_, _, cx| cx.open_with_system(&folder)),
+                ),
+        )
+        .children(self.form.as_ref().map(|form| self.form(form, cx).mt_3()))
+        .when(!examples.is_empty(), |this| {
+            this.child(
                 h_flex()
+                    .pt_3()
                     .flex_wrap()
                     .gap_2()
-                    .child(add("new-page", "Add a page", Adding::Page, cx))
-                    .child(add("new-command", "Add a command", Adding::Command, cx))
-                    .child(add("new-place", "Add a folder or file", Adding::Place, cx))
-                    .child(div().flex_1())
-                    .child(
-                        button("open-mods", "Open the mods folder")
-                            .ghost()
-                            .on_click(move |_, _, cx| cx.open_with_system(&folder)),
-                    ),
+                    .child(note("Add an example:", cx))
+                    .children(examples),
             )
-            .children(self.form.as_ref().map(|form| self.form(form, cx).max_w(px(760.))))
-            .when(!examples.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(note("Add an example:", cx))
-                        .children(examples),
-                )
-            })
+        });
+        let added = (!added.is_empty()).then(|| {
+            titled(
+                "Added",
+                "Review what a mod may do before turning it on.",
+                cx,
+            )
+            .children(added)
+        });
+        let built_in =
+            settings_section("Built in", cx).children(self.rows(|feature| feature.is_mod, cx));
+        let more = is_shared.then(|| {
+            titled(
+                "Add a mod",
+                "Each compatible Graphite app asks for permission separately.",
+                cx,
+            )
+            .child(self.added.update(cx, |added, cx| added.more(cx)))
+        });
+        added
+            .into_iter()
+            .chain([built_in])
+            .chain(more)
+            .chain([own])
+            .collect()
     }
 
     fn chosen_agent(&self, cx: &App) -> Option<Agent> {
@@ -1471,7 +1499,7 @@ impl Customise {
         .detach();
     }
 
-    fn ask(&self, cx: &mut Context<Self>) -> Div {
+    fn ask(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let ink = ink(cx);
         let agent = self.chosen_agent(cx);
         let hub = self.hub.read(cx);
@@ -1490,12 +1518,12 @@ impl Customise {
             this.level = level;
             cx.notify();
         });
-        let request = v_flex()
+        let request = titled(
+            "Ask an agent",
+            "Describe the change you want. A new tab opens so you can follow the agent's work and reply.",
+            cx,
+        ).child(v_flex()
                     .gap_3()
-                    .child(note(
-                        "Describe the change you want. A new tab opens so you can follow the agent's work and reply.",
-                        cx,
-                    ))
                     .child(Textarea::new(&self.request).text_size(px(13.)))
                     .child(v_flex()
                     .child(setting("Agent").map(|this| match agent {
@@ -1545,10 +1573,8 @@ impl Customise {
                                 .disabled(self.preparing || agent.is_none())
                                 .on_click(cx.listener(|this, _, window, cx| this.change_it(window, cx))),
                         ),
-                    );
-        let version = v_flex()
-                    .gap_3()
-                    .child(title_block(
+                    ));
+        let version = titled(
                         "Your version",
                         if self.custom_running {
                             "You're running a local build. The original version is saved alongside it."
@@ -1556,9 +1582,10 @@ impl Customise {
                             "Once an agent builds a custom version, you can switch to it here. Lattice keeps the original."
                         },
                         cx,
-                    ))
+                    )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 button("use-version", if self.installing { "Checking" } else { "Use version" })
@@ -1575,11 +1602,47 @@ impl Customise {
                                     .on_click(cx.listener(|this, _, _, cx| this.look_around(cx))),
                             ),
                     )
-                    .when(!self.ready, |this| this.child(note("No newer build yet", cx)));
-        sections(
-            vec![request.into_any_element(), version.into_any_element()],
-            cx,
-        )
+                    .when(!self.ready, |this| this.child(note("No newer build yet", cx).pt_2()));
+        vec![request, version]
+    }
+
+    fn save(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let ink = ink(cx);
+        vec![
+            settings_section("Export and import", cx)
+                .child(
+                    setting("Export")
+                        .about("Save your look, features, side bar, shortcuts and mods to a file")
+                        .child(
+                            button("export", "Export")
+                                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                        ),
+                )
+                .child(
+                    setting("Import")
+                        .about("Replace them with the ones from a file")
+                        .child(button("import", "Import").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.import(window, cx);
+                            },
+                        ))),
+                ),
+            settings_section("Reset", cx)
+                .child(
+                    setting("Restore defaults")
+                        .about("Your look and the mod folders stay as they are")
+                        .child(button("reset", "Restore defaults").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.reset(window, cx);
+                            },
+                        ))),
+                )
+                .child(
+                    note("To start without customisations, hold Shift while opening Lattice or start it with --plain.", cx)
+                        .text_color(ink.faint)
+                        .pt_2(),
+                ),
+        ]
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -1717,87 +1780,59 @@ impl Render for Customise {
         }
         wanted::show_everything(cx);
         let body = match self.section {
-            Section::Look => div().child(self.look.clone()),
-            Section::SideBar => self.side_bar(cx),
+            Section::Look => vec![div().child(self.look.clone())],
+            Section::SideBar => vec![self.side_bar(cx)],
             Section::Features => self.features(cx),
-            Section::Shortcuts => self.shortcuts(cx),
+            Section::Shortcuts => vec![self.shortcuts(cx)],
             Section::Mods => self.mods(cx),
             Section::Ask => self.ask(cx),
+            Section::Save => self.save(cx),
         };
-        let tool_button = |id: &'static str, label: &'static str, glyph: IconName| {
-            small_button(id, label).ghost().icon(icon(glyph, 13.))
-        };
-        div()
-            .id("customise")
+        let is_wide = self.wide.get();
+        let this = cx.weak_entity();
+        let list = page_list(
+            "Customise",
+            &Section::ALL,
+            Some(self.section),
+            is_wide,
+            window,
+            cx,
+            move |section, _, cx| {
+                this.update(cx, |this, cx| this.go(section, cx)).ok();
+            },
+        );
+        let off = plain.then(|| {
+            div()
+                .p_3()
+                .rounded(corner(8.))
+                .border_1()
+                .border_color(ink.warning)
+                .text_size(px(12.5))
+                .child("Customisations are off for this launch. Changes apply when you next start Lattice normally.")
+        });
+        let at = self.section as usize;
+        let parts = off
+            .into_iter()
+            .chain(body)
+            .map(IntoElement::into_any_element);
+        follow_width(h_flex(), px(PAGES_FIT), &self.wide, cx)
             .size_full()
-            .overflow_y_scroll()
+            .items_start()
+            .child(list)
             .child(
-                v_flex()
-                    .p_8()
-                    .gap_5()
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_2()
-                            .child(headline(22., "Customise"))
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(
-                                        tool_button("export", "Export", IconName::ArrowUpFromLine)
-                                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                                    )
-                                    .child(
-                                        tool_button("import", "Import", IconName::ArrowDownToLine)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.import(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        tool_button("reset", "Restore defaults", IconName::RotateCcw)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.reset(window, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .when(plain, |block| {
-                        block.child(
-                            div()
-                                .p_3()
-                                .rounded(corner(8.))
-                                .border_1()
-                                .border_color(ink.warning)
-                                .text_size(px(12.5))
-                                .child("Customisations are off for this launch. Changes apply when you next start Lattice normally."),
-                        )
-                    })
-                    .child(h_flex().child(segments(
-                        &[
-                            ("Look", Section::Look),
-                            ("Side bar", Section::SideBar),
-                            ("Features", Section::Features),
-                            ("Shortcuts", Section::Shortcuts),
-                            ("Mods", Section::Mods),
-                            ("Ask an agent", Section::Ask),
-                        ],
-                        self.section,
-                        cx,
-                        picks(cx, |this, section, cx| {
-                            this.section = section;
-                            this.capturing = None;
-                            if section == Section::Ask {
-                                this.look_around(cx);
-                            }
-                            this.follow_shared(cx);
-                            cx.notify();
-                        }),
-                    )))
-                    .child(body)
-                    .child(
-                        tinted(11.5, ink.faint, "To start without customisations, hold Shift while opening Lattice or start it with --plain."),
-                    ),
+                div()
+                    .id(("customise", at))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(fade(
+                        ("part-in", at),
+                        div()
+                            .px(if is_wide { px(32.) } else { px(16.) })
+                            .py_6()
+                            .child(sections(parts.collect())),
+                    )),
             )
     }
 }

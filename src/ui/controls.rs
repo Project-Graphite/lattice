@@ -1,4 +1,6 @@
 use super::icon;
+use super::motion::glide;
+use super::parts::{Pressed, headline, tip};
 use super::preferences::wanted;
 use crate::theme::{Ink, corner, ink};
 use gpui_kit::assets::IconName;
@@ -61,8 +63,6 @@ pub fn scroll_bar(scrolled: &(impl ScrollbarHandle + Clone), cx: &App) -> Scroll
 pub struct Columns {
     id: &'static str,
     least: f32,
-    most: Option<f32>,
-    is_filled_down: bool,
     gap: Size<Pixels>,
     parts: Vec<AnyElement>,
 }
@@ -76,8 +76,6 @@ pub fn columns<E: IntoElement>(
     Columns {
         id,
         least,
-        most: None,
-        is_filled_down: false,
         gap,
         parts: parts
             .into_iter()
@@ -87,18 +85,92 @@ pub fn columns<E: IntoElement>(
 }
 
 pub const COLUMN: f32 = 680.;
-const GUTTER: f32 = 64.;
-pub const TWO_COLUMNS: f32 = 2. * COLUMN + GUTTER;
+pub const PAGES_FIT: f32 = 640.;
+const PAGE: f32 = 34.;
 
-pub fn sections(sections: Vec<AnyElement>, cx: &App) -> Div {
-    let is_single = sections.len() < 2 || wanted::searching(cx);
-    div()
-        .max_w(px(if is_single { COLUMN } else { TWO_COLUMNS }))
-        .child(Columns {
-            most: Some(COLUMN),
-            is_filled_down: true,
-            ..columns("sections", 480., size(px(GUTTER), px(36.)), sections)
+pub fn sections(sections: Vec<AnyElement>) -> Div {
+    v_flex().max_w(px(COLUMN)).gap(px(36.)).children(sections)
+}
+
+pub fn page_link(
+    name: &'static str,
+    glyph: IconName,
+    is_on: bool,
+    is_wide: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let ink = ink(cx);
+    h_flex()
+        .id(name)
+        .pressable(name, ink)
+        .aria_selected(is_on)
+        .h(px(PAGE - 2.))
+        .px_2p5()
+        .gap_2p5()
+        .rounded(corner(7.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(if is_on { ink.text } else { ink.muted })
+        .hover(|style| style.text_color(ink.text))
+        .child(icon(glyph, 14.))
+        .map(|this| match is_wide {
+            true => this.child(name),
+            false => this.tooltip(tip(name)),
         })
+}
+
+pub fn page_list<T: Copy + PartialEq + 'static>(
+    title: &'static str,
+    pages: &[(T, (&'static str, IconName))],
+    now: Option<T>,
+    is_wide: bool,
+    window: &mut Window,
+    cx: &mut App,
+    pick: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let at = pages.iter().position(|(page, _)| Some(*page) == now);
+    let top = glide(title, at.unwrap_or(0) as f32 * PAGE, true, window, cx);
+    let ink = ink(cx);
+    v_flex()
+        .h_full()
+        .flex_shrink_0()
+        .w(px(if is_wide { 196. } else { 52. }))
+        .border_r_1()
+        .border_color(ink.outline)
+        .p_2()
+        .when(is_wide, |this| {
+            this.child(headline(18., title).px_2().pt_2().pb_3())
+        })
+        .child(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .h(px(PAGE * pages.len() as f32))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .h(px(PAGE - 2.))
+                        .top(top)
+                        .rounded(corner(7.))
+                        .when(at.is_some(), |this| this.bg(ink.overlay)),
+                )
+                .children(
+                    pages
+                        .iter()
+                        .enumerate()
+                        .map(|(row, &(page, (name, glyph)))| {
+                            let pick = pick.clone();
+                            page_link(name, glyph, at == Some(row), is_wide, cx)
+                                .absolute()
+                                .top(px(row as f32 * PAGE))
+                                .left_0()
+                                .right_0()
+                                .on_click(move |_, window, cx| pick(page, window, cx))
+                        }),
+                ),
+        )
 }
 
 impl RenderOnce for Columns {
@@ -111,14 +183,8 @@ impl RenderOnce for Columns {
         let fit = ((width + gap) / (self.least + gap)) as usize;
         let count = fit.min(self.parts.len()).max(1);
         let mut columns = (0..count).map(|_| Vec::new()).collect::<Vec<_>>();
-        let total = self.parts.len();
         for (at, part) in self.parts.into_iter().enumerate() {
-            let column = if self.is_filled_down {
-                ((at + 1) * count - 1) / total
-            } else {
-                at % count
-            };
-            columns[column].push(part);
+            columns[at % count].push(part);
         }
         div()
             .relative()
@@ -149,7 +215,6 @@ impl RenderOnce for Columns {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .when_some(self.most, |this, most| this.max_w(px(most)))
                             .gap(self.gap.height)
                             .children(parts)
                     })),

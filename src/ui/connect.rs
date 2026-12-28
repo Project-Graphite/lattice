@@ -1,10 +1,8 @@
-use super::parts::{button, quiet, spawn_then};
-use super::{Hub, agent_icon, heading};
-use crate::agents::accounts;
-use crate::connecting::{self, Agent, Who, files_changed, plan_text};
-use crate::theme::{corner, ink, mono};
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Disableable, h_flex, v_flex};
+use super::Hub;
+use super::parts::spawn_then;
+use crate::agents::{self, accounts};
+use crate::connecting::{self, Agent, Who, plan_text};
+use crate::theme::mono;
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,7 +13,8 @@ pub struct Connect {
     beacon: PathBuf,
     pub agents: Rc<[Agent]>,
     pub changing: bool,
-    plans: Option<String>,
+    plans: Option<(agents::Agent, String)>,
+    pub is_read: bool,
     _reading: Option<Task<()>>,
 }
 
@@ -28,11 +27,12 @@ impl Connect {
     ) -> Self {
         let mut this = Self {
             hub,
-            home,
             beacon,
             agents: Rc::default(),
             changing: false,
             plans: None,
+            is_read: !accounts::is_own(&home),
+            home,
             _reading: None,
         };
         this.read(cx);
@@ -47,6 +47,7 @@ impl Connect {
         let reading = async move { connecting::agents(&beacon, &home) };
         self._reading = Some(spawn_then(cx, reading, |this, agents, cx| {
             this.agents = agents.into();
+            this.is_read = true;
             cx.notify();
         }));
     }
@@ -102,18 +103,13 @@ impl Connect {
         .detach();
     }
 
-    fn leave(&mut self, whom: &[Who], cx: &mut Context<Self>) {
-        self.hub
-            .update(cx, |hub, cx| {
-                hub.state.left_unconnected.extend(whom.iter().map(Who::key));
-                hub.save_state(cx);
-            })
-            .ok();
-        cx.notify();
+    pub fn plans_of(&self, agent: agents::Agent) -> Option<&str> {
+        let (whose, plans) = self.plans.as_ref()?;
+        (*whose == agent).then_some(plans)
     }
 
-    fn show_plans(&mut self, whom: Vec<Who>, cx: &mut Context<Self>) {
-        if self.plans.take().is_some() {
+    pub fn show_plans(&mut self, agent: agents::Agent, whom: Vec<Who>, cx: &mut Context<Self>) {
+        if self.plans.take().is_some_and(|(whose, _)| whose == agent) {
             return cx.notify();
         }
         let home = self.home.clone();
@@ -126,15 +122,11 @@ impl Connect {
                 .collect::<Vec<_>>()
                 .join("\n\n")
         };
-        spawn_then(cx, reading, |this, plans, cx| {
-            this.plans = Some(plans);
+        spawn_then(cx, reading, move |this, plans, cx| {
+            this.plans = Some((agent, plans));
             cx.notify();
         })
         .detach();
-    }
-
-    pub fn is_read(&self, hub: &Hub) -> bool {
-        !self.agents.is_empty() || !hub.connects() || !accounts::is_own(&self.home)
     }
 
     pub fn connectable<'a>(&'a self, hub: &'a Hub) -> impl Iterator<Item = &'a Agent> {
@@ -146,8 +138,9 @@ impl Connect {
         })
     }
 
-    fn offered<'a>(&'a self, hub: &'a Hub) -> Vec<&'a Agent> {
+    pub fn offered<'a>(&'a self, hub: &'a Hub, of: agents::Agent) -> Vec<&'a Agent> {
         self.connectable(hub)
+            .filter(|agent| agent.who.agent() == Some(of))
             .filter(|agent| !hub.state.left_unconnected.contains(&agent.who.key()))
             .collect()
     }
@@ -161,95 +154,4 @@ pub fn plan_box(id: &'static str, text: String, cx: &App) -> Stateful<Div> {
         .font_family(mono(cx))
         .text_size(px(11.5))
         .child(text)
-}
-
-pub fn card(connect: &Entity<Connect>, hub: &Hub, cx: &App) -> Option<Div> {
-    let ink = ink(cx);
-    let this = connect.read(cx);
-    let offered = this.offered(hub);
-    if offered.is_empty() {
-        return None;
-    }
-    let whom = || offered.iter().map(|agent| agent.who.clone()).collect();
-    let (all, shown, left): (Vec<Who>, Vec<Who>, Vec<Who>) = (whom(), whom(), whom());
-    let rows = offered.iter().map(|agent| {
-        let file = hub.beside(&agent.status.settings_path);
-        h_flex()
-            .h(px(44.))
-            .px_4()
-            .gap_3()
-            .bg(ink.background)
-            .child(agent_icon(agent.who.agent(), 16.))
-            .child(div().flex_shrink_0().child(agent.name.clone()))
-            .child(div().flex_1())
-            .child(
-                quiet(12., format!("{} in {file}", files_changed(agent)), cx)
-                    .min_w_0()
-                    .truncate(),
-            )
-    });
-    let (change, show, leave) = (connect.clone(), connect.clone(), connect.clone());
-    Some(
-        v_flex()
-            .gap_3()
-            .child(heading("Connect your agents", cx))
-            .child(
-                v_flex()
-                    .border_1()
-                    .border_color(ink.outline_strong)
-                    .bg(ink.outline_strong)
-                    .gap(px(1.))
-                    .rounded(corner(10.))
-                    .overflow_hidden()
-                    .text_size(px(13.5))
-                    .children(rows)
-                    .children(this.plans.clone().map(|plans| {
-                        div()
-                            .p_4()
-                            .bg(ink.background)
-                            .child(plan_box("connect-plans", plans, cx))
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .px_4()
-                            .py_3()
-                            .gap_2()
-                            .bg(ink.background)
-                            .child(
-                                quiet(
-                                    12.5,
-                                    "Track agent activity and respond here. Files are backed up before adding hooks.",
-                                    cx,
-                                )
-                                .flex_1()
-                                .min_w(px(260.)),
-                            )
-                            .child(
-                                button("show-plans", if this.plans.is_some() { "Hide changes" } else { "Preview changes" })
-                                    .ghost()
-                                    .disabled(this.changing)
-                                    .on_click(move |_, _, cx| {
-                                        show.update(cx, |this, cx| this.show_plans(shown.clone(), cx));
-                                    }),
-                            )
-                            .child(
-                                button("leave-unconnected", "Not now")
-                                    .ghost()
-                                    .disabled(this.changing)
-                                    .on_click(move |_, _, cx| {
-                                        leave.update(cx, |this, cx| this.leave(&left, cx));
-                                    }),
-                            )
-                            .child(
-                                button("connect-all", "Connect")
-                                    .primary()
-                                    .loading(this.changing)
-                                    .on_click(move |_, _, cx| {
-                                        change.update(cx, |this, cx| this.change(all.clone(), true, cx));
-                                    }),
-                            ),
-                    ),
-            ),
-    )
 }

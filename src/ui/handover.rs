@@ -103,6 +103,10 @@ fn so_far(
                 (agent, redact(text))
             }
             Entry::Heard { text, .. } => ("Another session", redact(text)),
+            Entry::Spoken { by_you, text } => {
+                let by = if *by_you { "User" } else { agent };
+                (by, format!("Spoken: {}", redact(text)))
+            }
             Entry::Step(step) => (agent, line_of(step)),
             Entry::Thought(_) => continue,
         };

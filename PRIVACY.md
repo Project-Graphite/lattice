@@ -26,6 +26,7 @@ Lattice connects to the internet only as described below.
 | Strata | When you use the Strata tab or the notes panel | Your sign-in or access token, and the notes, searches and to-dos you work with |
 | Google, through Antigravity | Only if you have Antigravity sessions. Checks run every 15 minutes while Lattice is open and when you open Usage. Turn off **Usage** or **Antigravity** in **Customise** to stop them. | Lattice runs `agy usage` to check your plan limits. Antigravity uses its existing credentials without sharing them with Lattice. |
 | Anthropic, through Claude Code | Only if you have Claude Code sessions. Checks run every 15 minutes while you use Lattice, every 5 minutes while a session is working and when you press the button in Usage. Turn off **Usage** or **Claude Code** in **Customise** to stop them. | Lattice runs `claude` to check plan limits and spending without using tokens. Claude Code uses its existing credentials without sharing them with Lattice. |
+| Anthropic, through Claude Code | Only when you press **Call** | Claude Code starts its own voice call with its existing sign-in. Claude Code uses the microphone and speakers and exchanges the sound with Anthropic. The sound never passes through Lattice. Claude Code saves the words of the call with the session, and Lattice shows them in the conversation. |
 | OpenAI or Google, through Codex or Antigravity | When you open the agent's model list while making a request or in a conversation | Lattice runs `codex debug models` or `agy models` to list the models available to your account. Lattice never sees your sign-in credentials. |
 | Your phone alert service | Only if you enable phone alerts in **Settings > Alerts** | The session title, project, pending action and start of the request. Webhooks also receive the session ID and time. If you set an access token, Lattice includes it. |
 | Discord, through its app on this PC | Only if you enable the **Discord** mod in **Customise** | Your use of Lattice, its version, when you started using it, which agents are working or waiting for a reply and how many. Optional details include models, today's token count, open folder name, session branch and session title. You can turn off any of these details in the mod. Discord shows this information on your profile to people who can see your activity and loads activity images from GitHub. |
@@ -67,7 +68,8 @@ If you resume a session with another agent, that agent reads the conversation so
   that of its pages and agents as Lattice. It never records sound or changes its volume.
 - Lattice checks Claude Code and Codex extension names in VS Code and editors based on it.
   This lets it use a bundled agent if you haven't installed the agent separately.
-- Lattice asks each agent for its sign-in status on first launch and while **Set up your agents** is open.
+- Lattice asks each agent for its sign-in status when it starts and while **Set up your agents** is open. While an agent is
+  signed out, Lattice asks again when you return to its window.
 - Lattice reads snippets from your VS Code folder. It reads session groups from VS Code's Claude Code
   panel only when you import them.
 - If you use WSL, Lattice reads sessions for these agents in running WSL distributions.

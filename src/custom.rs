@@ -113,6 +113,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["ctrl-shift-i"],
     ),
     shortcut("lattice::AskAside", "Ask a side question", &[]),
+    shortcut("lattice::CallSession", "Call the agent or hang up", &[]),
     shortcut("lattice::CopySession", "Copy this session", &[]),
     shortcut(
         "lattice::NewTerminal",

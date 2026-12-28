@@ -18,7 +18,7 @@ const TURN_STARTS: Duration = Duration::from_secs(10);
 pub const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "Session not running in Lattice";
 pub const NOT_READY: &str = "This agent is not ready for a message yet";
-const HAS_DRAFT: &str = "Send or clear the terminal text first";
+pub const HAS_DRAFT: &str = "Send or clear the terminal text first";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]

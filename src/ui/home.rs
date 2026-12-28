@@ -1,13 +1,12 @@
 use super::cast::{self, Persona, Tones};
-use super::connect::card;
 use super::controls::columns;
 use super::desk::Desk;
 use super::groups::cards;
+use super::missing::{self, Missing};
 use super::motion::{glide, lit, rise, settle};
 use super::parts::{Pressed, dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
-use super::welcome::offer;
 use super::{
     Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, parts, row, state_mark,
     tool, workspace,
@@ -131,7 +130,7 @@ impl Home {
                     .on_click(dispatches(workspace::NewWebTab)),
             ));
         }
-        if hub.lacks_an_agent() {
+        if hub.lacks_an_agent() && !hub.missing(cx).contains(&Missing::AnyAgent) {
             tiles.push(lit(
                 "add",
                 tile("add", icon(IconName::Plus, 18.), "Add an agent")
@@ -584,8 +583,7 @@ impl Render for Home {
         let recent = shows("overview-recent") && Agent::ALL.iter().any(|agent| hub.on(agent.key()));
         let groups = shows("overview-groups") && hub.on("groups");
         let table = shows("overview-table") && hub.on("table");
-        let has_no_agent = hub.has_no_agent();
-        let connect = card(&hub.connect, hub, cx);
+        let missing = missing::list(&self.hub, cx);
         let compact = look.compact == Some(true);
         let strength = glide(
             "glow",
@@ -632,7 +630,7 @@ impl Render for Home {
                     .when(shows("overview-start"), |this| {
                         this.child(rise("start", 0, self.start(room, cx)))
                     })
-                    .children(connect.map(|card| rise("connect", 1, card)))
+                    .children(missing.map(|list| rise("missing", 1, list)))
                     .when(groups, |this| {
                         this.children(cards(&self.desk, cx).map(|cards| rise("groups", 1, cards)))
                     })
@@ -666,21 +664,13 @@ impl Render for Home {
                                         .border_1()
                                         .border_color(ink.outline_strong)
                                         .rounded(corner(10.))
-                                        .child(if has_no_agent {
-                                            v_flex()
-                                                .size_full()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(offer("No agent is installed yet", cx))
-                                        } else {
-                                            empty(
-                                                IconName::Bot,
-                                                "No agent is running",
-                                                "Sessions appear here wherever you start them.",
-                                                None,
-                                                cx,
-                                            )
-                                        })
+                                        .child(empty(
+                                            IconName::Bot,
+                                            "No agent is running",
+                                            "Sessions appear here wherever you start them.",
+                                            None,
+                                            cx,
+                                        ))
                                 } else {
                                     lattice(ink.outline_strong)
                                         .grid()

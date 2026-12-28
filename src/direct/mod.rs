@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod aside;
 pub mod bridge;
+pub mod call;
 pub mod claude;
 pub mod codex;
 pub mod copy;
@@ -12,6 +13,7 @@ use crate::agents::steps::{Ending, Step};
 use crate::agents::work::Todo;
 use crate::mailbox::Mailbox;
 use beacon_core::PermissionKind;
+use call::Called;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -71,6 +73,7 @@ pub enum Event {
     Offers(Offers),
     Over(Ending),
     Suggested(String),
+    Called(Called),
     Left(Option<u64>),
     StillRuns(usize),
     Fills(Vec<(String, u64)>),

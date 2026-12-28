@@ -33,6 +33,10 @@ fn written(session: &SessionRecord, read: &Transcript) -> String {
         Entry::Reply(text) | Entry::Note(text) => Some((agent, text.clone())),
         Entry::Mark(text) => Some((agent, format!("*{text}*"))),
         Entry::Heard { text, .. } => Some(("Another session", text.clone())),
+        Entry::Spoken { by_you, text } => {
+            let by = if *by_you { "User" } else { agent };
+            Some((by, format!("*Spoken:* {text}")))
+        }
         Entry::Step(step) => Some((agent, line_of(step))),
         Entry::Thought(_) | Entry::Summary(_) => None,
     });

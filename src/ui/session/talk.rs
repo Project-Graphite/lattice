@@ -93,6 +93,7 @@ impl SessionTab {
                     cx.notify();
                 }
                 ComposerEvent::Send { now } => this.send(*now, window, cx),
+                ComposerEvent::Call => this.call_or_hang_up(window, cx),
                 ComposerEvent::Stop => this.stop_turn(window, cx),
                 ComposerEvent::Recall(by) => {
                     let said = this.conversation.said();
@@ -512,6 +513,8 @@ impl SessionTab {
                 () => None,
             },
             is_sending: self.sending || self.direct.is_moving(),
+            can_call: self.can_call(cx),
+            on_call: self.is_on_call(),
             can_stop: here && is_working,
             takes_pictures: is_steered,
             takes_media: self.agent == Some(Agent::Antigravity) && (is_owned || moves),

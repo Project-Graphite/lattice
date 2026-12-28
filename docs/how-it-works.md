@@ -50,6 +50,9 @@ rules. Claude Code never asks about the board, which cannot change anything outs
 opened. It always asks before it runs JavaScript in a page unless you made a rule that allows it. While an agent is using a web tab, its icon appears on
 the tab and a stop button appears in the address bar.
 
+The plugin also tells Lattice when a voice call starts, is muted or ends. Claude Code runs the call itself: it uses the
+microphone and speakers, and Lattice never handles the sound.
+
 On Windows, pages opened by [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when
 Claude Code uses it. They share a **Playwright** layout (which closes with the last page) and an isolated profile without
 your sign-ins. When Claude Code closes Playwright's browser, all pages of that session close. Standalone test runs that launch their own browser, such as `npx playwright test`, continue to open that

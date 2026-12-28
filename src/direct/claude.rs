@@ -1,4 +1,8 @@
-use super::{Answer, Asked, Event, Offer, Offers, Status, codex, list, offer, text};
+use super::{
+    Answer, Asked, Event, Offer, Offers, Status,
+    call::{self, Called},
+    codex, list, offer, text,
+};
 use crate::agents::proposal;
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
@@ -237,6 +241,11 @@ impl Told {
                 })]
             }
             Some("saved") => vec![Event::Saved],
+            Some("call") => {
+                let called = call::heard(said);
+                let saved = (called == Some(Called::On)).then_some(Event::Saved);
+                called.map(Event::Called).into_iter().chain(saved).collect()
+            }
             Some("plan") => vec![Event::Plan(text("text"))],
             Some("asks") => vec![Event::Shown(Asked {
                 key: text("at"),

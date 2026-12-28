@@ -706,6 +706,40 @@ impl SessionTab {
                     .child(markdown(&settled(text)).text_color(ink.text))
                     .child(copy(text, false).top_2()),
             ),
+            Some(Entry::Spoken { by_you, text }) => {
+                let (who, color) = match by_you {
+                    true => ("You", ink.text),
+                    false => ("Claude", ink.muted),
+                };
+                wide.py_1().child(
+                    h_flex()
+                        .group("said")
+                        .relative()
+                        .items_start()
+                        .gap_3()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(ink.outline_strong)
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .w(px(76.))
+                                .h(px(24.))
+                                .gap_1p5()
+                                .text_size(self.small())
+                                .text_color(ink.muted)
+                                .child(icon(IconName::Phone, 12.))
+                                .child(one_line(who)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(markdown(&settled(text)).text_color(color)),
+                        )
+                        .child(copy(text, false).top_0()),
+                )
+            }
             Some(Entry::Thought(text)) => {
                 let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
                 let shown = Folded {

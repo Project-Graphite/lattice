@@ -32,6 +32,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **A board beside the conversation.** An agent can draw a task board, table, comparison, timeline, diagram, chart or progress bars and update it as work moves on. A card can follow a terminal or a pull request's checks. Each session keeps its own. A board runs nothing and loads nothing from the web.
 - **Go back.** Return to before any of your messages. Lattice lists the files that changed since then and lets you keep or undo those changes. The original session stays in the list, and **Redo file changes** restores them.
 - **Copy a session,** in full or up to any message. Codex copies and goes back by whole turns.
+- **Talk with Claude Code.** **Call** in the message box, the tab's menu or `Ctrl+K` starts Claude Code's own voice call. A line above the message box shows how long it runs, with **Mute** and **Hang up**, and a green phone marks the tab. What you both say appears as spoken words, apart from what you typed. There is one call at a time, and closing the tab ends it. The button shows only when your Claude Code offers calls.
 - **Ask a side question** with `/btw`. Claude Code or Codex answers without adding it to the session.
 
 ## The message box
@@ -40,7 +41,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Share the open file.** The agent is told which file and lines you are looking at. Click the eye to leave them out.
 - **Add your selection** from a file, conversation or terminal with `Alt+K`.
 - **Set the model, effort and permissions** below the text. The choices come from the agent you have installed.
-- **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the box, and commands such as `/mcp` and `/permissions` open **Settings > Agent setup**.
+- **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the box, and commands such as `/mcp` and `/permissions` open that agent under **Settings > Agents**.
 - **Queue messages.** A message sent while the agent works waits for the turn to end. `Ctrl+Enter` or **Send now** sends it immediately. Drag waiting messages to reorder them, or edit them with the pencil.
 - **Stop at any time.** `Esc` stops the turn and puts waiting messages back in the box.
 - **Accept suggestions.** When Claude Code suggests your next message, `Tab` accepts it.
@@ -128,7 +129,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 ## Usage and setup
 
 - **Usage.** See tokens by day, agent and model, remaining plan limits, extra usage spending on a Claude plan, and how long agents worked or waited for you.
-- **Agent setup.** **Settings > Agent setup** lists each agent's MCP servers, plugins, skills, hooks, permissions, instructions, sandbox and account, for you and for a project. Turn items on or off, add or remove them, or open the file behind them.
+- **Agent setup.** Open an agent under **Settings > Agents** for its connection, extra arguments, MCP servers, plugins, skills, hooks, permissions, instructions, sandbox and account, for you and for a project. Turn items on or off, add or remove them, or open the file behind them.
 - **Secrets stay hidden.** Lattice shows key names, never their values. Viewing the list never starts any servers or hooks.
 - **Settings.** Search all settings in your own words. Less common options are in the [settings file](settings.md).
 
@@ -171,7 +172,7 @@ You can also ask an agent to change Lattice itself, switch to the version it bui
 </p>
 <p align="center">
   <img src="../.images/usage.png" width="440" alt="Token usage for 30 days split by agent, with plan limits and a table of models">
-  <img src="../.images/customise.png" width="440" alt="The Customise page: nine themes and one of your own, the accent and the colour of your messages, with the side bar, features, shortcuts and mods on the pages beside it">
+  <img src="../.images/customise.png" width="440" alt="The Customise page: nine themes and one of your own, with the side bar, features, shortcuts and mods in the list beside them">
 </p>
 <p align="center">
   <img src="../.images/light.png" width="440" alt="A conversation in the light theme">

@@ -25,7 +25,14 @@ impl Known {
                 return false;
             }
             ("Beacon" | "Notifications" | "Floating pill" | "Away alerts", _)
-            | (_, "Start Lattice" | "When I close Lattice" | "Headless sessions") => "beacon",
+            | (
+                _,
+                "Start Lattice"
+                | "When I close Lattice"
+                | "GitHub Copilot"
+                | "Connection"
+                | "Another Claude folder",
+            ) => "beacon",
             (_, "Status line") => "claude",
             ("Browser", _) => "web",
             ("Strata", _) => "strata",
@@ -155,15 +162,23 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     (
         Page::Agents,
         "Your agents",
-        &["Set up: install sign in connect claude codex antigravity first start"],
-    ),
-    (
-        Page::Agents,
-        "Beacon",
         &[
-            "Beacon status: where engine runs running",
-            "Connected agents: connect disconnect repair hooks claude codex antigravity copilot",
+            "Claude Code: set up install sign in connect first start",
+            "Codex: set up install sign in connect first start",
+            "Antigravity: set up install sign in connect first start",
+            "GitHub Copilot: connect disconnect repair hooks",
+            "Connection: connect disconnect repair trust connected beacon claude codex antigravity",
             "Another Claude folder: account config directory add",
+            "Extra arguments: command line flags claude codex antigravity",
+            "MCP servers: agent setup tools connect sign in claude codex antigravity",
+            "Plugins: agent setup extensions marketplace install claude codex antigravity",
+            "Skills: agent setup commands claude codex antigravity",
+            "Hooks: agent setup run scripts by itself trust claude codex antigravity",
+            "Permissions: agent setup rules allow ask deny approval claude codex antigravity",
+            "Instructions: agent setup memory claude.md agents.md gemini.md rules claude codex antigravity",
+            "Output style: agent setup answers tone claude codex",
+            "Sandbox: agent setup commands isolated network claude codex antigravity",
+            "Account: agent setup sign in sign out login logout claude codex antigravity",
         ],
     ),
     (
@@ -185,31 +200,14 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Closing its tab: close tab keep running stop agent ask",
             "Put idle sessions to sleep: sleep wake memory hour claude end program",
             "Keep the PC awake: sleep standby power computer working",
-            "Headless sessions: beacon hold requests answer unattended without a window",
         ],
     ),
     (
         Page::Agents,
-        "Extra arguments",
+        "Beacon",
         &[
-            "Claude Code: arguments command line flags",
-            "Codex: arguments command line flags",
-            "Antigravity: arguments command line flags",
-        ],
-    ),
-    (
-        Page::Setup,
-        "Agent setup",
-        &[
-            "MCP servers: tools connect sign in claude codex antigravity",
-            "Plugins: extensions marketplace install claude codex antigravity",
-            "Skills: commands claude codex antigravity",
-            "Hooks: run scripts by itself trust claude codex antigravity",
-            "Permissions: rules allow ask deny approval claude codex antigravity",
-            "Instructions: memory claude.md agents.md gemini.md rules",
-            "Output style: answers tone claude codex",
-            "Sandbox: commands isolated network claude codex antigravity",
-            "Account: sign in sign out login logout claude codex antigravity",
+            "Beacon status: where engine runs running",
+            "Headless sessions: beacon hold requests answer unattended without a window",
         ],
     ),
     (
@@ -414,7 +412,7 @@ pub mod tests {
         look_for(typed, &[], cx);
     }
 
-    const PAGES: [&str; 7] = [
+    const PAGES: [&str; 9] = [
         include_str!("../preferences.rs"),
         include_str!("look.rs"),
         include_str!("text.rs"),
@@ -422,6 +420,8 @@ pub mod tests {
         include_str!("../alert_settings.rs"),
         include_str!("../browser_settings.rs"),
         include_str!("../updater.rs"),
+        include_str!("../setup.rs"),
+        include_str!("../setup/connection.rs"),
     ];
 
     fn named_after(start: &str) -> Vec<&'static str> {

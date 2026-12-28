@@ -1,16 +1,17 @@
-use super::{CARDS, card, note};
+use super::note;
 use crate::shared_mods;
 use crate::theme::{corner, ink, mono};
-use crate::ui::controls::columns;
-use crate::ui::parts::{HubExt, button, confirm, quiet, small_button, tinted};
+use crate::ui::parts::{
+    HubExt, Pressed, button, chevron, chip, confirm, quiet, small_button, tinted,
+};
 use crate::ui::shared_icons::shared_icon;
 use crate::ui::shared_mods::SharedMods;
-use crate::ui::{Hub, Open, icon, meter, tool};
+use crate::ui::{Hub, Open, icon, meter, settings_row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graphite_mods::{Fields, Kind, Listed, Offer, Request, State};
@@ -19,40 +20,84 @@ use std::collections::{HashMap, HashSet};
 
 const FINDING: &str = "find on GitHub";
 
-pub struct Card {
+type Turn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub struct Line {
+    pub id: SharedString,
     pub icon: IconName,
-    pub name: String,
-    pub about: String,
+    pub name: SharedString,
+    pub state: Option<(bool, &'static str)>,
+    pub about: SharedString,
     pub on: bool,
-    pub tools: Vec<AnyElement>,
+    pub is_indented: bool,
+    pub fold: Option<(bool, Turn)>,
+    pub acts: Vec<AnyElement>,
+    pub notes: Vec<AnyElement>,
     pub inside: Vec<AnyElement>,
 }
 
-pub fn mod_card(shown: Card, cx: &App) -> Div {
+pub fn line(shown: Line, cx: &App) -> Div {
     let ink = ink(cx);
-    card(cx)
-        .p_3()
-        .gap_1p5()
-        .child(
-            h_flex()
-                .gap_2()
-                .text_color(if shown.on { ink.text } else { ink.muted })
-                .child(icon(shown.icon, 15.).flex_shrink_0())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.5))
-                        .font_medium()
-                        .child(shown.name),
-                )
-                .children(shown.tools),
-        )
-        .when(!shown.about.is_empty(), |this| {
-            this.child(note(shown.about, cx))
+    let is_open = shown.fold.as_ref().map(|(is_open, _)| *is_open);
+    let edge = px(if shown.is_indented { 51. } else { 26.5 });
+    let name = h_flex()
+        .id(shown.id.clone())
+        .flex_1()
+        .min_w(px(200.))
+        .py(px(7.))
+        .gap_3()
+        .text_color(if shown.on { ink.text } else { ink.muted })
+        .when(shown.is_indented, |this| {
+            this.child(
+                div()
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .children(is_open.map(|is_open| chevron(shown.id.clone(), is_open, 14.))),
+            )
         })
-        .children(shown.inside)
+        .child(icon(shown.icon, 16.).flex_shrink_0())
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().min_w_0().truncate().child(shown.name.clone()))
+                        .children(shown.state.map(|(is_well, state)| {
+                            chip(state, cx).when(is_well, |chip| chip.text_color(ink.positive))
+                        })),
+                )
+                .when(!shown.about.is_empty(), |this| {
+                    this.child(quiet(12., shown.about, cx))
+                }),
+        );
+    let name = match shown.fold {
+        Some((is_open, turn)) => name
+            .pressable(shown.name, ink)
+            .aria_expanded(is_open)
+            .cursor_pointer()
+            .on_click(turn),
+        None => name,
+    };
+    v_flex()
+        .child(
+            settings_row(cx)
+                .py_0()
+                .child(name)
+                .child(h_flex().ml_auto().gap_3().py_1().children(shown.acts)),
+        )
+        .when(!shown.notes.is_empty(), |this| {
+            this.child(v_flex().pl(edge).pb_3().gap_2().children(shown.notes))
+        })
+        .when(is_open == Some(true), |this| {
+            this.child(v_flex().pl(edge).pb_4().gap_3().children(shown.inside))
+        })
+}
+
+pub fn review(id: &str) -> Button {
+    small_button(SharedString::from(format!("{id} review")), "Review")
 }
 
 pub fn boxed(cx: &App) -> Div {
@@ -406,47 +451,50 @@ impl Added {
             })
     }
 
-    fn tools(&self, listed: &Listed, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn tools(&self, listed: &Listed, cx: &mut Context<Self>) -> Div {
         let id = |part: &str| SharedString::from(format!("{} {part}", listed.id));
-        let (more, removed) = (listed.id.clone(), listed.id.clone());
-        let (turned, agreed) = (listed.id.clone(), listed.fingerprint.clone());
+        let removed = listed.id.clone();
         let folder = listed.folder.clone();
         let homepage = listed.homepage.clone();
         let hub = self.hub.clone();
-        let is_own = listed.kind == Kind::Personal;
-        let can_turn = listed.on || !listed.fingerprint.is_empty() && listed.state != State::Unfit;
-        let mut tools = Vec::<Button>::new();
-        if listed.on {
-            tools.push(
-                tool(id("more"), IconName::Info, "Permissions and settings").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if !this.open.remove(&more) {
-                            this.open.insert(more.clone());
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        if !homepage.is_empty() {
-            tools.push(
-                tool(id("page"), IconName::Globe, "Mod website")
-                    .on_click(move |_, _, cx| hub.open(Open::Web(homepage.clone()), cx)),
-            );
-        }
-        if is_own {
-            tools.push(
-                tool(id("folder"), IconName::FolderOpen, "Open folder")
-                    .on_click(move |_, _, cx| cx.open_with_system(&folder)),
-            );
-        }
-        tools.push(
-            tool(id("remove"), IconName::Trash, "Remove").on_click(
+        h_flex()
+            .flex_wrap()
+            .gap_2()
+            .when(!homepage.is_empty(), |this| {
+                this.child(
+                    small_button(id("page"), "Website")
+                        .on_click(move |_, _, cx| hub.open(Open::Web(homepage.clone()), cx)),
+                )
+            })
+            .when(listed.kind == Kind::Personal, |this| {
+                this.child(
+                    small_button(id("folder"), "Open folder")
+                        .on_click(move |_, _, cx| cx.open_with_system(&folder)),
+                )
+            })
+            .child(small_button(id("remove"), "Remove").on_click(
                 cx.listener(move |this, _, window, cx| this.remove(&removed, window, cx)),
-            ),
-        );
+            ))
+    }
+
+    fn turn(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.open.remove(id) {
+            self.open.insert(id.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn switch(&self, listed: &Listed, is_open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let turned = listed.id.clone();
+        if !listed.on && !is_open {
+            return review(&listed.id)
+                .on_click(cx.listener(move |this, _, _, cx| this.turn(&turned, cx)))
+                .into_any_element();
+        }
+        let agreed = listed.fingerprint.clone();
+        let can_turn = listed.on || !listed.fingerprint.is_empty() && listed.state != State::Unfit;
         let is_busy = self.shared.read(cx).busy.contains(&listed.id);
-        let switch = Switch::new(id("on"))
+        Switch::new(SharedString::from(format!("{turned} on")))
             .small()
             .checked(listed.on)
             .disabled(!can_turn || is_busy)
@@ -457,12 +505,8 @@ impl Added {
                     agreed: agreed.clone(),
                 };
                 this.change(&turned, request, cx);
-            }));
-        tools
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .chain([switch.into_any_element()])
-            .collect()
+            }))
+            .into_any_element()
     }
 
     fn progress(&self, id: &str, part: f64, cx: &mut Context<Self>) -> Div {
@@ -497,27 +541,26 @@ impl Added {
             .iter()
             .filter(of_this)
             .find_map(|offer| offer.getting);
-        let is_open = !listed.on || self.open.contains(&listed.id);
-        let asks_now = listed.on && (is_open || listed.state == State::Setup);
+        let is_open = self.open.contains(&listed.id) || listed.on && listed.state == State::Setup;
         let part = shared_mods::for_lattice(listed).map(|part| part.manifest);
         let wrong = part.as_ref().and_then(|part| part.as_ref().err().cloned());
         let color = match listed.state {
             State::Off | State::Ready | State::Starting => ink.muted,
             _ => ink.warning,
         };
-        let mut inside = Vec::new();
+        let mut notes = Vec::new();
         if !listed.words.is_empty() {
-            inside.push(tinted(12., color, listed.words.clone()).into_any_element());
+            notes.push(tinted(12., color, listed.words.clone()).into_any_element());
         }
-        inside.extend(wrong.map(|wrong| tinted(12., ink.danger, wrong).into_any_element()));
-        inside.extend(said.map(|(said, is_bad)| {
+        notes.extend(wrong.map(|wrong| tinted(12., ink.danger, wrong).into_any_element()));
+        notes.extend(said.map(|(said, is_bad)| {
             tinted(12., if is_bad { ink.danger } else { ink.muted }, said).into_any_element()
         }));
         if let Some(part) = getting {
-            inside.push(self.progress(&listed.id, part, cx).into_any_element());
+            notes.push(self.progress(&listed.id, part, cx).into_any_element());
         } else if let Some(newer) = &listed.newer {
             let mod_id = listed.id.clone();
-            inside.push(
+            notes.push(
                 h_flex()
                     .gap_3()
                     .justify_between()
@@ -534,38 +577,44 @@ impl Added {
                     .into_any_element(),
             );
         }
-        if is_open {
-            let code = part.and_then(Result::ok);
-            let code = code.map(|part| crate::mods::may_run(&part, &[]));
-            inside.push(
-                boxed(cx)
-                    .children(
-                        shared_mods::may_do(listed)
-                            .into_iter()
-                            .map(|line| may(line, cx)),
-                    )
-                    .children(code.into_iter().flatten().map(|line| runs(line, cx)))
-                    .child(quiet(12., by(&listed.author, &listed.version), cx))
-                    .into_any_element(),
-            );
-        }
-        if asks_now && !listed.settings.is_empty() {
+        let code = part.and_then(Result::ok);
+        let code = code.map(|part| crate::mods::may_run(&part, &[]));
+        let permissions = boxed(cx)
+            .children(
+                shared_mods::may_do(listed)
+                    .into_iter()
+                    .map(|line| may(line, cx)),
+            )
+            .children(code.into_iter().flatten().map(|line| runs(line, cx)))
+            .child(quiet(12., by(&listed.author, &listed.version), cx));
+        let mut inside = vec![permissions.into_any_element()];
+        if listed.on && !listed.settings.is_empty() {
             inside.push(self.asked(listed, cx).into_any_element());
         }
-        mod_card(
-            Card {
+        inside.push(self.tools(listed, cx).into_any_element());
+        let turned = listed.id.clone();
+        line(
+            Line {
+                id: listed.id.clone().into(),
                 icon: shared_icon(&listed.icon),
-                name: listed.name.clone(),
-                about: listed.about.clone(),
+                name: listed.name.clone().into(),
+                state: None,
+                about: listed.about.clone().into(),
                 on: listed.on,
-                tools: self.tools(listed, cx),
+                is_indented: true,
+                fold: Some((
+                    is_open,
+                    Box::new(cx.listener(move |this, _, _, cx| this.turn(&turned, cx))),
+                )),
+                acts: vec![self.switch(listed, is_open, cx)],
+                notes,
                 inside,
             },
             cx,
         )
     }
 
-    pub fn cards(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    pub fn lines(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let mods = self.shared.read(cx).mods.clone();
         mods.iter().map(|listed| self.one(listed, cx)).collect()
     }
@@ -594,25 +643,30 @@ impl Added {
             format!("From github.com/{from}. Only add if you trust the author.")
         });
         let about = by(&said_by(entry, "author"), &said_by(entry, "version"));
-        let inside = [
+        let notes = [
             Some(quiet(12., about, cx)),
             source.map(|source| note(source, cx)),
             (!why.is_empty()).then(|| note(why.to_owned(), cx)),
             said.map(|(said, _)| tinted(12., ink(cx).danger, said)),
             getting.map(|part| self.progress(&id, part, cx)),
         ];
-        mod_card(
-            Card {
+        line(
+            Line {
+                id: id.into(),
                 icon: shared_icon(&said_by(entry, "icon")),
-                name: said_by(entry, "name"),
-                about: said_by(entry, "about"),
-                on: false,
-                tools: vec![add.into_any_element()],
-                inside: inside
+                name: said_by(entry, "name").into(),
+                state: None,
+                about: said_by(entry, "about").into(),
+                on: true,
+                is_indented: false,
+                fold: None,
+                acts: vec![add.into_any_element()],
+                notes: notes
                     .into_iter()
                     .flatten()
                     .map(IntoElement::into_any_element)
                     .collect(),
+                inside: Vec::new(),
             },
             cx,
         )
@@ -641,13 +695,10 @@ impl Added {
         let found = found.map(|found| self.offer(found, None, true, "", cx));
         v_flex()
             .gap_3()
-            .when(!offered.is_empty(), |this| {
-                this.child(columns("offered-mods", 480., CARDS, offered))
-            })
+            .child(v_flex().children(offered))
             .child(
                 h_flex()
                     .gap_2()
-                    .max_w(px(560.))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -662,7 +713,7 @@ impl Added {
                     ),
             )
             .children(problem.map(|(problem, _)| tinted(12., ink(cx).danger, problem)))
-            .children(found.map(|found| found.max_w(px(560.))))
+            .children(found)
     }
 }
 

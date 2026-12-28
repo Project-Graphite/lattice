@@ -35,6 +35,7 @@ mod kinds;
 mod launcher;
 mod linked;
 mod links;
+mod missing;
 mod mod_panel;
 mod motion;
 mod naming;
@@ -101,6 +102,7 @@ use crate::discord::Discord;
 use crate::git::{self, FileChange};
 use crate::groups::Member;
 use crate::handed::Handed;
+use crate::installing::SignIn;
 use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
@@ -334,11 +336,14 @@ pub struct Hub {
     opened_ms: u64,
     programs: [Option<PathBuf>; 3],
     installed: Vec<Agent>,
+    pub signed: [Option<SignIn>; 3],
+    asking: [Option<Task<()>>; 3],
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
     pub talks: HashMap<String, WeakEntity<session::SessionTab>>,
+    pub call: Option<WeakEntity<session::SessionTab>>,
     asleep: HashMap<String, u64>,
     pub without_tab: HashMap<String, Entity<session::SessionTab>>,
     held: HashMap<String, saying::Queue>,
@@ -444,6 +449,8 @@ impl Hub {
             shortcut_problem: None,
             installed: launch::installed(&programs),
             programs,
+            signed: [None; 3],
+            asking: [const { None }; 3],
             settings_read: Stamp::at(&paths.settings),
             settings_mistaken: false,
             paths,
@@ -490,6 +497,7 @@ impl Hub {
             tabs: HashMap::new(),
             talks: HashMap::new(),
             asleep: HashMap::new(),
+            call: None,
             without_tab: HashMap::new(),
             held: HashMap::new(),
             links: HashMap::new(),

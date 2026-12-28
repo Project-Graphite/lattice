@@ -123,6 +123,7 @@ const RAIL_STEP: f32 = 38.;
 const RAIL_EDGE: f32 = 8.;
 const BOTTOM: u64 = 0;
 static NEXT: AtomicU64 = AtomicU64::new(1);
+const SETUP_WAITS: Duration = Duration::from_millis(1_500);
 const LIMITS_EVERY_MS: u64 = 15 * 60_000;
 const LIMITS_AT_WORK_MS: u64 = 5 * 60_000;
 
@@ -134,6 +135,7 @@ actions!(
         AskAgent,
         AddToMessage,
         AskAside,
+        CallSession,
         CopySession,
         TurnSession,
         ChooseFolder,
@@ -203,6 +205,10 @@ pub struct GoToTab(usize);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = lattice, no_json)]
 pub struct OpenGroup(pub usize);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = lattice, no_json)]
+pub struct SetUp(pub Agent);
 
 pub fn bind_keys(cx: &mut App) {
     bind_shortcuts(&Default::default(), &[], cx);
@@ -318,7 +324,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 50] = [
+const DEEDS: [(&dyn Action, Deed); 51] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SetUpAgents, Workspace::set_up_agents),
@@ -414,6 +420,11 @@ const DEEDS: [(&dyn Action, Deed); 50] = [
     (&AskAside, |this, window, cx| {
         if let Some(View::Session(view)) = this.active_view() {
             view.update(cx, |view, cx| view.begin_aside(window, cx));
+        }
+    }),
+    (&CallSession, |this, window, cx| {
+        if let Some(View::Session(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.call_or_hang_up(window, cx));
         }
     }),
     (&CopySession, |this, _, cx| {
@@ -667,6 +678,7 @@ impl View {
                 _ => None,
             },
             asleep: self.session_id(cx).is_some_and(|id| hub.is_asleep(id)),
+            on_call: self.is_on_call(cx),
             unsaved: self.file(cx).is_some_and(|file| file.unsaved),
         }
     }
@@ -699,6 +711,10 @@ impl View {
             Self::Session(view) => view.read(cx).id.as_deref(),
             _ => None,
         }
+    }
+
+    fn is_on_call(&self, cx: &App) -> bool {
+        matches!(self, Self::Session(view) if view.read(cx).is_on_call())
     }
 
     fn file<'a>(&self, cx: &'a App) -> Option<&'a FileTab> {
@@ -930,6 +946,12 @@ struct Tab {
 
 impl Tab {
     fn icon(&self, cx: &App) -> AnyElement {
+        if self.face.on_call {
+            let color = ink(cx).positive;
+            return icon(IconName::Phone, 13.)
+                .text_color(color)
+                .into_any_element();
+        }
         if let View::Web(view) = &self.view
             && let Some(guest) = view.read(cx).guest()
         {
@@ -953,6 +975,7 @@ struct Face {
     session: Option<String>,
     activity: Option<Activity>,
     asleep: bool,
+    on_call: bool,
     unsaved: bool,
 }
 
@@ -1020,6 +1043,7 @@ pub struct Workspace {
     veil: Entity<Veil>,
     welcome: Option<Entity<Welcome>>,
     tour: Option<tour::Tour>,
+    offers_tour: bool,
     searching: Option<Mode>,
     switching: Option<Switching>,
     trails: BTreeMap<u64, trail::Trail>,
@@ -1033,7 +1057,7 @@ pub struct Workspace {
     leaving: bool,
     held: Option<u64>,
     pulled_from: Option<(u64, usize)>,
-    _greeting: Option<Subscription>,
+    _greeting: Option<(Subscription, Task<()>)>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     spaces: Vec<Space>,
@@ -1090,38 +1114,62 @@ impl Workspace {
     }
 
     pub fn greet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            for agent in Agent::ALL {
+                hub.ask_sign_in(agent, cx);
+            }
+        });
         let hub = self.hub.read(cx);
-        let is_empty = hub.has_no_agent();
-        if hub.plain || hub.state.welcomed.unwrap_or(!is_empty) {
+        if hub.plain {
             return;
         }
-        if is_empty {
-            return cx.defer_in(window, Self::set_up_agents);
+        if hub.state.welcomed.unwrap_or(!hub.has_no_agent()) {
+            self.offers_tour = true;
+            return;
         }
         let welcome = self.welcome(window, cx);
-        self._greeting = Some(
-            cx.observe_in(&welcome, window, |this, welcome, window, cx| {
-                let Some(has_everything) = welcome.read(cx).has_everything(cx) else {
-                    return;
-                };
-                this._greeting = None;
-                if has_everything {
-                    welcome.update(cx, |welcome, cx| welcome.finish(cx));
-                } else {
-                    this.set_up_agents(window, cx);
-                }
+        self._greeting = Some((
+            cx.observe_in(&welcome, window, |this, _, window, cx| {
+                this.meet(false, window, cx);
             }),
-        );
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(SETUP_WAITS).await;
+                this.update_in(cx, |this, window, cx| this.meet(true, window, cx))
+                    .ok();
+            }),
+        ));
+        cx.defer_in(window, |this, window, cx| this.meet(false, window, cx));
+    }
+
+    fn meet(&mut self, is_late: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(welcome) = self.welcome.clone().filter(|_| self._greeting.is_some()) else {
+            return;
+        };
+        match welcome.read(cx).has_everything(cx) {
+            None if !is_late => return,
+            Some(true) => welcome.update(cx, |welcome, cx| welcome.finish(cx)),
+            _ => self.show_setup(window, cx),
+        }
+        self._greeting = None;
     }
 
     fn set_up_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
         let welcome = self.welcome(window, cx);
         welcome.update(cx, |welcome, cx| welcome.look(cx));
-        self.hub.update(cx, |hub, cx| hub.look_for_agents(cx));
-        welcome::show(welcome, window, cx);
+        self.show_setup(window, cx);
+    }
+
+    fn set_up(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_up_agents(window, cx);
+        self.welcome(window, cx)
+            .update(cx, |welcome, cx| welcome.set_up(agent, window, cx));
+    }
+
+    fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx) {
+            self.end_tour(window, cx);
+            welcome::show(self.welcome(window, cx), window, cx);
+        }
     }
 
     fn open_waiting(&self, cx: &mut Context<Self>) {
@@ -1347,6 +1395,7 @@ impl Workspace {
             veil: cx.new(|cx| Veil::new(cx)),
             welcome: None,
             tour: None,
+            offers_tour: false,
             searching: None,
             switching: None,
             trails: BTreeMap::new(),
@@ -2442,7 +2491,8 @@ impl Workspace {
             return;
         }
         let risk = self.at_risk(id, cx);
-        match (risk, self.session_in(id, cx)) {
+        let kept = Some(id).filter(|&id| !self.entry(id).view.is_on_call(cx));
+        match (risk, kept.and_then(|id| self.session_in(id, cx))) {
             (Some(_), Some(session)) if self.hub.read(cx).settings.keep_closed => {
                 self.close_and_keep(id, session, window, cx);
             }
@@ -2781,6 +2831,9 @@ impl Workspace {
             return self.leave_window(window, cx);
         }
         if hub.settings.keep_running && hub.on("beacon") {
+            if let Some(tab) = hub.on_call(None, cx) {
+                tab.update(cx, |tab, cx| tab.hang_up(cx));
+            }
             if let Some(frame) = Frame::of(window) {
                 cx.spawn(async move |_, _| frame.hide()).detach();
             }
@@ -3212,11 +3265,16 @@ impl Workspace {
                     "Ask a side question",
                     Box::new(AskAside),
                 );
+                let call = view.offers_call(cx).map(|(label, glyph)| {
+                    let act: Box<dyn Action> = Box::new(CallSession);
+                    (glyph, label, act)
+                });
                 let can_copy = view.id.as_ref().is_some_and(|id| hub.can_copy(id));
                 view.terminal
                     .iter()
                     .flat_map(|terminal| terminal.read(cx).palette_commands())
                     .chain(view.turns().then_some(turn))
+                    .chain(call)
                     .chain(can_copy.then_some(copy))
                     .chain(view.can_ask_aside(cx).then_some(aside))
                     .collect()
@@ -3755,6 +3813,9 @@ impl Workspace {
             .on_action(cx.listener(|this, open: &OpenGroup, window, cx| {
                 this.open_group_at(open.0, window, cx);
             }))
+            .on_action(cx.listener(|this, set_up: &SetUp, window, cx| {
+                this.set_up(set_up.0, window, cx);
+            }))
     }
 }
 
@@ -3799,6 +3860,9 @@ impl Render for Workspace {
         let body = self.docked(window, cx);
         let tour_ring = self.tour_ring(window, cx);
         let tour_card = self.tour_card(window, cx);
+        let tour_offer = self.tour_offer(window, cx);
+        let is_new = self.hub.read(cx).state.welcomed == Some(false);
+        let update = updater::bar(&self.hub, cx).filter(|_| self.tour.is_none() && !is_new);
         Self::side_buttons(Self::actions(cx), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -3828,7 +3892,8 @@ impl Render for Workspace {
                 this.child(self.company.clone())
             })
             .children(drives::bars(&self.hub, cx))
-            .children(updater::bar(&self.hub, cx))
+            .children(tour_offer)
+            .children(update)
             .when(!self.hub.read(cx).hides("status-bar"), |this| {
                 this.child(self.status_bar(cx))
             })

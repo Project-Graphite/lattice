@@ -12,6 +12,7 @@ use super::handover::continue_elsewhere;
 use super::motion::glide;
 use super::naming::{Naming, rename_entry};
 use super::parts::{HubExt, Pressed, chevron, choice_button, entry, one_line, quiet, tip};
+use super::session::call_item;
 use super::{
     Hub, Open, agent_icon, ago, asleep_mark, context, empty, heading, icon, panel_header, row,
     state_mark, tool, until,
@@ -842,6 +843,7 @@ impl SessionsPanel {
         let asleep = hub.read(cx).is_asleep(&id);
         let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
         let remote = tab.clone().filter(|tab| tab.read(cx).can_go_remote(cx));
+        let call = tab.as_ref().and_then(|tab| call_item(tab, cx));
         let tab = tab.filter(|tab| tab.read(cx).can_sleep(cx));
         let hands_over = hub.read(cx).can_hand_over(&id);
         let can_copy = hub.read(cx).can_copy(&id);
@@ -868,6 +870,9 @@ impl SessionsPanel {
                 menu = menu.item(entry(&tab, "Put to sleep", IconName::Moon, |tab, _, cx| {
                     tab.sleep(cx);
                 }));
+            }
+            if let Some(call) = call {
+                menu = menu.item(call);
             }
             if let Some(tab) = remote {
                 menu = menu.item(entry(

@@ -1,13 +1,19 @@
-use super::controls::columns;
+mod connection;
+
+use super::connect::Connect;
 use super::motion::turned;
 use super::parts::{HubExt, button, confirm, menu_item, picks, quiet, spawn_then};
-use super::parts::{small_button, tip};
+use super::parts::{Pressed, small_button, tip};
+use super::preferences::{joined, split};
 use super::saying::Message;
 use super::session::{SessionTab, standing};
-use super::welcome::offer;
-use super::{Hub, Open, heading, motion, segments, tool, wanted};
+use super::{
+    Hub, HubEvent, Open, agent_icon, heading, motion, segments, setting, settings_row,
+    settings_section, tool, wanted,
+};
 use crate::agents::Agent;
 use crate::agents::accounts;
+use crate::connecting::Who;
 use crate::files;
 use crate::setup::{self, Act, Form, Kind, Part, Place, Row, Setup};
 use crate::theme::{corner, ink};
@@ -59,7 +65,14 @@ impl Adding {
 pub struct SetupPage {
     hub: Entity<Hub>,
     place: Place,
+    is_open: bool,
     opened: Option<Kind>,
+    args: [Entity<InputState>; 3],
+    connect: Entity<Connect>,
+    plan: Option<(Who, bool, String)>,
+    pub scroll: ScrollHandle,
+    anchor: ScrollAnchor,
+    scrolls: bool,
     session: Option<String>,
     folders: Vec<(String, PathBuf)>,
     accounts: Vec<(String, Option<PathBuf>)>,
@@ -69,7 +82,7 @@ pub struct SetupPage {
     doing: Option<String>,
     is_stale: bool,
     filter: Entity<InputState>,
-    _filtering: Subscription,
+    _subscriptions: Vec<Subscription>,
     _session: Option<Subscription>,
     _reading: Option<Task<()>>,
     _more: Option<Task<()>>,
@@ -128,6 +141,34 @@ fn grouped(rows: Vec<Row>) -> Vec<(String, Vec<Row>)> {
 impl SetupPage {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find in list"));
+        let args = Agent::ALL.map(|agent| {
+            let given = given(&hub, agent, cx);
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Extra arguments")
+                    .default_value(given)
+            })
+        });
+        let connect = hub.read(cx).connect.clone();
+        connect.update(cx, |connect, cx| connect.read(cx));
+        let mut subscriptions = vec![
+            cx.observe(&filter, |_, _, cx| cx.notify()),
+            cx.observe(&connect, |_, _, cx| cx.notify()),
+            cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
+                if matches!(event, HubEvent::SettingsChanged) {
+                    this.refill(window, cx);
+                }
+            }),
+        ];
+        subscriptions.extend(Agent::ALL.into_iter().zip(&args).map(|(agent, input)| {
+            cx.subscribe(input, move |this, input, event, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.keep(agent, &input.read(cx).value(), cx);
+                }
+            })
+        }));
+        let scroll = ScrollHandle::new();
         let known = hub.read(cx);
         let agent = known.agents().next().unwrap_or(Agent::Claude);
         let home = known.paths.home.clone();
@@ -138,7 +179,14 @@ impl SetupPage {
                 account: None,
                 home,
             },
+            is_open: false,
             opened: None,
+            args,
+            connect,
+            plan: None,
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+            scrolls: false,
             session: None,
             folders: Vec::new(),
             accounts: Vec::new(),
@@ -147,7 +195,7 @@ impl SetupPage {
             adding: None,
             doing: None,
             is_stale: false,
-            _filtering: cx.observe(&filter, |_, _, cx| cx.notify()),
+            _subscriptions: subscriptions,
             filter,
             _session: None,
             _reading: None,
@@ -158,14 +206,72 @@ impl SetupPage {
         }
     }
 
+    fn keep(&self, agent: Agent, typed: &str, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            hub.reread_settings(cx);
+            let now = hub.settings.agent_args.get(agent.key());
+            if joined(now.map_or(&[], Vec::as_slice)) == typed.trim() {
+                return;
+            }
+            hub.change_settings(
+                |now| {
+                    let args = split(typed);
+                    if args.is_empty() {
+                        now.agent_args.remove(agent.key());
+                    } else {
+                        now.agent_args.insert(agent.key().to_owned(), args);
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    fn refill(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for (agent, input) in Agent::ALL.into_iter().zip(&self.args) {
+            let text = given(&self.hub, agent, cx);
+            input.update(cx, |input, cx| {
+                if !input.focus_handle(cx).is_focused(window) && input.value() != text {
+                    input.set_value(text, window, cx);
+                }
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn at(&self) -> (Agent, Option<Kind>) {
+        (self.place.agent, self.opened)
+    }
+
+    pub fn open(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        self.is_open = true;
+        self.turn_to(agent, cx);
+    }
+
+    pub fn turn_to(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        let mut place = self.place.clone();
+        if place.agent != agent {
+            (place.agent, place.account) = (agent, None);
+        }
+        self.settle(place, cx);
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.is_open = false;
+        self.leave();
+        cx.notify();
+    }
+
     pub fn show(
         &mut self,
         (place, kind, session): (Place, Kind, Option<String>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.is_open = true;
         self.settle(place, cx);
         self.unfold(Some(kind), window, cx);
+        self.scrolls = true;
         let tabs = &self.hub.read(cx).tabs;
         let tab = session.as_ref().and_then(|id| tabs.get(id)?.upgrade());
         self._session = tab.map(|tab| cx.observe(&tab, |_, _, cx| cx.notify()));
@@ -179,13 +285,9 @@ impl SetupPage {
         (self.adding, self._looking) = (None, None);
     }
 
-    fn agents(&self, cx: &App) -> Vec<Agent> {
-        let hub = self.hub.read(cx);
+    fn is_readable(&self, cx: &App) -> bool {
         let is_in_wsl = wsl::split(&self.place.folder).is_some();
-        let agents = Agent::ALL.into_iter().filter(|agent| hub.on(agent.key()));
-        agents
-            .filter(|agent| is_in_wsl || hub.is_installed(*agent))
-            .collect()
+        is_in_wsl || self.hub.read(cx).is_installed(self.place.agent)
     }
 
     fn look_at_session(&self, cx: &mut Context<Self>) {
@@ -202,7 +304,8 @@ impl SetupPage {
         };
         if self.place != place {
             self.place = place;
-            (self.read, self.more, self._more) = (None, None, None);
+            (self.read, self._reading) = (None, None);
+            (self.more, self._more) = (None, None);
             self.session = None;
             self.leave();
         }
@@ -210,6 +313,7 @@ impl SetupPage {
     }
 
     fn unfold(&mut self, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_open |= kind.is_some();
         self.opened = kind;
         self.adding = None;
         self.filter
@@ -219,22 +323,15 @@ impl SetupPage {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.is_stale = false;
+        if self.is_open || cfg!(test) {
+            self.load(cx);
+        }
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
         if cfg!(test) {
             self.doing = None;
             return;
-        }
-        let agents = self.agents(cx);
-        if !agents.contains(&self.place.agent) {
-            let Some(&agent) = agents.first() else {
-                (self.read, self._reading) = (None, None);
-                return cx.notify();
-            };
-            let place = Place {
-                agent,
-                account: None,
-                ..self.place.clone()
-            };
-            return self.settle(place, cx);
         }
         let hub = self.hub.read(cx);
         let home = self.place.home.clone();
@@ -248,6 +345,10 @@ impl SetupPage {
             .into_iter()
             .chain(folders)
             .collect();
+        if !self.is_readable(cx) {
+            (self.read, self._reading) = (None, None);
+            return cx.notify();
+        }
         self.look_at_session(cx);
         let accounts = accounts::claude(&self.place.home).into_iter();
         self.accounts = accounts
@@ -499,8 +600,6 @@ impl SetupPage {
     }
 
     fn top(&self, cx: &mut Context<Self>) -> Div {
-        let agents = self.agents(cx).into_iter();
-        let agents = agents.map(|agent| (agent.name(), agent));
         let shown = match self.place.has_project() {
             true => files::name(&self.place.folder),
             false => "No project".to_owned(),
@@ -511,22 +610,9 @@ impl SetupPage {
         let account = self.accounts.iter();
         let account = { account }.find(|(_, account)| *account == self.place.account);
         let account = account.map(|(name, _)| name.clone()).unwrap_or_default();
-        h_flex()
-            .flex_wrap()
-            .gap_2()
-            .child(segments(
-                &agents.collect::<Vec<_>>(),
-                self.place.agent,
-                cx,
-                picks(cx, |this, agent, cx| {
-                    let place = Place {
-                        agent,
-                        account: None,
-                        ..this.place.clone()
-                    };
-                    this.settle(place, cx);
-                }),
-            ))
+        settings_row(cx)
+            .gap_x_2()
+            .child(div().flex_1().min_w(px(120.)).child("Project"))
             .when(!self.folders.is_empty(), |this| {
                 this.child(chooser(
                     "setup-folder",
@@ -553,7 +639,6 @@ impl SetupPage {
                     }),
                 ))
             })
-            .child(div().flex_1())
             .child(
                 tool("setup-refresh", IconName::RotateCcw, "Refresh")
                     .loading(self._reading.is_some())
@@ -575,29 +660,36 @@ impl SetupPage {
         let rows = rows.flat_map(|part| &part.rows);
         let count = rows.filter(|row| !row.is_missing).count();
         let mark = turned(("setup-turned", kind as usize), is_open, 13., window, cx);
+        let ink = ink(cx);
         v_flex()
-            .gap_3()
             .child(
                 h_flex()
-                    .gap_1()
-                    .ml(px(-8.))
-                    .child(
-                        Button::new(kind.name())
-                            .ghost()
-                            .small()
-                            .icon(mark)
-                            .label(kind.name())
-                            .aria_expanded(is_open)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.unfold((!is_open).then_some(kind), window, cx);
-                                if this.read.is_none() {
-                                    this.refresh(cx);
-                                }
-                            })),
-                    )
-                    .children((count > 0).then(|| quiet(12., count.to_string(), cx))),
+                    .id(kind.name())
+                    .pressable(kind.name(), ink)
+                    .aria_expanded(is_open)
+                    .h(px(38.))
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(ink.outline)
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .hover(|style| style.bg(ink.raised))
+                    .when(self.opened == Some(kind), |this| {
+                        this.anchor_scroll(Some(self.anchor.clone()))
+                    })
+                    .child(mark.text_color(ink.muted))
+                    .child(div().flex_1().child(kind.name()))
+                    .children((count > 0).then(|| quiet(12., count.to_string(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.unfold((!is_open).then_some(kind), window, cx);
+                        if this.read.is_none() {
+                            this.refresh(cx);
+                        }
+                    })),
             )
-            .children(opened.map(|part| motion::fade("opened", self.list(part, cx).pl_4().pb_5())))
+            .children(
+                opened.map(|part| motion::fade("opened", self.list(part, cx).pl_5().pt_2().pb_5())),
+            )
     }
 
     fn shown<'a>(&self, read: Option<&'a Setup>, cx: &App) -> Vec<(Kind, Option<&'a Part>)> {
@@ -609,7 +701,8 @@ impl SetupPage {
         let parts = kinds.filter_map(|kind| {
             let part = read.parts.iter().find(|part| part.kind == kind)?;
             let has_some = !part.rows.is_empty() || !part.forms.is_empty() || part.has_more;
-            (has_some || self.opened == Some(kind)).then_some((kind, Some(part)))
+            let is_asked_for = self.opened == Some(kind) || wanted::searching(cx);
+            (has_some || is_asked_for).then_some((kind, Some(part)))
         });
         parts.collect()
     }
@@ -811,7 +904,7 @@ impl SetupPage {
             v_flex()
                 .gap_1()
                 .children((!from.is_empty()).then(|| heading(from, cx)))
-                .child(columns("setup-rows", 480., size(px(48.), px(0.)), rows))
+                .child(v_flex().children(rows))
         });
         v_flex()
             .gap_5()
@@ -978,25 +1071,20 @@ impl SetupPage {
     }
 }
 
-impl Render for SetupPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.is_stale {
-            self.refresh(cx);
-        }
+impl SetupPage {
+    fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let name = self.place.agent.name();
-        if self.agents(cx).is_empty() {
-            return offer("No agent is installed and turned on", cx);
-        }
-        let page = v_flex().gap_4().child(self.top(cx));
+        let page = v_flex().child(self.top(cx));
         let read = match self.read.take() {
             Some(Err(problem)) => {
                 let shown = quiet(13., problem.clone(), cx);
                 self.read = Some(Err(problem));
-                return page.child(shown);
+                return page.child(shown.pb_3());
             }
             None if self._reading.is_some() => {
                 return page.child(
                     h_flex()
+                        .pb_3()
                         .gap_2()
                         .child(motion::working(ink(cx).muted))
                         .child(quiet(13., format!("Loading {name} settings…"), cx)),
@@ -1005,20 +1093,118 @@ impl Render for SetupPage {
             Some(Ok(read)) => Some(read),
             None => None,
         };
+        if read.is_some() && std::mem::take(&mut self.scrolls) {
+            self.anchor.scroll_to(window, cx);
+        }
         let shown = self.shown(read.as_ref(), cx).into_iter();
         let sections = shown.map(|(kind, part)| self.section(kind, part, window, cx));
         let sections = sections.collect::<Vec<_>>();
         let notes = read.iter().flat_map(|read| &read.notes);
-        let notes = notes.map(|note| quiet(12.5, note.clone(), cx));
-        let page = page
-            .children(notes)
-            .when(sections.is_empty(), |this| {
-                this.child(quiet(13., format!("No matching settings for {name}"), cx))
-            })
-            .child(v_flex().gap_1().children(sections));
+        let notes = notes.map(|note| quiet(12.5, note.clone(), cx).pb_2());
+        let page = page.children(notes).children(sections);
         self.read = read.map(Ok);
         page
     }
+
+    fn agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let shows = |name: &str| wanted::setting(name, cx);
+        let is_searched = wanted::searching(cx)
+            && (shows("Connection")
+                || shows("Extra arguments")
+                || Kind::ALL.iter().any(|kind| shows(kind.name())));
+        let is_open = self.place.agent == agent && (self.is_open || is_searched);
+        let (about, act) = self.state(agent, is_open, cx);
+        let mark = turned(("agent-turned", agent as usize), is_open, 14., window, cx);
+        let name = h_flex()
+            .id(agent.key())
+            .pressable(agent.name(), ink)
+            .aria_expanded(is_open)
+            .flex_1()
+            .min_w_0()
+            .py(px(7.))
+            .gap_3()
+            .cursor_pointer()
+            .child(mark.text_color(ink.muted))
+            .child(agent_icon(Some(agent), 16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(agent.name())
+                    .child(quiet(12., about, cx)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_open && this.is_open {
+                    this.close(cx);
+                } else {
+                    this.open(agent, cx);
+                }
+            }));
+        let is_readable = self.is_readable(cx);
+        let has_settings = !wanted::searching(cx)
+            || Kind::ALL
+                .iter()
+                .any(|kind| wanted::setting(kind.name(), cx));
+        let is_unread = self.read.is_none() && self._reading.is_none();
+        if is_open && has_settings && is_readable && is_unread {
+            self.load(cx);
+        }
+        let details = is_open.then(|| {
+            let program = self.hub.read(cx).programs[agent as usize].as_ref();
+            let program = program.map(|program| program.display().to_string());
+            let in_wsl = |(_, folder): &(String, PathBuf)| wsl::split(folder).is_some();
+            let arguments = setting("Extra arguments")
+                .about(program.unwrap_or_else(|| "Not installed".to_owned()))
+                .below()
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&self.args[agent as usize]).small()),
+                );
+            v_flex()
+                .pl(px(26.))
+                .pb_4()
+                .child(self.connections(agent, cx))
+                .child(arguments)
+                .children((has_settings && is_readable).then(|| self.settings(window, cx)))
+                .children(
+                    (has_settings && !is_readable && self.folders.iter().any(in_wsl))
+                        .then(|| self.top(cx)),
+                )
+        });
+        v_flex()
+            .child(settings_row(cx).py_0().child(name).child(act))
+            .children(details)
+    }
+}
+
+impl Render for SetupPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_stale {
+            self.refresh(cx);
+        }
+        let hub = self.hub.read(cx);
+        let agents = Agent::ALL.into_iter().filter(|agent| hub.on(agent.key()));
+        let agents = agents.collect::<Vec<_>>();
+        let is_empty = agents.is_empty();
+        let rows = agents
+            .into_iter()
+            .map(|agent| self.agent(agent, window, cx))
+            .collect::<Vec<_>>();
+        settings_section("Your agents", cx)
+            .children(rows)
+            .children(self.copilot(cx))
+            .when(is_empty, |section| {
+                section.child(quiet(13., "Every agent is turned off in Customise", cx))
+            })
+    }
+}
+
+fn given(hub: &Entity<Hub>, agent: Agent, cx: &App) -> String {
+    let given = hub.read(cx).settings.agent_args.get(agent.key());
+    joined(given.map_or(&[], Vec::as_slice))
 }
 
 #[cfg(test)]
@@ -1197,6 +1383,9 @@ pub mod tests {
                 assert_eq!(shown(page, cx), [Kind::Servers, Kind::Hooks, Kind::Styles]);
                 wanted::tests::search("output style", cx);
                 assert_eq!(shown(page, cx), [Kind::Styles]);
+                page.unfold(None, window, cx);
+                wanted::tests::search("codex hooks", cx);
+                assert_eq!(shown(page, cx), [Kind::Hooks]);
             });
         });
         drop(page);

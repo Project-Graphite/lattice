@@ -197,7 +197,9 @@ impl Record {
             if said.iter().any(Entry::begins_an_answer) {
                 let has_picture = said.iter().any(|entry| matches!(entry, Entry::Picture(_)));
                 let texts = said.iter().filter_map(|entry| match entry {
-                    Entry::User(text) | Entry::Heard { text, .. } => Some(text.as_str()),
+                    Entry::User(text)
+                    | Entry::Heard { text, .. }
+                    | Entry::Spoken { by_you: true, text } => Some(text.as_str()),
                     _ => None,
                 });
                 let mut text = texts.collect::<Vec<_>>().join("\n\n");
