@@ -1,58 +1,59 @@
 # Lattice mods
 
-A mod adds to Lattice without rebuilding it. It is a folder with one file, `mod.json`, and there are two kinds:
+A mod adds features to Lattice without rebuilding it. It is a folder with a `mod.json` file. There are two kinds:
 
-- [**A mod for every Graphite app**](#mods-for-every-graphite-app) is a program, or an app that is already on your PC. The
-  same folder runs in every app that knows [the mods standard](https://github.com/Project-Graphite/modules/tree/main/mods),
-  without a change.
+- [**A mod for every Graphite app**](#mods-for-every-graphite-app) is a program, or an app already on your PC. The same
+  folder works in every app that supports [the mods standard](https://github.com/Project-Graphite/modules/tree/main/mods).
 - [**A mod for Lattice alone**](#mods-for-lattice-alone) adds pages, commands, panels, tables and places, or changes the look.
 
-Both are on one page, **Customise > Mods**. A new mod is **off**, and nothing in it runs until you turn it on there.
+Both are listed under **Customise > Mods**. New mods are **off**, and nothing in them runs until you turn them on there.
 
 ## Mods for every Graphite app
 
-They are in `%LOCALAPPDATA%\Graphite\mods`, on Linux in `$XDG_DATA_HOME/graphite/mods` or
-`~/.local/share/graphite/mods`, or where the variable `GRAPHITE_MODS` points. Every app shares that folder. Whether a mod is
-on, and what you agreed to, is kept for each app separately.
+These mods are in `%LOCALAPPDATA%\Graphite\mods`, on Linux in `$XDG_DATA_HOME/graphite/mods` or
+`~/.local/share/graphite/mods`, or where the variable `GRAPHITE_MODS` points. All apps share that folder. Each
+app keeps its own switches and permissions.
 
-Add one from the list under **Add a mod**, from GitHub with its address or `owner/name`, or by putting its folder there
-yourself. Before you turn it on, its card says what it runs, what it may read and do in Lattice, and which passwords or keys
-it asks for. When that changes, or any file of a mod you put there yourself, it is off until you agree again. Its settings,
-its newer version and **Remove** are on the same card. Nothing updates by itself.
+Add one from the list under **Add a mod**, from GitHub with its address or `owner/name`, or by copying its folder there.
+
+- Before you turn a mod on, its card shows what it runs, what it may read and do in Lattice, and which passwords or keys it
+  needs.
+- If those permissions change, or any file of a mod you copied there yourself, the mod turns off until you agree again.
+- Its settings, new versions and **Remove** are on the same card. You choose when to update.
 
 | In the mod | In Lattice |
 |---|---|
-| `keys` | Commands in search (`Ctrl+K`), with the title for what is on now. Give one a shortcut under **Customise > Shortcuts** |
-| `widgets` | Side panels. **Customise > Side bar** says where each one is |
-| `widgets` with `page` | A side panel too, with a button in its header that opens it as a tab. In a wide tab, what you open in the list stays beside it |
-| Views | Rows, texts, conversations, bars, choices and text fields in the panel. A row Lattice does not know is left out. Pictures are not loaded, and a link in a text opens only when it leads to a web page |
-| Notices | Lattice's own notification cards. One about what is open in front of you is not shown. When a mod changes one, its card changes without a sound, and one you closed stays closed. A button that has to be held or asks first is in the panel only. On Linux, so is a button with a text field, and Lattice cannot tell there when nobody uses the PC or that you closed a card: a notice for when nobody uses the PC is not shown, and a closed one comes back when the mod changes it |
+| `keys` | Commands in search (`Ctrl+K`), with a title that matches their current state. Give one a shortcut under **Customise > Shortcuts** |
+| `widgets` | Side panels. Arrange them under **Customise > Side bar** |
+| `widgets` with `page` | A side panel with a button in its header that opens it as a tab. Wide tabs show the list and the open item side by side |
+| Views | Rows, texts, conversations, bars, choices and text fields in the panel. Unknown rows are skipped. Pictures are not loaded, and links in text open only if they lead to a web page |
+| Notices | Lattice's own notification cards. Notices about what you already have open are not shown. When a mod updates a notice, its card changes silently, and closed cards stay closed. Buttons that need holding or confirming appear in the panel only. On Linux, buttons with a text field also appear in the panel only, notices for when nobody uses the PC are not shown, and a closed card returns when the mod updates it |
 
-A text that a mod cannot take yet stays in the panel as **Waiting** with the reason, also after a restart. Lattice tries it
-again when the mod shows something new, but waits at least 5 seconds between two tries. When nobody can tell whether it
-arrived, or it failed, you choose **Send again** or **Take back**.
+If a mod cannot accept a text yet, it stays in the panel as **Waiting** with the reason, even after a restart. Lattice tries
+again when the mod shows something new, at least 5 seconds apart. If sending fails or delivery is uncertain, choose **Send
+again** or **Take back**.
 
 ### What a mod can read
 
 | Topic | Value |
 |---|---|
 | `workspace` | `{"name", "folders"}` of the workspace in the front window, or `null` without a window |
-| `sessions` | A list of `{"id", "title", "agent", "state"}`: the running ones, then the latest others, 60 at most. `state` is `null` for a session that does not run |
+| `sessions` | A list of `{"id", "title", "agent", "state"}`: running sessions first, then the most recent, up to 60. `state` is `null` for sessions that are not running |
 
 ### What a mod can do
 
 | Act | With | What happens |
 |---|---|---|
-| `session.start` | `agent` (`claude`, `codex` or `antigravity`), `folder` and, when it should start with a message, `text` | A session opens in Lattice. The answer comes when it is asked for, not when the agent is done |
-| `session.say` | `id`, `text` | The message goes to a session that runs in Lattice. While the agent works, Lattice keeps it until the turn ends and answers `{"at_turn_end": true}` |
-| `session.show` | `id` | Lattice comes to the front with that session |
-| `terminal.open` | `folder`, or nothing for the folder you work in | A terminal opens in Lattice |
-| `terminal.run` | `folder`, `run` (a list with the program and its arguments) and `title` | The program runs in a terminal tab with that name |
-| `open` | `link`: `https://`, or `http://localhost:` or `http://127.0.0.1:` and a port | The page opens in your browser, one on this PC in a web tab |
-| `notify` | `title`, `text` | A notification card |
+| `session.start` | `agent` (`claude`, `codex` or `antigravity`), `folder` and, when it should start with a message, `text` | Opens a session in Lattice. The reply comes as soon as the session is requested, not when the agent finishes |
+| `session.say` | `id`, `text` | Sends a message to a session running in Lattice. While the agent works, Lattice holds it until the turn ends and replies `{"at_turn_end": true}` |
+| `session.show` | `id` | Brings Lattice to the front with that session |
+| `terminal.open` | `folder`, or nothing for the current folder | Opens a terminal in Lattice |
+| `terminal.run` | `folder`, `run` (a list with the program and its arguments) and `title` | Runs the program in a terminal tab with that name |
+| `open` | `link`: `https://`, or `http://localhost:` or `http://127.0.0.1:` and a port | Opens the page in your browser, or in a web tab if it is on this PC |
+| `notify` | `title`, `text` | Shows a notification card |
 
-Starting and messaging an agent goes by [the rules for other programs](connection.md). A message has at most 8,000
-characters, and one that starts with `!` is refused, because it would run as a command.
+Starting and messaging an agent follows [the rules for other programs](connection.md). Messages can have up to 8,000
+characters and cannot start with `!`, because that would run as a command.
 
 ### More for Lattice
 
@@ -68,18 +69,17 @@ characters, and one that starts with `!` is refused, because it would run as a c
 }
 ```
 
-What it may run and open is on the same card, and a change to it asks again. `only_in` then holds for the mod's keys and
-panels too.
+The same card shows what it may run and open, and Lattice asks again if that changes. `only_in` then applies to the mod's
+keys and panels too.
 
 ## Mods for Lattice alone
 
 They are in `%LOCALAPPDATA%\Lattice\mods\<folder name>\` (or `%LATTICE_DATA%\mods\` when that variable is set).
 Scripts and other files the mod needs sit beside `mod.json`.
 
-Lattice reads the mods folder when it starts and again whenever something in it changes. A new mod is
-**off**. Nothing in it runs until you turn it on in **Customise > Mods**, where Lattice first lists
-every program it may run and every address and path it may open. If a later change alters what it
-runs or opens, which title goes with which, or any file beside `mod.json`, it turns off and asks again.
+Lattice reads this folder when it starts and whenever something in it changes. New mods are **off**. Before you turn one on
+in **Customise > Mods**, Lattice lists every program it may run and every address and path it may open. If any of that
+changes later, including titles and files beside `mod.json`, the mod turns off and asks again.
 
 ### Check a mod
 
@@ -107,11 +107,11 @@ It prints either what the mod may run, or the problem with the file and field, s
 }
 ```
 
-Only `name` is required. A field Lattice does not know is an error.
+Only `name` is required. Unknown fields are errors.
 
-`only_in` lists folders, such as `["~/work/shop"]`. The mod's pages, commands, panels and places then show
-only in workspaces that hold one of these folders or lie inside one. Left out, they show in every workspace.
-Its `tables` and `look` always count for the whole of Lattice.
+`only_in` lists folders, such as `["~/work/shop"]`. The mod's pages, commands, panels and places then appear
+only in workspaces that contain one of these folders or are inside one. Without it, they appear in every workspace.
+`tables` and `look` always apply to all of Lattice.
 
 Icons: `bell`, `book`, `bookmark`, `file`, `folder`, `gauge`, `globe`, `list`, `package`,
 `pull-request`, `puzzle`, `sparkles`, `star`, `table`, `terminal`, `zap`.
@@ -178,14 +178,14 @@ Its result shows in the message bar.
 { "title": "Reviews", "run": ["pwsh", "-File", "seats.ps1"], "every": 15 }
 ```
 
-The round table seats all your agents together. This command says which of them work on one thing,
-and those sit round a table of their own. It runs when you open the round table and, with `every`
+The round table seats all your agents together. This command gives agents working on the same thing a table
+of their own. It runs when you open the round table and, with `every`
 (seconds, at least 10), again while Lattice is in front and an agent works or such a table is still
 there. It never runs while the round table is switched off. It runs in the mod's folder and has one
 minute to finish.
 
-Agents that a session starts from its shell need no mod: Lattice seats them as a council by itself.
-When a table of yours has the same `head` session as such a council, yours is shown instead.
+Lattice automatically seats agents that a session starts from its shell as a council, without a mod. If your
+table has the same `head` session as that council, yours is shown instead.
 
 It prints JSON, either a list of tables or `{ "tables": [...] }`:
 
@@ -243,12 +243,12 @@ A folder becomes the folder you work in; a file opens in a tab. They appear in s
 | `radius` | How round corners are, from 0 to 16. `6` is the usual look |
 | `hide` | Parts to hide: `status-bar`, `workspace-button` (the workspace's name in the status bar), `workspace-strip` (the strip at the top), `overview-start`, `overview-groups`, `overview-table`, `overview-recent`, `overview-limits` |
 
-A look change asks for nothing new: it applies while the mod is on. When two mods set the same
-thing, the one later by name wins. What you choose under **Settings > Look** wins over
+Look changes need no extra permission and apply while the mod is on. If two mods set the same thing, the
+one later in the alphabet wins. What you choose under **Settings > Look** wins over
 a mod; **Usual** there leaves it to the mods.
 
 ## What a mod cannot do
 
-A mod cannot change how Lattice works inside: a look of its own for its panels, new agents, changes to the
-session list or the terminal. For those, use **Customise > Ask an agent > The app itself**, which changes a
+Mods cannot change how Lattice itself works, such as custom panel designs, new agents, or changes to the
+session list or terminal. For those, use **Customise > Ask an agent > The app itself**, which changes a
 copy of Lattice's source.

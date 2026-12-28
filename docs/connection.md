@@ -1,9 +1,8 @@
 # Connecting another program
 
-This page describes the connection that other programs on the same PC can use to follow Lattice's sessions, open and
-start them, and send them messages. [Slate](https://github.com/Project-Graphite/slate) uses it, and so does
-[Duet](https://github.com/Project-Graphite/duet) through its **Agents** mod, which has to be on there. It is for Windows; on
-Linux Lattice has no mods that use it.
+Other programs on the same PC can use this connection to follow Lattice's sessions, open and start them, and send them
+messages. [Slate](https://github.com/Project-Graphite/slate) uses it, and so does
+[Duet](https://github.com/Project-Graphite/duet) while its **Agents** mod is on. It is available on Windows only.
 
 It exists only while Lattice is open and at least one of the **Slate** and **Duet** mods is on, under
 **Customise > Mods**. Lattice knows Slate and Duet by the name of the program that connects, or of the one that
@@ -55,8 +54,8 @@ such as when the program that did has ended.
 
 ## What a snapshot holds
 
-Each line is a complete picture, not a difference, so the newest line is always enough. When the connection closes,
-Lattice has stopped or the mod was switched off.
+Each line is a full snapshot rather than a diff, so the latest line is always complete. The connection closes when Lattice
+stops or the mod is turned off.
 
 | Field | Value |
 | :--- | :--- |

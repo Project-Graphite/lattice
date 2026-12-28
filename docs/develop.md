@@ -19,7 +19,7 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 |---|---|
 | `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
 | `src/direct/`, `src/socket.rs`, `assets/claude/` | The live connection of a conversation: Claude Code's plugin and the socket it talks through, the Codex and Antigravity protocols, and how each agent copies a session and answers a side question |
-| `src/board.rs`, `src/ui/session/board.rs` | The board beside a conversation: what stands on it, where it is kept and how it is drawn |
+| `src/board.rs`, `src/ui/session/board.rs` | The board beside a conversation: its contents, where it is kept and how it is drawn |
 | `src/setup/` | What each agent is set up with: reads it and changes it through the agent's own program |
 | `src/terminal/` | The terminal: ConPTY, screen, keys, links, the marks beside commands, selecting in an agent's prompt and reading what it asks |
 | `src/ui/`, `src/ui/parts.rs` | The window, panels and tabs, and the small pieces they share |
@@ -31,13 +31,13 @@ Set `LATTICE_DATA` to a folder to keep a test run away from your own settings an
 | `src/scopes.rs`, `src/ui/windows.rs`, `src/ui/desk.rs` | Which workspace a session belongs to, the open windows, and what each window shows |
 | `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
 | `src/councils.rs`, `src/councils/` | Which running agents another session started, found from the processes of this computer |
-| `src/seats.rs` | Who sits at the round table and at its bar, and each session's helpers |
-| `src/ui/play.rs`, `src/ui/toss.rs` | The paper ball and what the characters do about it, and how something is picked up, thrown and bounces |
+| `src/seats.rs` | Who sits at the round table, and each session's helpers |
+| `src/ui/play.rs`, `src/ui/toss.rs` | The paper ball, how the characters react to it, and how things are picked up, thrown and bounce |
 | `src/installing.rs` | The official install command of each agent, its sign-in, and whether it is signed in |
 | `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
 | `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |
-| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The shortcut that works everywhere, starting by itself, the tray icon and window placement |
+| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The global shortcut, starting automatically, the tray icon and window placement |
 | `src/linux/`, `src/system.rs` | What differs between Windows and Linux: each file in `src/linux/` stands in for the one of the same name |
 | `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
 | `src/remote.rs` | The local pipe that Slate and Duet connect to |
