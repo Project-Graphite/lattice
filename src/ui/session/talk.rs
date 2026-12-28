@@ -382,6 +382,9 @@ impl SessionTab {
                 if sent.is_ok() {
                     this.clear_box(window, cx);
                 }
+                for note in std::mem::take(&mut this.held_notes) {
+                    this.take_note(note, window, cx);
+                }
                 this.hub.update(cx, |hub, cx| match sent {
                     Ok(Some(next)) => hub.say(next, cx),
                     Ok(None) => {}

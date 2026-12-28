@@ -25,7 +25,7 @@ fn shown(value: f64) -> String {
     format!("{sign}{grouped}{point}{rest}")
 }
 
-fn told(value: f64, unit: Option<&String>) -> String {
+pub(super) fn told(value: f64, unit: Option<&String>) -> String {
     match unit {
         Some(unit) if unit == "%" => format!("{}%", shown(value)),
         Some(unit) => format!("{} {unit}", shown(value)),
@@ -60,14 +60,18 @@ fn row(name: &str, value: String, share: f32, has_track: bool, cx: &App) -> Div 
         )
 }
 
+pub(super) fn so_far(bar: &Bar) -> String {
+    match bar.of {
+        Some(of) => format!("{} of {}", shown(bar.done), shown(of)),
+        None => format!("{}%", shown(bar.done)),
+    }
+}
+
 pub(super) fn progress(bars: &[Bar], cx: &App) -> Div {
-    v_flex().gap_2p5().children(bars.iter().map(|bar| {
-        let value = match bar.of {
-            Some(of) => format!("{} of {}", shown(bar.done), shown(of)),
-            None => format!("{}%", shown(bar.done)),
-        };
-        row(&bar.text, value, bar.share(), true, cx)
-    }))
+    v_flex().gap_2p5().children(
+        bars.iter()
+            .map(|bar| row(&bar.text, so_far(bar), bar.share(), true, cx)),
+    )
 }
 
 fn heights(points: &[ChartPoint]) -> Vec<f32> {

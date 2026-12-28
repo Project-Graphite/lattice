@@ -1,29 +1,40 @@
 use super::SessionTab;
 use super::entries::written;
 use super::figures::{chart, progress};
-use crate::board::{self, Board, Card, Kept, Part, Standing};
+use crate::board::{self, Board, Card, Fold, Holds, Kept, Section, Spot, Standing, mark};
 use crate::diagrams::{Drawn, Look, drawn};
 use crate::direct::Command;
+use crate::files::hashed;
 use crate::theme::{corner, ink};
 use crate::ui::controls::{columns, scroll_bar};
-use crate::ui::motion::glow;
-use crate::ui::parts::{HubExt, Pressed, headline, quiet, spawn_then};
+use crate::ui::motion::{arriving, glow};
+use crate::ui::parts::{HubExt, Pressed, chevron, headline, plural, quiet, spawn_then};
+use crate::ui::viewer::WriteNote;
 use crate::ui::{ago, heading, icon, now_ms, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::base::{ElementExt, TextSelection};
+use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{Icon, Selectable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+
+mod copying;
+mod noting;
+mod reaching;
 
 const WIDTH: f32 = 340.;
 const LEAST: f32 = 220.;
 const HEIGHT: f32 = 340.;
 const LOWEST: f32 = 140.;
 const TEXT: f32 = 12.5;
+const NOTE_LINES: usize = 2;
+const NOTE_FITS: Pixels = px(48.);
 
 pub(super) fn is_squat(size: Size<Pixels>) -> bool {
     size.height < px(800.) && size.width >= px(2. * WIDTH)
@@ -43,6 +54,13 @@ pub struct BoardView {
     pub(super) kept: Kept,
     pub(super) follows: Option<Task<()>>,
     before: Option<(Board, Instant)>,
+    unfolded: Option<(Vec<Fold>, Instant)>,
+    notes: HashMap<Spot, (Entity<TextViewState>, Subscription)>,
+    heights: Rc<RefCell<HashMap<Spot, Pixels>>>,
+    places: Rc<RefCell<HashMap<Spot, Bounds<Pixels>>>>,
+    noted: noting::Noted,
+    chosen: Option<Spot>,
+    focus: FocusHandle,
     pictures: HashMap<String, (Look, Option<Arc<Drawn>>)>,
     drawing: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -67,10 +85,18 @@ impl BoardView {
             kept,
             follows: None,
             before: None,
+            unfolded: None,
+            notes: HashMap::new(),
+            heights: Rc::default(),
+            places: Rc::default(),
+            noted: noting::Noted::default(),
+            chosen: None,
+            focus: cx.focus_handle(),
             pictures: HashMap::new(),
             drawing: None,
             scroll: ScrollHandle::new(),
         };
+        view.read_notes(cx);
         view.follow(cx);
         view
     }
@@ -82,13 +108,88 @@ impl BoardView {
 
     pub(super) fn change(&mut self, kept: Kept, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.kept, kept).board;
+        let chosen = self.chosen.take();
+        let moves = board::Moves::between(&old, &self.kept.board);
+        self.chosen = chosen.and_then(|chosen| moves.moved(&chosen));
         self.before = Some((old, cx.background_executor().now()));
+        self.read_notes(cx);
         let board = &self.kept.board;
         let gone = self
             .pictures
             .extract_if(|source, _| !board.diagrams().any(|known| known == source));
         let_go(gone.map(|(_, picture)| picture).collect::<Vec<_>>(), cx);
         cx.notify();
+    }
+
+    fn read_notes(&mut self, cx: &mut Context<Self>) {
+        let mut known = std::mem::take(&mut self.notes);
+        for section in self.kept.board.sections() {
+            for (spot, card) in section.spots().into_iter().zip(section.cards()) {
+                let Some(note) = &card.note else {
+                    continue;
+                };
+                let read = known.remove(&spot).unwrap_or_else(|| {
+                    let state = cx.new(|cx| TextViewState::markdown(note, cx));
+                    let changed = cx.observe(&state, |_, _, cx| cx.notify());
+                    (state, changed)
+                });
+                read.0.update(cx, |state, cx| state.set_text(note, cx));
+                self.notes.insert(spot, read);
+            }
+        }
+    }
+
+    fn keep(&self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(tab) = self.tab.upgrade() else {
+            return;
+        };
+        let tab = tab.read(cx);
+        let Some(session) = &tab.id else {
+            return;
+        };
+        let kept = self.kept.keep(&tab.hub.read(cx).paths.data, session);
+        if let Err(problem) = kept {
+            let hub = tab.hub.clone();
+            hub.fail(format!("Couldn't save board: {problem}"), cx);
+        }
+    }
+
+    fn turn(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        if let Some(fold) = self.kept.turn(spot) {
+            self.unfolded = Some((vec![fold], cx.background_executor().now()));
+        }
+        self.keep(cx);
+    }
+
+    fn can_fold(&self) -> bool {
+        self.kept.board.sections().iter().any(Section::can_fold)
+    }
+
+    fn turn_all(&mut self, cx: &mut Context<Self>) {
+        if self.kept.is_folded() {
+            self.unfolded = Some((self.kept.unfold_all(), cx.background_executor().now()));
+        } else {
+            self.kept.fold_all();
+            self.chosen = self.chosen.take().map(|chosen| chosen.section());
+        }
+        self.keep(cx);
+    }
+
+    fn turn_note(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        match self.kept.opened.iter().position(|opened| opened == spot) {
+            Some(at) => {
+                self.kept.opened.remove(at);
+            }
+            None if self.is_shortened(spot, cx) => self.kept.opened.push(spot.clone()),
+            None => return,
+        }
+        self.keep(cx);
+    }
+
+    fn is_shortened(&self, spot: &Spot, cx: &App) -> bool {
+        let note = self.notes.get(spot);
+        !self.kept.opened.contains(spot) && note.is_some_and(|(note, _)| note.read(cx).is_clamped())
     }
 
     fn draw_next(&mut self, cx: &mut Context<Self>) {
@@ -119,14 +220,30 @@ impl BoardView {
         (!is_known(before)).then_some(*since)
     }
 
-    fn glows(&self, is_known: impl Fn(&Board) -> bool, window: &Window, cx: &App) -> Option<Div> {
-        Some(glow(self.new_since(is_known)?, window, cx)?.rounded(corner(6.)))
+    fn opened_since(&self, spot: &Spot) -> Option<(&Fold, Instant)> {
+        let (folds, since) = self.unfolded.as_ref()?;
+        let fold = folds.iter().find(|fold| fold.spot == *spot)?;
+        Some((fold, *since))
     }
 
-    fn written(&self, id: String, text: &str) -> TextView {
+    fn glows(
+        &self,
+        spot: &Spot,
+        marks: &[u64],
+        is_known: impl Fn(&Board) -> bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Div> {
+        let opened = self.opened_since(&spot.section());
+        let unseen = opened.filter(|(fold, _)| marks.iter().any(|mark| !fold.seen.contains(mark)));
+        let unseen = unseen.map(|(_, since)| since);
+        let since = self.new_since(is_known).max(unseen)?;
+        Some(glow(since, window, cx)?.rounded(corner(6.)))
+    }
+
+    fn dressed(&self, view: TextView) -> TextView {
         let tab = self.tab.clone();
-        TextView::markdown(SharedString::from(id), text.to_owned())
-            .image_source(|_| ImageSource::from(|_: &mut Window, _: &mut App| None))
+        view.image_source(|_| ImageSource::from(|_: &mut Window, _: &mut App| None))
             .style(
                 TextViewStyle::default()
                     .code_block(StyleRefinement::default().text_size(px(TEXT - 0.5))),
@@ -142,9 +259,64 @@ impl BoardView {
             })
     }
 
-    fn words(&self, id: &str, card: &Card, cx: &App) -> Div {
+    fn written(&self, id: String, text: &str) -> TextView {
+        self.dressed(TextView::markdown(SharedString::from(id), text.to_owned()))
+    }
+
+    fn note(&self, spot: &Spot, cx: &Context<Self>) -> Option<Div> {
+        let (state, _) = self.notes.get(spot)?;
         let ink = ink(cx);
-        let note = card.note.as_ref();
+        let key = hashed(spot);
+        let is_open = self.kept.opened.contains(spot);
+        let is_shortened = self.is_shortened(spot, cx);
+        let is_long = |height: &Pixels| *height > NOTE_FITS;
+        let height = self.heights.borrow().get(spot).copied();
+        let turns = match is_open {
+            true => height.filter(is_long).map(|_| "Show less"),
+            false => is_shortened.then_some("Show all"),
+        };
+        let (heights, view, measured) = (self.heights.clone(), cx.weak_entity(), spot.clone());
+        let (pressed, turned) = (spot.clone(), spot.clone());
+        let text = self
+            .dressed(TextView::new(state))
+            .when(!is_open, |this| this.max_lines(NOTE_LINES))
+            .text_color(ink.muted);
+        let text = div()
+            .id(("note-text", key))
+            .relative()
+            .child(text)
+            .on_prepaint(move |place, window, cx| {
+                let height = place.size.height;
+                let before = heights.borrow_mut().insert(measured, height);
+                if before.as_ref().is_some_and(is_long) != is_long(&height) {
+                    window.defer(cx, move |_, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            })
+            .when(is_shortened, |this| {
+                this.on_click(cx.listener(move |this, _, window, cx| {
+                    if !TextSelection::has_selection(window, cx) {
+                        this.turn_note(&pressed, cx);
+                    }
+                }))
+            });
+        let turn = turns.map(|label| {
+            div()
+                .id(("turn-note", key))
+                .pressable(label, ink)
+                .cursor_pointer()
+                .text_color(ink.muted)
+                .hover(|style| style.text_color(ink.text).underline())
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.turn_note(&turned, cx)))
+        });
+        let note = v_flex().items_start().child(text.w_full()).children(turn);
+        Some(quiet(11.5, note, cx).font_normal())
+    }
+
+    fn words(&self, spot: &Spot, card: &Card, cx: &Context<Self>) -> Div {
+        let ink = ink(cx);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -152,15 +324,17 @@ impl BoardView {
                 this.font_medium()
             })
             .child(
-                self.written(format!("{id}-text"), &card.text)
+                self.written(format!("{:x}-text", hashed(spot)), &card.text)
                     .when(card.state == Some(Standing::Done), |this| {
                         this.text_color(ink.muted)
                     }),
             )
-            .children(note.map(|note| {
-                let note = self.written(format!("{id}-note"), note);
-                quiet(11.5, note.text_color(ink.muted), cx).font_normal()
-            }))
+            .children(self.note(spot, cx))
+            .children(
+                self.notes_on(spot, cx)
+                    .into_iter()
+                    .map(|note| note.mt_1().mb(px(2.))),
+            )
     }
 
     fn mark(state: Standing, cx: &App) -> Icon {
@@ -174,51 +348,82 @@ impl BoardView {
         icon(glyph, 12.).text_color(color)
     }
 
-    fn columns(&self, at: usize, part: &Part, window: &Window, cx: &App) -> impl IntoElement {
+    fn reached(
+        &self,
+        spot: &Spot,
+        element: Div,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let ink = ink(cx);
-        let mut cards = part.columns.iter().flat_map(|column| &column.cards);
-        let has_states = cards.any(|card| card.state.is_some());
-        let parts = part.columns.iter().enumerate().map(|(place, column)| {
-            let cards = column.cards.iter().enumerate().map(|(row, card)| {
-                let is_known = |before: &Board| before.has_card(&column.name, card);
-                h_flex()
-                    .relative()
-                    .items_start()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(corner(6.))
-                    .bg(ink.raised)
-                    .children(card.state.map(|state| Self::mark(state, cx).mt(px(3.))))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .children(card.when.clone().map(|when| quiet(11.5, when, cx)))
-                            .child(self.words(&format!("{at}-{place}-{row}"), card, cx)),
-                    )
-                    .children(self.glows(is_known, window, cx))
-            });
-            v_flex()
-                .gap_1p5()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(heading(column.name.clone(), cx))
-                        .when(has_states, |this| {
-                            this.child(quiet(11.5, column.cards.len().to_string(), cx))
-                        }),
-                )
-                .children(cards)
-        });
-        columns("board-columns", 130., size(px(10.), px(14.)), parts)
+        let is_chosen = self.chosen.as_ref() == Some(spot) && self.focus.is_focused(window);
+        let is_written = self.noted.writes_on(spot);
+        let line = BoxShadow::new(px(0.), px(0.), ink.text)
+            .spread_radius(px(1.5))
+            .inset();
+        let (noted, asked) = (spot.clone(), spot.clone());
+        let is_anchor = self.anchor().as_ref() == Some(spot);
+        let (places, scroll, view) = (self.places.clone(), self.scroll.clone(), cx.weak_entity());
+        let placed = spot.clone();
+        element
+            .id(("spot", hashed(spot)))
+            .relative()
+            .group("spot")
+            .when(is_chosen || is_written, |this| this.shadow(vec![line]))
+            .on_action(cx.listener(move |this, _: &WriteNote, window, cx| {
+                this.note_on(&noted, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.offer(Some(&asked), event.position, window, cx);
+                }),
+            )
+            .on_prepaint(move |place, window, cx| {
+                let place = Bounds::new(place.origin - scroll.offset(), place.size);
+                let before = places.borrow_mut().insert(placed, place);
+                if is_anchor && before != Some(place) {
+                    window.defer(cx, move |_, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            })
+            .child(self.note_button(spot, cx))
     }
 
-    fn timeline(&self, at: usize, part: &Part, window: &Window, cx: &App) -> Div {
+    fn cards(&self, section: &Section, window: &Window, cx: &Context<Self>) -> Div {
         let ink = ink(cx);
-        let last = part.timeline.len().saturating_sub(1);
-        v_flex().children(part.timeline.iter().enumerate().map(|(row, card)| {
-            let mark = match card.state {
+        let cards = section.spots().into_iter().zip(section.cards());
+        v_flex().gap_1p5().children(cards.map(|(spot, card)| {
+            let is_known = |before: &Board| before.has_card(&spot.name, card);
+            let row = h_flex()
+                .items_start()
+                .gap_1p5()
+                .px_2()
+                .py_1p5()
+                .rounded(corner(6.))
+                .bg(ink.raised)
+                .children(card.state.map(|state| Self::mark(state, cx).mt(px(3.))))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .children(card.when.clone().map(|when| quiet(11.5, when, cx)))
+                        .child(self.words(&spot, card, cx)),
+                )
+                .children(self.glows(&spot, &[mark(card)], is_known, window, cx));
+            self.reached(&spot, row, window, cx)
+        }))
+    }
+
+    fn timeline(&self, section: &Section, window: &Window, cx: &Context<Self>) -> Div {
+        let ink = ink(cx);
+        let cards = section.cards();
+        let last = cards.len().saturating_sub(1);
+        let cards = section.spots().into_iter().zip(cards).enumerate();
+        v_flex().children(cards.map(|(row, (spot, card))| {
+            let state = match card.state {
                 Some(state) => Self::mark(state, cx).into_any_element(),
                 None => div()
                     .size(px(7.))
@@ -226,6 +431,13 @@ impl BoardView {
                     .bg(ink.muted)
                     .into_any_element(),
             };
+            let is_known = |before: &Board| before.has_moment(card);
+            let moment = v_flex()
+                .min_w_0()
+                .rounded(corner(6.))
+                .children(card.when.clone().map(|when| quiet(11.5, when, cx)))
+                .child(self.words(&spot, card, cx))
+                .children(self.glows(&spot, &[mark(card)], is_known, window, cx));
             h_flex()
                 .items_stretch()
                 .gap_2()
@@ -240,7 +452,7 @@ impl BoardView {
                                 .flex()
                                 .items_center()
                                 .flex_shrink_0()
-                                .child(mark),
+                                .child(state),
                         )
                         .when(row < last, |this| {
                             this.child(div().w(px(1.)).flex_1().bg(ink.outline_strong))
@@ -248,21 +460,18 @@ impl BoardView {
                 )
                 .child(
                     v_flex()
-                        .relative()
                         .flex_1()
                         .min_w_0()
                         .when(row < last, |this| this.pb_3())
-                        .children(card.when.clone().map(|when| quiet(11.5, when, cx)))
-                        .child(self.words(&format!("{at}-{row}"), card, cx))
-                        .children(self.glows(|before| before.has_moment(card), window, cx)),
+                        .child(self.reached(&spot, moment, window, cx)),
                 )
         }))
     }
 
-    fn diagram(&self, at: usize, source: &str, cx: &App) -> Option<AnyElement> {
+    fn diagram(&self, key: u64, source: &str, cx: &App) -> Option<AnyElement> {
         let (_, drawn) = self.pictures.get(source)?;
         let Some(drawn) = drawn.clone() else {
-            let code = written(("code", at), source, px(TEXT - 0.5));
+            let code = written(("code", key), source, px(TEXT - 0.5));
             return Some(code.into_any_element());
         };
         let (tab, large, size) = (self.tab.clone(), drawn.large.clone(), drawn.size);
@@ -273,7 +482,7 @@ impl BoardView {
                 .ok();
         };
         let picture = div()
-            .id(("diagram", at))
+            .id(("diagram", key))
             .pressable("Open picture", ink(cx))
             .w(size.width)
             .max_w_full()
@@ -299,53 +508,203 @@ impl BoardView {
         Some(framed.into_any_element())
     }
 
-    fn part(&self, at: usize, part: &Part, window: &Window, cx: &App) -> Div {
-        let has_words = part.text.is_some()
-            || part.diagram.is_some()
-            || part.chart.is_some()
-            || !part.progress.is_empty();
+    fn fold_mark(&self, spot: &Spot, name: String, cx: &Context<Self>) -> Stateful<Div> {
+        let (key, turned) = (hashed(spot), spot.clone());
+        let is_open = self.kept.fold_of(spot).is_none();
+        h_flex()
+            .id(("fold", key))
+            .pressable(name, ink(cx))
+            .aria_expanded(is_open)
+            .min_w_0()
+            .gap_1()
+            .rounded(corner(4.))
+            .cursor_pointer()
+            .child(chevron(("turned", key), is_open, 11.).text_color(ink(cx).muted))
+            .on_click(cx.listener(move |this, _, _, cx| this.turn(&turned, cx)))
+    }
+
+    fn head(&self, section: &Section, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let ink = ink(cx);
+        let spot = &section.spot;
+        let fold = self.kept.fold_of(spot);
+        let marks = section.marks();
+        let has_news = fold.is_some_and(|fold| fold.seen != marks);
+        let notes = fold.map_or(0, |_| self.noted.within(spot));
+        let columns = &self.kept.board.parts[section.part].columns;
+        let mut cards = columns.iter().flat_map(|column| &column.cards);
+        let has_states =
+            matches!(section.holds, Holds::Column(_)) && cards.any(|card| card.state.is_some());
+        let count = section.count().filter(|_| fold.is_some() || has_states);
+        let title = heading(spot.title(), cx).min_w_0();
+        let title = title.when(matches!(section.holds, Holds::Text(_)), |this| {
+            this.truncate()
+        });
+        let told = [
+            Some(spot.title()),
+            count.map(|count| count.to_string()),
+            has_news.then(|| "changed".to_owned()),
+            (notes > 0).then(|| plural(notes, "note")),
+        ];
+        let told = told.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let marks_beside = [
+            count.map(|count| {
+                quiet(11.5, count.to_string(), cx)
+                    .flex_shrink_0()
+                    .into_any_element()
+            }),
+            has_news.then(|| {
+                div()
+                    .size(px(6.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ink.mark)
+                    .into_any_element()
+            }),
+            (notes > 0).then(|| {
+                icon(IconName::MessageSquareText, 12.)
+                    .text_color(ink.muted)
+                    .into_any_element()
+            }),
+        ];
+        let marks_beside = marks_beside.into_iter().flatten();
+        let row = match section.can_fold() {
+            true => {
+                let title = h_flex()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(title)
+                    .children(marks_beside);
+                h_flex().child(self.fold_mark(spot, told, cx).child(title))
+            }
+            false => h_flex().gap_1p5().child(title).children(marks_beside),
+        };
+        let is_known = |before: &Board| {
+            let mut sections = before.sections().into_iter();
+            fold.is_none() || sections.any(|known| known.marks() == marks)
+        };
+        let glows = self.glows(spot, &[], is_known, window, cx);
+        self.reached(
+            spot,
+            row.mx(px(-4.)).px_1().rounded(corner(4.)).children(glows),
+            window,
+            cx,
+        )
+    }
+
+    fn said(
+        &self,
+        section: &Section,
+        text: &str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let spot = &section.spot;
+        let words = self.written(format!("{:x}-said", hashed(spot)), text);
+        let row = h_flex()
+            .items_start()
+            .gap_1()
+            .rounded(corner(4.))
+            .when(section.can_fold(), |this| {
+                this.child(self.fold_mark(spot, spot.title(), cx).h(px(19.)))
+            })
+            .child(div().flex_1().min_w_0().child(words));
+        self.reached(spot, row, window, cx)
+    }
+
+    fn section(&self, section: &Section, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let spot = &section.spot;
+        let key = hashed(spot);
+        let is_folded = self.kept.fold_of(spot).is_some();
+        let body = match section.holds {
+            _ if is_folded => None,
+            Holds::Text(text) => Some(self.said(section, text, window, cx).into_any_element()),
+            Holds::Diagram(source) => self.diagram(key, source, cx),
+            Holds::Progress(bars) => Some(progress(bars, cx).into_any_element()),
+            Holds::Chart(drawn) => Some(chart(drawn, cx).into_any_element()),
+            Holds::Column(_) => Some(self.cards(section, window, cx).into_any_element()),
+            Holds::Timeline(_) => Some(self.timeline(section, window, cx).into_any_element()),
+        };
+        let body = body.map(|body| {
+            let body = v_flex().child(body);
+            match self.opened_since(spot) {
+                Some((_, since)) => arriving(body, since, window, cx),
+                None => body,
+            }
+        });
+        let has_words = section.cards().is_empty() && !matches!(section.holds, Holds::Column(_));
+        let part = &self.kept.board.parts[section.part];
+        let is_known = |before: &Board| is_folded || before.has_words(part);
+        let glows = has_words.then(|| self.glows(spot, &section.marks(), is_known, window, cx));
+        let head = is_folded || !matches!(section.holds, Holds::Text(_));
+        let asked = spot.clone();
         v_flex()
+            .id(("section", key))
             .relative()
-            .gap_3()
-            .children(
-                part.text
-                    .as_ref()
-                    .map(|text| self.written(format!("{at}-said"), text)),
+            .min_w_0()
+            .gap_1p5()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.offer(Some(&asked), event.position, window, cx);
+                }),
             )
-            .children(
-                part.diagram
-                    .as_ref()
-                    .and_then(|source| self.diagram(at, source, cx)),
-            )
-            .when(!part.progress.is_empty(), |this| {
-                this.child(progress(&part.progress, cx))
-            })
-            .children(part.chart.as_ref().map(|drawn| chart(drawn, cx)))
-            .children(
-                has_words
-                    .then(|| self.glows(|before| before.has_words(part), window, cx))
-                    .flatten(),
-            )
-            .when(!part.columns.is_empty(), |this| {
-                this.child(self.columns(at, part, window, cx))
-            })
-            .when(!part.timeline.is_empty(), |this| {
-                this.child(self.timeline(at, part, window, cx))
-            })
+            .children(head.then(|| self.head(section, window, cx)))
+            .children(self.notes_on(spot, cx))
+            .children(body)
+            .children(glows.flatten())
+    }
+
+    fn part(&self, sections: &[Section], window: &Window, cx: &Context<Self>) -> Div {
+        let is_column = |section: &Section| matches!(section.holds, Holds::Column(_));
+        let together = sections.chunk_by(|one, next| is_column(one) && is_column(next));
+        v_flex().gap_3().children(together.map(|sections| {
+            let shown = sections
+                .iter()
+                .map(|section| self.section(section, window, cx));
+            match sections.iter().any(is_column) {
+                true => {
+                    columns("board-columns", 130., size(px(10.), px(14.)), shown).into_any_element()
+                }
+                false => v_flex().children(shown).into_any_element(),
+            }
+        }))
     }
 }
 
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.draw_next(cx);
+        let tab = self.tab.upgrade();
+        self.noted = tab.map(|tab| tab.read(cx).noted(cx)).unwrap_or_default();
         let Kept {
             board, changed_ms, ..
         } = &self.kept;
         let tab = self.tab.clone();
-        let parts = board.parts.iter().enumerate();
-        let parts = parts.map(|(at, part)| self.part(at, part, window, cx));
+        let sections = board.sections();
+        let parts = sections.chunk_by(|one, next| one.part == next.part);
+        let parts = parts.map(|sections| self.part(sections, window, cx));
+        let turn = self.can_fold().then(|| {
+            let (glyph, label) = reaching::turns_all(self.kept.is_folded());
+            tool("fold-board", glyph, label).on_click(cx.listener(|this, _, _, cx| {
+                this.turn_all(cx);
+            }))
+        });
         v_flex()
             .size_full()
+            .key_context("Board")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::pressed))
+            .on_action(cx.listener(|this, _: &WriteNote, window, cx| {
+                this.note_here(window, cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.chosen = None))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.offer(None, event.position, window, cx);
+                }),
+            )
             .text_size(px(TEXT))
             .child(
                 h_flex()
@@ -361,13 +720,13 @@ impl Render for BoardView {
                             .truncate(),
                     )
                     .child(quiet(11.5, ago(*changed_ms), cx).flex_shrink_0())
-                    .child(
+                    .child(h_flex().children(turn).child(
                         tool("close-board", IconName::Close, "Close the board").on_click(
                             move |_, _, cx| {
                                 tab.update(cx, |tab, cx| tab.turn_board(cx)).ok();
                             },
                         ),
-                    ),
+                    )),
             )
             .child(
                 div()
@@ -380,9 +739,18 @@ impl Render for BoardView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .child(v_flex().pl_3().pr_4().pb_4().gap_4().children(parts)),
+                            .child(
+                                v_flex()
+                                    .pl_3()
+                                    .pr_4()
+                                    .pb_4()
+                                    .gap_4()
+                                    .children(self.gone(cx))
+                                    .children(parts),
+                            ),
                     )
-                    .child(scroll_bar(&self.scroll, cx)),
+                    .child(scroll_bar(&self.scroll, cx))
+                    .children(self.note_box()),
             )
     }
 }
@@ -390,12 +758,15 @@ impl Render for BoardView {
 impl SessionTab {
     fn show_board(&mut self, kept: Option<Kept>, cx: &mut Context<Self>) {
         let tab = cx.weak_entity();
+        let old = self.board.as_ref();
+        let old = old.map(|board| board.read(cx).kept.board.clone());
         match (&self.board, kept) {
             (Some(board), Some(kept)) => board.update(cx, |board, cx| board.take(kept, cx)),
             (_, kept) => {
                 self.board = kept.map(|kept| cx.new(|cx| BoardView::new(tab, kept, cx)));
             }
         }
+        self.follow_notes(old.as_ref(), cx);
         cx.notify();
     }
 
@@ -455,6 +826,7 @@ impl SessionTab {
         if let Err(problem) = kept {
             self.hub.fail(format!("Couldn't save board: {problem}"), cx);
         }
+        self.finish_note(cx);
         cx.notify();
     }
 
@@ -621,6 +993,8 @@ mod tests {
     use super::*;
     use crate::direct::Event;
     use crate::mailbox::locked;
+    use crate::ui::remarks::{At, Remark};
+    use crate::ui::session::SessionEvent;
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
@@ -864,6 +1238,293 @@ mod tests {
         let most = kept(&mut told).0.unwrap();
         assert!(most < 800., "{most}");
         drop(wire);
+        told.end();
+    }
+
+    fn board_of(tab: &Entity<SessionTab>, told: &mut Told) -> Entity<BoardView> {
+        tab.read_with(told.cx, |tab, _| tab.board.clone().unwrap())
+    }
+
+    fn place_of(board: &Entity<BoardView>, text: &str, told: &mut Told) -> Bounds<Pixels> {
+        board.read_with(told.cx, |board, _| {
+            let places = board.places.borrow();
+            let mut places = places.iter();
+            let (_, place) = places
+                .find(|(spot, _)| match &spot.card {
+                    Some(card) => card.text == text,
+                    None => spot.title() == text,
+                })
+                .expect("it is not on the board");
+            Bounds::new(place.origin + board.scroll.offset(), place.size)
+        })
+    }
+
+    fn click(board: &Entity<BoardView>, text: &str, told: &mut Told) {
+        let at = place_of(board, text, told).origin + point(px(16.), px(8.));
+        told.cx.simulate_click(at, Modifiers::none());
+        told.cx.run_until_parked();
+    }
+
+    fn folded(board: &Entity<BoardView>, told: &mut Told) -> Vec<String> {
+        board.read_with(told.cx, |board, _| {
+            let folds = board.kept.folds.iter();
+            folds.map(|fold| fold.spot.title()).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn what_you_fold_stays_folded_when_the_agent_changes_the_board(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-folds", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        assert_eq!(wire.press(&mut told, "o i l"), "oil");
+        asks(&wire, &mut told, shown("waiting"));
+        let board = board_of(&wire.tab, &mut told);
+        click(&board, "To pick", &mut told);
+        assert_eq!(folded(&board, &mut told), ["To pick"]);
+        told.cx.simulate_keystrokes("space i t");
+        assert_eq!(wire.written(&mut told), "oil it");
+
+        asks(&wire, &mut told, shown("done"));
+        assert_eq!(folded(&board, &mut told), ["To pick"]);
+        let hub = told.hub.clone();
+        let again = told
+            .cx
+            .update(|window, cx| cx.new(|cx| SessionTab::past(hub, "gate".to_owned(), window, cx)));
+        let known = board_of(&again, &mut told);
+        assert_eq!(folded(&known, &mut told), ["To pick"]);
+        drop((again, known));
+
+        click(&board, "To pick", &mut told);
+        assert!(folded(&board, &mut told).is_empty());
+        board.read_with(told.cx, |board, _| {
+            let sections = board.kept.board.sections();
+            let (fold, _) = board.opened_since(&sections[1].spot).unwrap();
+            assert_ne!(fold.seen, sections[1].marks());
+        });
+        board.update(told.cx, BoardView::turn_all);
+        assert_eq!(folded(&board, &mut told), ["To pick", "Picked", "Timeline"]);
+        board.update(told.cx, BoardView::turn_all);
+        assert!(folded(&board, &mut told).is_empty());
+        drop((board, wire));
+        told.end();
+    }
+
+    fn waiting(tab: &Entity<SessionTab>, told: &mut Told) -> Vec<(String, String, bool)> {
+        tab.read_with(told.cx, |tab, cx| {
+            let written = tab.remarks.written().map(|remark| {
+                let remark = remark.read(cx);
+                let At::Board(on) = &remark.at else {
+                    panic!("it is on something else");
+                };
+                (on.spot.label(), remark.words.clone(), on.is_gone)
+            });
+            written.collect()
+        })
+    }
+
+    fn message(tab: &Entity<SessionTab>, told: &mut Told) -> String {
+        tab.read_with(told.cx, |tab, cx| tab.message(cx).shown())
+    }
+
+    fn notes(wire: &Wire, card: &str, keys: &str, told: &mut Told) {
+        let board = board_of(&wire.tab, told);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.focus(window, cx));
+        });
+        let go = |told: &mut Told| {
+            told.cx.update(|window, cx| {
+                wire.tab.update(cx, |tab, cx| tab.go_to_board(window, cx));
+            });
+            told.cx.run_until_parked();
+        };
+        go(told);
+        told.cx.simulate_keystrokes("home");
+        let is_there = |told: &mut Told| {
+            board.read_with(told.cx, |board, _| {
+                let chosen = board.chosen.as_ref().map(Spot::label);
+                chosen.as_deref() == Some(card)
+            })
+        };
+        for _ in 0..12 {
+            if !is_there(told) {
+                told.cx.simulate_keystrokes("down");
+            }
+        }
+        assert!(is_there(told), "{card} was not reached");
+        told.cx.dispatch_action(WriteNote);
+        told.cx.run_until_parked();
+        told.cx.simulate_keystrokes(keys);
+        told.cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_note_on_a_card_waits_there_and_goes_with_your_message(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-notes", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        notes(&wire, "Plums", "r i p e enter", &mut told);
+        let note = |gone: bool| ("Plums".to_owned(), "ripe".to_owned(), gone);
+        assert_eq!(waiting(&wire.tab, &mut told), [note(false)]);
+        let board = board_of(&wire.tab, &mut told);
+        let is_on_the_board = |told: &mut Told| {
+            told.cx
+                .update(|window, cx| board.read(cx).focus.is_focused(window))
+        };
+        assert!(is_on_the_board(&mut told));
+        let on = "On the card \"Plums\" in the column \"To pick\"";
+        assert_eq!(
+            message(&wire.tab, &mut told),
+            format!("{on} of your board \"Harvest\":\nripe")
+        );
+
+        asks(&wire, &mut told, shown("done"));
+        assert_eq!(waiting(&wire.tab, &mut told), [note(false)]);
+        let pears = json!({"name": "Picked", "cards": [{"text": "Pears"}]});
+        let without =
+            json!({"action": "show", "title": "Harvest", "parts": [{"columns": [pears]}]});
+        asks(&wire, &mut told, without);
+        assert_eq!(waiting(&wire.tab, &mut told), [note(true)]);
+        assert_eq!(
+            message(&wire.tab, &mut told),
+            format!(
+                "{on}, which is no longer on your board \"Harvest\":\n> Plums (waiting)\n\nripe"
+            )
+        );
+        asks(&wire, &mut told, shown("done"));
+        assert_eq!(waiting(&wire.tab, &mut told), [note(false)]);
+
+        wire.send(&mut told, "Look again");
+        assert!(wire.sent()[0].contains("\"Harvest\":\nripe"));
+        assert!(waiting(&wire.tab, &mut told).is_empty());
+
+        notes(&wire, "To pick", "m o r e enter", &mut told);
+        let remark = wire
+            .tab
+            .read_with(told.cx, |tab, _| tab.remarks.written().next().unwrap());
+        remark.update(told.cx, Remark::drop_it);
+        drop(remark);
+        told.cx.run_until_parked();
+        assert!(waiting(&wire.tab, &mut told).is_empty());
+        assert!(message(&wire.tab, &mut told).is_empty());
+        drop((board, wire));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_note_you_are_writing_is_kept_when_the_board_goes(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-goes", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        notes(&wire, "Plums", "r i p e", &mut told);
+        asks(&wire, &mut told, json!({"action": "remove"}));
+        assert_eq!(stands(&wire.tab, &mut told), None);
+        assert!(message(&wire.tab, &mut told).ends_with("> Plums (waiting)\n\nripe"));
+        told.cx.simulate_keystrokes("o i l");
+        assert_eq!(wire.written(&mut told), "oil");
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_note_from_the_terminal_view_waits_when_the_agent_takes_none(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-terminal", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        notes(&wire, "Plums", "r i p e", &mut told);
+        wire.tab.update(told.cx, |tab, _| tab.sending = true);
+        told.cx.simulate_keystrokes("enter");
+        told.cx.run_until_parked();
+        assert!(message(&wire.tab, &mut told).is_empty());
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                (tab.sending, tab.reading) = (false, false);
+                for note in std::mem::take(&mut tab.held_notes) {
+                    tab.take_note(note, window, cx);
+                }
+                tab.reading = true;
+            });
+        });
+        told.cx.run_until_parked();
+        assert!(message(&wire.tab, &mut told).ends_with("\"Harvest\":\nripe"));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_long_note_opens_on_a_click_and_not_while_you_select(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-long", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let long = "The ladder is broken and the shed is locked. ".repeat(12);
+        let card = json!({"text": "Plums", "note": long});
+        let said = json!({"action": "show", "title": "Harvest", "parts": [
+            {"columns": [{"name": "To pick", "cards": [card]}]},
+        ]});
+        asks(&wire, &mut told, said);
+        let board = board_of(&wire.tab, &mut told);
+        let opened = |told: &mut Told| board.read_with(told.cx, |board, _| board.kept.opened.len());
+        let short = place_of(&board, "Plums", &mut told);
+        let at = short.origin + point(px(40.), px(38.));
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        told.cx.simulate_mouse_move(at, None, none);
+        told.cx.simulate_mouse_down(at, left, none);
+        for by in [20., 60.] {
+            told.cx
+                .simulate_mouse_move(at + point(px(by), px(0.)), left, none);
+        }
+        told.cx
+            .simulate_mouse_up(at + point(px(60.), px(0.)), left, none);
+        told.cx.run_until_parked();
+        assert_eq!(opened(&mut told), 0);
+        told.cx.simulate_click(at, none);
+        told.cx.run_until_parked();
+        assert_eq!(opened(&mut told), 1);
+        let whole = place_of(&board, "Plums", &mut told);
+        assert!(whole.size.height > short.size.height + px(30.));
+        told.cx.simulate_click(at, none);
+        told.cx.run_until_parked();
+        assert_eq!(opened(&mut told), 1);
+        drop((board, wire));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_card_offers_its_menu_to_the_mouse_and_the_keyboard(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-menu", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        let menus = Rc::<RefCell<Vec<Point<Pixels>>>>::default();
+        let heard = menus.clone();
+        let hearing = told.cx.update(|_, cx| {
+            cx.subscribe(&wire.tab, move |_, event, _| {
+                if let SessionEvent::Menu(at, _) = event {
+                    heard.borrow_mut().push(*at);
+                }
+            })
+        });
+        let board = board_of(&wire.tab, &mut told);
+        let place = place_of(&board, "Plums", &mut told);
+        let (right, none) = (MouseButton::Right, Modifiers::none());
+        told.cx.simulate_mouse_down(place.center(), right, none);
+        told.cx.simulate_mouse_up(place.center(), right, none);
+        told.cx.run_until_parked();
+        assert_eq!(*menus.borrow(), [place.center()]);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.go_to_board(window, cx));
+        });
+        told.cx.simulate_keystrokes("down down shift-f10");
+        assert_eq!(menus.borrow()[1..], [place.bottom_left()]);
+        told.cx.simulate_keystrokes("left left");
+        assert_eq!(folded(&board, &mut told), ["To pick"]);
+        told.cx.simulate_keystrokes("right escape o i l");
+        assert!(folded(&board, &mut told).is_empty());
+        assert_eq!(wire.written(&mut told), "oil");
+        drop((board, hearing, wire));
         told.end();
     }
 }

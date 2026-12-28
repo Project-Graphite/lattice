@@ -112,6 +112,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Switch between the conversation and its terminal",
         &["ctrl-shift-i"],
     ),
+    shortcut("lattice::ShowBoard", "Go to the board", &["ctrl-shift-d"]),
     shortcut("lattice::AskAside", "Ask a side question", &[]),
     shortcut("lattice::CallSession", "Call the agent or hang up", &[]),
     shortcut("lattice::CopySession", "Copy session", &[]),
@@ -335,7 +336,7 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut(
         "editor::WriteNote",
-        "Write a note to the agent on selected lines",
+        "Write a note to the agent",
         &["shift-alt-k"],
     ),
     shortcut(

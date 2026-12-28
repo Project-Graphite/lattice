@@ -9,6 +9,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about the open file or selection (`Alt+M` picks the model, `Alt+P` picks permissions) |
 | `Alt+K` | Add the open file or selection to the message box of your last used session |
 | `Ctrl+Shift+I` | Switch a session between terminal and conversation view |
+| `Ctrl+Shift+D` | Go to the session's board and back |
 | `Alt+M`, `Alt+E`, `Alt+P` | In conversation view, choose the model, effort and permissions (`Shift+Tab` cycles permission modes) |
 | `Ctrl+Enter`, `Esc` | In conversation view, send immediately while the agent is working, or stop the current turn |
 | `Alt+Y`, `Alt+N`, `Alt+1` to `Alt+9` | In conversation view, allow or deny a request, or pick an answer |
@@ -78,6 +79,17 @@ In the Git panel, `Ctrl+Enter` commits. In a file:
 | `Ctrl+Space` | Suggestions |
 | `F8`, `Shift+F8`, `Ctrl+Shift+M` | Next, previous and all problems |
 | `Ctrl+Shift+O`, `Ctrl+Alt+O` | Symbols in the file, in the project |
+
+On a session's board, after `Ctrl+Shift+D`:
+
+| Keys | Action |
+|---|---|
+| `Up`, `Down`, `Home`, `End` | Move through the parts and cards |
+| `Left`, `Right` | Fold or open a part. On a card, `Left` goes to its heading |
+| `Enter`, `Space` | Fold or open a part or a long note |
+| `Shift+Alt+K` | Write a note to the agent |
+| `Shift+F10` or the menu key | Open the menu |
+| `Esc` | Go back to the session |
 
 Change any shortcut under **Customise > Shortcuts**. To start Lattice without your changes and mods, hold `Shift` while it
 opens, or start it with `--plain`.

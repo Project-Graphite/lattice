@@ -6,6 +6,10 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+mod spots;
+
+pub use spots::{Fold, Holds, Moves, OnBoard, Section, Spot, mark};
+
 const LONGEST: usize = 64 << 10;
 const POINTS: RangeInclusive<usize> = 2..=12;
 
@@ -320,6 +324,10 @@ pub struct Kept {
     pub changed_ms: u64,
     pub is_closed: bool,
     pub has_news: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folds: Vec<Fold>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<Spot>,
 }
 
 fn place(data: &Path, session: &str) -> PathBuf {
@@ -367,12 +375,16 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
                 None => Board::of(said)?,
             };
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
+            let carried = kept.as_ref().map(|kept| kept.carried(&board));
+            let (folds, opened) = carried.unwrap_or_default();
             kept.filter(|kept| kept.board == board)
                 .unwrap_or(Kept {
                     board,
                     changed_ms: now,
                     is_closed,
                     has_news: is_closed,
+                    folds,
+                    opened,
                 })
                 .keep(data, session)
                 .map_err(|problem| format!("Lattice could not keep the board: {problem}"))?;
@@ -461,6 +473,29 @@ mod tests {
             assert!(kept.is_closed && kept.has_news);
         }
         assert!(says(&json!({"action": "recall"})).contains("has closed it"));
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn what_a_person_folded_stays_folded_and_the_agent_never_reads_it() {
+        let data = folder("board-folded");
+        let says = |said: &Value| answer(said, &data, "gate", 9).unwrap();
+        says(&shown("Harvest"));
+        let read = says(&json!({"action": "read"}));
+        let mut kept = Kept::of(&data, "gate").unwrap();
+        let to_pick = kept.board.sections()[1].spot.clone();
+        assert_eq!(kept.turn(&to_pick), None);
+        kept.opened = kept.board.sections()[3].spots();
+        kept.keep(&data, "gate").unwrap();
+        assert_eq!(says(&json!({"action": "read"})), read);
+        says(&json!({"action": "change", "changes": [{"text": "Figs", "to": "To pick"}]}));
+        let changed = Kept::of(&data, "gate").unwrap();
+        assert_eq!(changed.folds, kept.folds);
+        assert_eq!(changed.opened, kept.opened);
+        assert_ne!(changed.board, kept.board);
+        says(&json!({"action": "remove"}));
+        says(&shown("Harvest"));
+        assert!(Kept::of(&data, "gate").unwrap().folds.is_empty());
         fs::remove_dir_all(data).unwrap();
     }
 

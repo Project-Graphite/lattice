@@ -105,6 +105,7 @@ icon_assets!(
         FileTerminal,
         FileVideoCamera,
         ListChevronsDownUp,
+        ListChevronsUpDown,
         Locate,
         LocateOff,
         Regex,

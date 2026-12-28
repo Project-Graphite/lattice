@@ -2,6 +2,7 @@ use super::composer::quoted;
 use super::parts::small_button;
 use super::saying::Piece;
 use super::{icon, tool};
+use crate::board::OnBoard;
 use crate::theme::{corner, ink};
 use crate::{files, wsl};
 use gpui_kit::assets::IconName;
@@ -22,6 +23,7 @@ pub enum At {
         of: Option<String>,
     },
     Plan,
+    Board(OnBoard),
 }
 
 pub struct Remark {
@@ -62,6 +64,7 @@ impl Remark {
         match &self.at {
             At::Lines { path, lines, .. } => format!("{}:{}", files::name(path), numbers(*lines)),
             At::Plan => "The plan".to_owned(),
+            At::Board(on) => on.spot.label(),
         }
     }
 
@@ -76,6 +79,10 @@ impl Remark {
             }
             At::Plan if self.quote.is_empty() => return "On the whole plan:\n".to_owned(),
             At::Plan => "On this part of the plan:".to_owned(),
+            At::Board(on) if self.quote.is_empty() || !on.needs_quote() => {
+                return format!("{}\n", on.told());
+            }
+            At::Board(on) => on.told(),
         };
         format!("{place}\n{}", quoted(&self.quote))
     }
@@ -180,6 +187,7 @@ impl Render for RemarkBox {
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .px_2()
                     .pb_2()
                     .gap_2()
@@ -226,6 +234,13 @@ impl Remarks {
             .filter_map(|(remark, _)| remark.upgrade())
     }
 
+    pub fn known(&self, cx: &App) -> Vec<Entity<Remark>> {
+        let mut known = self.written().collect::<Vec<_>>();
+        let open = self.writing().map(|made| made.read(cx).remark.clone());
+        known.extend(open.filter(|open| !known.contains(open)));
+        known
+    }
+
     pub fn is_written_at<'a>(&self, cx: &'a App) -> Option<&'a At> {
         Some(&self.writing()?.read(cx).remark.read(cx).at)
     }
@@ -253,16 +268,21 @@ fn settle<V: Remarking>(this: &mut V, made: &Entity<RemarkBox>, cx: &mut Context
     }
 }
 
+pub fn finish<V: Remarking>(this: &mut V, cx: &mut Context<V>) -> Option<FocusHandle> {
+    let (open, _) = this.remarks().writing.take()?;
+    open.update(cx, RemarkBox::keep);
+    settle(this, &open, cx);
+    cx.notify();
+    Some(open.read(cx).input.focus_handle(cx))
+}
+
 pub fn write<V: Remarking>(
     this: &mut V,
     remark: Entity<Remark>,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    if let Some((open, _)) = this.remarks().writing.take() {
-        open.update(cx, RemarkBox::keep);
-        settle(this, &open, cx);
-    }
+    finish(this, cx);
     let made = cx.new(|cx| RemarkBox::new(remark, window, cx));
     let heard = cx.subscribe_in(&made, window, |this, made, _: &Finished, window, cx| {
         this.remarks().writing = None;

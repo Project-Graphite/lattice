@@ -1,12 +1,13 @@
 use super::asker::{About, LINES_SENT};
 use super::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use super::changes::review;
-use super::composer::Composer;
+use super::composer::{Adding, Composer};
 use super::controls::scroll_bar;
 use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
 use super::parts::{HubExt, Pressed, after, button, dispatches, follow_size};
+use super::remarks::{Remark, Remarks};
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
@@ -34,6 +35,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Backspace, Enter, IndentInline, SelectToEnd, SelectToStart};
 use gpui_kit::component::live_region::LiveRegion;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -170,6 +172,8 @@ pub struct SessionTab {
     reported: usize,
     composer: Entity<Composer>,
     sending: bool,
+    held_notes: Vec<Entity<Remark>>,
+    remarks: Remarks,
     details: Option<Entity<SessionDetails>>,
     board: Option<Entity<BoardView>>,
     pulls_edge: bool,
@@ -193,6 +197,7 @@ pub enum SessionEvent {
     Changed,
     LooksAround,
     Insert(SharedString),
+    Menu(Point<Pixels>, Entity<PopupMenu>),
     Finished,
 }
 
@@ -222,6 +227,8 @@ impl SessionTab {
             _composer: writing,
             composer,
             sending: false,
+            held_notes: Vec::new(),
+            remarks: Remarks::default(),
             details: None,
             board: None,
             pulls_edge: false,
@@ -318,10 +325,17 @@ impl SessionTab {
 
     pub fn settle_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
+        self.finish_note(cx);
+        let notes = self
+            .composer
+            .update(cx, |composer, _| composer.take_remarks());
         let written = self.composer.read(cx).message(cx);
         (self.composer, self._composer) = Self::message_box(&self.hub.clone(), window, cx);
         self.composer.update(cx, |composer, cx| {
             composer.give_back(vec![written], window, cx);
+            for note in notes {
+                composer.add(Adding::Remark(note), window, cx);
+            }
         });
         self.show_offers(cx);
         self._visibility = cx.observe_window_visibility(window, Self::come_into_sight);
