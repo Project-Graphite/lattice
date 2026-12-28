@@ -397,7 +397,9 @@ impl Hub {
     ) -> Self {
         git::guard::trust(&settings.language.trusted);
         state.folder = state.folder.filter(|folder| wsl::is_dir(folder));
-        state.welcomed = state.welcomed.or(state.panes.is_none().then_some(false));
+        let is_first = state.panes.is_none().then_some(false);
+        state.welcomed = state.welcomed.or(is_first);
+        state.toured = state.toured.or(is_first);
         let custom = if plain {
             Custom::default()
         } else {

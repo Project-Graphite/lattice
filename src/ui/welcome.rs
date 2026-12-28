@@ -59,6 +59,10 @@ struct Running {
     _looking: Task<()>,
 }
 
+pub struct Closed;
+
+impl EventEmitter<Closed> for Welcome {}
+
 pub struct Welcome {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
@@ -269,6 +273,7 @@ impl Welcome {
             hub.state.welcomed = Some(true);
             hub.save_state(cx);
         });
+        cx.emit(Closed);
     }
 
     fn start(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {

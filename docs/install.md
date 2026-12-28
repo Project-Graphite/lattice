@@ -50,6 +50,9 @@ The first time Lattice starts, it shows Claude Code, Codex and Antigravity and w
 Then pick a folder and start your first session. You can open this window again under **Settings > Agents > Set up**, or
 with **Set up your agents** in the command palette.
 
+A short tour then shows the main parts of the window in up to five steps. You can keep working while it is open, or choose
+**Skip** to end it. To see it again, press `Ctrl+K` and choose **Take the tour**.
+
 If you use Claude Code or Codex through its extension in VS Code, VS Code Insiders, Cursor, Windsurf or Antigravity,
 Lattice uses the program inside the newest version of that extension. One you installed yourself takes priority. In WSL,
 install the agent in the distribution itself.

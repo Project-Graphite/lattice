@@ -42,7 +42,7 @@ tar -xzf lattice-*-linux-x86_64.tar.gz
 sh lattice-*-linux-x86_64/install.sh
 ```
 
-You bring your own agents. The first time you open Lattice, it helps you install and sign in to any that still need setting up.
+You bring your own agents. The first time you open Lattice, it helps you install and sign in to any that still need setting up, then shows you around in a few steps.
 
 ## Read more
 
