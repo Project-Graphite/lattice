@@ -90,19 +90,16 @@ impl Office {
     fn read(bytes: Vec<u8>, ending: &str) -> Result<Self, String> {
         let Some(kind) = Kind::of(ending) else {
             return Err(format!(
-                "Lattice reads the newer Office files, not .{ending}. Open it with its usual app and save it as a newer type to read it here."
+                "Lattice can't open .{ending} files. Open the file in its default app and save it in a newer Office format"
             ));
         };
         if bytes.is_empty() {
-            return Err("It is empty.".to_owned());
+            return Err("File is empty".to_owned());
         }
         if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-            return Err(format!(
-                "It is protected with a password. Open it with {}.",
-                kind.app()
-            ));
+            return Err(format!("Password-protected. Open with {}", kind.app()));
         }
-        let damaged = || format!("It is damaged or not a real {} file.", kind.app());
+        let damaged = || format!("Damaged or invalid {} file", kind.app());
         let package = Package::read(bytes).ok_or_else(damaged)?;
         let main = package.main().ok_or_else(damaged)?;
         let mut office = Self {

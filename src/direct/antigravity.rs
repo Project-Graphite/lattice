@@ -118,7 +118,7 @@ pub(super) fn outdated(message: &Value) -> Option<String> {
 pub(super) fn trouble(error: &Value) -> String {
     match error["code"].as_i64() {
         Some(-32000) => "You are signed out. Sign in from the terminal, then try again".to_owned(),
-        Some(-32002) => "The agent has no conversation with this id any more".to_owned(),
+        Some(-32002) => "The agent no longer has the conversation".to_owned(),
         _ => error["message"]
             .as_str()
             .unwrap_or("The agent gave no reason")
@@ -392,7 +392,7 @@ impl Antigravity {
             };
             let why = message["error"]["message"].as_str();
             let problem = format!(
-                "The {what} could not be changed to {}{}",
+                "Couldn't change {what} to {}{}",
                 setting.value,
                 why.map_or(String::new(), |why| format!(": {why}"))
             );
@@ -524,7 +524,7 @@ impl Antigravity {
             match fs::read(path) {
                 Ok(bytes) => blocks.push(attached(path, base64::encode(&bytes))),
                 Err(error) => {
-                    let problem = format!("{} could not be read: {error}", path.display());
+                    let problem = format!("Couldn't read {}: {error}", path.display());
                     return self.refuse(id, problem, out);
                 }
             }
@@ -559,7 +559,7 @@ impl Antigravity {
             Some("max_turn_requests") => {
                 failed("The turn ended because it exceeded the request limit")
             }
-            Some("refusal") => failed("The model refused to go on"),
+            Some("refusal") => failed("The model declined to continue"),
             _ => (Ending::Done, None),
         };
         let id = prompt.map(|prompt| prompt.message).unwrap_or_default();
@@ -1223,7 +1223,7 @@ mod tests {
             effort: Some("max".to_owned()),
             ..Status::default()
         };
-        let problem = "The effort could not be changed to max: Unknown effort";
+        let problem = "Couldn't change effort to max: Unknown effort";
         assert_eq!(
             refused(effort, "Unknown effort")[..3],
             [
@@ -1232,7 +1232,7 @@ mod tests {
                 Event::Status(status("gemini-4-neon", "high", "default")),
             ]
         );
-        let problem = "The mode could not be changed to plan: Unknown mode";
+        let problem = "Couldn't change mode to plan: Unknown mode";
         assert_eq!(
             refused(mode("plan"), "Unknown mode"),
             [Event::Gone(Some(problem.to_owned()))]
@@ -1270,7 +1270,11 @@ mod tests {
         assert!(matches!(&events[..], [Event::Gone(Some(why))] if why.contains("1.6.1")));
         for (code, said, shown) in [
             (-32000, "Authentication required", "signed out"),
-            (-32002, "Session not found: s1", "no conversation"),
+            (
+                -32002,
+                "Session not found: s1",
+                "no longer has the conversation",
+            ),
             (-32603, "The disk is full", "The disk is full"),
         ] {
             let mut talk = Talk::new(Status::default());
@@ -1445,7 +1449,7 @@ mod tests {
             talk.ends(4, "refusal"),
             [
                 taken("m2"),
-                Event::Problem("The model refused to go on".to_owned()),
+                Event::Problem("The model declined to continue".to_owned()),
                 Event::Over(Ending::Failed)
             ]
         );

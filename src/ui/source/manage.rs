@@ -580,7 +580,7 @@ impl SourcePanel {
             !repository.status.staged.is_empty() || !repository.status.unstaged.is_empty()
         });
         if !changed {
-            self.hub.fail("There is nothing to stash", cx);
+            self.hub.fail("Nothing to stash", cx);
             return;
         }
         let this = cx.entity();

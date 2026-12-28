@@ -30,13 +30,13 @@ impl Hub {
 
     fn held_open(&self, session: &SessionRecord, cx: &App) -> Option<&'static str> {
         if self.has_copies(&session.id) {
-            return Some("There is more than one copy of this session, so Lattice deletes none");
+            return Some("Multiple copies of the session exist, so none are deleted");
         }
         if self.job(&session.id).is_some_and(|job| job.running) {
             return Some("Stop the background session before deleting it");
         }
         self.is_open(session, cx)
-            .then_some("It is still open. Close it first, then delete it")
+            .then_some("The session is still open. Close it before deleting it")
     }
 
     pub(super) fn delete_session(&mut self, session: SessionRecord, cx: &mut Context<Self>) {
@@ -141,7 +141,7 @@ fn told(session: &SessionRecord, in_background: bool) -> String {
     let (title, agent) = (&session.title, session.agent.name());
     let what = match fate(session) {
         Fate::Recycled => {
-            format!("The conversation goes to the {BIN}, and {agent} can no longer continue it.")
+            format!("The conversation moves to the {BIN}, and {agent} can no longer resume it.")
         }
         Fate::Destroyed => {
             format!("Permanently deletes the conversation. {agent} won't be able to resume it.")
@@ -169,11 +169,11 @@ fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
         (format!("To the {BIN}"), counted(Fate::Recycled)),
         ("Deleted permanently".to_owned(), counted(Fate::Destroyed)),
         (
-            "Only out of Lattice, they stay in their app".to_owned(),
+            "Removed from Lattice only, kept in their app".to_owned(),
             counted(Fate::LeftInItsApp),
         ),
         (
-            "Still open or in the background, so they stay".to_owned(),
+            "Skipped because still open or in the background".to_owned(),
             held,
         ),
         ("Skipped because multiple copies exist".to_owned(), copied),
@@ -181,7 +181,7 @@ fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
     let lines = lines.iter().filter(|(_, count)| *count > 0);
     let lines = lines.map(|(what, count)| format!("{what}: {count}\n"));
     format!(
-        "{}\nNo agent can continue a deleted conversation. Files they changed stay as they are.",
+        "{}\nNo agent can resume a deleted conversation. Changes to files remain.",
         lines.collect::<String>()
     )
 }
@@ -294,7 +294,7 @@ mod tests {
             hub.delete_sessions(rows[..3].to_vec(), cx);
         });
         told.until(|_| said.borrow().len() == 2);
-        let held = "It is still open. Close it first, then delete it";
+        let held = "The session is still open. Close it before deleting it";
         assert_eq!(
             *said.borrow(),
             [
@@ -348,8 +348,8 @@ mod tests {
         assert_eq!(
             *said.borrow(),
             [
-                "There is more than one copy of this session, so Lattice deletes none",
-                "Codex was not told about a session that it has more than one copy of",
+                "Multiple copies of the session exist, so none are deleted",
+                "Codex wasn't told about a session with multiple copies",
             ]
         );
         drop(hub);
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(
             said,
             format!(
-                "To the {BIN}: 2\nOnly out of Lattice, they stay in their app: 1\nStill open or in the background, so they stay: 1\n\nNo agent can continue a deleted conversation. Files they changed stay as they are."
+                "To the {BIN}: 2\nRemoved from Lattice only, kept in their app: 1\nSkipped because still open or in the background: 1\n\nNo agent can resume a deleted conversation. Changes to files remain."
             )
         );
     }

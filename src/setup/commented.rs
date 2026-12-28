@@ -63,7 +63,7 @@ impl Reader<'_> {
         self.skip()?;
         let from = self.at;
         let inside = match self.next() {
-            _ if depth > DEEPEST => return Err("it is nested too deep".to_owned()),
+            _ if depth > DEEPEST => return Err("too many levels of nesting".to_owned()),
             Some(open @ (b'{' | b'[')) => {
                 self.at += 1;
                 let (mut entries, mut items) = (Vec::new(), Vec::new());

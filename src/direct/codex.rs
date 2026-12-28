@@ -64,7 +64,7 @@ const COMMANDS: [(&str, &str); 5] = [
     ),
     (
         "review",
-        "Reviews what is not committed, or what you add: branch main, commit 1a2b3c4 or your own words",
+        "Reviews uncommitted changes by default. For another scope, add branch main, commit 1a2b3c4 or your own instructions",
     ),
     ("init", "Creates an AGENTS.md project guide"),
     ("rename", "Renames the session using the name you enter"),
@@ -271,9 +271,9 @@ fn command(params: &Value) -> Request {
             (
                 "always",
                 if words.len() > 1 && words.last() == Some(&shown) {
-                    "Always allow exactly this command".to_owned()
+                    "Always allow exact command".to_owned()
                 } else {
-                    format!("Always allow commands that start with {}", words.join(" "))
+                    format!("Always allow commands starting with {}", words.join(" "))
                 },
             )
         } else if network["action"] == "allow" {
@@ -601,7 +601,7 @@ impl Codex {
                 if result["account"].is_null() && result["requiresOpenaiAuth"] == true =>
             {
                 out.tell(Event::Gone(Some(
-                    "You are not signed in. Sign in from the terminal and open this again"
+                    "Not signed in. Sign in from the terminal and open the session again"
                         .to_owned(),
                 )));
             }
@@ -699,10 +699,9 @@ impl Codex {
         match what {
             Asking::Hello | Asking::Account | Asking::Resume => {
                 let problem = if problem.contains("already has an active writer") {
-                    "This session is open somewhere else. Close it there first".to_owned()
+                    "Session open elsewhere. Close it there first".to_owned()
                 } else if problem.contains("no rollout found") {
-                    "This session has no messages yet. Send the first one from the terminal"
-                        .to_owned()
+                    "No messages yet. Send the first one from the terminal".to_owned()
                 } else {
                     format!("This session could not be opened: {problem}")
                 };
@@ -710,7 +709,7 @@ impl Codex {
             }
             Asking::Message(id) => {
                 out.tell(Event::Problem(if problem.contains("NotSteerable") {
-                    "This step takes no messages. Send it again when the step is done".to_owned()
+                    "Step takes no messages. Send again when done".to_owned()
                 } else {
                     format!("Message not sent: {problem}")
                 }));
@@ -743,15 +742,11 @@ impl Codex {
             Asking::Models => self.go_on(out),
             Asking::StopTask(id) | Asking::Background(Some(id)) => {
                 self.end(id, false, out);
-                out.tell(Event::Problem(format!(
-                    "It could not be stopped: {problem}"
-                )));
+                out.tell(Event::Problem(format!("Couldn't stop: {problem}")));
             }
             Asking::Retry(id, event) => {
                 self.denied.insert(id, event);
-                out.tell(Event::Problem(format!(
-                    "It could not be allowed: {problem}"
-                )));
+                out.tell(Event::Problem(format!("Couldn't allow: {problem}")));
             }
             Asking::Setup => self.not_set_up(problem, out),
             Asking::Background(None) | Asking::Sandbox => {}
@@ -892,9 +887,7 @@ impl Codex {
     }
 
     fn not_set_up(&self, problem: &str, out: &mut Out) {
-        out.tell(Event::Problem(format!(
-            "The sandbox was not set up: {problem}"
-        )));
+        out.tell(Event::Problem(format!("Sandbox not set up: {problem}")));
         out.tell(Event::Sandbox(Some(Sandbox::Missing)));
     }
 
@@ -1417,7 +1410,7 @@ impl Codex {
             .split_once(char::is_whitespace)
             .map_or((line, ""), |(first, rest)| (first, rest.trim()));
         if first == "/init" && self.place.join("AGENTS.md").exists() {
-            let problem = "AGENTS.md is already in this folder. Say what to change in it instead";
+            let problem = "AGENTS.md already exists here. Say what to change in it instead";
             return self.turn_down(id, problem.to_owned(), out);
         }
         let own = self.written_out(first, rest);
@@ -1425,7 +1418,7 @@ impl Codex {
             _ if own.is_some() => None,
             ("/compact" | "/review", _) if self.is_busy || self.is_sending() => {
                 out.tell(Event::Problem(format!(
-                    "Wait until the answer is done, then send {first} again"
+                    "Wait for the reply to finish, then send {first} again"
                 )));
                 out.tell(Event::Refused(id));
                 return;
@@ -1446,7 +1439,7 @@ impl Codex {
         };
         if let Some((method, mut params)) = order {
             if !pictures.is_empty() {
-                let problem = format!("{first} takes no pictures. Remove them and send it again");
+                let problem = format!("{first} doesn't take pictures. Remove them and send again");
                 return self.turn_down(id, problem, out);
             }
             self.is_stopping = false;
@@ -1851,14 +1844,11 @@ mod tests {
             json!({"account": null, "requiresOpenaiAuth": true}),
         );
         assert!(
-            matches!(&events[..], [Event::Gone(Some(why))] if why.starts_with("You are not signed in"))
+            matches!(&events[..], [Event::Gone(Some(why))] if why.starts_with("Not signed in"))
         );
         for (problem, said) in [
-            (
-                "thread t1 already has an active writer",
-                "open somewhere else",
-            ),
-            ("no rollout found for thread id t1", "no messages yet"),
+            ("thread t1 already has an active writer", "open elsewhere"),
+            ("no rollout found for thread id t1", "No messages yet"),
             ("disk full", "could not be opened: disk full"),
         ] {
             let mut talk = Talk::new();
@@ -2026,7 +2016,7 @@ mod tests {
                 "ActiveTurnNotSteerable { turn_kind: Compact }"
             ),
             [
-                problem("This step takes no messages. Send it again when the step is done"),
+                problem("Step takes no messages. Send again when done"),
                 Event::Refused("m3".to_owned()),
                 Event::Over(Ending::Failed)
             ]
@@ -2098,7 +2088,7 @@ mod tests {
             asked.lasting,
             [(
                 "always".to_owned(),
-                "Always allow commands that start with git push".to_owned()
+                "Always allow commands starting with git push".to_owned()
             )]
         );
         for (answer, sent) in [
@@ -2117,7 +2107,7 @@ mod tests {
             json!(["C:\\pwsh.exe", "-Command", "git push --force"]);
         assert_eq!(
             talk.ask(8, approval, whole).lasting[0].1,
-            "Always allow exactly this command"
+            "Always allow exact command"
         );
         let several = json!({"command": "/bin/bash -lc 'cat a.rs; git push --force'",
             "commandActions": [{"type": "read", "command": "cat a.rs"}, {"type": "unknown", "command": "git push"}]});
@@ -2555,7 +2545,7 @@ mod tests {
         assert_eq!(
             talk.send("m4", "/compact"),
             [
-                problem("Wait until the answer is done, then send /compact again"),
+                problem("Wait for the reply to finish, then send /compact again"),
                 Event::Refused("m4".to_owned())
             ]
         );
@@ -2666,7 +2656,7 @@ mod tests {
                 text: text.to_owned(),
                 pictures: vec![PathBuf::from("gate.png")],
             });
-            let refusal = format!("{command} takes no pictures. Remove them and send it again");
+            let refusal = format!("{command} doesn't take pictures. Remove them and send again");
             assert_eq!(
                 events,
                 [
@@ -2783,7 +2773,7 @@ mod tests {
         assert_eq!(
             talk.send("m4", "/init"),
             [
-                problem("AGENTS.md is already in this folder. Say what to change in it instead"),
+                problem("AGENTS.md already exists here. Say what to change in it instead"),
                 Event::Refused("m4".to_owned())
             ]
         );
@@ -2840,7 +2830,7 @@ mod tests {
                 "params": {"mode": "elevated", "success": success, "error": error}})
         };
         let failed = [
-            problem("The sandbox was not set up: You said no"),
+            problem("Sandbox not set up: You said no"),
             Event::Sandbox(Some(Sandbox::Missing)),
         ];
         assert_eq!(talk.hear(&[over(false, "You said no".into())]), failed);
@@ -2927,9 +2917,7 @@ mod tests {
         );
         assert_eq!(
             talk.refuse("turn/interrupt", "no turn"),
-            [Event::Problem(
-                "It could not be stopped: no turn".to_owned()
-            )]
+            [Event::Problem("Couldn't stop: no turn".to_owned())]
         );
     }
 
@@ -3125,9 +3113,7 @@ mod tests {
         assert_eq!(event["action"]["protocol"], "socks5_tcp");
         assert_eq!(
             talk.refuse(approve, "too late"),
-            [Event::Problem(
-                "It could not be allowed: too late".to_owned()
-            )]
+            [Event::Problem("Couldn't allow: too late".to_owned())]
         );
         let known = talk.sent.len();
         talk.obey(retry("c1"));

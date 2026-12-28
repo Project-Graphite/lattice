@@ -402,7 +402,7 @@ impl SearchPanel {
         after(working, cx, |this, result, cx| {
             cx.emit(SearchEvent::Written);
             this.hub.update(cx, |hub, cx| match result {
-                Ok(()) => hub.say("Replace undone", cx),
+                Ok(()) => hub.say("Replacement undone", cx),
                 Err(problem) => hub.fail(problem, cx),
             });
             this.search(Duration::ZERO, cx);
@@ -423,9 +423,9 @@ impl SearchPanel {
             found.files.len()
         );
         let detail = if found.more {
-            "Only the results listed here are replaced, and there are more. Undo replace brings the files back."
+            "Only the listed results will change. More matches exist. Choose Undo replace to restore the files."
         } else {
-            "Undo replace brings the files back."
+            "Choose Undo replace to restore the files."
         };
         let (this, asked) = (cx.entity(), found.clone());
         window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -540,7 +540,9 @@ impl SearchPanel {
             _ if self.searching => "Searching…".to_owned(),
             (None, Some(found)) if found.count == 0 => "No results".to_owned(),
             (None, Some(found)) if found.more => {
-                format!("The first {CAP} results. Narrow the search to see the rest.")
+                format!(
+                    "Showing the first {CAP} results. Narrow your search to find other matches."
+                )
             }
             (None, Some(found)) => format!(
                 "{} in {}",

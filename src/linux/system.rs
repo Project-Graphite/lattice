@@ -328,7 +328,7 @@ pub fn tell(problem: &str) {
 
 fn autostart() -> io::Result<PathBuf> {
     Ok(config()
-        .ok_or_else(|| io::Error::other("The home folder is not known"))?
+        .ok_or_else(|| io::Error::other("Unknown home folder"))?
         .join("autostart")
         .join("lattice.desktop"))
 }

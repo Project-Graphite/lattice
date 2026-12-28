@@ -353,7 +353,7 @@ fn servers(place: &Place, known: &Known, plugins: &[&Value], settings: &Value) -
             from: format!("Plugin {plugin_name}"),
             state: match is_on {
                 true => off_here(&format!("plugin:{plugin_name}:{name}")),
-                false => Some("Its plugin is off".to_owned()),
+                false => Some("Plugin off".to_owned()),
             },
             ..server(name, set)
         })
@@ -949,7 +949,7 @@ mod tests {
                 "garden | You | Off here",
                 "gate | This project | ",
                 "well | This project | Not approved yet",
-                "blade | Plugin shears | Its plugin is off",
+                "blade | Plugin shears | Plugin off",
                 "tine | Plugin rake | Off here"
             ]
         );
@@ -969,7 +969,7 @@ mod tests {
         );
         fs::write(place.folder.join(".mcp.json"), "{\"mcpServers\": ").unwrap();
         let broken = &servers(&place, &known, &plugins, &settings)[1];
-        assert_eq!(broken.state.as_deref(), Some("Has a mistake in it"));
+        assert_eq!(broken.state.as_deref(), Some("Invalid file"));
         assert!(broken.acts.is_empty() && broken.file.is_some());
         fs::remove_dir_all(place.home).unwrap();
     }

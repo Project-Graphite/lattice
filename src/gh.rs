@@ -265,7 +265,7 @@ pub fn create(
 ) -> Result<(), String> {
     let status = git::status(root)?;
     if status.upstream.is_none() || status.ahead > 0 {
-        return Err("Push this branch first".to_owned());
+        return Err("Push the branch first".to_owned());
     }
     let mut args = vec!["pr", "create", "--title", title, "--body-file", "-"];
     if draft {
@@ -470,7 +470,7 @@ mod tests {
         );
         assert_eq!(
             create(&program, &root, "Title", "Body", false),
-            Err("Push this branch first".to_owned())
+            Err("Push the branch first".to_owned())
         );
         assert!(!base.join("made").exists());
         fs::remove_dir_all(base).ok();

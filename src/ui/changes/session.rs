@@ -76,7 +76,7 @@ impl Session {
             files
         } else {
             format!(
-                "{files} · {} can't be found for certain, not shown",
+                "{files} · {} hidden because the location is uncertain",
                 plural(self.lost, "edit")
             )
         }
@@ -129,7 +129,7 @@ impl ChangesTab {
             } else if matches!(showing, Showing::Answer(_)) {
                 "Changes from the reply were undone or not reliably located"
             } else {
-                "Every change is kept, undone or can't be found for certain"
+                "All changes were kept, undone or couldn't be located reliably"
             };
             Ok::<_, String>((review, steps, patch, files, nothing))
         };
@@ -232,7 +232,7 @@ impl ChangesTab {
         let own = if mixed.is_empty() {
             "Your own edits stay".to_owned()
         } else {
-            format!("What may hold other edits too stays as it is: {mixed}")
+            format!("Files that may contain other edits will be skipped: {mixed}")
         };
         let chosen = session.chosen(which);
         let this = cx.entity().downgrade();
@@ -518,7 +518,7 @@ mod tests {
         };
         assert_eq!(
             session.detail(),
-            "0 files · 1 edit can't be found for certain, not shown"
+            "0 files · 1 edit hidden because the location is uncertain"
         );
     }
 
@@ -602,7 +602,7 @@ mod tests {
         until(cx, |cx| files(cx) == 0);
         assert_eq!(text(), "top\nold\nmine\n");
         tab.read_with(cx, |tab, _| {
-            let nothing = "Every change is kept, undone or can't be found for certain";
+            let nothing = "All changes were kept, undone or couldn't be located reliably";
             assert_eq!(tab.problem.as_deref(), Some(nothing));
         });
         tab.update(cx, |tab, cx| tab.put_back(cx));

@@ -197,16 +197,11 @@ impl Shared {
         }
         let held = Arc::default();
         let asked = if is_refused {
-            Err(
-                "Lattice has this app switched off. Switch it on in Lattice under Customise > Mods"
-                    .to_owned(),
-            )
+            Err("App switched off in Lattice. Switch it on under Customise > Mods".to_owned())
         } else {
             read(&request, &held).and_then(|ask| {
                 if ask.acts() && (self.from_an_agent)(&pipe) {
-                    return Err(
-                        "Lattice does not take this from inside an agent session".to_owned()
-                    );
+                    return Err("Not allowed from inside an agent session".to_owned());
                 }
                 self.ask(ask)
             })
@@ -567,7 +562,7 @@ mod tests {
         ] {
             assert_eq!(
                 line(&mut home.connect(None, &request))["error"],
-                "Lattice does not take this from inside an agent session"
+                "Not allowed from inside an agent session"
             );
         }
         let _pipe = home.connect(None, &json!({"op": "open", "id": "a"}));

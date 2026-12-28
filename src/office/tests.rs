@@ -111,7 +111,7 @@ fn slides_take_their_place_from_their_layout_and_keep_their_notes() {
         "left:100",
         "top:50",
         "<p>Say it slowly</p>",
-        "This slide could not be read",
+        "Couldn't read slide",
     ] {
         assert!(page.contains(wanted), "{wanted}");
     }
@@ -153,11 +153,14 @@ fn a_book_is_sent_a_piece_at_a_time() {
 #[test]
 fn a_file_that_cannot_be_read_says_why() {
     let told = |bytes: &[u8], ending: &str| Office::read(bytes.to_vec(), ending).err().unwrap();
-    assert_eq!(told(b"", "docx"), "It is empty.");
-    assert!(told(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1], "xlsx").contains("password. Open it with Excel"));
-    assert!(told(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1], "doc").contains("not .doc."));
-    assert!(told(b"PK\x03\x04 cut off", "pptx").contains("not a real PowerPoint file"));
-    assert!(told(&packed(&[("a.txt", "a")]), "docx").contains("damaged"));
+    assert_eq!(told(b"", "docx"), "File is empty");
+    assert!(
+        told(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1], "xlsx")
+            .contains("Password-protected. Open with Excel")
+    );
+    assert!(told(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1], "doc").contains("can't open .doc files"));
+    assert!(told(b"PK\x03\x04 cut off", "pptx").contains("invalid PowerPoint file"));
+    assert!(told(&packed(&[("a.txt", "a")]), "docx").contains("Damaged"));
     assert!(is_office(Path::new("C:/a/Plan.DOCX")) && is_office(Path::new("old.xls")));
     assert!(!is_office(Path::new("notes.md")));
 }

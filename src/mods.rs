@@ -179,7 +179,7 @@ impl<'a> Reader<'a> {
         match object.keys().find(|key| !known.contains(&key.as_str())) {
             Some(key) => Err(reader.wrong(
                 key,
-                format!("is not a field Lattice knows. Use {}", known.join(", ")),
+                format!("is an unknown field. Use {}", known.join(", ")),
             )),
             None => Ok(reader),
         }
@@ -201,7 +201,7 @@ impl<'a> Reader<'a> {
         match self.object.get(field) {
             None => Ok(None),
             Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
-            Some(_) => Err(self.wrong(field, "needs to be some text")),
+            Some(_) => Err(self.wrong(field, "needs to be text")),
         }
     }
 
@@ -233,8 +233,8 @@ impl<'a> Reader<'a> {
                 .iter()
                 .map(|item| item.as_str().map(str::to_owned))
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| self.wrong(field, "needs to be a list of texts")),
-            Some(_) => Err(self.wrong(field, "needs to be a list of texts")),
+                .ok_or_else(|| self.wrong(field, "needs to be a list of strings")),
+            Some(_) => Err(self.wrong(field, "needs to be a list of strings")),
         }
     }
 
@@ -277,7 +277,7 @@ impl<'a> Reader<'a> {
         let program = parts
             .next()
             .filter(|program| !program.trim().is_empty())
-            .ok_or_else(|| self.wrong("run", "needs a list with the program first"))?;
+            .ok_or_else(|| self.wrong("run", "needs a list starting with the program name"))?;
         Ok(Run {
             program,
             args: parts.collect(),
@@ -806,7 +806,7 @@ fn sitter(seat: Reader) -> Result<Sitter, String> {
             .optional("agent")?
             .map(|agent| {
                 Agent::from_key(&agent)
-                    .ok_or_else(|| seat.wrong("agent", "is claude, codex or antigravity"))
+                    .ok_or_else(|| seat.wrong("agent", "needs to be claude, codex or antigravity"))
             })
             .transpose()?,
         model: seat.optional("model")?,
@@ -1015,7 +1015,7 @@ mod tests {
         for (text, told) in [
             ("{", "is not valid JSON"),
             ("{}", "name: is missing"),
-            (r#"{"nam": "x"}"#, "nam: is not a field"),
+            (r#"{"nam": "x"}"#, "nam: is an unknown field"),
             (r#"{"name": "x", "pages": {}}"#, "pages: needs to be a list"),
             (
                 r#"{"name": "x", "commands": [{"title": "a", "run": []}]}"#,
@@ -1142,7 +1142,7 @@ mod tests {
             ),
             (
                 r#"[{"head": {"agent": "cat"}}]"#,
-                "tables[0].head.agent: is claude",
+                "tables[0].head.agent: needs to be claude",
             ),
             (r#"[{"over": 1}]"#, "tables[0].over"),
         ] {

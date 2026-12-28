@@ -17,7 +17,7 @@ pub fn begin(
     home: &Path,
 ) -> Result<Connection, String> {
     if cut == Some(Cut::Nothing) {
-        return Err("There is nothing before this message to copy".to_owned());
+        return Err("Nothing earlier to copy".to_owned());
     }
     let id = session.id.clone();
     let folder = session.cwd.as_deref().map(wsl::shown).unwrap_or_default();
@@ -241,7 +241,7 @@ impl Protocol for Antigravity {
             return match self.before() {
                 Some(after) => self.fork(Some(after), out),
                 None => {
-                    let problem = "Antigravity does not find this message in its own history";
+                    let problem = "Message not found in Antigravity history";
                     end(None, Some(problem.to_owned()), out);
                 }
             };
@@ -250,7 +250,7 @@ impl Protocol for Antigravity {
         if let Some(problem) = antigravity::outdated(&message) {
             end(None, Some(problem), out);
         } else if able.is_null() {
-            let problem = "This version of Antigravity cannot copy a session";
+            let problem = "Your Antigravity version can't copy sessions";
             end(None, Some(problem.to_owned()), out);
         } else if self.message.is_some() {
             let asked = json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": []});
@@ -387,13 +387,13 @@ mod tests {
         let mut old = antigravity(None);
         assert_eq!(
             hears(&mut old, met(json!({}))).1,
-            gone("This version of Antigravity cannot copy a session")
+            gone("Your Antigravity version can't copy sessions")
         );
         let mut lost = antigravity(Some(("Never said", 0)));
         hears(&mut lost, met(json!({"fork": {}})));
         assert_eq!(
             hears(&mut lost, json!({"id": 2, "result": {}})).1,
-            gone("Antigravity does not find this message in its own history")
+            gone("Message not found in Antigravity history")
         );
     }
 }

@@ -143,10 +143,7 @@ impl Hub {
         sessions.retain(|session| !self.has_copies(&session.id));
         let alone = sessions.len();
         if alone < asked {
-            self.fail(
-                "Codex was not told about a session that it has more than one copy of",
-                cx,
-            );
+            self.fail("Codex wasn't told about a session with multiple copies", cx);
         }
         sessions.retain(|session| archives != Some(true) || !self.is_open(session, cx));
         if sessions.len() < alone {

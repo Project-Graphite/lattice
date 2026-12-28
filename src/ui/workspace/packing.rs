@@ -440,7 +440,7 @@ impl Workspace {
         }
         if ids.len() == self.spaces.len() && self.notes.read(cx).unsaved(cx) {
             self.say(
-                "Save your note first. Moving the last workspace closes this window".into(),
+                "Save your note first. Moving the last workspace closes the window".into(),
                 true,
                 cx,
             );
@@ -611,7 +611,7 @@ impl Workspace {
         {
             if view.read(cx).unsaved || !view.read(cx).comes_back(cx) {
                 self.say(
-                    "That window has this file open too, so save it here first".into(),
+                    "The file is also open in the other window, so save it here first".into(),
                     true,
                     cx,
                 );
@@ -862,7 +862,7 @@ impl Risks {
             self.note
                 .then(|| "Note has changes not saved to Strata.".to_owned()),
             self.unsent
-                .then(|| "Notes in a message box are not sent, and they are lost.".to_owned()),
+                .then(|| "Unsent notes in a message box will be lost.".to_owned()),
             (self.unkept > 0).then(|| {
                 format!(
                     "Unsaved edits in {} will be lost. No backup copy saved.",

@@ -601,7 +601,7 @@ impl SessionTab {
             })
         } else {
             let runs_on = self.is_running(cx) && self.job(cx).is_none() && self.still_runs(cx);
-            runs_on.then_some("Something the agent started still runs.")
+            runs_on.then_some("A task the agent started is still running.")
         }
     }
 
@@ -648,7 +648,7 @@ impl SessionTab {
 
     pub fn stays(&self, cx: &App) -> Option<String> {
         if self.composer.read(cx).has_notes() {
-            return Some("Your notes are kept in the message box of this session".to_owned());
+            return Some("Your notes are kept in the session's message box".to_owned());
         }
         let job = self
             .job(cx)
@@ -1598,7 +1598,7 @@ impl SessionTab {
                         .tooltip(match (&job, elsewhere) {
                             (Some(_), _) => "Open background session terminal",
                             (_, true) => {
-                                "Open this session in this tab too. Close it in the other place first, so only one of them writes to it"
+                                "Open the session in this tab too. Close it elsewhere first so only one writes to it"
                             }
                             _ => "Resume session here where you left off",
                         })

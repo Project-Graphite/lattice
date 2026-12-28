@@ -264,9 +264,7 @@ impl ChangesTab {
                             .collect()
                     });
                     this.patch = patch;
-                    this.problem = files
-                        .is_empty()
-                        .then(|| "There is nothing to show".to_owned());
+                    this.problem = files.is_empty().then(|| "Nothing to show".to_owned());
                     this.display(files, cx);
                 }
                 Err(problem) => this.problem = Some(problem),

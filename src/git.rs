@@ -504,7 +504,7 @@ pub fn since_commit(file: &Path) -> Result<String, String> {
     let root = file
         .parent()
         .and_then(root)
-        .ok_or_else(|| "This file is not in a Git repository".to_owned())?;
+        .ok_or_else(|| "File isn't in a Git repository".to_owned())?;
     let path = file
         .strip_prefix(&root)
         .map_err(|error| error.to_string())?
@@ -566,7 +566,7 @@ pub fn stage_files(root: &Path, files: &[FileChange]) -> Result<(), String> {
         stage(root, &paths(files))
     } else {
         Err(format!(
-            "Solve the conflicts that are still marked in {}",
+            "Resolve the remaining conflicts in {}",
             marked.join(", ")
         ))
     }
@@ -620,7 +620,7 @@ pub fn pull(root: &Path) -> Result<(), String> {
         .map(drop)
         .map_err(|problem| match status(root) {
             Ok(status) if status.ahead > 0 && status.behind > 0 => {
-                "Both sides have new commits. Look at the numbers, then press Pull again to choose how to combine them".to_owned()
+                "Both branches have new commits. Check the counts, then press Pull again to choose how to combine them".to_owned()
             }
             _ => problem,
         })

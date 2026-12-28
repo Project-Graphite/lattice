@@ -837,7 +837,7 @@ fn the_last_copy_of_a_deleted_file_stays(cx: &mut TestAppContext) {
     let target = screens(&workspace, cx)[1].clone();
     let refusals = [
         "d.txt can no longer be opened",
-        "That window has this file open too",
+        "The file is also open in the other window",
     ];
     for (tab, refusal) in tabs.into_iter().zip(refusals) {
         workspace.update_in(&mut window, |this, window, cx| {

@@ -1528,7 +1528,7 @@ impl Customise {
                     .child(v_flex()
                     .child(setting("Agent").map(|this| match agent {
                         Some(agent) => this.child(segments(&options, agent, cx, pick_agent)),
-                        None => this.child(offer("No agent is installed and turned on", cx)),
+                        None => this.child(offer("Install or turn on an agent to continue", cx)),
                     }))
                     .child(setting("What to change").child(segments(
                         &[

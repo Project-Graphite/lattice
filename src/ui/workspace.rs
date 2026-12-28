@@ -299,7 +299,7 @@ const COMMANDS: [(IconName, &dyn Action); 69] = [
 fn label(command: &dyn Action) -> &'static str {
     match command.name() {
         "lattice::SwitchFolder" => "Change folder",
-        "lattice::ImportGroups" => "Bring in VS Code's session groups",
+        "lattice::ImportGroups" => "Import VS Code session groups",
         name => SHORTCUTS
             .iter()
             .find(|shortcut| shortcut.action == name)
@@ -2498,7 +2498,7 @@ impl Workspace {
             }
             (Some(_), Some(session)) => self.ask_to_keep(id, session, window, cx),
             (Some(reason), None) => self.confirm(
-                ("Close this tab?", "Close it"),
+                ("Close tab?", "Close it"),
                 reason,
                 move |this, window, cx| this.drop_tab(id, window, cx),
                 window,
@@ -3255,11 +3255,8 @@ impl Workspace {
                     "Switch between the conversation and its terminal",
                     Box::new(TurnSession),
                 );
-                let copy: (IconName, _, Box<dyn Action>) = (
-                    IconName::GitFork,
-                    "Copy this session",
-                    Box::new(CopySession),
-                );
+                let copy: (IconName, _, Box<dyn Action>) =
+                    (IconName::GitFork, "Copy session", Box::new(CopySession));
                 let aside: (IconName, _, Box<dyn Action>) = (
                     IconName::MessageCircleQuestionMark,
                     "Ask a side question",

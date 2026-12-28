@@ -34,14 +34,9 @@ fn name_of(title: &str, is_taken: impl Fn(&str) -> bool) -> String {
 }
 
 pub fn copy_item(hub: &Entity<Hub>, id: String) -> PopupMenuItem {
-    entry(
-        hub,
-        "Copy this session",
-        IconName::GitFork,
-        move |hub, _, cx| {
-            hub.copy_session(&id, cx);
-        },
-    )
+    entry(hub, "Copy session", IconName::GitFork, move |hub, _, cx| {
+        hub.copy_session(&id, cx);
+    })
 }
 
 impl Hub {

@@ -201,7 +201,7 @@ impl SessionTab {
         let is_owned = self.has_taken_over();
         if !self.direct.picked.is_empty() && !message.takes_over && !is_owned {
             self.direct.picked.clear();
-            self.direct.failed = Some("Live conversations is off, so what you picked does not go with this message. Send it again to use the settings of the terminal".to_owned());
+            self.direct.failed = Some("Live conversations is off, so the selected settings won't apply. Send again to use the terminal's settings".to_owned());
             return cx.notify();
         }
         let told = match (&self.id, self.terminal.clone()) {
@@ -503,13 +503,9 @@ impl SessionTab {
                 _ => "Send",
             },
             hint: match () {
-                () if can_send_now => Some("Ctrl+Enter sends it right now"),
-                () if here && moves => {
-                    Some("Your message moves this session here from its terminal")
-                }
-                () if goes_on && !self.is_asleep(cx) => {
-                    Some("Your message continues this session here")
-                }
+                () if can_send_now => Some("Ctrl+Enter sends immediately"),
+                () if here && moves => Some("Sending moves the session here from its terminal"),
+                () if goes_on && !self.is_asleep(cx) => Some("Sending resumes the session here"),
                 () => None,
             },
             is_sending: self.sending || self.direct.is_moving(),
@@ -610,7 +606,7 @@ impl SessionTab {
                                     .child(if self.direct.plan.is_some() {
                                         format!("{agent} has a plan ready")
                                     } else {
-                                        format!("{agent} asks you something in its terminal")
+                                        format!("{agent} has a question in the terminal")
                                     }),
                             )
                     }))
@@ -638,7 +634,7 @@ impl SessionTab {
                         this.child(
                             div()
                                 .text_size(self.small())
-                                .child("Write your answer in the box below and send it"),
+                                .child("Type your answer below and send it"),
                         )
                     })
                     .child(
@@ -664,9 +660,9 @@ impl SessionTab {
         let agent = self.agent.map_or("The agent", Agent::name);
         let notice = self.direct.notice?;
         let words = match notice {
-            Notice::Lost => "The terminal holds a message with a picture or a long paste that you have not sent. Moving the session here loses it".to_owned(),
-            Notice::Unsent => "The terminal holds a message with a picture or a long paste that you have not sent. Send or clear it first".to_owned(),
-            Notice::Background => format!("{agent} still runs a command in the background of its terminal. Moving the session here stops it"),
+            Notice::Lost => "The terminal has an unsent message with a picture or a long paste. Moving the session here discards it".to_owned(),
+            Notice::Unsent => "The terminal has an unsent message with a picture or a long paste. Send or clear it first".to_owned(),
+            Notice::Background => format!("{agent} is running a command in the background of its terminal. Moving the session here stops it"),
         };
         let anyway = (notice != Notice::Unsent).then(|| {
             Button::new("anyway")
@@ -742,14 +738,14 @@ impl SessionTab {
                         )
                     })
                     .child(
-                        tool(("change", number), IconName::SquarePen, "Change it").on_click(
+                        tool(("change", number), IconName::SquarePen, "Edit").on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.change_waiting(number, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        tool(("unsay", number), IconName::Close, "Do not send it").on_click(
+                        tool(("unsay", number), IconName::Close, "Cancel send").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(id) = &this.id {
                                     this.hub.update(cx, |hub, cx| hub.unsay(id, number, cx));
@@ -777,7 +773,7 @@ impl SessionTab {
         rows.extend(queued.map(|(id, preview)| {
             let id = *id;
             waiting(IconName::Clock, preview.clone()).child(
-                tool(("unqueue", id), IconName::Close, "Do not send it").on_click(cx.listener(
+                tool(("unqueue", id), IconName::Close, "Cancel send").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.hub.update(cx, |hub, cx| {
                             hub.tell_beacon(Request::CancelPrompt { id }, cx);
@@ -787,7 +783,7 @@ impl SessionTab {
             )
         }));
         rows.extend(beacon.and_then(|beacon| beacon.undelivered).map(|reason| {
-            let words = format!("Your last message did not arrive. {reason}");
+            let words = format!("Your last message wasn't delivered. {reason}");
             self.bar("undelivered", IconName::TriangleAlert, ink.danger, words)
         }));
         rows.extend(self.around(cx));
@@ -815,14 +811,14 @@ impl SessionTab {
                             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
                     )
                     .child(
-                        Button::new("now").label("Stop and open it").on_click(
+                        Button::new("now").label("Stop and open terminal").on_click(
                             cx.listener(|this, _, window, cx| this.stop_turn(window, cx)),
                         ),
                     ),
             );
         }
         rows.extend(self.direct.failed.clone().map(|problem| {
-            let again = [("change-it", "Change it"), ("send-again", "Send it again")];
+            let again = [("change-it", "Edit"), ("send-again", "Resend")];
             let again = again.map(|(id, label)| {
                 let say_again = cx.listener(move |this, _, window, cx| {
                     this.say_again(id == "send-again", window, cx);
@@ -831,14 +827,12 @@ impl SessionTab {
             });
             self.bar("failed", IconName::TriangleAlert, ink.danger, problem)
                 .when(self.sends_again(cx), |this| this.children(again))
-                .child(
-                    tool("seen", IconName::Close, "Hide this").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.direct.failed = None;
-                            cx.notify();
-                        },
-                    )),
-                )
+                .child(tool("seen", IconName::Close, "Hide").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.direct.failed = None;
+                        cx.notify();
+                    },
+                )))
         }));
         rows
     }
@@ -890,7 +884,7 @@ impl SessionTab {
         (all > 0).then(|| {
             h_flex()
                 .id("tasks")
-                .pressable("Its steps", ink)
+                .pressable("Steps", ink)
                 .flex_shrink_0()
                 .gap_1p5()
                 .cursor_pointer()
@@ -987,7 +981,7 @@ impl SessionTab {
                     .children(at_work.map(motion::working))
                     .child(div().min_w_0().truncate().child(words))
                     .when(self.is_asleep(cx), |this| {
-                        this.pressable("Wake this session", ink)
+                        this.pressable("Wake session", ink)
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
                     }),
@@ -1003,7 +997,7 @@ impl SessionTab {
             }))
             .children(self.fill(cx).map(|fill| {
                 context::mark(fill, "status-context", cx)
-                    .pressable("What fills the context", ink)
+                    .pressable("Context usage", ink)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.turn_glance(Glance::Context, cx);

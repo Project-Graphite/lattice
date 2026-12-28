@@ -248,7 +248,7 @@ impl Language {
             return;
         };
         let Some(first) = places.first() else {
-            return self.say("Nothing was found to show here", cx);
+            return self.say("No results", cx);
         };
         let (editor, mark) = opened(&first.spot.path, &texts, window, cx);
         let (hub, folder) = (self.hub.clone(), self.folder.clone().unwrap_or_default());

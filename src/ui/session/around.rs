@@ -101,7 +101,7 @@ impl SessionTab {
 
     fn hide(&self, id: impl Into<ElementId>, words: &str, cx: &mut Context<Self>) -> Button {
         let words = words.to_owned();
-        tool(id, IconName::Close, "Hide this").on_click(cx.listener(move |this, _, _, cx| {
+        tool(id, IconName::Close, "Hide").on_click(cx.listener(move |this, _, _, cx| {
             this.hub.update(cx, |hub, cx| {
                 hub.state.hidden_notices.insert(words.clone());
                 hub.save_state(cx);

@@ -305,7 +305,7 @@ impl Workspace {
                 })
                 .separator()
                 .item(if below {
-                    let label = "Move up with the tabs";
+                    let label = "Move to the top";
                     item(label, IconName::ArrowUp, |this, id, window, cx| {
                         this.move_to_pane(id, this.editor_pane(), window, cx);
                     })

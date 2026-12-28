@@ -841,7 +841,7 @@ impl FileTab {
     fn has_kept(&self, kept: io::Result<()>, cx: &mut Context<Self>) -> bool {
         if let Err(error) = &kept {
             self.fail(
-                format!("Could not keep a copy of your unsaved text: {error}"),
+                format!("Couldn't save a copy of your unsaved edits: {error}"),
                 cx,
             );
         }
@@ -863,7 +863,7 @@ impl FileTab {
             self.keep_draft_now(cx);
             let name = files::name(&self.path);
             return self.fail(
-                format!("{name} was not saved, your text is kept: {problem}"),
+                format!("Couldn't save {name}, your text is kept: {problem}"),
                 cx,
             );
         }
@@ -995,7 +995,7 @@ impl FileTab {
                     cx.emit(FileEvent::Changed);
                 }
                 Ok(None) if by == By::Hand && again != Some(By::Hand) => {
-                    this.fail(format!("Not saved: something else changed {name}"), cx);
+                    this.fail(format!("Not saved: {name} changed on disk"), cx);
                 }
                 Ok(None) => {}
                 Err(error) => this.fail(format!("Not saved: {error}"), cx),
@@ -1009,7 +1009,10 @@ impl FileTab {
 
     fn reopen_as(&mut self, encoding: Encoding, window: &mut Window, cx: &mut Context<Self>) {
         if self.unsaved {
-            return self.fail("Save or undo your changes before reading it again", cx);
+            return self.fail(
+                "Save or undo your changes before reopening with another encoding",
+                cx,
+            );
         }
         let Some(stamp) = self.code().map(|code| code.stamp) else {
             return;
@@ -1109,7 +1112,7 @@ impl FileTab {
             .child(self.crumbs(cx))
             .when(self.unsaved || self.gone, |this| {
                 let state = if self.gone {
-                    "Deleted from the disk"
+                    "Deleted on disk"
                 } else {
                     "Not saved"
                 };
@@ -1161,12 +1164,8 @@ impl FileTab {
                     .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
             )
             .child(
-                tool(
-                    "usual-app",
-                    IconName::ExternalLink,
-                    "Open with its usual app",
-                )
-                .on_click(move |_, _, cx| cx.open_with_system(&usual)),
+                tool("usual-app", IconName::ExternalLink, "Open in default app")
+                    .on_click(move |_, _, cx| cx.open_with_system(&usual)),
             )
             .when(self.code().is_some(), |this| this.child(self.options(cx)))
     }
@@ -1186,18 +1185,18 @@ impl FileTab {
                     .text_size(px(12.5))
                     .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
                     .child(div().flex_1().child(
-                        "Something else changed this file. On the left is the file, on the right yours.",
+                        "This file changed on disk. The disk version is on the left, yours on the right.",
                     ))
                     .child(
                         button("ask-about-both", "Ask an agent")
                             .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
                     )
                     .child(
-                        button("theirs", "Load the new version")
+                        button("theirs", "Load from disk")
                             .on_click(cx.listener(|this, _, window, cx| this.take_theirs(window, cx))),
                     )
                     .child(
-                        button("mine", "Save mine over it")
+                        button("mine", "Overwrite with mine")
                             .danger()
                             .on_click(cx.listener(|this, _, window, cx| this.keep_mine(window, cx))),
                     ),

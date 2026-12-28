@@ -92,7 +92,7 @@ pub fn window(window: isize) -> io::Result<Vec<u8>> {
         let drawn = PrintWindow(window, canvas, PW_RENDERFULLCONTENT);
         SelectObject(canvas, before);
         let found = match drawn {
-            0 => Err(io::Error::other("The page could not be drawn")),
+            0 => Err(io::Error::other("Couldn't draw page")),
             _ => pixels(screen, bitmap, width, height),
         };
         DeleteObject(bitmap);

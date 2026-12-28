@@ -294,7 +294,7 @@ fn broken(file: &Path, from: &str) -> Row {
         key: file.to_string_lossy().into_owned(),
         name: files::name(file),
         from: from.to_owned(),
-        state: Some("Has a mistake in it".to_owned()),
+        state: Some("Invalid file".to_owned()),
         file: Some(file.to_owned()),
         ..Row::default()
     }
@@ -352,7 +352,7 @@ fn seen(path: &Path) -> Result<String, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(problem) if problem.kind() == ErrorKind::NotFound => Ok(String::new()),
-        Err(problem) => Err(format!("{} could not be read: {problem}", path.display())),
+        Err(problem) => Err(format!("Couldn't read {}: {problem}", path.display())),
     }
 }
 
@@ -367,8 +367,8 @@ fn change(
     if known["seen"].as_u64() != Some(hashed(&text)) {
         return Err(changed);
     }
-    let next = edit(&text).map_err(|problem| format!("{named} stays as it is: {problem}"))?;
-    commented::value(&next).map_err(|problem| format!("{named} stays as it is: {problem}"))?;
+    let next = edit(&text).map_err(|problem| format!("{named} was left unchanged: {problem}"))?;
+    commented::value(&next).map_err(|problem| format!("{named} was left unchanged: {problem}"))?;
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|problem| problem.to_string())?;
     }
@@ -510,7 +510,7 @@ impl Place {
         match wsl::split(&self.folder) {
             Some((distro, _)) => wsl::home_of(&distro)
                 .map(|(_, home)| home)
-                .ok_or_else(|| format!("{distro} could not be read. Is it running?")),
+                .ok_or_else(|| format!("Couldn't read {distro}. Is it running?")),
             None => Ok(self.home.clone()),
         }
     }
@@ -671,7 +671,7 @@ pub mod tests {
         assert_eq!(seen(&path).unwrap(), "{\"sandbox\": false} // mine");
         fs::write(&path, "{\"sandbox\": ").unwrap();
         let problem = change(&path, &known("{\"sandbox\": "), sandbox).unwrap_err();
-        assert!(problem.contains("stays as it is"), "{problem}");
+        assert!(problem.contains("was left unchanged"), "{problem}");
         assert_eq!(seen(&path).unwrap(), "{\"sandbox\": ");
         fs::remove_dir_all(folder).unwrap();
     }
@@ -687,10 +687,7 @@ pub mod tests {
         };
         for agent in [Agent::Claude, Agent::Antigravity] {
             let problem = read(&place(agent)).unwrap_err();
-            assert!(
-                problem.starts_with("Nowhere could not be read"),
-                "{problem}"
-            );
+            assert!(problem.starts_with("Couldn't read Nowhere"), "{problem}");
         }
     }
 

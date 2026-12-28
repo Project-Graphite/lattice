@@ -72,9 +72,7 @@ impl Protocol for Claude {
                     answered(answer.to_owned(), out);
                 }
                 let is_cut = said["unfinished"] == true;
-                out.tell(Event::Gone(
-                    is_cut.then(|| "The answer was cut off".to_owned()),
-                ));
+                out.tell(Event::Gone(is_cut.then(|| "Answer cut off".to_owned())));
             }
             Some("result") if message["is_error"] == true => {
                 let problem = message["errors"][0].as_str().or(message["result"].as_str());
@@ -227,7 +225,7 @@ mod tests {
         let told = hears(&mut claude, reply(json!({"response": "The left one"})));
         assert_eq!(told.1, [wrote("The left one"), Event::Gone(None)]);
         let cut = json!({"response": "The", "unfinished": true});
-        let problem = Event::Gone(Some("The answer was cut off".to_owned()));
+        let problem = Event::Gone(Some("Answer cut off".to_owned()));
         assert_eq!(hears(&mut claude, reply(cut)).1, [wrote("The"), problem]);
         let failed = json!({"type": "result", "is_error": true, "errors": ["No conversation"]});
         assert_eq!(

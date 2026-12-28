@@ -40,7 +40,7 @@ pub fn folder(folder: &Path) -> Watch {
     Watch {
         changes,
         stop: watching
-            .map_err(|error| eprintln!("A folder is not watched: {error}"))
+            .map_err(|error| eprintln!("Folder not watched: {error}"))
             .ok(),
     }
 }

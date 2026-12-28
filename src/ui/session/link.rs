@@ -1569,7 +1569,7 @@ impl SessionTab {
         if is_ending {
             let agent = self.agent.map_or("The agent", Agent::name);
             self.direct.failed = Some(format!(
-                "{agent} is still ending in its terminal. Try again in a moment"
+                "{agent} is still closing in its terminal. Try again shortly"
             ));
             cx.notify();
         }
@@ -2659,7 +2659,7 @@ pub(super) mod tests {
         wire.say(&mut told, [Event::StillRuns(1), Event::Over(Ending::Done)]);
         assert_eq!(
             closing_stops(&mut told),
-            Some("Something the agent started still runs.")
+            Some("A task the agent started is still running.")
         );
         wire.say(&mut told, [Event::Session("other".to_owned())]);
         assert_eq!(closing_stops(&mut told), None);
@@ -2966,7 +2966,7 @@ pub(super) mod tests {
                 tab.direct.ending = Some(std::process::id());
                 tab.resume(window, cx);
                 let failed = tab.direct.failed.as_ref().unwrap();
-                assert!(tab.terminal.is_none() && failed.contains("still ending"));
+                assert!(tab.terminal.is_none() && failed.contains("still closing"));
             });
         });
         drop(wire);

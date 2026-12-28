@@ -515,13 +515,13 @@ impl SessionTab {
         };
         match (is_known, self.goes_on_behind(step, cx)) {
             _ if step.is_helper() => None,
-            (true, true) => Some("Nothing printed yet"),
+            (true, true) => Some("No output yet"),
             (true, false) => Some("No output"),
             _ => self
                 .work
                 ._logs
                 .is_none()
-                .then_some("Its output can't be read here"),
+                .then_some("Output unavailable here"),
         }
     }
 
@@ -815,10 +815,10 @@ mod tests {
                 .commands(cx)
                 .into_iter()
                 .map(|step| tab.silence_of(step, cx));
-            let unread = "Its output can't be read here";
+            let unread = "Output unavailable here";
             assert_eq!(
                 silence.collect::<Vec<_>>(),
-                [Some("Nothing printed yet"), Some(unread)]
+                [Some("No output yet"), Some(unread)]
             );
         });
         told.until(|cx| {
