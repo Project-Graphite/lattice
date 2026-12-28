@@ -46,10 +46,42 @@ pub fn form(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let fields = fields.iter().map(|&field| (field, String::new()));
+    filled(title, fields.collect(), ok, hint, then, window, cx);
+}
+
+pub fn name(
+    (title, ok): (&'static str, &'static str),
+    now: String,
+    named: impl Fn(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let then = move |mut typed: Vec<String>, window: &mut Window, cx: &mut App| {
+        named(typed.remove(0), window, cx);
+        true
+    };
+    let fields = vec![("Name", now)];
+    filled(title, fields, ok, |_| None, then, window, cx);
+}
+
+fn filled(
+    title: &'static str,
+    fields: Vec<(&'static str, String)>,
+    ok: &'static str,
+    hint: impl Fn(&[String]) -> Option<String> + 'static,
+    then: impl Fn(Vec<String>, &mut Window, &mut App) -> bool + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let fields = fields
-        .iter()
-        .map(|&placeholder| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.to_owned()))
+        .into_iter()
+        .map(|(placeholder, now)| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder.to_owned())
+                    .default_value(now)
+            })
         })
         .collect::<Vec<_>>();
     let first = fields.first().cloned();

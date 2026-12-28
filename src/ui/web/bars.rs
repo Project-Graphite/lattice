@@ -1,4 +1,4 @@
-use super::{Download, START, WebTab};
+use super::{Download, START, WebEvent, WebTab};
 use crate::browsers::is_web;
 use crate::engine::{self, TAKES_PICTURES};
 use crate::theme::ink;
@@ -101,9 +101,9 @@ impl WebTab {
         tool("web-more", IconName::EllipsisVertical, "Page tools").dropdown_menu_with_anchor(
             Anchor::TopRight,
             move |menu, _, cx| {
-                let (blank, has_tools) = {
+                let (blank, has_tools, can_duplicate) = {
                     let tab = this.read(cx);
-                    (tab.view.is_none(), tab.has_tools())
+                    (tab.view.is_none(), tab.has_tools(), tab.driven.is_none())
                 };
                 let zoomed = this.clone();
                 menu.item(
@@ -148,6 +148,11 @@ impl WebTab {
                     .disabled(blank),
                 )
                 .separator()
+                .when(can_duplicate, |menu| {
+                    menu.item(entry(&this, "Duplicate", IconName::Copy, |_, _, cx| {
+                        cx.emit(WebEvent::Duplicate);
+                    }))
+                })
                 .item(entry(
                     &this,
                     "New private tab",

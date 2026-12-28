@@ -114,6 +114,7 @@ pub enum WebEvent {
     Changed,
     Key(String),
     Window(String),
+    Duplicate,
 }
 
 enum Download {

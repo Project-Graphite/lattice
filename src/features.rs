@@ -111,6 +111,18 @@ pub const FEATURES: &[Feature] = &[
         ..PLAIN
     },
     Feature {
+        id: "tab-groups",
+        name: "Tab groups",
+        about: "Group tabs under a name and colour, fold them into one, or show them side by side.",
+        icon: IconName::Group,
+        actions: &[
+            "lattice::NewTabGroup",
+            "lattice::SideBySide",
+            "lattice::Ungroup",
+        ],
+        ..PLAIN
+    },
+    Feature {
         id: "groups",
         name: "Groups",
         about: "Group sessions, terminals, files and pages to open them together.",

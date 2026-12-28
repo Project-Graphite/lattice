@@ -87,7 +87,7 @@ impl Workspace {
             }));
             let at = self.space_of(own).unwrap_or(self.shown);
             let known = self.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
-            let id = self.within(at, |this| this.place(open, None, window, cx));
+            let id = self.within(at, |this| this.place_for(own, open, window, cx));
             let id = id.ok_or("Web pages are switched off in Lattice")?;
             if let Some(View::Web(page)) = self.view(id).filter(|_| !known.contains(&id)) {
                 page.update(cx, |page, _| page.belong_to(session.entity_id()));

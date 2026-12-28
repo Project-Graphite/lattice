@@ -163,7 +163,12 @@ impl Hub {
         }
     }
 
-    fn create_group(&mut self, name: &str, members: Vec<Member>, cx: &mut Context<Self>) -> u64 {
+    pub fn create_group(
+        &mut self,
+        name: &str,
+        members: Vec<Member>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let space = self.screens.front().map(|screen| screen.saved.current);
         let space = space.map(|space| lead(&self.scopes, space));
         let id = self.change_groups(

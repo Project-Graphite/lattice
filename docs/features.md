@@ -67,11 +67,14 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Try something quickly.** **New scratch workspace** creates an empty folder in `Scratch` in your user folder.
 - **Everything is a tab.** Sessions, terminals, files, diffs, web pages and usage share one strip. Pin tabs, reopen closed ones with `Ctrl+Shift+T`, and go back and forward with `Alt+Left` and `Alt+Right`.
 - **Previews reuse one tab.** Files, diffs and links you only look at share a tab with an italic title until you edit or double-click it.
+- **Tab groups.** Right-click a tab, or tabs selected with `Ctrl` or `Shift` and a click, and choose **New tab group…**. Give it a name and colour, then drag tabs in and out. Click its label to fold it into one tab. Its menu can also move, duplicate or close the whole group.
+- **Side by side.** A tab group can show up to four of its tabs at once, such as a web page beside its code. Choose **Side by side** in the menu of its label. In a tall window they stand one above the other.
+- **Duplicate a tab.** Web pages, terminals, diffs and file histories open a second time with **Duplicate** in the tab's menu.
 - **Split panes.** Drag a tab to the edge of a pane to split it, or to the middle to move it there.
 - **Drag between windows.** Pull a tab, session, file or workspace out to open it in its own window. Whatever runs in it keeps running.
 - **Tall windows.** On an upright monitor the side panels move below your work, panes stack, and a board sits above its conversation. Everything goes back when the window is wide again. **Settings > Look > Window layout** can keep it wide or tall.
 - **Layouts.** Save several arrangements of panes and panels per workspace and switch with `Ctrl+Alt+L`.
-- **Groups.** Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Import VS Code session groups** copies the ones from Claude Code's panel.
+- **Groups.** These are lists in the side panel, not in the tab strip, and they stay after their tabs close. **Save to Groups** in a tab group's menu makes one. Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Import VS Code session groups** copies the ones from Claude Code's panel.
 - **Side bar.** Drag icons to the top, bottom, left or right, or hide the ones you don't use. **Reset the layout** restores the default.
 
 ## Terminals

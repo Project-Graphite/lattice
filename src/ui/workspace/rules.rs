@@ -52,6 +52,14 @@ impl Sort {
         }
     }
 
+    pub fn is_akin(self, other: Self) -> bool {
+        self.kin().is_some() && self.kin() == other.kin()
+    }
+
+    pub fn is_looked_at(self) -> bool {
+        matches!(self.kin(), Some(Kin::Documents | Kin::Pages))
+    }
+
     fn glanced(self) -> bool {
         matches!(
             self,

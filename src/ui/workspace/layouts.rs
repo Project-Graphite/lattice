@@ -264,15 +264,20 @@ impl Workspace {
             .find(|&tab| elsewhere(tab))
     }
 
-    pub(super) fn bring(&mut self, tab: u64, pane: u64) -> Option<String> {
-        let from = self.space_of(tab)?;
-        self.within(from, |this| {
-            if let Some(left) = this.detach(tab) {
-                this.tidy(left);
-            }
-        });
-        self.entry_mut(tab).preview = false;
-        self.pane_mut(pane).tabs.push(tab);
+    pub(super) fn bring(&mut self, what: u64, pane: u64) -> Option<String> {
+        let from = self.space_of(what)?;
+        let lifted = self.within(from, |this| {
+            let (left, lifted) = this.detach(what)?;
+            this.tidy(left);
+            Some(lifted)
+        })?;
+        for &tab in &lifted.tabs {
+            self.entry_mut(tab).preview = false;
+        }
+        let known = self.pane_mut(pane);
+        let active = known.active;
+        known.put(lifted, None);
+        known.active = active;
         Some(self.spaces[from].name())
     }
 

@@ -40,7 +40,7 @@ impl Render for DraggedSpace {
     }
 }
 
-fn spot(colour: Option<Hsla>) -> Div {
+pub(super) fn spot(colour: Option<Hsla>) -> Div {
     div()
         .size(px(9.))
         .flex_shrink_0()
@@ -48,34 +48,38 @@ fn spot(colour: Option<Hsla>) -> Div {
         .when_some(colour, |spot, colour| spot.bg(colour))
 }
 
-fn colours(
+pub(super) fn painted(name: impl Into<SharedString>, colour: Option<Accent>) -> PopupMenuItem {
+    let name = name.into();
+    let shown = name.clone();
+    PopupMenuItem::element(move |_, cx| {
+        h_flex()
+            .gap_2()
+            .child(spot(colour.and_then(|colour| marked(colour, cx))))
+            .child(shown.clone())
+    })
+    .accessibility_label(name)
+}
+
+pub(super) fn colours(
     menu: PopupMenu,
-    id: u64,
     now: Option<Accent>,
-    this: &WeakEntity<Workspace>,
+    has_none: bool,
+    colour: impl Fn(Option<Accent>, &mut Window, &mut App) + Clone + 'static,
 ) -> PopupMenu {
     let named = Accent::CHOICES
         .into_iter()
         .filter(|(_, colour)| *colour != Accent::OfTheTheme)
         .map(|(name, colour)| (name, Some(colour)));
-    [("None", None)]
+    has_none
+        .then_some(("None", None))
         .into_iter()
         .chain(named)
-        .fold(menu, |menu, (name, colour)| {
-            let this = this.clone();
+        .fold(menu, |menu, (name, choice)| {
+            let colour = colour.clone();
             menu.item(
-                PopupMenuItem::element(move |_, cx| {
-                    h_flex()
-                        .gap_2()
-                        .child(spot(colour.and_then(|colour| marked(colour, cx))))
-                        .child(name)
-                })
-                .accessibility_label(name)
-                .checked(colour == now)
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.colour_space(id, colour, cx))
-                        .ok();
-                }),
+                painted(name, choice)
+                    .checked(choice == now)
+                    .on_click(move |_, window, cx| colour(choice, window, cx)),
             )
         })
 }
@@ -394,7 +398,13 @@ impl Workspace {
                     "Colour",
                     window,
                     cx,
-                    move |menu, _, _| colours(menu, id, colour, &this),
+                    move |menu, _, _| {
+                        let this = this.clone();
+                        colours(menu, colour, true, move |colour, _, cx| {
+                            this.update(cx, |this, cx| this.colour_space(id, colour, cx))
+                                .ok();
+                        })
+                    },
                 );
             }
             menu = menu.separator();

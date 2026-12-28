@@ -109,7 +109,7 @@ use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
 use crate::scopes::{Scope, Sight};
 use crate::scripts::Script;
-use crate::settings::{self, Settings, Shared, State};
+use crate::settings::{self, Settings, Shared, State, TabGroup};
 use crate::setup::{Kind, Place};
 use crate::shared_mods::Brought;
 use crate::system;
@@ -272,6 +272,11 @@ pub enum Open {
     Restore {
         path: PathBuf,
         text: String,
+    },
+    Closed {
+        tabs: Vec<(u64, Open)>,
+        group: TabGroup<u64>,
+        whole: bool,
     },
 }
 

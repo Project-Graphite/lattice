@@ -772,6 +772,38 @@ pub struct SavedPane {
     pub active: usize,
     pub preview: Vec<usize>,
     pub pinned: Vec<usize>,
+    pub groups: Vec<TabGroup<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabGroup<L> {
+    #[serde(skip)]
+    pub id: u64,
+    pub tabs: Vec<L>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub colour: Accent,
+    #[serde(default)]
+    pub folded: bool,
+    #[serde(default)]
+    pub side: Option<Tree<L>>,
+}
+
+impl<L> TabGroup<L> {
+    pub fn keep<M>(&self, map: impl Fn(&L) -> Option<M>) -> Option<TabGroup<M>> {
+        let tabs = self.tabs.iter().filter_map(&map).collect::<Vec<_>>();
+        let side = self.side.as_ref();
+        let side = side.and_then(|side| side.filter_map(&mut |tab| map(tab)));
+        (!tabs.is_empty()).then(|| TabGroup {
+            id: self.id,
+            tabs,
+            name: self.name.clone(),
+            colour: self.colour,
+            folded: self.folded,
+            side: side.filter(|side| matches!(side, Tree::Split { .. })),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use crate::docks::Area;
 use crate::files;
 use crate::panes::Tree;
 use crate::scopes::{homes, lead};
-use crate::settings::{SavedPane, SavedTab, WindowPlace};
+use crate::settings::{SavedPane, SavedTab, TabGroup, WindowPlace};
 use crate::ui::changes::What;
 use crate::ui::parts::plural;
 use crate::ui::session::SessionTab;
@@ -32,6 +32,7 @@ pub struct PackedPane {
     pub active: usize,
     pub preview: Vec<usize>,
     pub pinned: Vec<usize>,
+    pub groups: Vec<TabGroup<usize>>,
 }
 
 pub struct Packed {
@@ -47,6 +48,7 @@ impl From<SavedPane> for PackedPane {
             active: saved.active,
             preview: saved.preview,
             pinned: saved.pinned,
+            groups: saved.groups,
         }
     }
 }
@@ -147,9 +149,11 @@ impl View {
 impl Workspace {
     fn packed_pane(&self, pane: &Pane, cx: &App) -> PackedPane {
         let mut packed = PackedPane::default();
+        let mut kept = Vec::new();
         for &id in &pane.tabs {
             let tab = self.entry(id);
             if let Some(parcel) = tab.view.parcel(id, cx) {
+                kept.push(id);
                 packed.tabs.push(parcel);
                 if pane.active == Some(id) {
                     packed.active = packed.tabs.len();
@@ -162,6 +166,7 @@ impl Workspace {
                 }
             }
         }
+        packed.groups = pane.groups_among(&kept);
         packed
     }
 
@@ -454,9 +459,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn has_only(&self, tab: u64) -> bool {
-        self.tabs.len() == 1
-            && self.tabs[0].id == tab
+    pub(super) fn has_only(&self, what: u64) -> bool {
+        let members = self.members(what);
+        !self.tabs.is_empty()
+            && self.tabs.iter().all(|tab| members.contains(&tab.id))
             && self.spaces.len() == 1
             && self.spaces[0].arranged
     }
@@ -488,9 +494,9 @@ impl Workspace {
             let space = self.layout_for(id, cx);
             self.stopping_downloads(
                 "Move tab?",
-                vec![id],
+                self.members(id),
                 move |this, window, cx| {
-                    if let Some(tab) = this.lift_tab(id, window, cx) {
+                    if let Some(tab) = this.lift_tabs(id, window, cx) {
                         this.send_tab(space.clone(), tab, place.clone(), window, cx);
                     }
                 },
@@ -512,7 +518,7 @@ impl Workspace {
         let made = self
             .place(open, Some(self.focused), window, cx)
             .and_then(|id| {
-                let tab = self.packed_tab(id, cx);
+                let tab = self.packed_tabs(id, cx);
                 let space = self.layout_for(id, cx);
                 self.retire(id, window, cx);
                 Some((space, tab?))
@@ -538,11 +544,12 @@ impl Workspace {
         self.send_away(vec![packed], current, place, window, cx);
     }
 
-    fn layout_for(&self, tab: u64, cx: &mut Context<Self>) -> SavedSpace {
+    fn layout_for(&self, what: u64, cx: &mut Context<Self>) -> SavedSpace {
         let hub = self.hub.read(cx);
-        let here = self.space_of(tab).unwrap_or(self.shown);
+        let here = self.space_of(what).unwrap_or(self.shown);
         let mut parent = lead(&hub.scopes, self.spaces[here].id);
-        if let Some(session) = self.session_in(tab, cx) {
+        let mut members = self.members(what).into_iter();
+        if let Some(session) = members.find_map(|tab| self.session_in(tab, cx)) {
             let homes = homes(&hub.scopes, &session, hub.cwd_of(&session));
             if !homes.is_empty() && !homes.contains(&parent) {
                 parent = homes[0];
@@ -589,7 +596,7 @@ impl Workspace {
     ) {
         self.stopping_downloads(
             "Move tab?",
-            vec![id],
+            self.members(id),
             move |this, window, cx| this.give_tab(id, &target, aim, window, cx),
             window,
             cx,
@@ -607,7 +614,10 @@ impl Workspace {
         if !self.is_there(target, cx) {
             return;
         }
-        if let Some(View::File(view)) = self.view(id)
+        if let Some(name) = self.is_open_there(id, target, cx) {
+            let said = format!("That window has {name} open too, so close it in one of them first");
+            self.say(said.into(), true, cx);
+        } else if let Some(View::File(view)) = self.view(id)
             && let Some(other) = target.workspace.upgrade()
             && let Some(twin) = other.read(cx).file_tab(&view.read(cx).path, cx)
         {
@@ -627,7 +637,7 @@ impl Workspace {
                 other.activate(Some(twin), window, cx);
                 bring_forward(window, cx);
             });
-        } else if let Some(tab) = self.lift_tab(id, window, cx) {
+        } else if let Some(tab) = self.lift_tabs(id, window, cx) {
             target.update(cx, move |other, window, cx| {
                 other.take_tab(tab, aim, window, cx);
                 bring_forward(window, cx);
@@ -635,24 +645,51 @@ impl Workspace {
         }
     }
 
-    fn packed_tab(&mut self, id: u64, cx: &mut Context<Self>) -> Option<PackedPane> {
-        let tab = self.tabs.iter().find(|tab| tab.id == id)?;
-        let packed = PackedPane {
-            tabs: vec![tab.view.parcel(id, cx)?],
-            active: 1,
-            preview: Vec::new(),
-            pinned: tab.pinned.then_some(0).into_iter().collect(),
-        };
-        self.hands_over(&[id], cx).then_some(packed)
+    fn is_open_there(&self, what: u64, target: &Screen, cx: &App) -> Option<String> {
+        let group = self.tab_group(what)?;
+        let other = target.workspace.upgrade()?;
+        group.tabs.iter().find_map(|&tab| {
+            let path = &self.entry(tab).view.file(cx)?.path;
+            other.read(cx).file_tab(path, cx)?;
+            Some(files::name(path))
+        })
     }
 
-    fn lift_tab(
+    fn carried(&self, what: u64, cx: &App) -> Vec<u64> {
+        let mut tabs = self.members(what);
+        tabs.retain(|&id| {
+            let tab = self.tabs.iter().find(|tab| tab.id == id);
+            tab.is_some_and(|tab| tab.view.parcel(id, cx).is_some())
+        });
+        tabs
+    }
+
+    fn packed_tabs(&mut self, what: u64, cx: &mut Context<Self>) -> Option<PackedPane> {
+        let tabs = self.carried(what, cx);
+        let front = self
+            .front(what)
+            .filter(|front| tabs.contains(front))
+            .or(tabs.first().copied())?;
+        let pane = Pane {
+            groups: self.tab_group(what).cloned().into_iter().collect(),
+            tabs: tabs.clone(),
+            active: Some(front),
+            ..Pane::default()
+        };
+        let packed = PackedPane {
+            preview: Vec::new(),
+            ..self.packed_pane(&pane, cx)
+        };
+        self.hands_over(&tabs, cx).then_some(packed)
+    }
+
+    fn lift_tabs(
         &mut self,
         id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PackedPane> {
-        let packed = self.packed_tab(id, cx)?;
+        let packed = self.packed_tabs(id, cx)?;
         self.let_go_of(id, window, cx);
         Some(packed)
     }
@@ -662,11 +699,14 @@ impl Workspace {
             return;
         };
         self.release_pages(cx);
-        let last = self.has_only(id);
+        let gone = self.carried(id, cx);
+        let last = self.has_only(id) && gone.len() == self.tabs.len();
         self.gone = last && !self.notes.read(cx).unsaved(cx);
         self.within(at, |this| {
             let pane = this.holder(id);
-            this.retire(id, window, cx);
+            for tab in gone {
+                this.retire(tab, window, cx);
+            }
             if let Some(pane) = pane {
                 this.tidy(pane);
             }
@@ -702,7 +742,15 @@ impl Workspace {
         self.tidy(pane);
         let id = self.pane(pane).active;
         if let Some(id) = id {
-            self.claim(id, cx);
+            if let Aim::Group { group, at, .. } = aim
+                && self.group_with(id).is_none()
+            {
+                self.join_group(id, group, Some(at));
+            }
+            let moved = self.group_with(id).map(|group| group.tabs.clone());
+            for tab in moved.unwrap_or_else(|| vec![id]) {
+                self.claim(tab, cx);
+            }
         }
         self.activate(id, window, cx);
     }
