@@ -174,7 +174,7 @@ impl Workspace {
         let at = self.space_of(own).unwrap_or(self.shown);
         let front = self.active();
         let open = Open::Kept(Box::new(open));
-        let id = self.within(at, |this| this.place(open, None, window, cx));
+        let id = self.within(at, |this| this.place_for(own, open, window, cx));
         let id = id.ok_or("Files are switched off in Lattice")?;
         self.remember(cx);
         cx.notify();

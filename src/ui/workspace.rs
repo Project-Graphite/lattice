@@ -24,6 +24,9 @@ mod serving;
 mod session_tests;
 mod spaces;
 mod switcher;
+#[cfg(test)]
+mod tab_group_tests;
+mod tab_groups;
 mod tabs;
 mod tour;
 mod trail;
@@ -98,7 +101,7 @@ use crate::handed::Handed;
 use crate::live::Activity;
 use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
-use crate::settings::{SavedPane, SavedTab, Shared, WindowPlace};
+use crate::settings::{SavedPane, SavedTab, Shared, TabGroup, WindowPlace};
 use crate::shared_mods::Part;
 use crate::terminal::Find;
 use crate::theme::{self, ink};
@@ -114,6 +117,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tab_groups::{DuplicateTab, Lifted, NewTabGroup, SideBySide, Ungroup};
 
 const MESSAGE_FOR: Duration = Duration::from_secs(7);
 const CLOSED_KEPT: usize = 20;
@@ -226,7 +230,7 @@ fn bring_forward(window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 69] = [
+const COMMANDS: [(IconName, &dyn Action); 73] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
@@ -258,6 +262,10 @@ const COMMANDS: [(IconName, &dyn Action); 69] = [
     (IconName::Rows2, &SplitDown),
     (IconName::ArrowRight, &MoveAcross),
     (IconName::Pin, &PinTab),
+    (IconName::Copy, &DuplicateTab),
+    (IconName::Group, &NewTabGroup),
+    (IconName::Columns2, &SideBySide),
+    (IconName::Ungroup, &Ungroup),
     (IconName::Close, &CloseTab),
     (IconName::Close, &CloseOthers),
     (IconName::Close, &CloseRight),
@@ -328,13 +336,31 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 52] = [
+const DEEDS: [(&dyn Action, Deed); 56] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SetUpAgents, Workspace::set_up_agents),
     (&TakeTour, Workspace::take_tour),
     (&SendToStrata, Workspace::send_to_strata),
     (&CloseTab, Workspace::close_active),
+    (&ReopenTab, Workspace::reopen_tab),
+    (&DuplicateTab, |this, window, cx| {
+        if let Some(id) = this.active() {
+            this.duplicate(id, window, cx);
+        }
+    }),
+    (&NewTabGroup, |this, window, cx| {
+        if let Some(id) = this.active() {
+            this.new_tab_group(this.picked_with(id), window, cx);
+        }
+    }),
+    (&SideBySide, Workspace::side_by_side),
+    (&Ungroup, |this, window, cx| {
+        let group = this.active().and_then(|id| this.group_with(id));
+        if let Some(id) = group.map(|group| group.id) {
+            this.ungroup(id, window, cx);
+        }
+    }),
     (&QuickOpen, Workspace::quick_open),
     (&SearchFiles, Workspace::search_files),
     (&NewBottomTerminal, Workspace::new_bottom_terminal),
@@ -454,14 +480,6 @@ const DEEDS: [(&dyn Action, Deed); 52] = [
         this.notes
             .update(cx, |notes, cx| notes.write("", window, cx));
     }),
-    (&ReopenTab, |this, window, cx| {
-        if let Some(closed) = this.closed.pop() {
-            let open = Open::Kept(Box::new(closed));
-            if let Some(id) = this.place(open, None, window, cx) {
-                this.activate(Some(id), window, cx);
-            }
-        }
-    }),
     (&ShowSessions, |this, window, cx| {
         this.show_panel(Panel::Sessions, window, cx);
         if this.shows(Panel::Sessions.key(), window, cx) {
@@ -555,6 +573,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         Open::Proposal { root, proposal } => diff(root, What::Proposal(proposal.clone())),
         Open::History { path, lines } => (Subject::History(path.clone(), *lines), Sort::Diff),
         Open::Restore { .. }
+        | Open::Closed { .. }
         | Open::Kept(_)
         | Open::Folder
         | Open::Page(_)
@@ -994,6 +1013,7 @@ struct Pane {
     tabs: Vec<u64>,
     active: Option<u64>,
     used: Vec<Option<u64>>,
+    groups: Vec<TabGroup<u64>>,
     enters_from: f32,
     drawn: f32,
 }
@@ -1065,7 +1085,10 @@ pub struct Workspace {
     asked: usize,
     leaving: bool,
     held: Option<u64>,
-    pulled_from: Option<(u64, usize)>,
+    pulled_from: Option<Pane>,
+    picked: Vec<u64>,
+    into_group: Option<u64>,
+    opener: Option<u64>,
     _greeting: Option<(Subscription, Task<()>)>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -1418,6 +1441,9 @@ impl Workspace {
             leaving: false,
             held: None,
             pulled_from: None,
+            picked: Vec::new(),
+            into_group: None,
+            opener: None,
             _greeting: None,
             _message: None,
             _subscriptions: subscriptions,
@@ -1463,6 +1489,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut placed = BTreeMap::new();
         for (at, parcel) in packed.tabs.into_iter().enumerate() {
             let mut known = None;
             let (view, subscription) = match parcel {
@@ -1489,10 +1516,24 @@ impl Workspace {
             let tab = self.entry_mut(id);
             tab.preview = packed.preview.contains(&at);
             tab.pinned = packed.pinned.contains(&at);
+            placed.insert(at, id);
             if packed.active == at + 1 {
                 let pane = self.pane_mut(pane);
                 pane.active = Some(id);
                 pane.used.push(Some(id));
+            }
+        }
+        if self.hub.read(cx).on("tab-groups") {
+            let groups = packed.groups.iter();
+            let groups = groups.filter_map(|group| group.keep(|at| placed.get(at).copied()));
+            let pane = self.pane_mut(pane);
+            pane.groups.extend(groups.map(|group| TabGroup {
+                id: fresh(),
+                ..group
+            }));
+            pane.gather();
+            if let Some(active) = pane.active {
+                pane.show(active);
             }
         }
     }
@@ -1699,6 +1740,15 @@ impl Workspace {
                     };
                     this.press_in(shows, key, window, cx);
                 }
+                WebEvent::Duplicate => {
+                    let shows = |tab: &Tab| {
+                        matches!(&tab.view, View::Web(known) | View::Strata(known) if known == view)
+                    };
+                    let tab = this.tabs_where(shows).next();
+                    if let Some(tab) = tab {
+                        this.duplicate(tab, window, cx);
+                    }
+                }
                 WebEvent::Window(url) => {
                     let driven = view.read(cx).driven.as_ref();
                     if let Some(session) = driven.and_then(|driven| driven.session.upgrade()) {
@@ -1729,8 +1779,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tab = self.tabs_where(shows).next();
-        if let Some(pane) = tab.and_then(|id| self.holder(id)) {
-            self.focus_pane(pane, cx);
+        if let Some(id) = tab {
+            self.come_to(id, cx);
         }
         self.press(key, window, cx);
     }
@@ -1922,6 +1972,7 @@ impl Workspace {
             target = None;
         }
         target = target.or_else(|| self.vacancy());
+        let is_free = target.is_none();
         self.latch(cx);
         let (subject, sort) = subject_of(&open);
         let this = &*self;
@@ -1959,6 +2010,9 @@ impl Workspace {
                 if keep {
                     self.entry_mut(id).preview = false;
                 }
+                if is_free {
+                    self.take_part(id, None, cx);
+                }
                 (id, true)
             }
             Plan::Add {
@@ -1966,12 +2020,24 @@ impl Workspace {
                 replace,
                 preview,
             } => {
+                let group = is_free.then(|| self.joins(pane, sort)).flatten();
                 let at = replace.and_then(|replaced| {
-                    self.pane(pane).tabs.iter().position(|&id| id == replaced)
+                    let pane = self.pane(pane);
+                    let is_beside = pane.group_of(replaced).map(|group| group.id) == group;
+                    let mut tabs = pane.tabs.iter();
+                    tabs.position(|&id| is_beside && id == replaced)
                 });
                 let (view, subscription) = self.make(open.clone(), window, cx);
                 let id = self.insert(target.unwrap_or(pane), view, subscription, at, cx);
                 self.entry_mut(id).preview = preview;
+                if let Some(group) = group {
+                    let known = self.pane_mut(pane);
+                    let after = known
+                        .active
+                        .and_then(|active| known.tabs.iter().position(|&id| id == active));
+                    known.join(id, group, at.or(after.map(|at| at + 1)));
+                    self.take_part(id, replace, cx);
+                }
                 if let Some(replaced) = replace {
                     self.retire(replaced, window, cx);
                 }
@@ -2159,9 +2225,9 @@ impl Workspace {
             .expect("only panes in the tree are named")
     }
 
-    fn holder(&self, tab: u64) -> Option<u64> {
+    fn holder(&self, what: u64) -> Option<u64> {
         self.all_panes()
-            .find(|pane| pane.tabs.contains(&tab))
+            .find(|pane| pane.holds(what))
             .map(|pane| pane.id)
     }
 
@@ -2194,13 +2260,20 @@ impl Workspace {
             _subscriptions: (subscription, view.watch(id, cx)),
             view,
         });
-        let pane = self.pane_mut(pane);
+        let group = self.into_group.take_if(|_| self.palette.is_none());
+        let group = group.and_then(|group| Some((self.holder(group)?, group)));
+        let pane = self.pane_mut(group.map_or(pane, |(pane, _)| pane));
         let after_active = pane
             .active
             .and_then(|active| pane.tabs.iter().position(|&id| id == active))
             .map_or(pane.tabs.len(), |active| active + 1);
         let at = at.unwrap_or(after_active).min(pane.tabs.len());
         pane.tabs.insert(at, id);
+        pane.gather();
+        if let Some((_, group)) = group {
+            pane.join(id, group, None);
+            pane.set_beside(id);
+        }
         id
     }
 
@@ -2214,15 +2287,9 @@ impl Workspace {
         }
     }
 
-    fn detach(&mut self, id: u64) -> Option<u64> {
-        let from = self.holder(id)?;
-        let pane = self.pane_mut(from);
-        if pane.active == Some(id) {
-            pane.active = rules::after_closing(&pane.used, &pane.tabs, id);
-        }
-        pane.tabs.retain(|&tab| tab != id);
-        pane.used.retain(|&used| used != Some(id));
-        Some(from)
+    fn detach(&mut self, what: u64) -> Option<(u64, Lifted)> {
+        let from = self.holder(what)?;
+        Some((from, self.pane_mut(from).lift(what)))
     }
 
     fn retire(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<View> {
@@ -2262,7 +2329,10 @@ impl Workspace {
             .chain(std::iter::once(&mut self.bottom))
         {
             if pane.active.is_none() {
-                pane.active = pane.tabs.last().copied();
+                let last = pane.unfolded().last().or(pane.tabs.last()).copied();
+                if let Some(last) = last {
+                    pane.show(last);
+                }
             }
         }
     }
@@ -2290,12 +2360,16 @@ impl Workspace {
     fn focus_pane(&mut self, pane: u64, cx: &mut Context<Self>) {
         if self.focused != pane {
             self.visit(pane);
-            self.tell_beside(cx);
-            self.follow_focus(cx);
-            self.arrived(cx);
-            self.remember(cx);
-            cx.notify();
+            self.moved_focus(cx);
         }
+    }
+
+    fn moved_focus(&mut self, cx: &mut Context<Self>) {
+        self.tell_beside(cx);
+        self.follow_focus(cx);
+        self.arrived(cx);
+        self.remember(cx);
+        cx.notify();
     }
 
     fn see(&self, cx: &mut Context<Self>) {
@@ -2364,12 +2438,8 @@ impl Workspace {
         } else {
             SHIFT
         };
-        known.active = id;
-        known.used.retain(|&used| used != id);
-        known.used.push(id);
-        if known.used.len() > USED_KEPT {
-            known.used.remove(0);
-        }
+        known.come(id);
+        self.picked.clear();
         self.visit(pane);
         if pane == BOTTOM {
             self.docks.bottom.open = true;
@@ -2645,10 +2715,13 @@ impl Workspace {
         if let View::File(view) = &self.entry(id).view {
             view.clone().update(cx, |view, cx| view.close(cx));
         }
+        let group = self.pane(pane).group_of(id).cloned();
         let Some(view) = self.retire(id, window, cx) else {
             return false;
         };
-        self.closed.extend(view.reopens(id, cx));
+        if let Some(open) = view.reopens(id, cx) {
+            self.note_closed(id, open, group);
+        }
         if self.closed.len() > CLOSED_KEPT {
             self.closed.remove(0);
         }
@@ -2659,10 +2732,8 @@ impl Workspace {
 
     fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let overview = (self.order()[0] == self.focused).then_some(None);
-        let choices = overview
-            .into_iter()
-            .chain(self.pane(self.focused).tabs.iter().copied().map(Some))
-            .collect::<Vec<_>>();
+        let tabs = self.pane(self.focused).unfolded().into_iter().map(Some);
+        let choices = overview.into_iter().chain(tabs).collect::<Vec<_>>();
         if choices.is_empty() {
             return;
         }
@@ -2680,7 +2751,7 @@ impl Workspace {
             let overview = (self.order()[0] == pane.id).then_some(None);
             Switching {
                 pane: pane.id,
-                order: rules::by_last_use(&pane.used, pane.active, &pane.tabs, overview),
+                order: rules::by_last_use(&pane.used, pane.active, &pane.unfolded(), overview),
                 at: 0,
             }
         });
@@ -2713,7 +2784,7 @@ impl Workspace {
         match at.checked_sub(1) {
             None => self.activate(None, window, cx),
             Some(at) => {
-                if let Some(&id) = self.pane(self.focused).tabs.get(at) {
+                if let Some(&id) = self.pane(self.focused).unfolded().get(at) {
                     self.activate(Some(id), window, cx);
                 }
             }
@@ -2763,9 +2834,11 @@ impl Workspace {
 
     fn saved_pane(&self, pane: &Pane, cx: &App) -> SavedPane {
         let mut saved = SavedPane::default();
+        let mut kept = Vec::new();
         for &id in &pane.tabs {
             let tab = self.entry(id);
             if let Some(known) = tab.view.saved(cx) {
+                kept.push(id);
                 saved.tabs.push(known);
                 if pane.active == Some(id) {
                     saved.active = saved.tabs.len();
@@ -2778,6 +2851,7 @@ impl Workspace {
                 }
             }
         }
+        saved.groups = pane.groups_among(&kept);
         saved
     }
 
@@ -3057,10 +3131,15 @@ impl Workspace {
         for id in gone {
             self.drop_tab(id, window, cx);
         }
+        let stays = |open: &Open| !matches!(open, Open::Session(id) | Open::Review { id, .. } if id == deleted);
         for at in 0..self.spaces.len() {
             self.within(at, |this| {
-                this.closed.retain(|open| {
-                    !matches!(open, Open::Session(id) | Open::Review { id, .. } if id == deleted)
+                this.closed.retain_mut(|open| {
+                    if let Open::Closed { tabs, .. } = open {
+                        tabs.retain(|(_, open)| stays(open));
+                        return !tabs.is_empty();
+                    }
+                    stays(open)
                 });
             });
         }
@@ -3312,6 +3391,7 @@ impl Workspace {
             .chain(actions)
             .filter(|(_, _, action)| {
                 features::of_action(action.name()).is_none_or(|feature| hub.on(feature))
+                    && self.can_do(action.name(), cx)
             })
             .map(|(glyph, text, action)| {
                 Choice::action(glyph, text.to_owned(), Act::Dispatch(action))
@@ -3380,11 +3460,13 @@ impl Workspace {
             if this.palette.is_none() {
                 return;
             }
+            let group = this.into_group;
             this.hide_palette(window, cx);
             if matches!(event, PaletteEvent::Closed) {
                 this.apart = false;
             }
             if let PaletteEvent::Chosen(act) = event {
+                this.into_group = group;
                 match act.clone() {
                     Act::Dispatch(action) => window.dispatch_action(action, cx),
                     Act::Open(open) => this.open(open, window, cx),
@@ -3394,6 +3476,7 @@ impl Workspace {
                     Act::Background(start) => this.ask_in_background(start, window, cx),
                     Act::Type(id, text) => this.type_into(id, &text, window, cx),
                 }
+                cx.defer_in(window, |this, _, _| this.into_group = None);
             }
         });
         self.palette = Some((view.into(), subscription));
@@ -3417,6 +3500,7 @@ impl Workspace {
             self.closing = Some((palette, gone));
         }
         self.searching = None;
+        self.into_group = None;
         self.search_shared_mods(false, cx);
         self.settle(window, cx);
         self.focus_active(window, cx);
@@ -3424,13 +3508,15 @@ impl Workspace {
     }
 
     fn choose_folder(&mut self, launching: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.into_group;
         self.pick_folder("Work here", window, cx, move |this, folder, window, cx| {
             this.keep_folder(folder.clone(), cx);
             if launching {
-                this.look_in(folder, window, cx, |this, folder, window, cx| {
+                this.look_in(folder, window, cx, move |this, folder, window, cx| {
                     this.desk
                         .update(cx, |desk, cx| desk.pick_folder(folder, cx));
                     this.show_launcher(window, cx);
+                    this.into_group = group;
                 });
             } else {
                 this.work_in(folder, window, cx);
@@ -3875,8 +3961,10 @@ impl Render for Workspace {
             cx.defer_in(window, Self::rearranged);
         }
         if !cx.has_active_drag() {
-            self.held = None;
-            self.pulled_from = None;
+            let held = self.held.take();
+            if let Some((was, tab)) = self.pulled_from.take().zip(held) {
+                self.let_go_beside(&was, tab);
+            }
             self.aim = None;
             if self.carrying.take() == Some(docking::Carrying::Edge) {
                 cx.defer_in(window, Self::rearranged);

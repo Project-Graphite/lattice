@@ -17,14 +17,15 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+A`, `Ctrl+Shift+Left`, `Right`, `Up`, `Down` | In a message box or terminal agent prompt, select all, select by word, or select to the start or end |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page. It starts in the workspace's folder unless you choose another |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
-| `Ctrl+Shift+T` | Reopen the last closed tab |
+| `Ctrl+Shift+T` | Reopen the last closed tab or tab group |
 | `Ctrl+W`, `Ctrl+Shift+W` | Close the tab |
+| `Ctrl`+click, `Shift`+click | On tabs, select several to group or close them |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Go through tabs in the order you used them |
-| `Ctrl+PageDown`, `Ctrl+PageUp`, `Ctrl+1` to `Ctrl+9` | Move between tabs from left to right |
+| `Ctrl+PageDown`, `Ctrl+PageUp`, `Ctrl+1` to `Ctrl+9` | Move between tabs from left to right, passing folded tab groups |
 | `Alt+Left`, `Alt+Right`, or the side buttons of the mouse | Go back and forward through the files and places you visited |
 | `Ctrl+\`, `Ctrl+Alt+\` | Split right, or down in a tall window |
 | `Ctrl+Shift+\` | Split down, or right in a tall window |
-| `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
+| `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes, and between tabs shown side by side |
 | `Ctrl+Alt+L` | Switch layouts, start a new one or go to another workspace |
 | `Ctrl+Alt+N` | Open a workspace, or choose any folder on this PC. `Ctrl+Enter` on a folder in search does the same |
 | `Ctrl+Alt+PageDown`, `Ctrl+Alt+PageUp`, `Ctrl+Alt+1` to `Ctrl+Alt+9` | Move between workspaces |

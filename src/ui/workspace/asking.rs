@@ -116,7 +116,7 @@ impl Workspace {
 
     fn open_beside(&self, shown: &[u64], cx: &App) -> Option<Beside> {
         self.panes_by_use()
-            .filter_map(|pane| self.pane(pane).active)
+            .flat_map(|pane| self.pane(pane).facing())
             .filter(|tab| shown.contains(tab))
             .find_map(|tab| match self.view(tab)? {
                 View::File(view) => Some(view.read(cx).beside(cx)),
@@ -188,10 +188,11 @@ impl Workspace {
         let shown = self.shown_tabs(cx);
         let used = |pane| self.pane(pane).used.iter().rev().flatten().copied();
         let last = self.last_talk.filter(|&tab| self.holder(tab).is_some());
-        self.active()
+        self.pane(self.focused)
+            .facing()
             .into_iter()
             .chain(last)
-            .chain(self.panes_by_use().filter_map(|pane| self.pane(pane).active))
+            .chain(self.panes_by_use().flat_map(|pane| self.pane(pane).facing()))
             .chain(shown)
             .chain(self.panes_by_use().chain([BOTTOM]).flat_map(used))
             .find(|&tab| {

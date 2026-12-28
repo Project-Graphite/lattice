@@ -1,12 +1,13 @@
 use super::docking::sliver;
 use super::{BOTTOM, Dragged, Load, Open, Pane, View, Workspace, bring_forward, fresh};
 use crate::panes::{self, GAP, Rect, Side, Tree};
-use crate::theme::{corner, ink};
+use crate::settings::Accent;
+use crate::theme::{corner, ink, marked};
 use crate::ui::motion::{fade, glide, slide_in};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-const NARROWEST: f32 = 240.;
+pub(super) const NARROWEST: f32 = 240.;
 const SHORTEST: f32 = 150.;
 const ONE_GLIDE: f32 = 1_000.;
 
@@ -14,20 +15,35 @@ const ONE_GLIDE: f32 = 1_000.;
 pub(super) enum Aim {
     Body { pane: u64, side: Option<Side> },
     Strip { pane: u64, at: usize },
+    Group { pane: u64, group: u64, at: usize },
     Space(u64),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Parts {
+    pub group: u64,
+    pub shown: u64,
+    pub colour: Accent,
 }
 
 impl Aim {
     pub(super) fn pane(self) -> Option<u64> {
         match self {
-            Self::Body { pane, .. } | Self::Strip { pane, .. } => Some(pane),
+            Self::Body { pane, .. } | Self::Strip { pane, .. } | Self::Group { pane, .. } => {
+                Some(pane)
+            }
             Self::Space(_) => None,
         }
+    }
+
+    pub(super) fn is_on_strip(self) -> bool {
+        matches!(self, Self::Strip { .. } | Self::Group { .. })
     }
 }
 
 #[derive(Clone)]
 struct Grip {
+    group: Option<u64>,
     path: Vec<usize>,
     at: usize,
 }
@@ -68,14 +84,11 @@ impl Workspace {
 
     pub(super) fn join_panes(&mut self) {
         let focused = self.active();
-        let tabs = self
-            .panes
-            .leaves()
-            .into_iter()
-            .flat_map(|pane| pane.tabs.clone())
-            .collect();
+        let panes = self.panes.leaves().into_iter();
+        let tabs = panes.clone().flat_map(|pane| pane.tabs.clone());
         self.panes = Tree::Pane(Pane {
-            tabs,
+            tabs: tabs.collect(),
+            groups: panes.flat_map(|pane| pane.groups.clone()).collect(),
             active: focused,
             ..Pane::new(self.focused)
         });
@@ -115,24 +128,22 @@ impl Workspace {
         id
     }
 
-    pub(super) fn move_tab_to(&mut self, id: u64, pane: u64, at: Option<usize>) {
-        if self.holder(id) == Some(pane) {
+    pub(super) fn move_tab_to(&mut self, what: u64, pane: u64, at: Option<usize>) {
+        if self.holder(what) == Some(pane) {
             if let Some(at) = at {
-                let tabs = &mut self.pane_mut(pane).tabs;
-                tabs.retain(|&tab| tab != id);
-                let at = at.min(tabs.len());
-                tabs.insert(at, id);
+                let pane = self.pane_mut(pane);
+                pane.leave(what);
+                pane.shift(what, at);
             }
             return;
         }
-        let Some(from) = self.detach(id) else {
+        let Some((from, lifted)) = self.detach(what) else {
             return;
         };
-        let target = self.pane_mut(pane);
-        let at = at.unwrap_or(target.tabs.len()).min(target.tabs.len());
-        target.tabs.insert(at, id);
-        target.active = Some(id);
-        self.entry_mut(id).preview = false;
+        for &tab in &lifted.tabs {
+            self.entry_mut(tab).preview = false;
+        }
+        self.pane_mut(pane).put(lifted, at);
         self.tidy(from);
     }
 
@@ -231,13 +242,56 @@ impl Workspace {
     }
 
     pub(super) fn focus_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rects = self.rects(window);
-        if let Some(below) = self.tabs_below(window, cx) {
-            rects.push((BOTTOM, below));
+        let mut from = self.focused;
+        let layout = self.hub.read(cx).settings.layout;
+        let mut rects = Vec::new();
+        let below = self.tabs_below(window, cx).map(|below| (BOTTOM, below));
+        for (pane, rect) in self.rects(window).into_iter().chain(below) {
+            let Some((parts, tree)) = self.pane(pane).drawn_side(rect, layout) else {
+                rects.push((pane, rect));
+                continue;
+            };
+            if pane == self.focused {
+                from = parts.shown;
+            }
+            let tree = tree.rects(rect).into_iter();
+            rects.extend(tree.map(|(tab, rect)| (*tab, rect)));
         }
-        if let Some(pane) = panes::beside(&rects, self.focused, side) {
-            self.activate_pane(pane, window, cx);
+        let Some(there) = panes::beside(&rects, from, side) else {
+            return;
+        };
+        if self.holder(there).is_some() {
+            self.release_pages(cx);
+            self.activate(Some(there), window, cx);
+        } else {
+            self.activate_pane(there, window, cx);
         }
+    }
+
+    fn part_at(
+        &self,
+        pane: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &App,
+    ) -> Option<u64> {
+        let area = Rect {
+            x: bounds.origin.x.into(),
+            y: bounds.origin.y.into(),
+            w: bounds.size.width.into(),
+            h: bounds.size.height.into(),
+        };
+        let known = self.pane(pane);
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let under = known
+            .drawn_side(area, self.hub.read(cx).settings.layout)
+            .and_then(|(_, tree)| {
+                let mut parts = tree.rects(area).into_iter();
+                parts
+                    .find(|(_, rect)| x <= rect.x + rect.w && y <= rect.y + rect.h)
+                    .map(|(tab, _)| *tab)
+            });
+        under.or(known.active)
     }
 
     fn activate_pane(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -269,7 +323,7 @@ impl Workspace {
 
     pub(super) fn spot_for(&mut self, aim: Aim) -> (u64, Option<usize>) {
         match aim {
-            Aim::Strip { pane, at } => (pane, Some(at)),
+            Aim::Strip { pane, at } | Aim::Group { pane, at, .. } => (pane, Some(at)),
             Aim::Body { pane, side } => (side.map_or(pane, |side| self.add_pane(pane, side)), None),
             Aim::Space(_) => (self.vacancy().unwrap_or_else(|| self.editor_pane()), None),
         }
@@ -319,13 +373,26 @@ impl Workspace {
         if let Some(id) = id {
             if parked.is_some() {
                 self.bring(id, pane);
-                self.claim(id, cx);
+                for tab in self.members(id) {
+                    self.claim(tab, cx);
+                }
             }
-            self.move_tab_to(id, pane, at);
+            match aim {
+                Aim::Group { group, .. } if self.holder(id) == Some(pane) => {
+                    self.join_group(id, group, at);
+                }
+                Aim::Group { group, .. } => {
+                    self.move_tab_to(id, pane, at);
+                    self.join_group(id, group, at);
+                }
+                _ => self.move_tab_to(id, pane, at),
+            }
         }
         self.tidy(pane);
-        if let Some(id) = id.filter(|&id| self.holder(id).is_some()) {
-            self.activate(Some(id), window, cx);
+        if let Some(front) = id.and_then(|id| self.front(id))
+            && self.holder(front).is_some()
+        {
+            self.activate(Some(front), window, cx);
         }
     }
 
@@ -363,8 +430,15 @@ impl Workspace {
         }
     }
 
-    fn is_message_box(&self, pane: u64, at: Point<Pixels>, cx: &App) -> bool {
-        let shown = self.pane(pane).active.and_then(|id| self.view(id));
+    fn is_message_box(
+        &self,
+        pane: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &App,
+    ) -> bool {
+        let shown = self.part_at(pane, at, bounds, cx);
+        let shown = shown.and_then(|id| self.view(id));
         matches!(shown, Some(View::Session(view)) if view.read(cx).has_box_at(at, cx))
     }
 
@@ -388,11 +462,12 @@ impl Workspace {
             .filter(|&side| self.room(pane, side, cx));
         let known = self.pane(pane);
         let pointless = dragged.is_some_and(|id| {
-            known.tabs.contains(&id) && (known.tabs.len() == 1 || side.is_none())
+            let is_all = known.members(id).len() == known.tabs.len();
+            known.holds(id) && (is_all || side.is_none())
         });
         let terminal = outside
             && matches!(
-                known.active.and_then(|id| self.view(id)),
+                self.part_at(pane, position, bounds, cx).and_then(|id| self.view(id)),
                 Some(View::Session(view)) if view.read(cx).terminal.is_some()
             );
         self.aim_at(
@@ -450,8 +525,19 @@ impl Workspace {
     }
 
     pub(super) fn body(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let area = if pane == BOTTOM {
+            self.tabs_below(window, cx).unwrap_or_default()
+        } else {
+            self.rect_of(pane, window)
+        };
+        let side = self
+            .pane(pane)
+            .drawn_side(area, self.hub.read(cx).settings.layout);
         let known = self.pane(pane);
         let view = match known.active.and_then(|id| self.view(id)) {
+            _ if let Some((parts, tree)) = side => {
+                self.arrange(&tree, Vec::new(), Some(parts), false, window, cx)
+            }
             Some(view) if view.is_page(cx) => view.element(),
             Some(view) => slide_in(
                 ("view", known.active.unwrap_or_default()),
@@ -477,7 +563,7 @@ impl Workspace {
                         Load::Open(_) => None,
                     };
                     let at = event.event.position;
-                    if is_named && this.is_message_box(pane, at, cx) {
+                    if is_named && this.is_message_box(pane, at, event.bounds, cx) {
                         return this.aim_at(pane, None, cx);
                     }
                     this.aim_body(pane, at, event.bounds, dragged, false, cx);
@@ -486,7 +572,7 @@ impl Workspace {
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     let at = event.event.position;
-                    if this.is_message_box(pane, at, cx) {
+                    if this.is_message_box(pane, at, event.bounds, cx) {
                         return this.aim_at(pane, None, cx);
                     }
                     this.aim_body(pane, at, event.bounds, None, true, cx);
@@ -536,31 +622,40 @@ impl Workspace {
             .size_full()
             .overflow_hidden()
             .child(measure)
-            .children(shape.map(|shape| self.arrange(&shape, Vec::new(), single, window, cx)))
+            .children(shape.map(|shape| self.arrange(&shape, Vec::new(), None, single, window, cx)))
     }
 
     fn arrange(
         &mut self,
         tree: &Tree<u64>,
         path: Vec<usize>,
+        of: Option<Parts>,
         single: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = ink(cx);
+        let group = of.map(|parts| parts.group);
         let (across, parts) = match tree {
-            Tree::Pane(pane) => return self.pane_element(*pane, single, window, cx),
+            Tree::Pane(id) => {
+                return match of {
+                    Some(parts) => self.part_element(*id, parts, cx),
+                    None => self.pane_element(*id, single, window, cx),
+                };
+            }
             Tree::Split { across, parts, .. } => (*across, parts),
         };
         let mut children = Vec::new();
         for (at, (share, part)) in parts.iter().enumerate() {
             if at > 0 {
                 let grip = Grip {
+                    group,
                     path: path.clone(),
                     at: at - 1,
                 };
                 let evened = path.clone();
-                let name = SharedString::from(format!("divider-{path:?}-{at}"));
+                let owner = group.unwrap_or_default();
+                let name = SharedString::from(format!("divider-{owner}-{path:?}-{at}"));
                 children.push(
                     div()
                         .id(name.clone())
@@ -584,7 +679,14 @@ impl Workspace {
                         .on_drag(grip, |grip, _, _, cx| cx.new(|_| grip.clone()))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             if event.click_count() == 2 {
-                                this.panes.even(&evened);
+                                match group {
+                                    Some(group) => this.swap_group(group, |group| {
+                                        if let Some(side) = &mut group.side {
+                                            side.even(&evened);
+                                        }
+                                    }),
+                                    None => this.panes.even(&evened),
+                                }
                                 this.remember(cx);
                                 cx.notify();
                             }
@@ -601,7 +703,7 @@ impl Workspace {
                     .flex_shrink(1.)
                     .min_w_0()
                     .min_h_0()
-                    .child(self.arrange(part, inside, single, window, cx))
+                    .child(self.arrange(part, inside, of, single, window, cx))
                     .into_any_element(),
             );
         }
@@ -612,7 +714,7 @@ impl Workspace {
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
                     let grip = event.drag(cx);
-                    if grip.path != path {
+                    if grip.path != path || grip.group != group {
                         return;
                     }
                     let at = grip.at;
@@ -622,12 +724,43 @@ impl Workspace {
                     } else {
                         (spot.y, event.bounds.size.height, SHORTEST)
                     };
-                    this.panes
-                        .resize(&path, at, spot / length, smallest / f32::from(length));
+                    let smallest = smallest / f32::from(length);
+                    match group {
+                        Some(group) => this.swap_group(group, |group| {
+                            if let Some(side) = &mut group.side {
+                                side.resize(&path, at, spot / length, smallest);
+                            }
+                        }),
+                        None => this.panes.resize(&path, at, spot / length, smallest),
+                    }
                     cx.notify();
                 }),
             )
             .children(children)
+            .into_any_element()
+    }
+
+    fn part_element(&self, tab: u64, parts: Parts, cx: &mut Context<Self>) -> AnyElement {
+        let colour = marked(parts.colour, cx).unwrap_or(ink(cx).mark);
+        div()
+            .id(("part", tab))
+            .size_full()
+            .flex()
+            .flex_col()
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.come_to(tab, cx)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(2.))
+                    .when(parts.shown == tab, |line| line.bg(colour)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.entry(tab).view.element()),
+            )
             .into_any_element()
     }
 

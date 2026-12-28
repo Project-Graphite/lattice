@@ -312,6 +312,11 @@ impl Workspace {
                 self.within(at, Self::join_panes);
             }
         }
+        if !custom.on("tab-groups") {
+            for at in 0..self.spaces.len() {
+                self.within(at, Self::ungroup_all);
+            }
+        }
         self.settle(window, cx);
         self.remember(cx);
         cx.notify();

@@ -1,5 +1,7 @@
 use super::layout::Aim;
-use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace, crossing};
+use super::{
+    BOTTOM, Dragged, NewBottomTerminal, Open, Pane, Panel, SHIFT, View, Workspace, crossing,
+};
 use crate::custom::{self, SHORTCUTS};
 use crate::docks::{Area, Docks, End, Placed, RAIL, both_fit};
 use crate::live::Activity;
@@ -240,15 +242,12 @@ impl Workspace {
     }
 
     pub(super) fn shown_tabs(&self, cx: &App) -> Vec<u64> {
-        let below = self
-            .tabs_shown_below(cx)
-            .then_some(self.bottom.active)
-            .flatten();
+        let below = self.tabs_shown_below(cx).then_some(&self.bottom);
         self.panes
             .leaves()
             .into_iter()
-            .filter_map(|pane| pane.active)
             .chain(below)
+            .flat_map(Pane::facing)
             .collect()
     }
 

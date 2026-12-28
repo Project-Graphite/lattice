@@ -44,7 +44,7 @@ pub(super) struct Layout {
     panes: Tree<Pane>,
     focused: u64,
     visited: Vec<u64>,
-    closed: Vec<crate::ui::Open>,
+    closed: Vec<Open>,
     bottom: Pane,
     docks: Docks,
 }
@@ -255,8 +255,11 @@ impl Workspace {
             .collect()
     }
 
-    pub(super) fn space_of(&self, tab: u64) -> Option<usize> {
-        (0..self.spaces.len()).find(|&at| self.tabs_of(at).contains(&tab))
+    pub(super) fn space_of(&self, what: u64) -> Option<usize> {
+        (0..self.spaces.len()).find(|&at| {
+            let mut panes = self.panes_of(at).leaves().into_iter();
+            panes.any(|pane| pane.holds(what)) || self.bottom_of(at).holds(what)
+        })
     }
 
     pub(super) fn parked_session(&self, id: &str, cx: &App) -> Option<usize> {
@@ -704,28 +707,31 @@ impl Workspace {
 
     pub(super) fn move_to_space(
         &mut self,
-        tab: u64,
+        what: u64,
         id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(to), Some(from)) = (self.space_at(id), self.holder(tab)) else {
+        let (Some(to), Some(from)) = (self.space_at(id), self.holder(what)) else {
             return;
         };
         if to == self.shown {
             return;
         }
-        self.detach(tab);
+        let Some((_, lifted)) = self.detach(what) else {
+            return;
+        };
         self.tidy(from);
-        self.entry_mut(tab).preview = false;
-        if let Some(session) = self.session_in(tab, cx) {
-            self.own(to, session);
+        for &tab in &lifted.tabs {
+            self.entry_mut(tab).preview = false;
+            if let Some(session) = self.session_in(tab, cx) {
+                self.own(to, session);
+            }
+            self.entry(tab).view.clone().show(false, window, cx);
         }
-        self.entry(tab).view.clone().show(false, window, cx);
         self.within(to, |this| {
-            let pane = this.pane_mut(this.vacancy().unwrap_or(this.focused));
-            pane.tabs.push(tab);
-            pane.active = Some(tab);
+            let pane = this.vacancy().unwrap_or(this.focused);
+            this.pane_mut(pane).put(lifted, None);
         });
         self.activate(self.active(), window, cx);
         self.say(
